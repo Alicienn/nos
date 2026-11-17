@@ -1,17 +1,17 @@
 version: 1
-nom: egal_xml_absent
+name: egal_xml_absent
 description: Le fichier du résultat attendu n'existe pas (défaut sémantique)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: verifier_contenu
-    cible: sim
+  - name: verifier_contenu
+    target: sim
     get-config:
       source: running
-    attendu:
-      egal_xml: attendu_inexistant.xml
+    expected:
+      equal_xml: attendu_inexistant.xml

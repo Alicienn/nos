@@ -1,8 +1,8 @@
-//! Lecture des modèles YANG (libyang 3 via yang3), cachée derrière le contrat de M1.
+//! Reading of YANG models (libyang 3 via yang3), hidden behind the M1 contract.
 
-pub mod bibliotheque;
-pub mod contexte;
-pub mod erreurs;
+mod binding;
+pub mod context;
+pub mod errors;
 pub mod extensions;
-mod liaison;
+pub mod library;
 pub mod schema;

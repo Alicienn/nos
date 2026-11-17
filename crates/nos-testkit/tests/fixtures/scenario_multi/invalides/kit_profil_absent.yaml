@@ -1,17 +1,17 @@
 version: 1
-nom: kit_profil_absent
-description: "Dossier de profil absent"
+name: kit_profil_absent
+description: "Dossier de profile absent"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     kit:
-      profil: profils/inexistant
+      profile: profils/inexistant
       controles: [KIT-01]

@@ -1,6 +1,6 @@
 [package]
 name = "nos-services"
-description = "Services : templates XML au format NSO, mémoire de service, cycle de vie, recalcul"
+description = "Services : templates XML au format NSO, mémoire de service, cycle de vie, recalculation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,7 @@ nos-txn = { path = "../nos-txn" }
 tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
@@ -29,5 +30,5 @@ nos-connect = { path = "../nos-connect" }
 criterion.workspace = true
 
 [[bench]]
-name = "recalcul"
+name = "recalculation"
 harness = false

@@ -1,15 +1,15 @@
 version: 1
-nom: gnmi_sans_cible
+name: gnmi_sans_cible
 description: "Étape gnmi sans cible"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
+  - name: etape_fautive
     gnmi:
       capabilities: {}

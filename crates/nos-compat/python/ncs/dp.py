@@ -1,15 +1,13 @@
-"""Fournisseurs de donnees, actions et validations : squelette DEFINITIF (aucun WP de code n'y touche).
+"""Data providers, actions and validations: FINAL skeleton (no code WP touches it).
 
-Reproduit les noms publics de `ncs.dp` pour que `import ncs.dp` reussisse (un paquet client
-l'importe souvent en tete de fichier ; BRIEF-JUR-4, texte ecrit par le projet). Toute
-utilisation leve `NotImplementedError` avec un message se terminant par `non pris en charge par
+Reproduces the public names of `ncs.dp` so that `import ncs.dp` succeeds (a client package
+often imports it at the top of the file; BRIEF-JUR-4, text written by the project). Any
+use raises `NotImplementedError` with a message ending with `not supported by
 NOS`. Seuls les decorateurs de classe (`Action.action`, `Action.rpc`,
-`ValidationPoint.validate`, `ValidationPoint.validate_with_trans`) rendent la fonction telle
-quelle : le module du client s'importe, et l'echec a lieu a l'enregistrement ou a la
-construction.
+`ValidationPoint.validate`, `ValidationPoint.validate_with_trans`) return the function as is: the client module can be imported, and the
+failure occurs at registration or at construction.
 
-Statut : squelette. Exigence : NSO-PYAPI-DP-01 a NSO-PYAPI-DP-04, NSO-PYAPI-ACTION-01 a NSO-PYAPI-ACTION-04.
-"""
+Status: skeleton. Requirement: NSO-PYAPI-DP-01 to NSO-PYAPI-DP-04, NSO-PYAPI-ACTION-01 to NSO-PYAPI-ACTION-04."""
 
 import threading as _threading
 
@@ -23,17 +21,16 @@ __all__ = [
 ]
 
 
-def _non_pris_en_charge(nom):
-    return NotImplementedError("%s : non pris en charge par NOS" % nom)
+def _unsupported(name):
+    return NotImplementedError("%s : non pris en charge par NOS" % name)
 
 
 class ValidationError(Exception):
-    """Exception a lever dans une validation pour signaler son echec, avec un message.
+    """Exception to raise in a validation to signal its failure, with a message.
 
-    Attribut `message`. Definie completement : le code client peut la lever et l'attraper.
+    Attribute `message`. Fully defined: client code can raise it and catch it.
 
-    Statut : squelette (classe complete). Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, classe `ValidationError`.
-    """
+    Status: skeleton (complete class). Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, class `ValidationError`."""
 
     def __init__(self, message=""):
         Exception.__init__(self, message)
@@ -44,227 +41,198 @@ class ValidationError(Exception):
 
 
 class Action(object):
-    """Classe de base d'une action.
+    """Base class of an action.
 
-    Statut : squelette. Exigence : NSO-PYAPI-ACTION-01, NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, classe `Action`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-ACTION-01, NSO-PYAPI-ACTION-04. See sheet `ncs.dp`, class `Action`."""
 
     def __init__(self, daemon=None, actionpoint=None, log=None, init_args=None):
-        raise _non_pris_en_charge("ncs.dp.Action")
+        raise _unsupported("ncs.dp.Action")
 
     @staticmethod
     def action(fn):
-        """Decorateur de `cb_action` (signature documentee : self, uinfo, name, kp, input, output, trans) : rend `fn` inchangee.
+        """Decorator of `cb_action` (documented signature: self, uinfo, name, kp, input, output, trans): returns `fn` unchanged.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-02. Voir fiche `ncs.dp`, methode `Action.action`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-02. See sheet `ncs.dp`, method `Action.action`."""
         return fn
 
     @staticmethod
     def rpc(fn):
-        """Decorateur de `cb_action` d'un RPC (self, uinfo, name, input, output) : rend `fn` inchangee.
+        """Decorator of `cb_action` for an RPC (self, uinfo, name, input, output): returns `fn` unchanged.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-03. Voir fiche `ncs.dp`, methode `Action.rpc`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-03. See sheet `ncs.dp`, method `Action.rpc`."""
         return fn
 
     def cb_init(self, uinfo):
-        """Associer un socket de travail a l'action.
+        """Associate a worker socket with the action.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.cb_init`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Action.cb_init")
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-04. See sheet `ncs.dp`, method `Action.cb_init`."""
+        raise _unsupported("ncs.dp.Action.cb_init")
 
     def init(self, init_args):
-        """Recevoir les arguments d'enregistrement.
+        """Receive the registration arguments.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.init`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Action.init")
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-04. See sheet `ncs.dp`, method `Action.init`."""
+        raise _unsupported("ncs.dp.Action.init")
 
     def start(self):
-        """Demarrage de l'action.
+        """Start of the action.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.start`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Action.start")
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-04. See sheet `ncs.dp`, method `Action.start`."""
+        raise _unsupported("ncs.dp.Action.start")
 
     def stop(self):
-        """Arret de l'action.
+        """Stop of the action.
 
-        Statut : squelette. Exigence : NSO-PYAPI-ACTION-04. Voir fiche `ncs.dp`, methode `Action.stop`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Action.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-ACTION-04. See sheet `ncs.dp`, method `Action.stop`."""
+        raise _unsupported("ncs.dp.Action.stop")
 
 
 class ValidationPoint(object):
-    """Classe de base d'un point de validation.
+    """Base class of a validation point.
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, classe `ValidationPoint`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, class `ValidationPoint`."""
 
     def __init__(self, daemon=None, validationpoint=None, log=None, init_args=None):
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint")
+        raise _unsupported("ncs.dp.ValidationPoint")
 
     @staticmethod
     def validate(fn):
-        """Decorateur de `cb_validate(self, tctx, keypath, value, validationpoint)` : rend `fn` inchangee.
+        """Decorator of `cb_validate(self, tctx, keypath, value, validationpoint)`: returns `fn` unchanged.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.validate`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, method `ValidationPoint.validate`."""
         return fn
 
     @staticmethod
     def validate_with_trans(fn):
-        """Decorateur de `cb_validate(self, tctx, root, kp, value, validationpoint)` : rend `fn` inchangee.
+        """Decorator of `cb_validate(self, tctx, root, kp, value, validationpoint)`: returns `fn` unchanged.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.validate_with_trans`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, method `ValidationPoint.validate_with_trans`."""
         return fn
 
     def init(self, init_args):
-        """Recevoir les arguments d'enregistrement.
+        """Receive the registration arguments.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.init`.
-        """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.init")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, method `ValidationPoint.init`."""
+        raise _unsupported("ncs.dp.ValidationPoint.init")
 
     def start(self):
-        """Demarrage du point de validation.
+        """Start of the validation point.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.start`.
-        """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.start")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, method `ValidationPoint.start`."""
+        raise _unsupported("ncs.dp.ValidationPoint.start")
 
     def stop(self):
-        """Arret du point de validation.
+        """Stop of the validation point.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-04. Voir fiche `ncs.dp`, methode `ValidationPoint.stop`.
-        """
-        raise _non_pris_en_charge("ncs.dp.ValidationPoint.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-04. See sheet `ncs.dp`, method `ValidationPoint.stop`."""
+        raise _unsupported("ncs.dp.ValidationPoint.stop")
 
 
 class TransactionCallback(object):
-    """Rappels de transaction par defaut d'un demon.
+    """Default transaction callbacks of a daemon.
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, classe `TransactionCallback`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, class `TransactionCallback`."""
 
     def __init__(self, state=None):
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback")
+        raise _unsupported("ncs.dp.TransactionCallback")
 
     def cb_init(self, tctx):
-        """Associer un socket de travail a la transaction.
+        """Associate a worker socket with the transaction.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransactionCallback.cb_init`.
-        """
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback.cb_init")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, method `TransactionCallback.cb_init`."""
+        raise _unsupported("ncs.dp.TransactionCallback.cb_init")
 
     def cb_finish(self, tctx):
-        """Rendre le socket de travail.
+        """Release the worker socket.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransactionCallback.cb_finish`.
-        """
-        raise _non_pris_en_charge("ncs.dp.TransactionCallback.cb_finish")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, method `TransactionCallback.cb_finish`."""
+        raise _unsupported("ncs.dp.TransactionCallback.cb_finish")
 
 
 class TransValidateCallback(object):
-    """Rappels de validation de transaction par defaut d'un demon.
+    """Default transaction validation callbacks of a daemon.
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, classe `TransValidateCallback`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, class `TransValidateCallback`."""
 
     def __init__(self, state=None):
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback")
+        raise _unsupported("ncs.dp.TransValidateCallback")
 
     def cb_init(self, tctx):
-        """Allouer un fil de travail et des sockets.
+        """Allocate a worker thread and sockets.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransValidateCallback.cb_init`.
-        """
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback.cb_init")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, method `TransValidateCallback.cb_init`."""
+        raise _unsupported("ncs.dp.TransValidateCallback.cb_init")
 
     def cb_stop(self, tctx):
-        """Rendre les ressources au groupe.
+        """Return the resources to the group.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, methode `TransValidateCallback.cb_stop`.
-        """
-        raise _non_pris_en_charge("ncs.dp.TransValidateCallback.cb_stop")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-03. See sheet `ncs.dp`, method `TransValidateCallback.cb_stop`."""
+        raise _unsupported("ncs.dp.TransValidateCallback.cb_stop")
 
 
 class Daemon(_threading.Thread):
-    """Connexion d'un fournisseur de donnees vers le serveur (fil d'execution).
+    """Connection of a data provider to the server (thread).
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-01, NSO-PYAPI-DP-02. Voir fiche `ncs.dp`, classe `Daemon`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-DP-01, NSO-PYAPI-DP-02. See sheet `ncs.dp`, class `Daemon`."""
 
     def __init__(self, name=None, log=None, ip="127.0.0.1", port=None, path="/tmp/nso/nso-ipc", state_mgr=None):
-        raise _non_pris_en_charge("ncs.dp.Daemon")
+        raise _unsupported("ncs.dp.Daemon")
 
     def start(self):
-        """Demarrer le demon.
+        """Start the daemon.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.start`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.start")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-01. See sheet `ncs.dp`, method `Daemon.start`."""
+        raise _unsupported("ncs.dp.Daemon.start")
 
     def run(self):
-        """Corps du fil du demon.
+        """Body of the daemon thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.run`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.run")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-01. See sheet `ncs.dp`, method `Daemon.run`."""
+        raise _unsupported("ncs.dp.Daemon.run")
 
     def finish(self):
-        """Arreter le fil du demon.
+        """Stop the daemon thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.finish`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.finish")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-01. See sheet `ncs.dp`, method `Daemon.finish`."""
+        raise _unsupported("ncs.dp.Daemon.finish")
 
     def register_trans_cb(self, trans_cb_cls=TransactionCallback):
-        """Enregistrer une classe de rappels de transaction.
+        """Register a class of transaction callbacks.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-02. Voir fiche `ncs.dp`, methode `Daemon.register_trans_cb`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.register_trans_cb")
+        Status: skeleton. Requirement: NSO-PYAPI-DP-02. See sheet `ncs.dp`, method `Daemon.register_trans_cb`."""
+        raise _unsupported("ncs.dp.Daemon.register_trans_cb")
 
     def register_trans_validate_cb(self, trans_validate_cb_cls=TransValidateCallback):
-        """Enregistrer une classe de rappels de validation de transaction.
+        """Register a transaction validation callback class.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-02. Voir fiche `ncs.dp`, methode `Daemon.register_trans_validate_cb`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.register_trans_validate_cb")
+        Status: stub. Exigence : NSO-PYAPI-DP-02. See entry `ncs.dp`, method `Daemon.register_trans_validate_cb`."""
+        raise _unsupported("ncs.dp.Daemon.register_trans_validate_cb")
 
     def load_schemas(self):
-        """Charger les schemas.
+        """Load the schemas.
 
-        Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, methode `Daemon.load_schemas`.
-        """
-        raise _non_pris_en_charge("ncs.dp.Daemon.load_schemas")
+        Status: stub. Exigence : NSO-PYAPI-DP-01. See entry `ncs.dp`, method `Daemon.load_schemas`."""
+        raise _unsupported("ncs.dp.Daemon.load_schemas")
 
 
 class StateManager(object):
-    """Gestionnaire d'etat d'un demon (redemarrage automatique).
+    """Daemon state manager (automatic restart).
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-01. Voir fiche `ncs.dp`, classe `StateManager`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-DP-01. See entry `ncs.dp`, class `StateManager`."""
 
     def __init__(self, log=None):
-        raise _non_pris_en_charge("ncs.dp.StateManager")
+        raise _unsupported("ncs.dp.StateManager")
 
 
 def take_worker_socket(state, name, key=None):
-    """Prendre un socket de travail.
+    """Take a worker socket.
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, fonction `take_worker_socket`.
-    """
-    raise _non_pris_en_charge("ncs.dp.take_worker_socket")
+    Status: stub. Exigence : NSO-PYAPI-DP-03. See entry `ncs.dp`, function `take_worker_socket`."""
+    raise _unsupported("ncs.dp.take_worker_socket")
 
 
 def return_worker_socket(state, key):
-    """Rendre un socket de travail.
+    """Return a worker socket.
 
-    Statut : squelette. Exigence : NSO-PYAPI-DP-03. Voir fiche `ncs.dp`, fonction `return_worker_socket`.
-    """
-    raise _non_pris_en_charge("ncs.dp.return_worker_socket")
+    Status: stub. Exigence : NSO-PYAPI-DP-03. See entry `ncs.dp`, function `return_worker_socket`."""
+    raise _unsupported("ncs.dp.return_worker_socket")

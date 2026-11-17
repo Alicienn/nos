@@ -1,23 +1,23 @@
-//! Tests d'acceptation verrouillés (WP425T) : commandes `utilisateur ...` de J4 de `nos-north`.
+//! Locked acceptance tests (WP425T): `user ...` commands of J4 of `nos-north`.
 //!
-//! Écrits contre le CONTRAT FINAL WP402 (`src/commandes.rs`, section J4 : `executer_utilisateurs`,
-//! `analyser_arguments_utilisateurs`, `aide_utilisateurs`, `MoteurUtilisateurs`). Les commandes passent
-//! par `executer_utilisateurs` (arguments, entrée standard, sortie standard et sortie d'erreur en
-//! paramètres), sans processus. Le moteur des tests (`MoteurTest`) implémente `MoteurUtilisateurs`
-//! (donc `MoteurServices` et `Moteur`) au-dessus d'une VRAIE `BaseUtilisateurs` en mémoire : les
-//! commandes sont donc vérifiées par l'état de la base (mot de passe reçu, clés, noms), pas seulement
-//! par la sortie.
+//! Written against the FINAL WP402 CONTRACT (`src/commands.rs`, J4 section: `execute_users`,
+//! `parse_arguments_users`, `help_users`, `UsersEngine`). The commands go
+//! through `execute_users` (arguments, standard input, standard output and error output as
+//! parameters), with no process. The test engine (`TestEngine`) implements `UsersEngine`
+//! (so `ServicesEngine` and `Engine`) on top of a REAL `UserBase` in memory: the
+//! commands are thus verified by the state of the database (password received, keys, names), not only
+//! by the output.
 //!
-//! Écarts avec la spec WP425T (le contrat final de `commandes.rs` fait foi, avertissement n° 1) :
-//! - le mot de passe n'est PAS lu dans une variable d'environnement (`--var-mot-de-passe`) mais sur
-//!   l'entrée standard (`--mot-de-passe-stdin`, première ligne) ou dans un fichier
-//!   (`--mot-de-passe-fichier <f>`, droits `0600` exigés) ;
-//! - la clé publique s'ajoute par `utilisateur ajouter-cle <nom> --fichier <f>` (et non par
-//!   `ajouter --cle-publique`) ; `supprimer-cle` et `lister-cles` existent aussi ;
-//! - la ligne d'aide de la spec (`--var-mot-de-passe`) devient les lignes de `aide_utilisateurs`.
+//! Deviations from the WP425T spec (the final contract of `commands.rs` prevails, warning no. 1):
+//! - the password is NOT read from an environment variable (`--var-word-de-password`) but on
+//!   standard input (`--word-de-password-stdin`, first line) or from a file
+//!   (`--word-de-password-file <f>`, required permissions `0600`);
+//! - the public key is added by `user add-key <name> --file <f>` (and not by
+//!   `add --key-publique`); `delete-key` and `list_entries-keys` also exist;
+//! - the help line of the spec (`--var-word-de-password`) becomes the lines of `help_users`.
 //!
-//! Aucun mot de passe en dur : tous sont générés dans le test. Les clés publiques de test sont
-//! fabriquées ici (points publics des vecteurs de la RFC 8032, aucun secret).
+//! No hard-coded password: all are generated in the test. The test public keys are
+//! built here (public points of the RFC 8032 vectors, no secret).
 
 #[cfg(test)]
 mod tests {
@@ -29,27 +29,26 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_devices::ecarts::RapportEcarts;
-    use nos_devices::inventaire::{Equipement, SourceIdentifiants};
-    use nos_devices::synchro::RapportSynchro;
-    use nos_north::commandes::{
-        CodeSortie, CommandeUtilisateur, DemandeService, ListeServices, Moteur, MoteurServices,
-        MoteurUtilisateurs, ProjetService, RapportService, SourceMotDePasse, aide, aide_j2,
-        aide_services, aide_utilisateurs, analyser_arguments_utilisateurs,
-        est_commande_utilisateur, executer_utilisateurs,
+    use nos_data::tree::DataTree;
+    use nos_devices::drifts::DriftReport;
+    use nos_devices::inventory::{CredentialsSource, Device};
+    use nos_devices::sync::SyncReport;
+    use nos_north::commands::{
+        Engine, ExitCode, PasswordSource, ServiceList, ServiceProject, ServiceReport,
+        ServiceRequest, ServicesEngine, UserCommand, UsersEngine, execute_users, help, help_j2,
+        help_services, help_users, is_user_command, parse_arguments_users,
     };
-    use nos_north::erreurs::ErreurNord;
-    use nos_north::utilisateurs::BaseUtilisateurs;
-    use nos_services::previsualisation::{FormatModifications, FormatPrevisualisation};
-    use nos_services::redeploiement::EtatSynchroService;
-    use nos_store::erreurs::ErreurStockage;
-    use nos_store::historique::{DetailCommit, ResumeCommit};
-    use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
-    use nos_txn::application::RapportApplication;
-    use nos_txn::plan::{CibleModification, EmpreintePlan, Plan};
-    use nos_txn::suivi::TransactionInachevee;
-    use nos_yang::contexte::ContexteYang;
+    use nos_north::errors::NorthError;
+    use nos_north::users::UserBase;
+    use nos_services::preview::{FormatModifications, PreviewFormat};
+    use nos_services::redeployment::ServiceSyncState;
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
+    use nos_store::errors::StorageError;
+    use nos_store::history_log::{CommitSummary, DetailCommit};
+    use nos_txn::application::ApplicationReport;
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
+    use nos_txn::tracked::UnfinishedTransaction;
+    use nos_yang::context::YangContext;
     use sha2::{Digest, Sha256};
 
     // ------------------------------------------------------------------ aides
@@ -58,14 +57,14 @@ mod tests {
         l.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn alea_hex(n: usize) -> String {
-        static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-        let mut sortie = String::new();
-        let mut tour = 0u64;
-        while sortie.len() < n {
+    fn random_hex(n: usize) -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let mut output = String::new();
+        let mut turn = 0u64;
+        while output.len() < n {
             let mut h = RandomState::new().build_hasher();
-            h.write_u64(COMPTEUR.fetch_add(1, Ordering::SeqCst));
-            h.write_u64(tour);
+            h.write_u64(COUNTER.fetch_add(1, Ordering::SeqCst));
+            h.write_u64(turn);
             h.write_u32(std::process::id());
             h.write_u128(
                 SystemTime::now()
@@ -73,50 +72,50 @@ mod tests {
                     .map(|d| d.as_nanos())
                     .unwrap_or(0),
             );
-            sortie.push_str(&format!("{:016x}", h.finish()));
-            tour += 1;
+            output.push_str(&format!("{:016x}", h.finish()));
+            turn += 1;
         }
-        sortie.truncate(n);
-        sortie
+        output.truncate(n);
+        output
     }
 
-    /// Un mot de passe de test, différent à chaque appel.
-    fn mdp(etiquette: &str) -> String {
-        format!("{etiquette}-{}", alea_hex(12))
+    /// A test password, different on each call.
+    fn password(label: &str) -> String {
+        format!("{label}-{}", random_hex(12))
     }
 
-    fn usage(message: &str) -> ErreurNord {
-        ErreurNord::Usage {
+    fn usage(message: &str) -> NorthError {
+        NorthError::Usage {
             message: message.to_owned(),
         }
     }
 
-    fn non_prevu() -> ErreurNord {
+    fn not_expected() -> NorthError {
         usage("appel non prévu par ces tests")
     }
 
-    /// Dossier temporaire unique, supprimé à la sortie.
-    struct Dossier {
-        chemin: PathBuf,
+    /// Unique temporary folder, removed on exit.
+    struct Folder {
+        path: PathBuf,
     }
 
-    impl Dossier {
-        fn nouveau() -> Dossier {
-            static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-            let chemin = std::env::temp_dir().join(format!(
+    impl Folder {
+        fn new() -> Folder {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
                 "nos-wp425t-cmd-{}-{}-{}",
                 std::process::id(),
-                alea_hex(8),
-                COMPTEUR.fetch_add(1, Ordering::SeqCst)
+                random_hex(8),
+                COUNTER.fetch_add(1, Ordering::SeqCst)
             ));
-            std::fs::create_dir_all(&chemin).unwrap();
-            Dossier { chemin }
+            std::fs::create_dir_all(&path).unwrap();
+            Folder { path }
         }
 
-        /// Écrit un fichier avec les droits `mode` (ignoré hors Unix).
-        fn ecrire(&self, nom: &str, contenu: &str, mode: u32) -> PathBuf {
-            let f = self.chemin.join(nom);
-            std::fs::write(&f, contenu).unwrap();
+        /// Writes a file with the permissions `mode` (ignored outside Unix).
+        fn write(&self, name: &str, content: &str, mode: u32) -> PathBuf {
+            let f = self.path.join(name);
+            std::fs::write(&f, content).unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -128,48 +127,48 @@ mod tests {
         }
     }
 
-    impl Drop for Dossier {
+    impl Drop for Folder {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.chemin);
+            let _ = std::fs::remove_dir_all(&self.path);
         }
     }
 
-    fn texte(p: &Path) -> String {
+    fn text(p: &Path) -> String {
         p.to_string_lossy().into_owned()
     }
 
-    // ---- clés publiques SSH fabriquées par le test
+    // ---- SSH public keys built by the test
 
     const POINT_A: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
     const POINT_B: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
 
-    fn depuis_hex(h: &str) -> Vec<u8> {
+    fn from_hex(h: &str) -> Vec<u8> {
         (0..h.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
             .collect()
     }
 
-    fn base64(octets: &[u8], remplissage: bool) -> String {
+    fn base64(bytes: &[u8], filling: bool) -> String {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut s = String::new();
-        for bloc in octets.chunks(3) {
+        for block in bytes.chunks(3) {
             let b = [
-                bloc[0],
-                bloc.get(1).copied().unwrap_or(0),
-                bloc.get(2).copied().unwrap_or(0),
+                block[0],
+                block.get(1).copied().unwrap_or(0),
+                block.get(2).copied().unwrap_or(0),
             ];
             let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
             s.push(char::from(T[(n >> 18) as usize & 63]));
             s.push(char::from(T[(n >> 12) as usize & 63]));
-            if bloc.len() > 1 {
+            if block.len() > 1 {
                 s.push(char::from(T[(n >> 6) as usize & 63]));
-            } else if remplissage {
+            } else if filling {
                 s.push('=');
             }
-            if bloc.len() > 2 {
+            if block.len() > 2 {
                 s.push(char::from(T[n as usize & 63]));
-            } else if remplissage {
+            } else if filling {
                 s.push('=');
             }
         }
@@ -181,51 +180,51 @@ mod tests {
         blob.extend_from_slice(&11u32.to_be_bytes());
         blob.extend_from_slice(b"ssh-ed25519");
         blob.extend_from_slice(&32u32.to_be_bytes());
-        blob.extend(depuis_hex(point_hex));
+        blob.extend(from_hex(point_hex));
         blob
     }
 
-    fn ligne_cle(point_hex: &str) -> String {
+    fn line_key(point_hex: &str) -> String {
         format!("ssh-ed25519 {}", base64(&blob_ed25519(point_hex), true))
     }
 
-    fn empreinte_cle(point_hex: &str) -> String {
-        let hachage = Sha256::digest(blob_ed25519(point_hex));
-        format!("SHA256:{}", base64(&hachage, false))
+    fn fingerprint_key(point_hex: &str) -> String {
+        let hash = Sha256::digest(blob_ed25519(point_hex));
+        format!("SHA256:{}", base64(&hash, false))
     }
 
-    // ------------------------------------------------------------------ le moteur de test
+    // ------------------------------------------------------------------ the test engine
 
-    struct MoteurTest {
-        base: Mutex<BaseUtilisateurs>,
-        /// Si vrai, toute opération sur la base rend une erreur du stockage (code 6).
-        panne_stockage: bool,
-        equipements: Vec<Equipement>,
-        commits: Vec<ResumeCommit>,
+    struct TestEngine {
+        base: Mutex<UserBase>,
+        /// If true, any operation on the database returns a storage error (code 6).
+        failure_storage: bool,
+        devices: Vec<Device>,
+        commits: Vec<CommitSummary>,
     }
 
-    impl MoteurTest {
-        fn nouveau() -> MoteurTest {
-            MoteurTest {
-                base: Mutex::new(BaseUtilisateurs::vide()),
-                panne_stockage: false,
-                equipements: Vec::new(),
+    impl TestEngine {
+        fn new() -> TestEngine {
+            TestEngine {
+                base: Mutex::new(UserBase::empty()),
+                failure_storage: false,
+                devices: Vec::new(),
                 commits: Vec::new(),
             }
         }
 
-        fn en_panne() -> MoteurTest {
-            let mut m = MoteurTest::nouveau();
-            m.panne_stockage = true;
+        fn in_failure() -> TestEngine {
+            let mut m = TestEngine::new();
+            m.failure_storage = true;
             m
         }
 
-        fn avec_base<T>(
+        fn with_base<T>(
             &self,
-            f: impl FnOnce(&mut BaseUtilisateurs) -> Result<T, ErreurNord>,
-        ) -> Result<T, ErreurNord> {
-            if self.panne_stockage {
-                return Err(ErreurNord::Stockage(Box::new(ErreurStockage::Moteur {
+            f: impl FnOnce(&mut UserBase) -> Result<T, NorthError>,
+        ) -> Result<T, NorthError> {
+            if self.failure_storage {
+                return Err(NorthError::Storage(Box::new(StorageError::Engine {
                     message: "disque plein (test)".to_owned(),
                 })));
             }
@@ -236,273 +235,245 @@ mod tests {
             f(&mut g)
         }
 
-        /// Crée un utilisateur directement dans la base (préparation d'un test).
-        fn creer(&self, nom: &str, mot_de_passe: &str) {
-            self.avec_base(|b| b.creer(nom, mot_de_passe)).unwrap();
+        /// Creates a user directly in the database (test setup).
+        fn create(&self, name: &str, password: &str) {
+            self.with_base(|b| b.create(name, password)).unwrap();
         }
 
-        fn noms(&self) -> Vec<String> {
-            self.avec_base(|b| Ok(b.lister())).unwrap()
+        fn names(&self) -> Vec<String> {
+            self.with_base(|b| Ok(b.list_entries())).unwrap()
         }
 
-        /// Le mot de passe donné vaut-il pour `nom` ?
-        fn verifie(&self, nom: &str, mot_de_passe: &str) -> bool {
-            let empreinte = self.avec_base(|b| Ok(b.empreinte(nom))).unwrap();
-            BaseUtilisateurs::verifier_empreinte(empreinte.as_deref(), mot_de_passe)
+        /// Does the given password match `name`?
+        fn verified(&self, name: &str, password: &str) -> bool {
+            let fingerprint = self.with_base(|b| Ok(b.fingerprint(name))).unwrap();
+            UserBase::verify_fingerprint(fingerprint.as_deref(), password)
         }
 
-        fn cles(&self, nom: &str) -> Vec<String> {
-            self.avec_base(|b| b.cles_publiques(nom)).unwrap()
+        fn keys(&self, name: &str) -> Vec<String> {
+            self.with_base(|b| b.public_keys(name)).unwrap()
         }
     }
 
-    impl Moteur for MoteurTest {
-        fn auteur_par_defaut(&self) -> String {
+    impl Engine for TestEngine {
+        fn author_by_default(&self) -> String {
             "operateur-test".to_owned()
         }
 
-        async fn lister_equipements(&self) -> Result<Vec<Equipement>, ErreurNord> {
-            Ok(self.equipements.clone())
+        async fn list_devices(&self) -> Result<Vec<Device>, NorthError> {
+            Ok(self.devices.clone())
         }
 
-        async fn ajouter_equipement(
+        async fn add_device(
             &self,
-            _equipement: Equipement,
-            _auteur: &str,
-        ) -> Result<NumeroCommit, ErreurNord> {
-            Err(non_prevu())
+            _device: Device,
+            _author: &str,
+        ) -> Result<CommitNumber, NorthError> {
+            Err(not_expected())
         }
 
-        async fn retirer_equipement(
+        async fn remove_device(
             &self,
-            _id: &IdEquipement,
-            _auteur: &str,
-        ) -> Result<NumeroCommit, ErreurNord> {
-            Ok(NumeroCommit(7))
+            _id: &DeviceId,
+            _author: &str,
+        ) -> Result<CommitNumber, NorthError> {
+            Ok(CommitNumber(7))
         }
 
-        async fn charger_modeles(
+        async fn load_models(
             &self,
-            _id: &IdEquipement,
-            _auteur: &str,
-        ) -> Result<Arc<ContexteYang>, ErreurNord> {
-            Err(non_prevu())
+            _id: &DeviceId,
+            _author: &str,
+        ) -> Result<Arc<YangContext>, NorthError> {
+            Err(not_expected())
         }
 
-        async fn modeles(&self, _id: &IdEquipement) -> Result<Arc<ContexteYang>, ErreurNord> {
-            Err(non_prevu())
+        async fn models(&self, _id: &DeviceId) -> Result<Arc<YangContext>, NorthError> {
+            Err(not_expected())
         }
 
-        async fn synchroniser_depuis(
+        async fn sync_from(&self, _id: &DeviceId, _author: &str) -> Result<SyncReport, NorthError> {
+            Err(not_expected())
+        }
+
+        async fn close_transactions(
             &self,
-            _id: &IdEquipement,
-            _auteur: &str,
-        ) -> Result<RapportSynchro, ErreurNord> {
-            Err(non_prevu())
+            _id: &DeviceId,
+            _author: &str,
+            _reason: &str,
+        ) -> Result<Vec<CommitNumber>, NorthError> {
+            Err(not_expected())
         }
 
-        async fn cloturer_transactions(
+        async fn transactions_to_resolve(
             &self,
-            _id: &IdEquipement,
-            _auteur: &str,
-            _raison: &str,
-        ) -> Result<Vec<NumeroCommit>, ErreurNord> {
-            Err(non_prevu())
-        }
-
-        async fn transactions_a_resoudre(
-            &self,
-            _id: &IdEquipement,
-        ) -> Result<Vec<TransactionInachevee>, ErreurNord> {
+            _id: &DeviceId,
+        ) -> Result<Vec<UnfinishedTransaction>, NorthError> {
             Ok(Vec::new())
         }
 
-        async fn verifier_ecarts(&self, _id: &IdEquipement) -> Result<RapportEcarts, ErreurNord> {
-            Err(non_prevu())
+        async fn verify_drifts(&self, _id: &DeviceId) -> Result<DriftReport, NorthError> {
+            Err(not_expected())
         }
 
-        async fn lire_config(
+        async fn read_config(
             &self,
-            _id: &IdEquipement,
-            _version: Option<NumeroCommit>,
-        ) -> Result<Option<ArbreDonnees>, ErreurNord> {
-            Err(non_prevu())
+            _id: &DeviceId,
+            _version: Option<CommitNumber>,
+        ) -> Result<Option<DataTree>, NorthError> {
+            Err(not_expected())
         }
 
-        async fn calculer_plan(
+        async fn compute_plan(
             &self,
-            _id: &IdEquipement,
-            _cible: CibleModification,
-        ) -> Result<Plan, ErreurNord> {
-            Err(non_prevu())
+            _id: &DeviceId,
+            _target: ModificationTarget,
+        ) -> Result<Plan, NorthError> {
+            Err(not_expected())
         }
 
-        async fn appliquer_plan(
+        async fn apply_plan(
             &self,
             _plan: &Plan,
-            _empreinte: Option<EmpreintePlan>,
+            _fingerprint: Option<PlanFingerprint>,
             _message: &str,
-            _auteur: &str,
-        ) -> Result<RapportApplication, ErreurNord> {
-            Err(non_prevu())
+            _author: &str,
+        ) -> Result<ApplicationReport, NorthError> {
+            Err(not_expected())
         }
 
-        async fn journal(
-            &self,
-            equipement: Option<&IdEquipement>,
-        ) -> Result<Vec<ResumeCommit>, ErreurNord> {
+        async fn log(&self, device: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             Ok(self
                 .commits
                 .iter()
-                .filter(|c| equipement.is_none_or(|e| c.equipements.contains(e)))
+                .filter(|c| device.is_none_or(|e| c.devices.contains(e)))
                 .cloned()
                 .collect())
         }
 
         async fn detail_commit(
             &self,
-            _numero: NumeroCommit,
-        ) -> Result<Option<DetailCommit>, ErreurNord> {
+            _number: CommitNumber,
+        ) -> Result<Option<DetailCommit>, NorthError> {
             Ok(None)
         }
     }
 
-    impl MoteurServices for MoteurTest {
-        async fn lister_services(&self) -> Result<ListeServices, ErreurNord> {
-            Ok(ListeServices::default())
+    impl ServicesEngine for TestEngine {
+        async fn list_services(&self) -> Result<ServiceList, NorthError> {
+            Ok(ServiceList::default())
         }
 
-        async fn calculer_service(
+        async fn compute_service(
             &self,
-            _demande: &DemandeService,
-            _format: FormatPrevisualisation,
-            _meta_donnees: bool,
-        ) -> Result<ProjetService, ErreurNord> {
-            Err(non_prevu())
+            _request: &ServiceRequest,
+            _format: PreviewFormat,
+            _meta_data: bool,
+        ) -> Result<ServiceProject, NorthError> {
+            Err(not_expected())
         }
 
-        async fn appliquer_service(
+        async fn apply_service(
             &self,
-            _demande: &DemandeService,
-            _empreinte: Option<EmpreintePlan>,
+            _request: &ServiceRequest,
+            _fingerprint: Option<PlanFingerprint>,
             _message: &str,
-            _auteur: &str,
-        ) -> Result<RapportService, ErreurNord> {
-            Err(non_prevu())
+            _author: &str,
+        ) -> Result<ServiceReport, NorthError> {
+            Err(not_expected())
         }
 
-        async fn verifier_synchro_service(
+        async fn verify_service_sync(
             &self,
             _point: &str,
-            _cle: &str,
-        ) -> Result<EtatSynchroService, ErreurNord> {
-            Err(non_prevu())
+            _key: &str,
+        ) -> Result<ServiceSyncState, NorthError> {
+            Err(not_expected())
         }
 
         async fn modifications_service(
             &self,
             _point: &str,
-            _cle: &str,
+            _key: &str,
             _inverse: bool,
             _format: FormatModifications,
-        ) -> Result<String, ErreurNord> {
-            Err(non_prevu())
+        ) -> Result<String, NorthError> {
+            Err(not_expected())
         }
     }
 
-    impl MoteurUtilisateurs for MoteurTest {
-        async fn lister_utilisateurs(&self) -> Result<Vec<String>, ErreurNord> {
-            self.avec_base(|b| Ok(b.lister()))
+    impl UsersEngine for TestEngine {
+        async fn list_users(&self) -> Result<Vec<String>, NorthError> {
+            self.with_base(|b| Ok(b.list_entries()))
         }
 
-        async fn ajouter_utilisateur(
-            &self,
-            nom: &str,
-            mot_de_passe: &str,
-        ) -> Result<(), ErreurNord> {
-            self.avec_base(|b| b.creer(nom, mot_de_passe))
+        async fn add_user(&self, name: &str, password: &str) -> Result<(), NorthError> {
+            self.with_base(|b| b.create(name, password))
         }
 
-        async fn supprimer_utilisateur(&self, nom: &str) -> Result<(), ErreurNord> {
-            self.avec_base(|b| b.supprimer(nom))
+        async fn delete_user(&self, name: &str) -> Result<(), NorthError> {
+            self.with_base(|b| b.delete(name))
         }
 
-        async fn changer_mot_de_passe_utilisateur(
-            &self,
-            nom: &str,
-            mot_de_passe: &str,
-        ) -> Result<(), ErreurNord> {
-            self.avec_base(|b| b.changer_mot_de_passe(nom, mot_de_passe))
+        async fn change_user_password(&self, name: &str, password: &str) -> Result<(), NorthError> {
+            self.with_base(|b| b.change_password(name, password))
         }
 
-        async fn ajouter_cle_utilisateur(
-            &self,
-            nom: &str,
-            cle_openssh: &str,
-        ) -> Result<(), ErreurNord> {
-            self.avec_base(|b| b.ajouter_cle_publique(nom, cle_openssh))
+        async fn add_user_key(&self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
+            self.with_base(|b| b.add_public_key(name, openssh_key))
         }
 
-        async fn supprimer_cle_utilisateur(
-            &self,
-            nom: &str,
-            empreinte: &str,
-        ) -> Result<(), ErreurNord> {
-            self.avec_base(|b| b.supprimer_cle_publique(nom, empreinte))
+        async fn delete_user_key(&self, name: &str, fingerprint: &str) -> Result<(), NorthError> {
+            self.with_base(|b| b.delete_public_key(name, fingerprint))
         }
 
-        async fn lister_cles_utilisateur(&self, nom: &str) -> Result<Vec<String>, ErreurNord> {
-            self.avec_base(|b| b.cles_publiques(nom))
+        async fn list_user_keys(&self, name: &str) -> Result<Vec<String>, NorthError> {
+            self.with_base(|b| b.public_keys(name))
         }
     }
 
-    /// Lance une commande avec `entree` comme entrée standard ; rend (code, sortie, erreurs) en octets.
-    async fn lancer_octets(
+    /// Runs a command with `entry` as standard input; returns (code, output, errors) as bytes.
+    async fn launch_bytes(
         args: &[&str],
-        entree: &str,
-        moteur: &MoteurTest,
-    ) -> (CodeSortie, Vec<u8>, Vec<u8>) {
-        let mut stdin = Cursor::new(entree.as_bytes().to_vec());
-        let mut sortie: Vec<u8> = Vec::new();
-        let mut erreurs: Vec<u8> = Vec::new();
-        let code =
-            executer_utilisateurs(&a(args), moteur, &mut stdin, &mut sortie, &mut erreurs).await;
-        (code, sortie, erreurs)
+        entry: &str,
+        engine: &TestEngine,
+    ) -> (ExitCode, Vec<u8>, Vec<u8>) {
+        let mut stdin = Cursor::new(entry.as_bytes().to_vec());
+        let mut output: Vec<u8> = Vec::new();
+        let mut errors: Vec<u8> = Vec::new();
+        let code = execute_users(&a(args), engine, &mut stdin, &mut output, &mut errors).await;
+        (code, output, errors)
     }
 
-    /// Comme `lancer_octets`, en texte ; rend (code, sortie standard, sortie d'erreur).
-    async fn lancer(
-        args: &[&str],
-        entree: &str,
-        moteur: &MoteurTest,
-    ) -> (CodeSortie, String, String) {
-        let (code, sortie, erreurs) = lancer_octets(args, entree, moteur).await;
+    /// Like `launch_bytes`, as text; returns (code, standard output, error output).
+    async fn launch(args: &[&str], entry: &str, engine: &TestEngine) -> (ExitCode, String, String) {
+        let (code, output, errors) = launch_bytes(args, entry, engine).await;
         (
             code,
-            String::from_utf8_lossy(&sortie).into_owned(),
-            String::from_utf8_lossy(&erreurs).into_owned(),
+            String::from_utf8_lossy(&output).into_owned(),
+            String::from_utf8_lossy(&errors).into_owned(),
         )
     }
 
-    fn message_usage(r: Result<CommandeUtilisateur, ErreurNord>) -> Option<String> {
+    fn message_usage(r: Result<UserCommand, NorthError>) -> Option<String> {
         match r {
-            Err(ErreurNord::Usage { message }) => Some(message),
+            Err(NorthError::Usage { message }) => Some(message),
             _ => None,
         }
     }
 
-    // ------------------------------------------------------------------ analyse (fonction pure)
+    // ------------------------------------------------------------------ parsing (pure function)
 
     #[test]
-    fn analyse_commandes_utilisateur() {
+    fn parse_user_commands() {
         // exigence: NSO-OPS-AAA-02
-        let ok = |l: &[&str]| analyser_arguments_utilisateurs(&a(l)).unwrap();
-        assert_eq!(ok(&["utilisateur", "lister"]), CommandeUtilisateur::Lister);
+        let ok = |l: &[&str]| parse_arguments_users(&a(l)).unwrap();
+        assert_eq!(ok(&["utilisateur", "lister"]), UserCommand::Enumerate);
         assert_eq!(
             ok(&["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"]),
-            CommandeUtilisateur::Ajouter {
-                nom: "alice".to_owned(),
-                source: SourceMotDePasse::Stdin
+            UserCommand::Add {
+                name: "alice".to_owned(),
+                source: PasswordSource::Stdin
             }
         );
         assert_eq!(
@@ -513,52 +484,52 @@ mod tests {
                 "--mot-de-passe-fichier",
                 "/tmp/m"
             ]),
-            CommandeUtilisateur::Ajouter {
-                nom: "alice".to_owned(),
-                source: SourceMotDePasse::Fichier(PathBuf::from("/tmp/m"))
+            UserCommand::Add {
+                name: "alice".to_owned(),
+                source: PasswordSource::File(PathBuf::from("/tmp/m"))
             }
         );
         assert_eq!(
-            ok(&["utilisateur", "supprimer", "alice"]),
-            CommandeUtilisateur::Supprimer {
-                nom: "alice".to_owned()
+            ok(&["utilisateur", "delete", "alice"]),
+            UserCommand::Delete {
+                name: "alice".to_owned()
             }
         );
         assert_eq!(
             ok(&["utilisateur", "mot-de-passe", "bob", "--mot-de-passe-stdin"]),
-            CommandeUtilisateur::MotDePasse {
-                nom: "bob".to_owned(),
-                source: SourceMotDePasse::Stdin
+            UserCommand::Password {
+                name: "bob".to_owned(),
+                source: PasswordSource::Stdin
             }
         );
         assert_eq!(
             ok(&["utilisateur", "ajouter-cle", "bob", "--fichier", "k.pub"]),
-            CommandeUtilisateur::AjouterCle {
-                nom: "bob".to_owned(),
-                fichier: PathBuf::from("k.pub")
+            UserCommand::AddKey {
+                name: "bob".to_owned(),
+                file: PathBuf::from("k.pub")
             }
         );
         assert_eq!(
             ok(&[
                 "utilisateur",
-                "supprimer-cle",
+                "delete-cle",
                 "bob",
                 "--empreinte",
                 "SHA256:abc"
             ]),
-            CommandeUtilisateur::SupprimerCle {
-                nom: "bob".to_owned(),
-                empreinte: "SHA256:abc".to_owned()
+            UserCommand::DeleteKey {
+                name: "bob".to_owned(),
+                fingerprint: "SHA256:abc".to_owned()
             }
         );
         assert_eq!(
             ok(&["utilisateur", "lister-cles", "bob"]),
-            CommandeUtilisateur::ListerCles {
-                nom: "bob".to_owned()
+            UserCommand::EnumerateKeys {
+                name: "bob".to_owned()
             }
         );
-        // Erreurs d'usage : exactement une source, pas d'argument en trop, option inconnue nommée.
-        let mauvais: Vec<Vec<&str>> = vec![
+        // Usage errors: exactly one source, no extra argument, unknown option named.
+        let bad: Vec<Vec<&str>> = vec![
             vec!["utilisateur"],
             vec!["utilisateur", "bidule"],
             vec!["utilisateur", "ajouter", "alice"],
@@ -574,58 +545,58 @@ mod tests {
             vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-fichier"],
             vec!["utilisateur", "mot-de-passe", "alice"],
             vec!["utilisateur", "lister", "en-trop"],
-            vec!["utilisateur", "supprimer"],
-            vec!["utilisateur", "supprimer", "a", "b"],
-            vec!["utilisateur", "supprimer", "a", "--mot-de-passe-stdin"],
+            vec!["utilisateur", "delete"],
+            vec!["utilisateur", "delete", "a", "b"],
+            vec!["utilisateur", "delete", "a", "--mot-de-passe-stdin"],
             vec!["utilisateur", "ajouter-cle", "alice"],
-            vec!["utilisateur", "supprimer-cle", "alice"],
+            vec!["utilisateur", "delete-cle", "alice"],
             vec!["utilisateur", "lister-cles"],
         ];
-        for args in mauvais {
-            let r = analyser_arguments_utilisateurs(&a(&args));
+        for args in bad {
+            let r = parse_arguments_users(&a(&args));
             assert!(message_usage(r).is_some(), "{args:?} doit donner Usage");
         }
-        // Un mot de passe en argument : option inconnue, nommée, sans sa valeur.
-        let valeur = format!("zq{}", alea_hex(10));
-        let r = analyser_arguments_utilisateurs(&a(&[
+        // A password as argument: unknown option, named, without its value.
+        let value = format!("zq{}", random_hex(10));
+        let r = parse_arguments_users(&a(&[
             "utilisateur",
             "ajouter",
             "alice",
             "--mot-de-passe",
-            &valeur,
+            &value,
         ]));
         let m = message_usage(r).unwrap_or_default();
         assert!(m.contains("--mot-de-passe"), "message : {m}");
-        assert!(!m.contains(&valeur), "valeur recopiée : {m}");
+        assert!(!m.contains(&value), "valeur recopiée : {m}");
     }
 
-    // ------------------------------------------------------------------ K-01 à K-04
+    // ------------------------------------------------------------------ K-01 to K-04
 
     #[tokio::test]
-    async fn commande_utilisateur_ajouter() {
+    async fn command_user_add() {
         // exigence: NSO-OPS-AAA-02
-        let dossier = Dossier::nouveau();
-        let moteur = MoteurTest::nouveau();
-        // Par l'entrée standard : première ligne, sans la fin de ligne ; le reste est ignoré.
-        let m1 = mdp("un");
-        let (code, sortie, erreurs) = lancer(
+        let folder = Folder::new();
+        let engine = TestEngine::new();
+        // Via standard input: first line, without the line ending; the rest is ignored.
+        let m1 = password("un");
+        let (code, output, errors) = launch(
             &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
             &format!("{m1}\nligne ignorée\n"),
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes, "erreurs : {erreurs}");
-        assert_eq!(sortie, "alice : ajouté\n");
-        assert_eq!(erreurs, "");
-        assert_eq!(moteur.noms(), vec!["alice".to_owned()]);
+        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(output, "alice : ajouté\n");
+        assert_eq!(errors, "");
+        assert_eq!(engine.names(), vec!["alice".to_owned()]);
         assert!(
-            moteur.verifie("alice", &m1),
+            engine.verified("alice", &m1),
             "mot de passe reçu par le moteur"
         );
-        assert!(!moteur.verifie("alice", &format!("{m1}\n")));
-        // Sans fin de ligne finale : accepté de même ; options globales avant la commande.
-        let m2 = mdp("deux");
-        let (code, sortie, _) = lancer(
+        assert!(!engine.verified("alice", &format!("{m1}\n")));
+        // Without a final line ending: accepted likewise; global options before the command.
+        let m2 = password("deux");
+        let (code, output, _) = launch(
             &[
                 "--donnees",
                 "d",
@@ -635,341 +606,336 @@ mod tests {
                 "--mot-de-passe-stdin",
             ],
             &m2,
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, "bob : ajouté\n");
-        assert!(moteur.verifie("bob", &m2));
-        // Par un fichier de droits 0600 : première ligne du fichier.
-        let m3 = mdp("trois");
-        let fichier = dossier.ecrire("mdp-carol", &format!("{m3}\n"), 0o600);
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, "bob : ajouté\n");
+        assert!(engine.verified("bob", &m2));
+        // Via a file with mode 0600: first line of the file.
+        let m3 = password("trois");
+        let file = folder.write("mdp-carol", &format!("{m3}\n"), 0o600);
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter",
                 "carol",
                 "--mot-de-passe-fichier",
-                &texte(&fichier),
+                &text(&file),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes, "erreurs : {erreurs}");
-        assert_eq!(sortie, "carol : ajouté\n");
-        assert!(moteur.verifie("carol", &m3));
+        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(output, "carol : ajouté\n");
+        assert!(engine.verified("carol", &m3));
         assert_eq!(
-            moteur.noms(),
+            engine.names(),
             vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()]
         );
         for secret in [&m1, &m2, &m3] {
-            assert!(!sortie.contains(secret.as_str()));
+            assert!(!output.contains(secret.as_str()));
         }
     }
 
     #[tokio::test]
-    async fn commande_utilisateur_lister_trie_sans_empreinte() {
+    async fn command_user_list_sorted_without_fingerprint() {
         // exigence: NSO-OPS-AAA-02
-        let moteur = MoteurTest::nouveau();
-        // Aucun utilisateur : sortie vide, code 0.
-        let (code, sortie, erreurs) = lancer(&["utilisateur", "lister"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!((sortie.as_str(), erreurs.as_str()), ("", ""));
-        let m = mdp("mdp");
-        for nom in ["carol", "alice", "bob"] {
-            moteur.creer(nom, &m);
+        let engine = TestEngine::new();
+        // No user: empty output, code 0.
+        let (code, output, errors) = launch(&["utilisateur", "lister"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!((output.as_str(), errors.as_str()), ("", ""));
+        let m = password("mdp");
+        for name in ["carol", "alice", "bob"] {
+            engine.create(name, &m);
         }
-        moteur
-            .avec_base(|b| b.ajouter_cle_publique("bob", &ligne_cle(POINT_A)))
+        engine
+            .with_base(|b| b.add_public_key("bob", &line_key(POINT_A)))
             .unwrap();
-        let (code, sortie, erreurs) = lancer(&["utilisateur", "lister"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, "alice\nbob\ncarol\n", "un nom par ligne, trié");
-        assert_eq!(erreurs, "");
-        // Ni empreinte de mot de passe, ni clé, ni empreinte de clé.
+        let (code, output, errors) = launch(&["utilisateur", "lister"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, "alice\nbob\ncarol\n", "un nom par ligne, trié");
+        assert_eq!(errors, "");
+        // Neither password fingerprint, nor key, nor key fingerprint.
         for interdit in ["$argon2", "SHA256:", "ssh-ed25519", m.as_str()] {
-            assert!(!sortie.contains(interdit), "{interdit} dans la liste");
+            assert!(!output.contains(interdit), "{interdit} dans la liste");
         }
         let (_, avec_globales, _) =
-            lancer(&["--donnees", "d", "utilisateur", "lister"], "", &moteur).await;
-        assert_eq!(avec_globales, sortie);
+            launch(&["--donnees", "d", "utilisateur", "lister"], "", &engine).await;
+        assert_eq!(avec_globales, output);
     }
 
     #[tokio::test]
-    async fn commande_utilisateur_supprimer() {
+    async fn command_user_delete() {
         // exigence: NSO-OPS-AAA-02
-        let moteur = MoteurTest::nouveau();
-        moteur.creer("alice", &mdp("mdp"));
-        moteur.creer("bob", &mdp("mdp"));
-        let (code, sortie, erreurs) =
-            lancer(&["utilisateur", "supprimer", "alice"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes, "erreurs : {erreurs}");
-        assert_eq!(sortie, "alice : supprimé\n");
-        assert_eq!(erreurs, "");
-        assert_eq!(moteur.noms(), vec!["bob".to_owned()]);
-        // Absent : code 9, rien sur la sortie standard, erreur nommant l'utilisateur.
-        let (code, sortie, erreurs) =
-            lancer(&["utilisateur", "supprimer", "alice"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::EquipementInconnu);
-        assert_eq!(code.valeur(), 9);
-        assert_eq!(sortie, "");
+        let engine = TestEngine::new();
+        engine.create("alice", &password("mdp"));
+        engine.create("bob", &password("mdp"));
+        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(output, "alice : supprimé\n");
+        assert_eq!(errors, "");
+        assert_eq!(engine.names(), vec!["bob".to_owned()]);
+        // Absent: code 9, nothing on standard output, error naming the user.
+        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        assert_eq!(code, ExitCode::UnknownDevice);
+        assert_eq!(code.value(), 9);
+        assert_eq!(output, "");
         assert!(
-            erreurs.starts_with("erreur : ") && erreurs.contains("alice"),
-            "erreurs : {erreurs}"
+            errors.starts_with("erreur : ") && errors.contains("alice"),
+            "erreurs : {errors}"
         );
-        assert_eq!(moteur.noms(), vec!["bob".to_owned()]);
+        assert_eq!(engine.names(), vec!["bob".to_owned()]);
     }
 
     #[tokio::test]
-    async fn commande_utilisateur_mot_de_passe() {
+    async fn command_user_password() {
         // exigence: NSO-OPS-AAA-03
-        let dossier = Dossier::nouveau();
-        let moteur = MoteurTest::nouveau();
-        let (ancien, nouveau, encore) = (mdp("ancien"), mdp("nouveau"), mdp("encore"));
-        moteur.creer("alice", &ancien);
-        let (code, sortie, erreurs) = lancer(
+        let folder = Folder::new();
+        let engine = TestEngine::new();
+        let (old, new, still) = (password("ancien"), password("nouveau"), password("encore"));
+        engine.create("alice", &old);
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "mot-de-passe",
                 "alice",
                 "--mot-de-passe-stdin",
             ],
-            &format!("{nouveau}\n"),
-            &moteur,
+            &format!("{new}\n"),
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes, "erreurs : {erreurs}");
-        assert_eq!(sortie, "alice : mot de passe changé\n");
-        assert_eq!(erreurs, "");
-        assert!(!moteur.verifie("alice", &ancien), "l'ancien marche encore");
-        assert!(moteur.verifie("alice", &nouveau));
-        // Par un fichier.
-        let fichier = dossier.ecrire("nouveau", &format!("{encore}\n"), 0o600);
-        let (code, sortie, _) = lancer(
+        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(output, "alice : mot de passe changé\n");
+        assert_eq!(errors, "");
+        assert!(!engine.verified("alice", &old), "l'ancien marche encore");
+        assert!(engine.verified("alice", &new));
+        // Via a file.
+        let file = folder.write("nouveau", &format!("{still}\n"), 0o600);
+        let (code, output, _) = launch(
             &[
                 "utilisateur",
                 "mot-de-passe",
                 "alice",
                 "--mot-de-passe-fichier",
-                &texte(&fichier),
+                &text(&file),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, "alice : mot de passe changé\n");
-        assert!(moteur.verifie("alice", &encore));
-        assert!(!moteur.verifie("alice", &nouveau));
-        // Utilisateur absent : code 9, aucun mot de passe dans les sorties.
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, "alice : mot de passe changé\n");
+        assert!(engine.verified("alice", &still));
+        assert!(!engine.verified("alice", &new));
+        // User absent: code 9, no password in the outputs.
+        let (code, output, errors) = launch(
             &["utilisateur", "mot-de-passe", "zoe", "--mot-de-passe-stdin"],
-            &format!("{nouveau}\n"),
-            &moteur,
+            &format!("{new}\n"),
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::EquipementInconnu);
-        assert_eq!(sortie, "");
-        assert!(
-            erreurs.contains("zoe") && !erreurs.contains(&nouveau),
-            "{erreurs}"
-        );
+        assert_eq!(code, ExitCode::UnknownDevice);
+        assert_eq!(output, "");
+        assert!(errors.contains("zoe") && !errors.contains(&new), "{errors}");
     }
 
     // ------------------------------------------------------------------ K-05, K-06
 
     #[tokio::test]
-    async fn commande_aucun_mot_de_passe_en_argument() {
+    async fn command_no_password_in_argument() {
         // exigence: BRIEF-SEC-5
-        let dossier = Dossier::nouveau();
-        let moteur = MoteurTest::nouveau();
-        let valeur = format!("zq{}", alea_hex(10));
-        // `--mot-de-passe <valeur>` : option inconnue, nommée sans sa valeur, rien n'est créé.
+        let folder = Folder::new();
+        let engine = TestEngine::new();
+        let value = format!("zq{}", random_hex(10));
+        // `--word-de-password <value>`: unknown option, named without its value, nothing is created.
         for args in [
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe", &valeur],
+            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe", &value],
             vec![
                 "utilisateur",
                 "mot-de-passe",
                 "alice",
                 "--mot-de-passe",
-                &valeur,
+                &value,
             ],
         ] {
-            let (code, sortie, erreurs) = lancer(&args, "", &moteur).await;
-            assert_eq!(code, CodeSortie::Usage, "{args:?}");
-            assert_eq!(sortie, "");
-            assert!(erreurs.starts_with("erreur : "), "{erreurs}");
-            assert!(erreurs.contains("--mot-de-passe"), "{erreurs}");
-            assert!(!erreurs.contains(&valeur), "valeur recopiée : {erreurs}");
+            let (code, output, errors) = launch(&args, "", &engine).await;
+            assert_eq!(code, ExitCode::Usage, "{args:?}");
+            assert_eq!(output, "");
+            assert!(errors.starts_with("erreur : "), "{errors}");
+            assert!(errors.contains("--mot-de-passe"), "{errors}");
+            assert!(!errors.contains(&value), "valeur recopiée : {errors}");
         }
-        assert!(moteur.noms().is_empty());
-        // Aucune source de mot de passe, ou deux : Usage, rien n'est créé.
-        let (code, _, erreurs) = lancer(&["utilisateur", "ajouter", "alice"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        let fichier = dossier.ecrire("mdp", &format!("{valeur}\n"), 0o600);
-        let (code, _, erreurs) = lancer(
+        assert!(engine.names().is_empty());
+        // No password source, or two: Usage, nothing is created.
+        let (code, _, errors) = launch(&["utilisateur", "ajouter", "alice"], "", &engine).await;
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        let file = folder.write("mdp", &format!("{value}\n"), 0o600);
+        let (code, _, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter",
                 "alice",
                 "--mot-de-passe-stdin",
                 "--mot-de-passe-fichier",
-                &texte(&fichier),
+                &text(&file),
             ],
-            &format!("{valeur}\n"),
-            &moteur,
+            &format!("{value}\n"),
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage);
-        assert!(!erreurs.contains(&valeur), "{erreurs}");
-        assert!(moteur.noms().is_empty());
-        // Entrée standard vide : mot de passe vide refusé (code 2), rien n'est créé.
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Usage);
+        assert!(!errors.contains(&value), "{errors}");
+        assert!(engine.names().is_empty());
+        // Empty standard input: empty password refused (code 2), nothing is created.
+        let (code, output, errors) = launch(
             &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        assert_eq!(sortie, "");
-        assert!(erreurs.starts_with("erreur : "));
-        assert!(moteur.noms().is_empty());
-        // Fichier de mot de passe absent : `Io`, code 2, rien n'est créé.
-        let absent = dossier.chemin.join("absent");
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        assert_eq!(output, "");
+        assert!(errors.starts_with("erreur : "));
+        assert!(engine.names().is_empty());
+        // Password file absent: `Io`, code 2, nothing is created.
+        let absent = folder.path.join("absent");
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter",
                 "alice",
                 "--mot-de-passe-fichier",
-                &texte(&absent),
+                &text(&absent),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        assert_eq!(sortie, "");
-        assert!(erreurs.starts_with("erreur : "), "{erreurs}");
-        assert!(moteur.noms().is_empty());
-        // Fichier de mot de passe lisible par d'autres (0644) : refusé, jamais lu ni affiché.
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        assert_eq!(output, "");
+        assert!(errors.starts_with("erreur : "), "{errors}");
+        assert!(engine.names().is_empty());
+        // Password file readable by others (0644): refused, never read or displayed.
         #[cfg(unix)]
         {
-            let ouvert = dossier.ecrire("ouvert", &format!("{valeur}\n"), 0o644);
-            let (code, sortie, erreurs) = lancer(
+            let is_open = folder.write("ouvert", &format!("{value}\n"), 0o644);
+            let (code, output, errors) = launch(
                 &[
                     "utilisateur",
                     "ajouter",
                     "alice",
                     "--mot-de-passe-fichier",
-                    &texte(&ouvert),
+                    &text(&is_open),
                 ],
                 "",
-                &moteur,
+                &engine,
             )
             .await;
-            assert_ne!(code, CodeSortie::Succes, "fichier 0644 accepté");
-            assert_eq!(sortie, "");
-            assert!(!erreurs.contains(&valeur), "{erreurs}");
-            assert!(moteur.noms().is_empty(), "utilisateur créé malgré 0644");
+            assert_ne!(code, ExitCode::Success, "fichier 0644 accepté");
+            assert_eq!(output, "");
+            assert!(!errors.contains(&value), "{errors}");
+            assert!(engine.names().is_empty(), "utilisateur créé malgré 0644");
         }
     }
 
     #[tokio::test]
-    async fn commande_codes_de_sortie() {
+    async fn command_exit_codes() {
         // exigence: NSO-OPS-AAA-02
-        let dossier = Dossier::nouveau();
-        let moteur = MoteurTest::nouveau();
-        let m = mdp("mdp");
-        let entree = format!("{m}\n");
-        // Nom invalide : 2 (sans écho du mot de passe).
-        for nom in ["-alice", "a b", "a/b"] {
-            let (code, sortie, erreurs) = lancer(
-                &["utilisateur", "ajouter", nom, "--mot-de-passe-stdin"],
-                &entree,
-                &moteur,
+        let folder = Folder::new();
+        let engine = TestEngine::new();
+        let m = password("mdp");
+        let entry = format!("{m}\n");
+        // Invalid name: 2 (without echoing the password).
+        for name in ["-alice", "a b", "a/b"] {
+            let (code, output, errors) = launch(
+                &["utilisateur", "ajouter", name, "--mot-de-passe-stdin"],
+                &entry,
+                &engine,
             )
             .await;
-            assert_eq!(code, CodeSortie::Usage, "nom {nom:?} : {erreurs}");
-            assert_eq!(code.valeur(), 2);
-            assert_eq!(sortie, "");
+            assert_eq!(code, ExitCode::Usage, "nom {name:?} : {errors}");
+            assert_eq!(code.value(), 2);
+            assert_eq!(output, "");
             assert!(
-                erreurs.starts_with("erreur : ") && !erreurs.contains(&m),
-                "{erreurs}"
+                errors.starts_with("erreur : ") && !errors.contains(&m),
+                "{errors}"
             );
         }
-        assert!(moteur.noms().is_empty());
-        // Mot de passe trop long : 2.
-        let trop_long = format!("{}\n", "y".repeat(1_025));
-        let (code, _, erreurs) = lancer(
+        assert!(engine.names().is_empty());
+        // Password too long: 2.
+        let too_long = format!("{}\n", "y".repeat(1_025));
+        let (code, _, errors) = launch(
             &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            &trop_long,
-            &moteur,
+            &too_long,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage);
-        assert!(!erreurs.contains(&"y".repeat(50)), "mot de passe recopié");
-        // Doublon : 9.
-        let (code, _, _) = lancer(
+        assert_eq!(code, ExitCode::Usage);
+        assert!(!errors.contains(&"y".repeat(50)), "mot de passe recopié");
+        // Duplicate: 9.
+        let (code, _, _) = launch(
             &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            &entree,
-            &moteur,
+            &entry,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes);
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Success);
+        let (code, output, errors) = launch(
             &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            &entree,
-            &moteur,
+            &entry,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::EquipementInconnu, "doublon : {erreurs}");
-        assert_eq!(code.valeur(), 9);
-        assert_eq!(sortie, "");
-        assert!(!erreurs.contains(&m), "{erreurs}");
-        // Inconnu : 9, pour chaque commande qui vise un nom.
-        let cle = dossier.ecrire("cle.pub", &format!("{}\n", ligne_cle(POINT_A)), 0o644);
-        let inconnues: Vec<Vec<String>> = vec![
-            a(&["utilisateur", "supprimer", "zoe"]),
+        assert_eq!(code, ExitCode::UnknownDevice, "doublon : {errors}");
+        assert_eq!(code.value(), 9);
+        assert_eq!(output, "");
+        assert!(!errors.contains(&m), "{errors}");
+        // Unknown: 9, for each command that targets a name.
+        let key = folder.write("cle.pub", &format!("{}\n", line_key(POINT_A)), 0o644);
+        let unknown_items: Vec<Vec<String>> = vec![
+            a(&["utilisateur", "delete", "zoe"]),
             a(&["utilisateur", "mot-de-passe", "zoe", "--mot-de-passe-stdin"]),
             a(&[
                 "utilisateur",
                 "ajouter-cle",
                 "zoe",
                 "--fichier",
-                &texte(&cle),
+                &text(&key),
             ]),
             a(&[
                 "utilisateur",
-                "supprimer-cle",
+                "delete-cle",
                 "zoe",
                 "--empreinte",
                 "SHA256:abc",
             ]),
             a(&["utilisateur", "lister-cles", "zoe"]),
         ];
-        for args in &inconnues {
+        for args in &unknown_items {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (code, sortie, erreurs) = lancer(&refs, &entree, &moteur).await;
-            assert_eq!(code, CodeSortie::EquipementInconnu, "{args:?} : {erreurs}");
-            assert_eq!(sortie, "");
-            assert!(erreurs.contains("zoe"), "{erreurs}");
+            let (code, output, errors) = launch(&refs, &entry, &engine).await;
+            assert_eq!(code, ExitCode::UnknownDevice, "{args:?} : {errors}");
+            assert_eq!(output, "");
+            assert!(errors.contains("zoe"), "{errors}");
         }
-        // Erreur du stockage : 6.
-        let panne = MoteurTest::en_panne();
+        // Storage error: 6.
+        let failure = TestEngine::in_failure();
         for args in [
             vec!["utilisateur", "lister"],
-            vec!["utilisateur", "supprimer", "alice"],
+            vec!["utilisateur", "delete", "alice"],
             vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
         ] {
-            let (code, sortie, erreurs) = lancer(&args, &entree, &panne).await;
-            assert_eq!(code, CodeSortie::Stockage, "{args:?} : {erreurs}");
-            assert_eq!(code.valeur(), 6);
-            assert_eq!(sortie, "");
+            let (code, output, errors) = launch(&args, &entry, &failure).await;
+            assert_eq!(code, ExitCode::Storage, "{args:?} : {errors}");
+            assert_eq!(code.value(), 6);
+            assert_eq!(output, "");
             assert!(
-                erreurs.starts_with("erreur : ") && !erreurs.contains(&m),
-                "{erreurs}"
+                errors.starts_with("erreur : ") && !errors.contains(&m),
+                "{errors}"
             );
         }
     }
@@ -977,9 +943,9 @@ mod tests {
     // ------------------------------------------------------------------ K-07, K-08
 
     #[tokio::test]
-    async fn commande_aide_liste_les_commandes_utilisateur() {
+    async fn command_help_list_user_commands() {
         // exigence: NSO-OPS-AAA-01
-        // Le branchement de `nos-server` : `utilisateur` et l'aide vont à `executer_utilisateurs`.
+        // The wiring of `nos-server`: `user` and the help go to `execute_users`.
         for args in [
             vec!["utilisateur", "lister"],
             vec!["aide"],
@@ -987,58 +953,58 @@ mod tests {
             vec!["-h"],
             vec!["--donnees", "d", "aide"],
         ] {
-            assert!(est_commande_utilisateur(&a(&args)), "{args:?}");
+            assert!(is_user_command(&a(&args)), "{args:?}");
         }
         for args in [
             vec!["equipements"],
             vec!["transaction", "appliquer"],
             vec!["retour"],
         ] {
-            assert!(!est_commande_utilisateur(&a(&args)), "{args:?}");
+            assert!(!is_user_command(&a(&args)), "{args:?}");
         }
-        let moteur = MoteurTest::nouveau();
-        let (code, sortie, erreurs) = lancer(&["aide"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(erreurs, "");
-        // L'aide de J4 est celle de J3 (donc de J2 et J1), suivie de `Commandes J4 :` et des 7 lignes.
-        assert_eq!(sortie, aide_utilisateurs());
-        assert!(sortie.starts_with(&aide_services()), "l'aide de J3 d'abord");
-        assert!(sortie.starts_with(&aide_j2()));
-        let apres = sortie.strip_prefix(&aide_services()).unwrap_or("");
-        assert!(apres.contains("Commandes J4 :"), "reste : {apres}");
-        let sept = [
+        let engine = TestEngine::new();
+        let (code, output, errors) = launch(&["aide"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(errors, "");
+        // The J4 help is that of J3 (so J2 and J1), followed by `Commandes J4 :` and the 7 lines.
+        assert_eq!(output, help_users());
+        assert!(output.starts_with(&help_services()), "l'aide de J3 d'abord");
+        assert!(output.starts_with(&help_j2()));
+        let after = output.strip_prefix(&help_services()).unwrap_or("");
+        assert!(after.contains("Commandes J4 :"), "reste : {after}");
+        let seven = [
             "nos-server [globales] utilisateur lister",
             "nos-server [globales] utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
-            "nos-server [globales] utilisateur supprimer <nom>",
+            "nos-server [globales] utilisateur delete <nom>",
             "nos-server [globales] utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
             "nos-server [globales] utilisateur ajouter-cle <nom> --fichier <cle-publique>",
-            "nos-server [globales] utilisateur supprimer-cle <nom> --empreinte <SHA256:...>",
+            "nos-server [globales] utilisateur delete-cle <nom> --empreinte <SHA256:...>",
             "nos-server [globales] utilisateur lister-cles <nom>",
         ];
-        let apres_titre = apres.split("Commandes J4 :").nth(1).unwrap_or("");
-        for ligne in sept {
+        let after_title = after.split("Commandes J4 :").nth(1).unwrap_or("");
+        for line in seven {
             assert!(
-                apres_titre.lines().any(|l| l.trim() == ligne),
-                "ligne manquante : {ligne}"
+                after_title.lines().any(|l| l.trim() == line),
+                "ligne manquante : {line}"
             );
         }
-        // `--help` et `-h` rendent la même aide ; les commandes de J1 y restent.
+        // `--help` and `-h` return the same help; the J1 commands remain there.
         for option in ["--help", "-h"] {
-            let (code, autre, _) = lancer(&[option], "", &moteur).await;
-            assert_eq!(code, CodeSortie::Succes, "{option}");
-            assert_eq!(autre, sortie, "{option}");
+            let (code, other, _) = launch(&[option], "", &engine).await;
+            assert_eq!(code, ExitCode::Success, "{option}");
+            assert_eq!(other, output, "{option}");
         }
-        assert!(sortie.contains(aide().lines().next().unwrap_or("")));
-        assert!(moteur.noms().is_empty());
+        assert!(output.contains(help().lines().next().unwrap_or("")));
+        assert!(engine.names().is_empty());
     }
 
     #[tokio::test]
-    async fn commande_sortie_stable() {
+    async fn command_output_stable() {
         // exigence: BRIEF-SEC-5
-        let moteur = MoteurTest::nouveau();
-        let m = mdp("mdp");
-        let entree = format!("{m}\n");
-        let cas: Vec<Vec<&str>> = vec![
+        let engine = TestEngine::new();
+        let m = password("mdp");
+        let entry = format!("{m}\n");
+        let case: Vec<Vec<&str>> = vec![
             vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
             vec!["utilisateur", "lister"],
             vec![
@@ -1048,227 +1014,227 @@ mod tests {
                 "--mot-de-passe-stdin",
             ],
             vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            vec!["utilisateur", "supprimer", "zoe"],
+            vec!["utilisateur", "delete", "zoe"],
             vec!["utilisateur", "bidule"],
-            vec!["utilisateur", "supprimer", "alice"],
+            vec!["utilisateur", "delete", "alice"],
         ];
-        for args in cas {
-            let (code, sortie, erreurs) = lancer_octets(&args, &entree, &moteur).await;
-            let (sortie, erreurs) = (
-                String::from_utf8(sortie).expect("sortie UTF-8"),
-                String::from_utf8(erreurs).expect("erreurs UTF-8"),
+        for args in case {
+            let (code, output, errors) = launch_bytes(&args, &entry, &engine).await;
+            let (output, errors) = (
+                String::from_utf8(output).expect("sortie UTF-8"),
+                String::from_utf8(errors).expect("erreurs UTF-8"),
             );
-            // Sans couleur ni séquence d'échappement ; jamais le mot de passe ni une empreinte.
-            for texte in [&sortie, &erreurs] {
+            // No colour nor escape sequence; never the password nor a fingerprint.
+            for text in [&output, &errors] {
                 assert!(
-                    !texte.contains('\u{1b}'),
+                    !text.contains('\u{1b}'),
                     "{args:?} : séquence d'échappement"
                 );
-                assert!(!texte.contains(&m), "{args:?} : mot de passe affiché");
-                assert!(!texte.contains("$argon2"), "{args:?} : empreinte affichée");
+                assert!(!text.contains(&m), "{args:?} : mot de passe affiché");
+                assert!(!text.contains("$argon2"), "{args:?} : empreinte affichée");
             }
-            if code == CodeSortie::Succes {
-                assert_eq!(erreurs, "", "{args:?} : succès avec une erreur");
-                assert!(sortie.ends_with('\n') || sortie.is_empty(), "{args:?}");
+            if code == ExitCode::Success {
+                assert_eq!(errors, "", "{args:?} : succès avec une erreur");
+                assert!(output.ends_with('\n') || output.is_empty(), "{args:?}");
             } else {
-                assert_eq!(sortie, "", "{args:?} : erreur avec un résultat");
-                assert!(erreurs.starts_with("erreur : "), "{args:?} : {erreurs}");
-                assert!(erreurs.ends_with('\n'), "{args:?} : {erreurs}");
+                assert_eq!(output, "", "{args:?} : erreur avec un résultat");
+                assert!(errors.starts_with("erreur : "), "{args:?} : {errors}");
+                assert!(errors.ends_with('\n'), "{args:?} : {errors}");
             }
         }
-        // Déterminisme : deux fois la même liste, mêmes octets.
-        moteur.creer("bob", &mdp("mdp"));
-        moteur.creer("carol", &mdp("mdp"));
-        let un = lancer_octets(&["utilisateur", "lister"], "", &moteur).await;
-        let deux = lancer_octets(&["utilisateur", "lister"], "", &moteur).await;
-        assert_eq!(un, deux);
-        assert_eq!(un.1, b"bob\ncarol\n".to_vec());
+        // Determinism: twice the same list, same bytes.
+        engine.create("bob", &password("mdp"));
+        engine.create("carol", &password("mdp"));
+        let one = launch_bytes(&["utilisateur", "lister"], "", &engine).await;
+        let two = launch_bytes(&["utilisateur", "lister"], "", &engine).await;
+        assert_eq!(one, two);
+        assert_eq!(one.1, b"bob\ncarol\n".to_vec());
     }
 
     // ------------------------------------------------------------------ K-09
 
     #[tokio::test]
-    async fn commande_cle_publique_depuis_un_fichier() {
+    async fn command_public_key_from_file() {
         // exigence: NSO-OPS-AAA-14
-        let dossier = Dossier::nouveau();
-        let moteur = MoteurTest::nouveau();
-        moteur.creer("alice", &mdp("mdp"));
-        let (cle_a, cle_b) = (ligne_cle(POINT_A), ligne_cle(POINT_B));
-        // Le fichier contient une ligne `authorized_keys` terminée par une fin de ligne.
-        let fichier_a = dossier.ecrire("a.pub", &format!("{cle_a}\n"), 0o644);
-        let (code, sortie, erreurs) = lancer(
+        let folder = Folder::new();
+        let engine = TestEngine::new();
+        engine.create("alice", &password("mdp"));
+        let (cle_a, cle_b) = (line_key(POINT_A), line_key(POINT_B));
+        // The file contains a `authorized_keys` line ended by a line ending.
+        let file_a = folder.write("a.pub", &format!("{cle_a}\n"), 0o644);
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter-cle",
                 "alice",
                 "--fichier",
-                &texte(&fichier_a),
+                &text(&file_a),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes, "erreurs : {erreurs}");
-        assert_eq!(erreurs, "");
-        assert!(!sortie.contains(&cle_a), "la clé est affichée en entier");
-        assert_eq!(moteur.cles("alice"), vec![empreinte_cle(POINT_A)]);
-        let fichier_b = dossier.ecrire("b.pub", &format!("{cle_b}\n"), 0o644);
-        let (code, _, _) = lancer(
+        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(errors, "");
+        assert!(!output.contains(&cle_a), "la clé est affichée en entier");
+        assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_A)]);
+        let file_b = folder.write("b.pub", &format!("{cle_b}\n"), 0o644);
+        let (code, _, _) = launch(
             &[
                 "utilisateur",
                 "ajouter-cle",
                 "alice",
                 "--fichier",
-                &texte(&fichier_b),
+                &text(&file_b),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes);
-        // `lister-cles` : une empreinte par ligne, triées.
-        let mut attendu = [empreinte_cle(POINT_A), empreinte_cle(POINT_B)];
-        attendu.sort();
-        let (code, sortie, erreurs) =
-            lancer(&["utilisateur", "lister-cles", "alice"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(erreurs, "");
-        assert_eq!(sortie, format!("{}\n", attendu.join("\n")));
-        // `supprimer-cle` par empreinte : seule cette clé disparaît ; une empreinte inconnue : Usage.
-        let (code, _, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Success);
+        // `list_entries-keys`: one fingerprint per line, sorted.
+        let mut expected = [fingerprint_key(POINT_A), fingerprint_key(POINT_B)];
+        expected.sort();
+        let (code, output, errors) =
+            launch(&["utilisateur", "lister-cles", "alice"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(errors, "");
+        assert_eq!(output, format!("{}\n", expected.join("\n")));
+        // `delete-key` by fingerprint: only that key disappears; an unknown fingerprint: Usage.
+        let (code, _, errors) = launch(
             &[
                 "utilisateur",
-                "supprimer-cle",
+                "delete-cle",
                 "alice",
                 "--empreinte",
-                &empreinte_cle(POINT_A),
+                &fingerprint_key(POINT_A),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Succes, "{erreurs}");
-        assert_eq!(moteur.cles("alice"), vec![empreinte_cle(POINT_B)]);
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Success, "{errors}");
+        assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_B)]);
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
-                "supprimer-cle",
+                "delete-cle",
                 "alice",
                 "--empreinte",
-                &empreinte_cle(POINT_A),
+                &fingerprint_key(POINT_A),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        assert_eq!(sortie, "");
-        // Fichier illisible : `Io`, code 2, aucun contenu.
-        let absent = dossier.chemin.join("absent.pub");
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        assert_eq!(output, "");
+        // Unreadable file: `Io`, code 2, no content.
+        let absent = folder.path.join("absent.pub");
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter-cle",
                 "alice",
                 "--fichier",
-                &texte(&absent),
+                &text(&absent),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        assert_eq!(sortie, "");
-        assert!(erreurs.starts_with("erreur : "), "{erreurs}");
-        // Clé mal formée : Usage (code 2), le contenu du fichier n'est jamais affiché.
-        let marqueur = format!("MARQUEUR-{}", alea_hex(10));
-        let mauvais = dossier.ecrire("mauvais.pub", &format!("{marqueur} pas une clé\n"), 0o644);
-        let (code, sortie, erreurs) = lancer(
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        assert_eq!(output, "");
+        assert!(errors.starts_with("erreur : "), "{errors}");
+        // Malformed key: Usage (code 2), the file content is never displayed.
+        let marker = format!("MARQUEUR-{}", random_hex(10));
+        let bad = folder.write("mauvais.pub", &format!("{marker} pas une clé\n"), 0o644);
+        let (code, output, errors) = launch(
             &[
                 "utilisateur",
                 "ajouter-cle",
                 "alice",
                 "--fichier",
-                &texte(&mauvais),
+                &text(&bad),
             ],
             "",
-            &moteur,
+            &engine,
         )
         .await;
-        assert_eq!(code, CodeSortie::Usage, "{erreurs}");
-        assert_eq!(sortie, "");
-        assert!(!erreurs.contains(&marqueur), "contenu affiché : {erreurs}");
-        assert_eq!(moteur.cles("alice"), vec![empreinte_cle(POINT_B)]);
+        assert_eq!(code, ExitCode::Usage, "{errors}");
+        assert_eq!(output, "");
+        assert!(!errors.contains(&marker), "contenu affiché : {errors}");
+        assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_B)]);
     }
 
     // ------------------------------------------------------------------ K-10
 
     #[tokio::test]
-    async fn commandes_j1_a_j3_inchangees() {
+    async fn commands_j1_to_j3_unchanged() {
         // exigence: BRIEF-TEST-1
-        let id = |n: &str| IdEquipement::nouveau(n).unwrap();
-        let eq = |nom: &str, hote: &str, port: u16, profil: &str| Equipement {
-            id: id(nom),
-            hote: hote.to_owned(),
+        let id = |n: &str| DeviceId::new(n).unwrap();
+        let eq = |name: &str, host: &str, port: u16, profile: &str| Device {
+            id: id(name),
+            host: host.to_owned(),
             port,
-            profil: profil.to_owned(),
-            identifiants: SourceIdentifiants::Environnement {
-                utilisateur: "NOS_TEST_U".to_owned(),
-                mot_de_passe: "NOS_TEST_P".to_owned(),
+            profile: profile.to_owned(),
+            identifiers: CredentialsSource::Environment {
+                user: "NOS_TEST_U".to_owned(),
+                password: "NOS_TEST_P".to_owned(),
             },
-            empreinte_hote: "SHA256:test".to_owned(),
-            capacites: Vec::new(),
+            fingerprint_host: "SHA256:test".to_owned(),
+            capabilities: Vec::new(),
         };
-        let mut moteur = MoteurTest::nouveau();
-        moteur.equipements = vec![
+        let mut engine = TestEngine::new();
+        engine.devices = vec![
             eq("r1", "192.0.2.10", 830, "nokia-sros"),
             eq("r2", "2001:db8::2", 2022, "netopeer2"),
         ];
-        moteur.commits = vec![
-            ResumeCommit {
-                numero: NumeroCommit(1),
-                auteur: "alice".to_owned(),
-                horodatage: Horodatage(1_700_000_000_000),
+        engine.commits = vec![
+            CommitSummary {
+                number_value: CommitNumber(1),
+                author: "alice".to_owned(),
+                timestamp: Timestamp(1_700_000_000_000),
                 message: "ajout r1".to_owned(),
-                equipements: vec![id("r1")],
+                devices: vec![id("r1")],
             },
-            ResumeCommit {
-                numero: NumeroCommit(2),
-                auteur: "bob".to_owned(),
-                horodatage: Horodatage(1_700_000_000_000),
+            CommitSummary {
+                number_value: CommitNumber(2),
+                author: "bob".to_owned(),
+                timestamp: Timestamp(1_700_000_000_000),
                 message: "ajout r2".to_owned(),
-                equipements: vec![id("r2")],
+                devices: vec![id("r2")],
             },
         ];
-        // J1 : les commandes passent par `executer_utilisateurs`, qui les délègue sans les changer.
-        let attendu = "r1  192.0.2.10:830  nokia-sros\nr2  [2001:db8::2]:2022  netopeer2\n";
-        let (code, sortie, erreurs) = lancer(&["equipements"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, attendu);
-        assert_eq!(erreurs, "");
-        let (_, synonyme, _) = lancer(&["equipement", "lister"], "", &moteur).await;
-        assert_eq!(synonyme, attendu);
-        let (_, avec_globales, _) = lancer(&["--donnees", "d", "equipements"], "", &moteur).await;
-        assert_eq!(avec_globales, attendu);
-        let (code, sortie, _) = lancer(&["equipement", "r1", "retirer"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, "r1 : retiré (commit 7)\n");
-        let (code, sortie, _) = lancer(&["historique", "--equipement", "r1"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!(sortie, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
-        // J3 : `service lister` sans service ni paquet : sortie vide, code 0.
-        let (code, sortie, erreurs) = lancer(&["service", "lister"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Succes);
-        assert_eq!((sortie.as_str(), erreurs.as_str()), ("", ""));
-        // Erreurs d'usage de J1 : code 2, sur la sortie d'erreur.
-        let (code, sortie, erreurs) = lancer(&["equipement"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Usage);
-        assert_eq!(sortie, "");
-        assert!(erreurs.starts_with("erreur : "), "erreurs : {erreurs}");
-        let (code, _, erreurs) = lancer(&["commande-qui-n-existe-pas"], "", &moteur).await;
-        assert_eq!(code, CodeSortie::Usage);
-        assert!(erreurs.contains("commande-qui-n-existe-pas"), "{erreurs}");
-        // Aucune de ces commandes ne touche la base d'utilisateurs.
-        assert!(moteur.noms().is_empty());
+        // J1: the commands go through `execute_users`, which delegates them without changing them.
+        let expected = "r1  192.0.2.10:830  nokia-sros\nr2  [2001:db8::2]:2022  netopeer2\n";
+        let (code, output, errors) = launch(&["equipements"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, expected);
+        assert_eq!(errors, "");
+        let (_, synonyme, _) = launch(&["equipement", "lister"], "", &engine).await;
+        assert_eq!(synonyme, expected);
+        let (_, avec_globales, _) = launch(&["--donnees", "d", "equipements"], "", &engine).await;
+        assert_eq!(avec_globales, expected);
+        let (code, output, _) = launch(&["equipement", "r1", "retirer"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, "r1 : retiré (commit 7)\n");
+        let (code, output, _) = launch(&["historique", "--equipement", "r1"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
+        // J3: `service list_entries` with no service nor package: empty output, code 0.
+        let (code, output, errors) = launch(&["service", "lister"], "", &engine).await;
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!((output.as_str(), errors.as_str()), ("", ""));
+        // J1 usage errors: code 2, on the error output.
+        let (code, output, errors) = launch(&["equipement"], "", &engine).await;
+        assert_eq!(code, ExitCode::Usage);
+        assert_eq!(output, "");
+        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        let (code, _, errors) = launch(&["commande-qui-n-existe-pas"], "", &engine).await;
+        assert_eq!(code, ExitCode::Usage);
+        assert!(errors.contains("commande-qui-n-existe-pas"), "{errors}");
+        // None of these commands touches the user database.
+        assert!(engine.names().is_empty());
     }
 }

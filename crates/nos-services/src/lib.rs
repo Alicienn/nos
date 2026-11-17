@@ -1,11 +1,12 @@
-//! Services : templates XML au format NSO, mémoire de service, cycle de vie, recalcul.
+//! Services: templates in NSO format, service memory, lifecycle, recalculation.
 
-pub mod bac_a_sable;
 pub mod cycle;
-pub mod erreurs;
-pub mod memoire;
-pub mod previsualisation;
-pub mod recalcul;
-pub mod redeploiement;
+pub mod errors;
+pub mod lsa_dispatch;
+pub mod memory;
+pub mod preview;
+pub mod recalculation;
+pub mod redeployment;
+pub mod sandbox;
 pub mod servicepoint;
 pub mod template;

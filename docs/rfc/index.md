@@ -29,7 +29,7 @@ Les RFC qui servent de référence au projet. **Priorité** : ★★★ = à con
 |---|---|---|---|---|
 | [rfc8341.html](rfc8341.html) | 8341 | NACM : qui a le droit de faire quoi | ★★ | |
 
-## Notifications et abonnements
+## Notifications et subscriptions
 
 | Fichier | RFC | Sujet | Priorité | Notes |
 |---|---|---|---|---|

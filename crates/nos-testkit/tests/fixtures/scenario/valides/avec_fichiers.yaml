@@ -1,5 +1,5 @@
 version: 1
-nom: avec_fichiers
+name: avec_fichiers
 description: Fichiers de configuration, de schéma, de filtre et de résultat attendu ; réutilisation d'une capture
 exigences: [BRIEF-TEST-4]
 cibles:
@@ -10,40 +10,40 @@ cibles:
   copie:
     type: simulateur
     schema: ../fichiers/schema.yaml
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: ouvrir_copie
-    cible: copie
+  - name: ouvrir_copie
+    target: copie
     connecter: {}
-  - nom: lire_rpc
-    cible: sim
+  - name: lire_rpc
+    target: sim
     rpc:
       fichier: ../fichiers/rpc_get_config.xml
-    attendu:
+    expected:
       ok: true
-  - nom: lire_filtre
-    cible: sim
+  - name: lire_filtre
+    target: sim
     get-config:
       source: running
       filtre: ../fichiers/filtre_interfaces.xml
-  - nom: capturer_config
-    cible: sim
+  - name: capturer_config
+    target: sim
     capturer:
       config:
         datastore: running
-      vers: avant/config/sim.xml
-  - nom: reprendre
-    cible: copie
+      to: avant/config/sim.xml
+  - name: reprendre
+    target: copie
     edit-config:
-      cible: running
+      target: running
       config: capture:avant/config/sim.xml
-    attendu:
+    expected:
       ok: true
-  - nom: comparer_copie
-    cible: copie
+  - name: comparer_copie
+    target: copie
     get-config:
       source: running
-    attendu:
+    expected:
       contient_xml: ../fichiers/filtre_interfaces.xml

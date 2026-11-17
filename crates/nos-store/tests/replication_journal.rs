@@ -1,4 +1,4 @@
-//! Tests verrouillés du journal Raft, de son application et des instantanés.
+//! Locked tests of the Raft log, its application and its snapshots.
 
 use std::{
     path::PathBuf,
@@ -10,179 +10,186 @@ use std::{
 };
 
 use nos_store::{
-    erreurs::ErreurStockage,
-    format::{FournisseurSchemas, VERSION_FORMAT},
-    historique::FiltreJournal,
-    moteur::{
-        ChangementEquipement, EcritureRepliquee, Horodatage, IdEquipement, Magasin, NouveauCommit,
-        NumeroCommit, OperationAux, PasserelleEcriture, ResultatApplication, ValeurAux,
+    engine::{
+        ApplicationResult, AuxiliaryValue, CommitNumber, DeviceChange, DeviceId, GatewayWrite,
+        NewCommit, Operation, ReplicatedWrite, Store, Timestamp,
     },
-    replication::journal::{
-        ConstructeurInstantane, EntreeJournalRaft, EntreeRepliquee, JournalRaft, MachineEtats,
-        OptionsJournal, VotePersistant, decoder_entree_repliquee, encoder_entree_repliquee,
+    errors::StorageError,
+    format::{SchemasProvider, VERSION_FORMAT},
+    history_log::LogFilter,
+    replication::log::{
+        LogOptions, PersistentVote, RaftLog, RaftLogEntry, ReplicatedEntry, SnapshotBuilder,
+        StateMachine, decode_replicated_entry, encode_replicated_entry,
     },
 };
-use nos_yang::contexte::EmpreinteSchema;
+use nos_yang::context::SchemaFingerprint;
 
-struct AucunSchema;
+struct NoSchema;
 
-impl FournisseurSchemas for AucunSchema {
-    fn schema(&self, _empreinte: EmpreinteSchema) -> Option<Arc<nos_yang::contexte::ContexteYang>> {
+impl SchemasProvider for NoSchema {
+    fn schema(
+        &self,
+        _fingerprint: SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
         None
     }
 }
 
-fn schemas() -> Arc<dyn FournisseurSchemas> {
-    Arc::new(AucunSchema)
+fn schemas() -> Arc<dyn SchemasProvider> {
+    Arc::new(NoSchema)
 }
 
-fn commit(changements: Vec<ChangementEquipement>) -> NouveauCommit {
-    NouveauCommit {
-        auteur: "testeur".into(),
+fn commit(changes: Vec<DeviceChange>) -> NewCommit {
+    NewCommit {
+        author: "testeur".into(),
         message: "changement de test".into(),
-        horodatage: Horodatage(123),
-        changements,
+        timestamp: Timestamp(123),
+        changes,
     }
 }
 
-fn fiche(id: &str, octets: &[u8]) -> Result<EntreeRepliquee, ErreurStockage> {
-    Ok(EntreeRepliquee::Ecriture(EcritureRepliquee {
-        commit: commit(vec![ChangementEquipement::Fiche {
-            equipement: IdEquipement::nouveau(id)?,
-            fiche: Some(octets.to_vec()),
+fn record(id: &str, bytes: &[u8]) -> Result<ReplicatedEntry, StorageError> {
+    Ok(ReplicatedEntry::Write(ReplicatedWrite {
+        commit: commit(vec![DeviceChange::Record {
+            device: DeviceId::new(id)?,
+            record: Some(bytes.to_vec()),
         }]),
-        auxiliaires: Vec::new(),
+        auxiliaries: Vec::new(),
         audit: Vec::new(),
     }))
 }
 
-fn entree(index: u64, terme: u64, charge: &[u8]) -> EntreeJournalRaft {
-    EntreeJournalRaft {
+fn entry(index: u64, term: u64, load: &[u8]) -> RaftLogEntry {
+    RaftLogEntry {
         index,
-        terme,
-        charge: charge.to_vec(),
+        term,
+        load: load.to_vec(),
     }
 }
 
-fn chemin_temp(nom: &str) -> PathBuf {
+fn temp_path(name: &str) -> PathBuf {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "nos-store-wp810t-{nom}-{}-{}",
+        "nos-store-wp810t-{name}-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ))
 }
 
-fn appliquer(
-    machine: &MachineEtats,
+fn apply(
+    machine: &StateMachine,
     index: u64,
-    valeur: &EntreeRepliquee,
-) -> Result<ResultatApplication, ErreurStockage> {
-    machine.appliquer(index, valeur)
+    value: &ReplicatedEntry,
+) -> Result<ApplicationResult, StorageError> {
+    machine.apply(index, value)
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_encodage_deterministe_et_aller_retour() {
-    let entrees = [
-        EntreeRepliquee::Vide,
-        EntreeRepliquee::Adhesion { membres: vec![] },
-        fiche("edge-a", "fiche-échantillon".as_bytes()).unwrap(),
-        EntreeRepliquee::ActivationProtocole(2),
-        EntreeRepliquee::LectureSeule(true),
-        EntreeRepliquee::Etendue {
+fn rj_encoding_deterministic_and_round_trip() {
+    let entries = [
+        ReplicatedEntry::Empty,
+        ReplicatedEntry::Join { members: vec![] },
+        record("edge-a", "fiche-échantillon".as_bytes()).unwrap(),
+        ReplicatedEntry::ProtocolActivation(2),
+        ReplicatedEntry::ReadOnly(true),
+        ReplicatedEntry::Scope {
             version_min: 1,
-            donnees: b"extension".to_vec(),
+            data: b"extension".to_vec(),
         },
     ];
-    for e in entrees {
-        let a = encoder_entree_repliquee(&e).unwrap();
-        let b = encoder_entree_repliquee(&e).unwrap();
+    for e in entries {
+        let a = encode_replicated_entry(&e).unwrap();
+        let b = encode_replicated_entry(&e).unwrap();
         assert_eq!(a, b);
         assert_eq!(u16::from_le_bytes([a[0], a[1]]), VERSION_FORMAT);
         let crc = u32::from_le_bytes(a[a.len() - 4..].try_into().unwrap());
-        assert_eq!(crc, nos_store::format::somme_controle(&a[..a.len() - 4]));
-        let relue = decoder_entree_repliquee(&a, schemas().as_ref()).unwrap();
-        assert_eq!(std::mem::discriminant(&relue), std::mem::discriminant(&e));
-        assert_eq!(encoder_entree_repliquee(&relue).unwrap(), a);
+        assert_eq!(crc, nos_store::format::checksum_control(&a[..a.len() - 4]));
+        let reread_entry = decode_replicated_entry(&a, schemas().as_ref()).unwrap();
+        assert_eq!(
+            std::mem::discriminant(&reread_entry),
+            std::mem::discriminant(&e)
+        );
+        assert_eq!(encode_replicated_entry(&reread_entry).unwrap(), a);
     }
 }
 
 // exigence: BRIEF-TRACE-1
 // exigence: BRIEF-TEST-7
 #[test]
-fn rj_decodage_refuse_troncature_et_crc() {
-    let octets = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-    for fin in 0..octets.len() {
+fn rj_decoding_refused_truncation_and_crc() {
+    let bytes = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+    for end in 0..bytes.len() {
         assert!(matches!(
-            decoder_entree_repliquee(&octets[..fin], schemas().as_ref()),
-            Err(ErreurStockage::Corrompu { .. })
+            decode_replicated_entry(&bytes[..end], schemas().as_ref()),
+            Err(StorageError::Corrupted { .. })
         ));
     }
-    let mut alteres = octets.clone();
-    let position = alteres.len() / 2;
-    alteres[position] ^= 0x40;
+    let mut altered_items = bytes.clone();
+    let position = altered_items.len() / 2;
+    altered_items[position] ^= 0x40;
     assert!(matches!(
-        decoder_entree_repliquee(&alteres, schemas().as_ref()),
-        Err(ErreurStockage::Corrompu { .. })
+        decode_replicated_entry(&altered_items, schemas().as_ref()),
+        Err(StorageError::Corrupted { .. })
     ));
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_decodage_version_inconnue_formatinconnu() {
-    let mut octets = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-    octets[0..2].copy_from_slice(&99u16.to_le_bytes());
+fn rj_decoding_unknown_version_unknown_format() {
+    let mut bytes = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+    bytes[0..2].copy_from_slice(&99u16.to_le_bytes());
     assert!(matches!(
-        decoder_entree_repliquee(&octets, schemas().as_ref()),
-        Err(ErreurStockage::FormatInconnu { trouvee: 99, .. })
+        decode_replicated_entry(&bytes, schemas().as_ref()),
+        Err(StorageError::UnknownFormat {
+            found_entry: 99,
+            ..
+        })
     ));
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn rj_decodage_longueur_enorme_sans_allocation() {
-    let mut octets = vec![0u8; 40];
-    octets[..2].copy_from_slice(&VERSION_FORMAT.to_le_bytes());
-    octets[2..6].copy_from_slice(&u32::MAX.to_le_bytes());
-    let debut = Instant::now();
-    let resultat = decoder_entree_repliquee(&octets, schemas().as_ref());
-    assert!(matches!(resultat, Err(ErreurStockage::Corrompu { .. })));
-    assert!(debut.elapsed() < std::time::Duration::from_millis(100));
+fn rj_decoding_huge_length_without_allocation() {
+    let mut bytes = vec![0u8; 40];
+    bytes[..2].copy_from_slice(&VERSION_FORMAT.to_le_bytes());
+    bytes[2..6].copy_from_slice(&u32::MAX.to_le_bytes());
+    let start = Instant::now();
+    let outcome = decode_replicated_entry(&bytes, schemas().as_ref());
+    assert!(matches!(outcome, Err(StorageError::Corrupted { .. })));
+    assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
 
 // exigence: NSO-HA-REPLICATION-01
 #[test]
-fn rj_journal_ajout_et_relecture_par_intervalle() {
-    let journal = JournalRaft::en_memoire(OptionsJournal::default());
-    let charge = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-    let valeurs: Vec<_> = (1..=20).map(|index| entree(index, 1, &charge)).collect();
-    journal.ajouter(&valeurs).unwrap();
-    let relues = journal.lire(5, 12).unwrap();
+fn rj_log_add_and_reread_by_interval() {
+    let log = RaftLog::in_memory(LogOptions::default());
+    let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+    let values: Vec<_> = (1..=20).map(|index| entry(index, 1, &load)).collect();
+    log.add(&values).unwrap();
+    let reread_entries = log.read(5, 12).unwrap();
     assert_eq!(
-        relues.iter().map(|e| e.index).collect::<Vec<_>>(),
+        reread_entries.iter().map(|e| e.index).collect::<Vec<_>>(),
         (5..12).collect::<Vec<_>>()
     );
-    assert!(journal.lire(30, 40).unwrap().is_empty());
+    assert!(log.read(30, 40).unwrap().is_empty());
 }
 
 // exigence: NSO-HA-REPLICATION-01
 #[test]
-fn rj_journal_troncature_apres_un_index() {
-    let journal = JournalRaft::en_memoire(OptionsJournal::default());
-    let charge = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-    journal
-        .ajouter(&(1..=10).map(|i| entree(i, 1, &charge)).collect::<Vec<_>>())
+fn rj_log_truncation_after_index() {
+    let log = RaftLog::in_memory(LogOptions::default());
+    let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+    log.add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
         .unwrap();
-    journal.tronquer_apres(6).unwrap();
-    journal
-        .ajouter(&(7..=9).map(|i| entree(i, 2, &charge)).collect::<Vec<_>>())
+    log.truncate_after(6).unwrap();
+    log.add(&(7..=9).map(|i| entry(i, 2, &load)).collect::<Vec<_>>())
         .unwrap();
-    let relues = journal.lire(1, 10).unwrap();
+    let reread_entries = log.read(1, 10).unwrap();
     assert_eq!(
-        relues
+        reread_entries
             .iter()
-            .map(|e| (e.index, e.terme))
+            .map(|e| (e.index, e.term))
             .collect::<Vec<_>>(),
         (1..=6)
             .map(|i| (i, 1))
@@ -193,286 +200,280 @@ fn rj_journal_troncature_apres_un_index() {
 
 // exigence: NSO-HA-REPLICATION-01
 #[test]
-fn rj_journal_purge_avant_un_index() {
-    let chemin = chemin_temp("purge");
+fn rj_log_purge_before_index() {
+    let path = temp_path("purge");
     {
-        let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-        let charge = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-        journal
-            .ajouter(&(1..=10).map(|i| entree(i, 1, &charge)).collect::<Vec<_>>())
+        let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+        let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+        log.add(&(1..=10).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
             .unwrap();
-        journal.purger_jusqua(4).unwrap();
+        log.purge_until(4).unwrap();
     }
-    let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-    assert_eq!(journal.dernier_index_purge().unwrap(), Some(4));
-    assert_eq!(journal.lire(1, 5).unwrap().len(), 0);
-    assert_eq!(journal.lire(5, 11).unwrap().len(), 6);
-    let _ = std::fs::remove_file(chemin);
+    let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+    assert_eq!(log.last_index_purge().unwrap(), Some(4));
+    assert_eq!(log.read(1, 5).unwrap().len(), 0);
+    assert_eq!(log.read(5, 11).unwrap().len(), 6);
+    let _ = std::fs::remove_file(path);
 }
 
 // exigence: NSO-HA-RAFT-05
 #[test]
-fn rj_vote_relu_apres_reouverture() {
-    let chemin = chemin_temp("vote");
-    let vote = VotePersistant {
-        terme: 3,
-        candidat: Some(2),
+fn rj_vote_reread_after_reopening() {
+    let path = temp_path("vote");
+    let vote = PersistentVote {
+        term: 3,
+        candidate: Some(2),
     };
     {
-        let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-        journal.enregistrer_vote(vote).unwrap();
+        let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+        log.record_vote(vote).unwrap();
     }
-    let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-    assert_eq!(journal.lire_vote().unwrap(), Some(vote));
-    let _ = std::fs::remove_file(chemin);
+    let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+    assert_eq!(log.read_vote().unwrap(), Some(vote));
+    let _ = std::fs::remove_file(path);
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn rj_ajout_durable_apres_arret_brutal_simule() {
-    let chemin = chemin_temp("arret");
+fn rj_add_durable_after_simulated_abrupt_stop() {
+    let path = temp_path("arret");
     std::thread::spawn({
-        let chemin = chemin.clone();
+        let path = path.clone();
         move || {
-            let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-            let charge = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-            journal
-                .ajouter(&(1..=5).map(|i| entree(i, 1, &charge)).collect::<Vec<_>>())
+            let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+            let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+            log.add(&(1..=5).map(|i| entry(i, 1, &load)).collect::<Vec<_>>())
                 .unwrap();
         }
     })
     .join()
     .unwrap();
-    let journal = JournalRaft::ouvrir(&chemin, OptionsJournal::default()).unwrap();
-    assert_eq!(journal.lire(1, 6).unwrap().len(), 5);
-    let _ = std::fs::remove_file(chemin);
+    let log = RaftLog::open(&path, LogOptions::default()).unwrap();
+    assert_eq!(log.read(1, 6).unwrap().len(), 5);
+    let _ = std::fs::remove_file(path);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_application_un_commit_par_entree() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&magasin), schemas());
-    let valeurs = [
-        EntreeRepliquee::Vide,
-        EntreeRepliquee::Adhesion { membres: vec![] },
-        fiche("rj-a", b"a").unwrap(),
-        EntreeRepliquee::ActivationProtocole(1),
-        EntreeRepliquee::LectureSeule(false),
-        EntreeRepliquee::Etendue {
+fn rj_apply_one_commit_per_entry() {
+    let store = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&store), schemas());
+    let values = [
+        ReplicatedEntry::Empty,
+        ReplicatedEntry::Join { members: vec![] },
+        record("rj-a", b"a").unwrap(),
+        ReplicatedEntry::ProtocolActivation(1),
+        ReplicatedEntry::ReadOnly(false),
+        ReplicatedEntry::Scope {
             version_min: 1,
-            donnees: vec![],
+            data: vec![],
         },
     ];
-    for (index, valeur) in valeurs.iter().enumerate() {
-        appliquer(&machine, index as u64, valeur).unwrap();
+    for (index, value) in values.iter().enumerate() {
+        apply(&machine, index as u64, value).unwrap();
     }
-    assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(6)));
-    let journal = magasin.journal(&FiltreJournal::default()).unwrap();
-    assert_eq!(journal.len(), 6);
-    assert!(journal.iter().all(|r| r.numero.0 > 0));
+    assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(6)));
+    let log = store.log(&LogFilter::default()).unwrap();
+    assert_eq!(log.len(), 6);
+    assert!(log.iter().all(|r| r.number_value.0 > 0));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn rj_application_ecriture_identique_au_commit_local() {
+fn rj_apply_identical_write_to_local_commit() {
     let schemas = schemas();
-    let a = Arc::new(Magasin::en_memoire().unwrap());
-    let b = Magasin::en_memoire().unwrap();
-    let c = commit(vec![ChangementEquipement::Fiche {
-        equipement: IdEquipement::nouveau("same").unwrap(),
-        fiche: Some(b"identique".to_vec()),
+    let a = Arc::new(Store::in_memory().unwrap());
+    let b = Store::in_memory().unwrap();
+    let c = commit(vec![DeviceChange::Record {
+        device: DeviceId::new("same").unwrap(),
+        record: Some(b"identique".to_vec()),
     }]);
-    let e = EcritureRepliquee {
+    let e = ReplicatedWrite {
         commit: c.clone(),
-        auxiliaires: vec![],
+        auxiliaries: vec![],
         audit: vec![],
     };
-    MachineEtats::nouvelle(Arc::clone(&a), Arc::clone(&schemas))
-        .appliquer(0, &EntreeRepliquee::Ecriture(e))
+    StateMachine::new_value(Arc::clone(&a), Arc::clone(&schemas))
+        .apply(0, &ReplicatedEntry::Write(e))
         .unwrap();
-    b.valider_commit(c).unwrap();
+    b.validate_commit(c).unwrap();
     assert_eq!(
-        a.journal(&FiltreJournal::default()).unwrap(),
-        b.journal(&FiltreJournal::default()).unwrap()
+        a.log(&LogFilter::default()).unwrap(),
+        b.log(&LogFilter::default()).unwrap()
     );
-    assert!(a.reconstruire_depuis_journal(schemas.as_ref()).is_ok());
-    assert!(b.reconstruire_depuis_journal(schemas.as_ref()).is_ok());
+    assert!(a.rebuild_from_log(schemas.as_ref()).is_ok());
+    assert!(b.rebuild_from_log(schemas.as_ref()).is_ok());
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_application_deux_fois_idempotente() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&magasin), schemas());
-    let valeur = fiche("idem", b"valeur").unwrap();
+fn rj_apply_twice_idempotent() {
+    let store = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&store), schemas());
+    let value = record("idem", b"valeur").unwrap();
     assert_eq!(
-        appliquer(&machine, 0, &valeur).unwrap(),
-        ResultatApplication::Appliquee
+        apply(&machine, 0, &value).unwrap(),
+        ApplicationResult::WasApplied
     );
-    let avant = magasin.journal(&FiltreJournal::default()).unwrap();
+    let prior = store.log(&LogFilter::default()).unwrap();
     assert_eq!(
-        appliquer(&machine, 0, &valeur).unwrap(),
-        ResultatApplication::DejaApplicable
+        apply(&machine, 0, &value).unwrap(),
+        ApplicationResult::AlreadyApplicable
     );
-    assert_eq!(magasin.journal(&FiltreJournal::default()).unwrap(), avant);
+    assert_eq!(store.log(&LogFilter::default()).unwrap(), prior);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_application_trou_refuse_rien_ecrit() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&magasin), schemas());
-    let resultat = appliquer(&machine, 5, &EntreeRepliquee::Vide);
-    assert!(
-        matches!(resultat, Err(ErreurStockage::Moteur { message }) if message.contains("trou"))
-    );
-    assert_eq!(magasin.dernier_commit().unwrap(), None);
+fn rj_apply_gap_refused_nothing_written() {
+    let store = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&store), schemas());
+    let outcome = apply(&machine, 5, &ReplicatedEntry::Empty);
+    assert!(matches!(outcome, Err(StorageError::Engine { message }) if message.contains("trou")));
+    assert_eq!(store.last_commit().unwrap(), None);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_decalage_sur_magasin_existant() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
+fn rj_offset_on_existing_store() {
+    let store = Arc::new(Store::in_memory().unwrap());
     for n in 0..5 {
-        magasin
-            .valider_commit(commit(vec![ChangementEquipement::Fiche {
-                equipement: IdEquipement::nouveau(&format!("offset-{n}")).unwrap(),
-                fiche: Some(vec![n as u8]),
+        store
+            .validate_commit(commit(vec![DeviceChange::Record {
+                device: DeviceId::new(&format!("offset-{n}")).unwrap(),
+                record: Some(vec![n as u8]),
             }]))
             .unwrap();
     }
-    let machine = MachineEtats::nouvelle_avec_decalage(Arc::clone(&magasin), schemas(), 5);
-    appliquer(&machine, 0, &EntreeRepliquee::Vide).unwrap();
-    appliquer(&machine, 1, &EntreeRepliquee::Vide).unwrap();
-    assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(7)));
-    assert_eq!(magasin.journal(&FiltreJournal::default()).unwrap().len(), 7);
+    let machine = StateMachine::new_with_offset(Arc::clone(&store), schemas(), 5);
+    apply(&machine, 0, &ReplicatedEntry::Empty).unwrap();
+    apply(&machine, 1, &ReplicatedEntry::Empty).unwrap();
+    assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(7)));
+    assert_eq!(store.log(&LogFilter::default()).unwrap().len(), 7);
 }
 
 // exigence: NSO-HA-REPLICATION-01
 #[test]
-fn rj_auxiliaires_ecrites_avec_le_commit() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let lecture = magasin.lecture().unwrap();
+fn rj_auxiliary_written_with_commit() {
+    let store = Store::in_memory().unwrap();
+    let reading = store.reading().unwrap();
     let ops = ["42", "43"]
         .iter()
-        .map(|cle| OperationAux {
-            espace: "file".into(),
-            cle: (*cle).into(),
-            valeur: Some(format!("val-{cle}").into_bytes()),
-            version_attendue: None,
+        .map(|key| Operation {
+            space: "file".into(),
+            key: (*key).into(),
+            value: Some(format!("val-{key}").into_bytes()),
+            expected_version: None,
         })
         .collect();
-    magasin
-        .valider_commit_avec_aux(commit(vec![]), ops)
-        .unwrap();
+    store.validate_commit_with(commit(vec![]), ops).unwrap();
     assert_eq!(
-        magasin.lire_aux("file", "42").unwrap(),
-        Some(ValeurAux {
-            octets: b"val-42".to_vec(),
+        store.read_auxiliary("file", "42").unwrap(),
+        Some(AuxiliaryValue {
+            bytes: b"val-42".to_vec(),
             version: 1
         })
     );
     assert_eq!(
-        magasin
-            .lister_aux("file", "4", None)
+        store
+            .list_items("file", "4", None)
             .unwrap()
             .iter()
             .map(|(k, _)| k.as_str())
             .collect::<Vec<_>>(),
         vec!["42", "43"]
     );
-    assert!(lecture.dernier_commit().unwrap().is_none());
+    assert!(reading.last_commit().unwrap().is_none());
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_aux_version_attendue_conflit_rien_ecrit() {
-    let magasin = Magasin::en_memoire().unwrap();
-    magasin
-        .valider_commit_avec_aux(
+fn rj_expected_version_conflict_nothing_written() {
+    let store = Store::in_memory().unwrap();
+    store
+        .validate_commit_with(
             commit(vec![]),
-            vec![OperationAux {
-                espace: "file".into(),
-                cle: "42".into(),
-                valeur: Some(vec![1]),
-                version_attendue: None,
+            vec![Operation {
+                space: "file".into(),
+                key: "42".into(),
+                value: Some(vec![1]),
+                expected_version: None,
             }],
         )
         .unwrap();
-    let avant = magasin.dernier_commit().unwrap();
-    let resultat = magasin.valider_commit_avec_aux(
+    let prior = store.last_commit().unwrap();
+    let outcome = store.validate_commit_with(
         commit(vec![]),
-        vec![OperationAux {
-            espace: "file".into(),
-            cle: "42".into(),
-            valeur: Some(vec![2]),
-            version_attendue: Some(7),
+        vec![Operation {
+            space: "file".into(),
+            key: "42".into(),
+            value: Some(vec![2]),
+            expected_version: Some(7),
         }],
     );
     assert!(
-        matches!(resultat, Err(ErreurStockage::AuxConflit { espace, cle, attendue: Some(7), trouvee: Some(1) }) if espace == "file" && cle == "42")
+        matches!(outcome, Err(StorageError::WithConflict { space, key, expected_value: Some(7), found_entry: Some(1) }) if space == "file" && key == "42")
     );
     assert_eq!(
-        magasin.lire_aux("file", "42").unwrap().unwrap().octets,
+        store.read_auxiliary("file", "42").unwrap().unwrap().bytes,
         vec![1]
     );
-    assert_eq!(magasin.dernier_commit().unwrap(), avant);
+    assert_eq!(store.last_commit().unwrap(), prior);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_aux_suppression_et_liste_par_prefixe() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let ajouts = (0..5)
-        .map(|n| OperationAux {
-            espace: "file".into(),
-            cle: format!("k{n}"),
-            valeur: Some(vec![n]),
-            version_attendue: None,
+fn rj_deletion_and_list_by_prefix() {
+    let store = Store::in_memory().unwrap();
+    let additions = (0..5)
+        .map(|n| Operation {
+            space: "file".into(),
+            key: format!("k{n}"),
+            value: Some(vec![n]),
+            expected_version: None,
         })
         .collect();
-    magasin
-        .valider_commit_avec_aux(commit(vec![]), ajouts)
+    store
+        .validate_commit_with(commit(vec![]), additions)
         .unwrap();
-    magasin
-        .valider_commit_avec_aux(
+    store
+        .validate_commit_with(
             commit(vec![]),
-            vec![OperationAux {
-                espace: "file".into(),
-                cle: "k1".into(),
-                valeur: None,
-                version_attendue: Some(1),
+            vec![Operation {
+                space: "file".into(),
+                key: "k1".into(),
+                value: None,
+                expected_version: Some(1),
             }],
         )
         .unwrap();
-    assert!(magasin.lire_aux("file", "k1").unwrap().is_none());
-    let cles: Vec<_> = magasin
-        .lister_aux("file", "k", Some(2))
+    assert!(store.read_auxiliary("file", "k1").unwrap().is_none());
+    let keys: Vec<_> = store
+        .list_items("file", "k", Some(2))
         .unwrap()
         .into_iter()
         .map(|(k, _)| k)
         .collect();
-    assert_eq!(cles, vec!["k0", "k2"]);
+    assert_eq!(keys, vec!["k0", "k2"]);
 }
 
 #[derive(Debug)]
-struct PasserelleTest {
-    reponse: Option<NumeroCommit>,
-    recues: std::sync::Mutex<Vec<EcritureRepliquee>>,
+struct TestGateway {
+    response: Option<CommitNumber>,
+    received_items: std::sync::Mutex<Vec<ReplicatedWrite>>,
 }
-impl PasserelleEcriture for PasserelleTest {
-    fn proposer(&self, ecriture: EcritureRepliquee) -> Result<NumeroCommit, ErreurStockage> {
-        self.recues
+impl GatewayWrite for TestGateway {
+    fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
+        self.received_items
             .lock()
-            .map_err(|e| ErreurStockage::Moteur {
+            .map_err(|e| StorageError::Engine {
                 message: e.to_string(),
             })?
-            .push(ecriture);
-        match self.reponse {
-            Some(numero) => Ok(numero),
-            None => Err(ErreurStockage::PasMeneur {
-                meneur_connu: Some("b:7001".into()),
+            .push(writing);
+        match self.response {
+            Some(number_value) => Ok(number_value),
+            None => Err(StorageError::LeaderStep {
+                known_leader: Some("b:7001".into()),
             }),
         }
     }
@@ -480,147 +481,138 @@ impl PasserelleEcriture for PasserelleTest {
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_passerelle_valider_commit_delegue() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let passerelle = Arc::new(PasserelleTest {
-        reponse: Some(NumeroCommit(17)),
-        recues: Default::default(),
+fn rj_gateway_validate_commit_delegated() {
+    let store = Store::in_memory().unwrap();
+    let gateway = Arc::new(TestGateway {
+        response: Some(CommitNumber(17)),
+        received_items: Default::default(),
     });
-    magasin.brancher_replication(passerelle.clone()).unwrap();
+    store.attach_replication(gateway.clone()).unwrap();
     assert_eq!(
-        magasin.valider_commit(commit(vec![])).unwrap(),
-        NumeroCommit(17)
+        store.validate_commit(commit(vec![])).unwrap(),
+        CommitNumber(17)
     );
-    assert_eq!(passerelle.recues.lock().unwrap().len(), 1);
-    assert!(magasin.dernier_commit().unwrap().is_none());
+    assert_eq!(gateway.received_items.lock().unwrap().len(), 1);
+    assert!(store.last_commit().unwrap().is_none());
 }
 
 // exigence: NSO-HA-REPLICATION-04
 #[test]
-fn rj_passerelle_refus_pas_meneur_rien_ecrit() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let passerelle = Arc::new(PasserelleTest {
-        reponse: None,
-        recues: Default::default(),
+fn rj_gateway_denial_not_leader_nothing_written() {
+    let store = Store::in_memory().unwrap();
+    let gateway = Arc::new(TestGateway {
+        response: None,
+        received_items: Default::default(),
     });
-    magasin.brancher_replication(passerelle).unwrap();
+    store.attach_replication(gateway).unwrap();
     assert!(
-        matches!(magasin.valider_commit(commit(vec![])), Err(ErreurStockage::PasMeneur { meneur_connu: Some(a) }) if a == "b:7001")
+        matches!(store.validate_commit(commit(vec![])), Err(StorageError::LeaderStep { known_leader: Some(a) }) if a == "b:7001")
     );
-    assert!(magasin.dernier_commit().unwrap().is_none());
+    assert!(store.last_commit().unwrap().is_none());
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_passerelle_transaction_tamponnee() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let passerelle = Arc::new(PasserelleTest {
-        reponse: Some(NumeroCommit(1)),
-        recues: Default::default(),
+fn rj_gateway_transaction_buffered() {
+    let store = Store::in_memory().unwrap();
+    let gateway = Arc::new(TestGateway {
+        response: Some(CommitNumber(1)),
+        received_items: Default::default(),
     });
-    magasin.brancher_replication(passerelle.clone()).unwrap();
-    let mut tx = magasin.ecriture().unwrap();
-    tx.ajouter(ChangementEquipement::Fiche {
-        equipement: IdEquipement::nouveau("buffer").unwrap(),
-        fiche: Some(b"x".to_vec()),
+    store.attach_replication(gateway.clone()).unwrap();
+    let mut tx = store.writing().unwrap();
+    tx.add(DeviceChange::Record {
+        device: DeviceId::new("buffer").unwrap(),
+        record: Some(b"x".to_vec()),
     })
     .unwrap();
-    assert!(magasin.fiches().unwrap().is_empty());
+    assert!(store.records().unwrap().is_empty());
     assert!(matches!(
-        tx.ajouter(ChangementEquipement::Config {
-            equipement: IdEquipement::nouveau("absent").unwrap(),
+        tx.add(DeviceChange::Config {
+            device: DeviceId::new("absent").unwrap(),
             base: None,
-            difference: difference_vide().unwrap()
+            difference: difference_empty().unwrap()
         }),
-        Err(ErreurStockage::EquipementInconnu { .. })
+        Err(StorageError::UnknownDevice { .. })
     ));
-    tx.valider("testeur".into(), "tampon".into(), Horodatage(1))
+    tx.validate("testeur".into(), "tampon".into(), Timestamp(1))
         .unwrap();
-    assert_eq!(passerelle.recues.lock().unwrap().len(), 1);
+    assert_eq!(gateway.received_items.lock().unwrap().len(), 1);
 }
 
-fn difference_vide() -> Result<nos_data::diff::Difference, ErreurStockage> {
-    // Produit une différence vide valide à partir d'un contexte de test minimal.
-    let contexte = Arc::new(
-        nos_yang::contexte::ConstructeurContexte::nouveau()
-            .compiler()
-            .map_err(|e| ErreurStockage::Moteur {
+fn difference_empty() -> Result<nos_data::diff::Difference, StorageError> {
+    // Produces a valid empty diff from a minimal test context.
+    let context = Arc::new(
+        nos_yang::context::ContextBuilder::new()
+            .compile()
+            .map_err(|e| StorageError::Engine {
                 message: e.to_string(),
             })?,
     );
-    Ok(nos_data::diff::Difference::vide(contexte))
+    Ok(nos_data::diff::Difference::empty(context))
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_passerelle_brancher_deux_fois_refuse() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let p = Arc::new(PasserelleTest {
-        reponse: Some(NumeroCommit(1)),
-        recues: Default::default(),
+fn rj_gateway_attach_twice_refused() {
+    let store = Store::in_memory().unwrap();
+    let p = Arc::new(TestGateway {
+        response: Some(CommitNumber(1)),
+        received_items: Default::default(),
     });
-    magasin.brancher_replication(p.clone()).unwrap();
+    store.attach_replication(p.clone()).unwrap();
     assert!(matches!(
-        magasin.brancher_replication(p),
-        Err(ErreurStockage::Moteur { .. })
+        store.attach_replication(p),
+        Err(StorageError::Engine { .. })
     ));
-    magasin.debrancher_replication();
+    store.disconnect_replication();
     assert_eq!(
-        magasin.valider_commit(commit(vec![])).unwrap(),
-        NumeroCommit(1)
+        store.validate_commit(commit(vec![])).unwrap(),
+        CommitNumber(1)
     );
 }
 
 // exigence: NSO-HA-REPLICATION-04
 #[test]
-fn rj_lecture_seule_refuse_les_ecritures() {
-    let magasin = Magasin::en_memoire().unwrap();
-    magasin.definir_lecture_seule(true);
+fn rj_read_only_refuses_writes() {
+    let store = Store::in_memory().unwrap();
+    store.define_read_only(true);
     assert!(matches!(
-        magasin.valider_commit(commit(vec![])),
-        Err(ErreurStockage::LectureSeule)
+        store.validate_commit(commit(vec![])),
+        Err(StorageError::ReadOnly)
     ));
-    let contexte = Arc::new(
-        nos_yang::contexte::ConstructeurContexte::nouveau()
-            .compiler()
-            .unwrap(),
-    );
+    let context = Arc::new(nos_yang::context::ContextBuilder::new().compile().unwrap());
     assert!(
-        magasin
-            .lire_config(&IdEquipement::nouveau("read").unwrap(), &contexte)
+        store
+            .read_config(&DeviceId::new("read").unwrap(), &context)
             .is_ok()
     );
-    assert!(
-        magasin
-            .journal(&FiltreJournal::default())
-            .unwrap()
-            .is_empty()
-    );
-    assert!(magasin.lire_aux("file", "42").unwrap().is_none());
-    magasin.definir_lecture_seule(false);
+    assert!(store.log(&LogFilter::default()).unwrap().is_empty());
+    assert!(store.read_auxiliary("file", "42").unwrap().is_none());
+    store.define_read_only(false);
     assert_eq!(
-        magasin.valider_commit(commit(vec![])).unwrap(),
-        NumeroCommit(1)
+        store.validate_commit(commit(vec![])).unwrap(),
+        CommitNumber(1)
     );
 }
 
 // exigence: NSO-HA-RAFT-17
 #[test]
-fn rj_instantane_installe_sur_magasin_vide() {
-    let source = Arc::new(Magasin::en_memoire().unwrap());
+fn rj_snapshot_installed_on_empty_store() {
+    let source = Arc::new(Store::in_memory().unwrap());
     for n in 0..30 {
-        let op = OperationAux {
-            espace: "snap".into(),
-            cle: format!("{n:02}"),
-            valeur: Some(vec![n]),
-            version_attendue: None,
+        let op = Operation {
+            space: "snap".into(),
+            key: format!("{n:02}"),
+            value: Some(vec![n]),
+            expected_version: None,
         };
         source
-            .valider_commit_avec_aux(
+            .validate_commit_with(
                 commit(if n % 3 == 0 {
-                    vec![ChangementEquipement::Fiche {
-                        equipement: IdEquipement::nouveau(&format!("snap-{n}")).unwrap(),
-                        fiche: Some(vec![n]),
+                    vec![DeviceChange::Record {
+                        device: DeviceId::new(&format!("snap-{n}")).unwrap(),
+                        record: Some(vec![n]),
                     }]
                 } else {
                     vec![]
@@ -629,242 +621,230 @@ fn rj_instantane_installe_sur_magasin_vide() {
             )
             .unwrap();
     }
-    let flux = ConstructeurInstantane::nouveau(Arc::clone(&source), 0)
-        .construire()
+    let flow = SnapshotBuilder::new(Arc::clone(&source), 0)
+        .build()
         .unwrap();
-    let cible = Arc::new(Magasin::en_memoire().unwrap());
-    MachineEtats::nouvelle(Arc::clone(&cible), schemas())
-        .installer_instantane(flux)
+    let target = Arc::new(Store::in_memory().unwrap());
+    StateMachine::new_value(Arc::clone(&target), schemas())
+        .install_snapshot(flow)
         .unwrap();
-    assert_eq!(cible.fiches().unwrap(), source.fiches().unwrap());
+    assert_eq!(target.records().unwrap(), source.records().unwrap());
     assert_eq!(
-        cible.journal(&FiltreJournal::default()).unwrap(),
-        source.journal(&FiltreJournal::default()).unwrap()
+        target.log(&LogFilter::default()).unwrap(),
+        source.log(&LogFilter::default()).unwrap()
     );
-    assert!(
-        cible
-            .reconstruire_depuis_journal(schemas().as_ref())
-            .is_ok()
-    );
+    assert!(target.rebuild_from_log(schemas().as_ref()).is_ok());
 }
 
 // exigence: NSO-HA-RAFT-17
 #[test]
-fn rj_instantane_installe_sur_un_prefixe() {
-    let source = Arc::new(Magasin::en_memoire().unwrap());
+fn rj_snapshot_installed_on_prefix() {
+    let source = Arc::new(Store::in_memory().unwrap());
     for n in 0..30 {
         source
-            .valider_commit(commit(vec![ChangementEquipement::Fiche {
-                equipement: IdEquipement::nouveau(&format!("pre-{n}")).unwrap(),
-                fiche: Some(vec![n]),
+            .validate_commit(commit(vec![DeviceChange::Record {
+                device: DeviceId::new(&format!("pre-{n}")).unwrap(),
+                record: Some(vec![n]),
             }]))
             .unwrap();
     }
-    let cible = Arc::new(Magasin::en_memoire().unwrap());
+    let target = Arc::new(Store::in_memory().unwrap());
     for n in 0..20 {
-        cible
-            .valider_commit(commit(vec![ChangementEquipement::Fiche {
-                equipement: IdEquipement::nouveau(&format!("pre-{n}")).unwrap(),
-                fiche: Some(vec![n]),
+        target
+            .validate_commit(commit(vec![DeviceChange::Record {
+                device: DeviceId::new(&format!("pre-{n}")).unwrap(),
+                record: Some(vec![n]),
             }]))
             .unwrap();
     }
-    let flux = ConstructeurInstantane::nouveau(Arc::clone(&source), 0)
-        .construire()
+    let flow = SnapshotBuilder::new(Arc::clone(&source), 0)
+        .build()
         .unwrap();
-    let prefixe = cible
-        .journal(&FiltreJournal {
-            depuis: Some(NumeroCommit(1)),
-            limite: Some(20),
-            equipement: None,
+    let path_prefix = target
+        .log(&LogFilter {
+            since: Some(CommitNumber(1)),
+            limit: Some(20),
+            device: None,
         })
         .unwrap();
-    MachineEtats::nouvelle(Arc::clone(&cible), schemas())
-        .installer_instantane(flux)
+    StateMachine::new_value(Arc::clone(&target), schemas())
+        .install_snapshot(flow)
         .unwrap();
-    assert_eq!(cible.dernier_commit().unwrap(), Some(NumeroCommit(30)));
-    // Correction de l'orchestrateur (2026-11-16) : `limite` rend les plus récents d'abord ; on relit tout le
-    // journal et on ne garde que les commits 1 à 20 pour comparer le même intervalle.
-    let apres: Vec<_> = cible
-        .journal(&FiltreJournal {
-            depuis: Some(NumeroCommit(1)),
-            limite: None,
-            equipement: None,
+    assert_eq!(target.last_commit().unwrap(), Some(CommitNumber(30)));
+    // Orchestrator fix (2026-11-16): `limit` returns the most recent first; we re-read the whole
+    // log and keep only commits 1 to 20 to compare the same interval.
+    let after: Vec<_> = target
+        .log(&LogFilter {
+            since: Some(CommitNumber(1)),
+            limit: None,
+            device: None,
         })
         .unwrap()
         .into_iter()
-        .filter(|r| r.numero <= NumeroCommit(20))
+        .filter(|r| r.number_value <= CommitNumber(20))
         .collect();
-    assert_eq!(prefixe.len(), 20);
-    assert_eq!(apres, prefixe);
+    assert_eq!(path_prefix.len(), 20);
+    assert_eq!(after, path_prefix);
 }
 
 // exigence: NSO-HA-RAFT-10
 #[test]
-fn rj_instantane_corrompu_ou_version_inconnue() {
-    let source = Arc::new(Magasin::en_memoire().unwrap());
-    source.valider_commit(commit(vec![])).unwrap();
-    let flux = ConstructeurInstantane::nouveau(Arc::clone(&source), 0)
-        .construire()
+fn rj_snapshot_corrupted_or_unknown_version() {
+    let source = Arc::new(Store::in_memory().unwrap());
+    source.validate_commit(commit(vec![])).unwrap();
+    let flow = SnapshotBuilder::new(Arc::clone(&source), 0)
+        .build()
         .unwrap();
-    let cible = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&cible), schemas());
-    let mut corrompu = flux.clone();
-    if let Some(morceau) = corrompu.morceaux.first_mut()
-        && let Some(octet) = morceau.first_mut()
+    let target = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&target), schemas());
+    let mut corrupted = flow.clone();
+    if let Some(chunk) = corrupted.chunks.first_mut()
+        && let Some(byte) = chunk.first_mut()
     {
-        *octet ^= 1;
+        *byte ^= 1;
     }
     assert!(matches!(
-        machine.installer_instantane(corrompu),
-        Err(ErreurStockage::InstantaneInvalide { .. })
+        machine.install_snapshot(corrupted),
+        Err(StorageError::SnapshotInvalid { .. })
     ));
-    let mut inconnu = flux;
-    inconnu.version_format = 99;
+    let mut unknown = flow;
+    unknown.version_format = 99;
     assert!(matches!(
-        machine.installer_instantane(inconnu),
-        Err(ErreurStockage::InstantaneInvalide { .. })
+        machine.install_snapshot(unknown),
+        Err(StorageError::SnapshotInvalid { .. })
     ));
-    assert!(cible.dernier_commit().unwrap().is_none());
+    assert!(target.last_commit().unwrap().is_none());
 }
 
 // exigence: NSO-HA-RAFT-10
 #[test]
-fn rj_instantane_magasin_divergent_refuse() {
-    let source = Arc::new(Magasin::en_memoire().unwrap());
+fn rj_snapshot_store_diverging_refused() {
+    let source = Arc::new(Store::in_memory().unwrap());
     for n in 0..6 {
         source
-            .valider_commit(commit(vec![ChangementEquipement::Fiche {
-                equipement: IdEquipement::nouveau(&format!("div-{n}")).unwrap(),
-                fiche: Some(vec![n]),
+            .validate_commit(commit(vec![DeviceChange::Record {
+                device: DeviceId::new(&format!("div-{n}")).unwrap(),
+                record: Some(vec![n]),
             }]))
             .unwrap();
     }
-    let flux = ConstructeurInstantane::nouveau(Arc::clone(&source), 0)
-        .construire()
+    let flow = SnapshotBuilder::new(Arc::clone(&source), 0)
+        .build()
         .unwrap();
-    let cible = Arc::new(Magasin::en_memoire().unwrap());
+    let target = Arc::new(Store::in_memory().unwrap());
     for n in 0..5 {
-        cible
-            .valider_commit(commit(vec![ChangementEquipement::Fiche {
-                equipement: IdEquipement::nouveau(&format!("div-{n}")).unwrap(),
-                fiche: Some(if n == 4 { vec![99] } else { vec![n] }),
+        target
+            .validate_commit(commit(vec![DeviceChange::Record {
+                device: DeviceId::new(&format!("div-{n}")).unwrap(),
+                record: Some(if n == 4 { vec![99] } else { vec![n] }),
             }]))
             .unwrap();
     }
-    let avant = cible.journal(&FiltreJournal::default()).unwrap();
+    let prior = target.log(&LogFilter::default()).unwrap();
     assert!(matches!(
-        MachineEtats::nouvelle(Arc::clone(&cible), schemas()).installer_instantane(flux),
-        Err(ErreurStockage::InstantaneInvalide { .. })
+        StateMachine::new_value(Arc::clone(&target), schemas()).install_snapshot(flow),
+        Err(StorageError::SnapshotInvalid { .. })
     ));
-    assert_eq!(cible.journal(&FiltreJournal::default()).unwrap(), avant);
+    assert_eq!(target.log(&LogFilter::default()).unwrap(), prior);
 }
 
 // exigence: NSO-HA-RAFT-17
 #[test]
-fn rj_instantane_morceaux_de_mille_entrees() {
-    let source = Arc::new(Magasin::en_memoire().unwrap());
+fn rj_snapshot_chunks_of_thousand_entries() {
+    let source = Arc::new(Store::in_memory().unwrap());
     for _ in 0..2500 {
-        source.valider_commit(commit(vec![])).unwrap();
+        source.validate_commit(commit(vec![])).unwrap();
     }
-    let flux = ConstructeurInstantane::nouveau(source, 0)
-        .construire()
-        .unwrap();
-    assert_eq!(flux.morceaux.len(), 3);
-    assert!(flux.morceaux.iter().all(|m| m.len() <= 8 * 1024 * 1024));
+    let flow = SnapshotBuilder::new(source, 0).build().unwrap();
+    assert_eq!(flow.chunks.len(), 3);
+    assert!(flow.chunks.iter().all(|m| m.len() <= 8 * 1024 * 1024));
 }
 
 // exigence: BRIEF-PERF-7
 #[test]
-fn rj_protocole_etendue_refusee_avant_activation() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&magasin), schemas());
-    let etendue = EntreeRepliquee::Etendue {
+fn rj_protocol_scope_refused_before_activation() {
+    let store = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&store), schemas());
+    let scope = ReplicatedEntry::Scope {
         version_min: 2,
-        donnees: vec![1],
+        data: vec![1],
     };
     assert!(matches!(
-        appliquer(&machine, 0, &etendue),
-        Err(ErreurStockage::VersionProtocole {
-            locale: 1,
-            distante: 2
+        apply(&machine, 0, &scope),
+        Err(StorageError::ProtocolVersion {
+            local: 1,
+            remote: 2
         })
     ));
-    assert!(magasin.dernier_commit().unwrap().is_none());
-    appliquer(&machine, 0, &EntreeRepliquee::ActivationProtocole(2)).unwrap();
-    appliquer(&machine, 1, &etendue).unwrap();
-    assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(2)));
+    assert!(store.last_commit().unwrap().is_none());
+    apply(&machine, 0, &ReplicatedEntry::ProtocolActivation(2)).unwrap();
+    apply(&machine, 1, &scope).unwrap();
+    assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(2)));
 }
 
 // exigence: BRIEF-PERF-7
 #[test]
-fn rj_activation_protocole_ne_recule_pas() {
-    let magasin = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&magasin), schemas());
-    appliquer(&machine, 0, &EntreeRepliquee::ActivationProtocole(2)).unwrap();
+fn rj_protocol_activation_does_not_regress() {
+    let store = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&store), schemas());
+    apply(&machine, 0, &ReplicatedEntry::ProtocolActivation(2)).unwrap();
     assert!(matches!(
-        appliquer(&machine, 1, &EntreeRepliquee::ActivationProtocole(1)),
-        Err(ErreurStockage::VersionProtocole { .. })
+        apply(&machine, 1, &ReplicatedEntry::ProtocolActivation(1)),
+        Err(StorageError::ProtocolVersion { .. })
     ));
-    assert_eq!(magasin.dernier_commit().unwrap(), Some(NumeroCommit(1)));
+    assert_eq!(store.last_commit().unwrap(), Some(CommitNumber(1)));
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn rj_plafond_journal_disque_plein() {
-    let chemin = chemin_temp("plafond");
-    let journal = JournalRaft::ouvrir(
-        &chemin,
-        OptionsJournal {
-            plafond_octets: Some(4096),
+fn rj_cap_log_disk_full() {
+    let path = temp_path("plafond");
+    let log = RaftLog::open(
+        &path,
+        LogOptions {
+            bytes_cap: Some(4096),
         },
     )
     .unwrap();
-    let charge = encoder_entree_repliquee(&EntreeRepliquee::Vide).unwrap();
-    let mut confirmees = 0;
+    let load = encode_replicated_entry(&ReplicatedEntry::Empty).unwrap();
+    let mut confirmed_entries = 0;
     for index in 1..1000 {
-        if journal.ajouter(&[entree(index, 1, &charge)]).is_err() {
+        if log.add(&[entry(index, 1, &load)]).is_err() {
             break;
         }
-        confirmees += 1;
+        confirmed_entries += 1;
     }
-    assert!(confirmees > 0);
-    assert_eq!(journal.dernier_index().unwrap(), Some(confirmees));
-    journal.purger_jusqua(confirmees).unwrap();
-    assert!(
-        journal
-            .ajouter(&[entree(confirmees + 1, 1, &charge)])
-            .is_ok()
-    );
-    let _ = std::fs::remove_file(chemin);
+    assert!(confirmed_entries > 0);
+    assert_eq!(log.last_index().unwrap(), Some(confirmed_entries));
+    log.purge_until(confirmed_entries).unwrap();
+    assert!(log.add(&[entry(confirmed_entries + 1, 1, &load)]).is_ok());
+    let _ = std::fs::remove_file(path);
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
-fn rj_non_regression_valider_commit_sans_replication() {
-    let magasin = Magasin::en_memoire().unwrap();
-    let numero = magasin
-        .valider_commit(commit(vec![ChangementEquipement::Fiche {
-            equipement: IdEquipement::nouveau("local").unwrap(),
-            fiche: Some(b"fiche".to_vec()),
+fn rj_no_regression_validate_commit_without_replication() {
+    let store = Store::in_memory().unwrap();
+    let number_value = store
+        .validate_commit(commit(vec![DeviceChange::Record {
+            device: DeviceId::new("local").unwrap(),
+            record: Some(b"fiche".to_vec()),
         }]))
         .unwrap();
-    assert_eq!(numero, NumeroCommit(1));
+    assert_eq!(number_value, CommitNumber(1));
     assert_eq!(
-        magasin
-            .lire_fiche(&IdEquipement::nouveau("local").unwrap())
-            .unwrap(),
+        store.read_record(&DeviceId::new("local").unwrap()).unwrap(),
         Some(b"fiche".to_vec())
     );
     assert_eq!(
-        magasin.journal(&FiltreJournal::default()).unwrap()[0].numero,
-        NumeroCommit(1)
+        store.log(&LogFilter::default()).unwrap()[0].number_value,
+        CommitNumber(1)
     );
-    let replique = Arc::new(Magasin::en_memoire().unwrap());
-    let machine = MachineEtats::nouvelle(Arc::clone(&replique), schemas());
-    appliquer(&machine, 0, &EntreeRepliquee::Vide).unwrap();
-    let resume = replique.journal(&FiltreJournal::default()).unwrap();
-    assert_eq!(resume.len(), 1);
-    assert_eq!(resume[0].auteur, "raft");
-    assert!(resume[0].message.starts_with("raft : "));
+    let replica = Arc::new(Store::in_memory().unwrap());
+    let machine = StateMachine::new_value(Arc::clone(&replica), schemas());
+    apply(&machine, 0, &ReplicatedEntry::Empty).unwrap();
+    let summary = replica.log(&LogFilter::default()).unwrap();
+    assert_eq!(summary.len(), 1);
+    assert_eq!(summary[0].author, "raft");
+    assert!(summary[0].message.starts_with("raft : "));
 }

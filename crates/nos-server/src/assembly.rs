@@ -1,0 +1,10938 @@
+//! Assembly of the storage and command contracts of J1.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use nos_adapter::backend::{AdapterBackend, ConnectionTarget};
+use nos_adapter::credentials::CredentialRefs;
+use nos_adapter::errors::AdapterError;
+use nos_adapter::events::{AlarmSink, EventSink, HubConfig, NotificationHub, ResyncSink};
+use nos_adapter::package::AdapterCatalog;
+use nos_adapter::registry::AdapterRegistry;
+use nos_adapter::supervisor::{AdapterSupervisor, SupervisorConfig};
+use nos_compat::loader::load_folder_tolerant;
+use nos_compat::ncs_models::NcsModelSource;
+use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
+use nos_connect::profile::{
+    DeviceProfile, ModelSource, ProfileAdapterSettings, ProfileRegistry, ProfileTransport,
+};
+use nos_connect::schemas::CacheSchemas;
+use nos_data::tree::DataTree;
+use nos_data::xpath::{Expression, Prefixes, XPathContext};
+use nos_devices::drifts::DriftReport;
+use nos_devices::errors::DeviceError;
+use nos_devices::identifiers::MasterKey;
+use nos_devices::inventory::{Device, Inventory};
+use nos_devices::sync::SyncReport;
+use nos_north::commands::{
+    ChangeNature, Engine, HistoryFilter, LinePath, PackageState, ServiceList, ServicesEngine,
+    TransactionsEngine,
+};
+use nos_north::errors::NorthError;
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, TransactionExecutor};
+use nos_services::memory::{
+    AnnexesService, DevicesState, MemoryStorage, ServiceFreshness, ServiceLoading,
+};
+use nos_services::memory::{DATA_ANNEX_PREFIX, IdInstance, MEMORY_ANNEX_PREFIX, ServiceMemory};
+use nos_services::preview::{PreviewOptions, make_preview, render_changes};
+use nos_services::servicepoint::ServicePointRegistry;
+use nos_services::servicepoint::{Implementation, ServiceCallback};
+use nos_services::template::Template;
+use nos_services::template::evaluation::{
+    Effects, SchemasProvider as FournisseurSchemasService, TemplateContext,
+};
+use nos_store::engine::{CommitNumber, DeviceId, Store, StoreOptions, Timestamp};
+use nos_store::format::SchemasProvider;
+use nos_store::history_log::TimeFilter;
+use nos_store::history_log::{CommitSummary, DetailCommit, LogFilter};
+use nos_store::returned::PrepareReturn;
+use nos_txn::application::{ApplicationReport, OptionsApplication};
+use nos_txn::confirmed::{ConfirmationReport, OptionsConfirmation};
+use nos_txn::locks::{LockGuard, LockManager};
+use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
+use nos_txn::tracked::UnfinishedTransaction;
+use nos_txn::transaction::{
+    Clock, DeviceProvider, OptionsTransaction, ReturnTarget, ReturnVerifier, SystemClock,
+    Transaction, TransactionContext, TransactionSettings,
+};
+use nos_yang::context::{ContextBuilder, SchemaFingerprint, YangContext};
+use nos_yang::library::{Conformance, ModuleEntry, ModuleSet};
+use serde::Deserialize;
+use tracing::Instrument as _;
+
+struct CallbackTraceAdapter(Arc<dyn nos_services::servicepoint::ExternalServiceCallback>);
+
+impl nos_services::servicepoint::ExternalServiceCallback for CallbackTraceAdapter {
+    fn create(
+        &self,
+        mut context: nos_services::servicepoint::CallbackContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<
+            nos_services::servicepoint::CallbackResult,
+            nos_services::servicepoint::ExternalCallbackError,
+        >,
+    > {
+        if context.traceparent.is_none() {
+            context.traceparent = current_traceparent();
+        }
+        let point = context.point.clone();
+        let callback = Arc::clone(&self.0);
+        Box::pin(async move {
+            let start = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python", point = %point);
+            let outcome = callback.create(context).instrument(span).await;
+            crate::observability::observe_python_callback(&point, start.elapsed());
+            outcome
+        })
+    }
+
+    fn pre_modification(
+        &self,
+        mut context: nos_services::servicepoint::ChangeContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<(), nos_services::servicepoint::ExternalCallbackError>,
+    > {
+        if context.traceparent.is_none() {
+            context.traceparent = current_traceparent();
+        }
+        let point = context.point.clone();
+        let callback = Arc::clone(&self.0);
+        Box::pin(async move {
+            let start = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_pre_modification", point = %point);
+            let outcome = callback.pre_modification(context).instrument(span).await;
+            crate::observability::observe_python_callback(&point, start.elapsed());
+            outcome
+        })
+    }
+
+    fn post_modification(
+        &self,
+        mut context: nos_services::servicepoint::ChangeContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<(), nos_services::servicepoint::ExternalCallbackError>,
+    > {
+        if context.traceparent.is_none() {
+            context.traceparent = current_traceparent();
+        }
+        let point = context.point.clone();
+        let callback = Arc::clone(&self.0);
+        Box::pin(async move {
+            let start = std::time::Instant::now();
+            let span = tracing::info_span!("rappel_python_post_modification", point = %point);
+            let outcome = callback.post_modification(context).instrument(span).await;
+            crate::observability::observe_python_callback(&point, start.elapsed());
+            outcome
+        })
+    }
+
+    fn capabilities(&self) -> nos_services::servicepoint::CallbackCapabilities {
+        self.0.capabilities()
+    }
+
+    fn dependencies(&self) -> Vec<String> {
+        self.0.dependencies()
+    }
+}
+
+fn current_traceparent() -> Option<String> {
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+    let context = tracing::Span::current().context();
+    let span = context.span();
+    let span_context = span.span_context();
+    span_context.is_valid().then(|| {
+        format!(
+            "00-{}-{}-{:02x}",
+            span_context.trace_id(),
+            span_context.span_id(),
+            span_context.trace_flags().to_u8()
+        )
+    })
+}
+
+use crate::config::{AdaptersConfig, Configuration};
+
+/// J4 facade over the J1-J3 assembly. It keeps the same store, inventory, transaction
+/// engine and schema registry as the local commands.
+pub struct ServerCore {
+    server: Arc<Server>,
+    schema_server: Arc<YangContext>,
+    nacm_equipements: Option<crate::nacm_equipements::NacmEquipements>,
+    sources_yang: HashMap<(String, Option<String>), String>,
+    northbound_locks: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::NorthboundLock>>,
+    confirmations_session: Mutex<HashMap<u32, (nos_txn::tracked::IdTransaction, String)>>,
+    stop_progress: std::sync::atomic::AtomicBool,
+    candidate: Mutex<HashMap<DeviceId, CandidateState>>,
+    candidate_cycle: tokio::sync::Mutex<()>,
+    plans_candidate: Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<DeviceId>>>,
+    candidate_plan_texts: Mutex<HashMap<nos_txn::tracked::IdTransaction, String>>,
+    plans_candidate_expired: Mutex<BTreeSet<nos_txn::tracked::IdTransaction>>,
+    cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
+    /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
+    lower_queue: Mutex<Option<Arc<LowerQueue>>>,
+}
+
+#[derive(Clone)]
+struct CandidateState {
+    base: Option<CommitNumber>,
+    tree: DataTree,
+}
+
+impl ServerCore {
+    /// Signals an orderly shutdown so that closing the sessions keeps the confirmed commits.
+    pub fn mark_stop(&self) {
+        self.stop_progress.store(true, Ordering::SeqCst);
+    }
+
+    /// Builds the gate facade from the already-open server.
+    pub fn new(server: Arc<Server>, schema_server: Arc<YangContext>) -> Self {
+        Self::with_sources(server, schema_server, HashMap::new())
+    }
+
+    /// Builds the core with the YANG files known to the startup loader.
+    pub fn with_sources(
+        server: Arc<Server>,
+        schema_server: Arc<YangContext>,
+        sources_yang: HashMap<(String, Option<String>), String>,
+    ) -> Self {
+        Self {
+            server,
+            schema_server,
+            nacm_equipements: None,
+            sources_yang,
+            northbound_locks: Mutex::new(HashMap::new()),
+            confirmations_session: Mutex::new(HashMap::new()),
+            stop_progress: std::sync::atomic::AtomicBool::new(false),
+            candidate: Mutex::new(HashMap::new()),
+            candidate_cycle: tokio::sync::Mutex::new(()),
+            plans_candidate: Mutex::new(HashMap::new()),
+            candidate_plan_texts: Mutex::new(HashMap::new()),
+            plans_candidate_expired: Mutex::new(BTreeSet::new()),
+            cluster_node: Mutex::new(None),
+            lower_queue: Mutex::new(None),
+        }
+    }
+
+    /// Attaches the NACM policy of the device commands.
+    pub fn avec_nacm_equipements(mut self, nacm: crate::nacm_equipements::NacmEquipements) -> Self {
+        self.nacm_equipements = Some(nacm);
+        self
+    }
+
+    /// Attaches the Raft node before the northbound gates are opened.
+    pub fn attach_cluster(&self, node: Arc<crate::cluster::ClusterNode>) {
+        *self
+            .cluster_node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(node);
+    }
+
+    fn keep_cluster_write(&self) -> Result<(), NorthError> {
+        let node = self
+            .cluster_node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        refuse_if_follower(node.as_deref())
+    }
+
+    async fn read_server_tree(&self) -> Result<DataTree, NorthError> {
+        let mut tree = DataTree::new(Arc::clone(&self.schema_server));
+        for device in self.server.list_devices().await? {
+            let schema = match self.server.models(&device.id).await {
+                Ok(schema) => schema,
+                Err(_) => continue,
+            };
+            let configuration = match self.server.read_config(&device.id, None).await {
+                Ok(Some(configuration)) => configuration,
+                Ok(None) => continue,
+                Err(error) => return Err(error),
+            };
+            for (path, node) in configuration.browse() {
+                let Some(value) = node.value() else {
+                    continue;
+                };
+                if self
+                    .schema_server
+                    .node(&path.to_string())
+                    .is_ok_and(|n| n.is_config())
+                    && schema.node(&path.to_string()).is_ok_and(|n| n.is_config())
+                {
+                    tree.define_text(&path, &value.canonical_form())
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                }
+            }
+        }
+        Ok(tree)
+    }
+
+    async fn load_candidate(&self, id: &DeviceId) -> Result<CandidateState, NorthError> {
+        if let Some(state) = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+        {
+            return Ok(state);
+        }
+        let schema = self.server.models(id).await?;
+        let config = self
+            .server
+            .store
+            .read_config(id, &schema)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        let state = CandidateState {
+            base: config.as_ref().map(|c| c.version),
+            tree: config
+                .map(|c| c.tree)
+                .unwrap_or_else(|| DataTree::new(schema)),
+        };
+        let mut candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(candidates.entry(id.clone()).or_insert(state).clone())
+    }
+
+    fn verify_candidate_lock(&self, identity: &nos_north::tls::Identity) -> Result<(), NorthError> {
+        if let Some(holder) = self
+            .northbound_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&nos_north::tls::Datastore::Candidate)
+            .filter(|holder| Some(holder.session) != identity.session)
+            .cloned()
+        {
+            return Err(NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Protocol,
+                label: nos_north::errors::ErrorLabel::LockDenied,
+                path: None,
+                message: "le datastore candidate est verrouillé par une autre session".to_owned(),
+                app_tag: None,
+                info: vec![("session-id".to_owned(), holder.session.to_string())],
+            });
+        }
+        Ok(())
+    }
+
+    fn invalidate_candidate_plans(&self) {
+        let mut plans = self
+            .plans_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let ids = plans.keys().copied().collect::<Vec<_>>();
+        plans.clear();
+        self.candidate_plan_texts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.plans_candidate_expired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(ids);
+    }
+}
+
+fn unconnected_operation_error(name: &'static str) -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationNotSupported,
+        path: None,
+        message: format!("l'opération {name} n'a pas d'équivalent assemblé dans J1-J3"),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+fn candidate_expired_error() -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationFailed,
+        path: None,
+        message: "candidate est fondé sur un running périmé".to_owned(),
+        app_tag: Some("candidate-perime".to_owned()),
+        info: Vec::new(),
+    }
+}
+
+fn action_result_sync(
+    entry: &nos_data::codec_json::OperationTree,
+    device: &DeviceId,
+    outcome: bool,
+) -> Result<Option<nos_data::codec_json::OperationTree>, NorthError> {
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+    use nos_data::path::{DataPath, Predicate, Step};
+    use nos_yang::schema::NodeKind;
+
+    let schema_path = DataPath::from_steps(
+        entry
+            .operation
+            .steps()
+            .iter()
+            .map(|step| Step::new_value(step.module.as_deref(), &step.name, Predicate::NoneValue))
+            .collect(),
+    );
+    let Ok(action) = entry.schema.node(&schema_path.to_string()) else {
+        return Ok(None);
+    };
+    let Some(output) = action
+        .children()
+        .into_iter()
+        .find(|node| node.kind() == NodeKind::Output)
+    else {
+        return Ok(None);
+    };
+    let Some(sync_resultat) = output
+        .children()
+        .into_iter()
+        .find(|node| node.name() == "sync-result" && node.kind() == NodeKind::List)
+    else {
+        return Ok(None);
+    };
+    let Some(device_schema) = sync_resultat
+        .children()
+        .into_iter()
+        .find(|node| node.name() == "device" && node.kind() == NodeKind::Leaf)
+    else {
+        return Ok(None);
+    };
+    let Some(feuille_resultat) = sync_resultat
+        .children()
+        .into_iter()
+        .find(|node| node.name() == "result" && node.kind() == NodeKind::Leaf)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(OperationTree {
+        schema: Arc::clone(&entry.schema),
+        operation: entry.operation.clone(),
+        direction: OperationDirection::Output,
+        nodes: vec![NodeOperation::List {
+            node: sync_resultat.id(),
+            keys: vec![(
+                device_schema.id(),
+                nos_data::value::DataValue::Chain(device.as_str().to_owned()),
+            )],
+            children: vec![NodeOperation::Leaf {
+                node: feuille_resultat.id(),
+                value: nos_data::value::DataValue::Boolean(outcome),
+            }],
+        }],
+    }))
+}
+
+fn action_result_compares(
+    entry: &nos_data::codec_json::OperationTree,
+    text: String,
+) -> Option<nos_data::codec_json::OperationTree> {
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+    use nos_yang::schema::NodeKind;
+
+    let schema_path = nos_data::path::DataPath::from_steps(
+        entry
+            .operation
+            .steps()
+            .iter()
+            .map(|step| {
+                nos_data::path::Step::new_value(
+                    step.module.as_deref(),
+                    &step.name,
+                    nos_data::path::Predicate::NoneValue,
+                )
+            })
+            .collect(),
+    );
+    let action = entry.schema.node(&schema_path.to_string()).ok()?;
+    let output = action
+        .children()
+        .into_iter()
+        .find(|node| node.kind() == NodeKind::Output)?;
+    let leaf = output.children().into_iter().find(|node| {
+        node.kind() == NodeKind::Leaf
+            && ["result", "diff", "difference", "text"]
+                .iter()
+                .any(|name| node.name().contains(name))
+    })?;
+    Some(OperationTree {
+        schema: Arc::clone(&entry.schema),
+        operation: entry.operation.clone(),
+        direction: OperationDirection::Output,
+        nodes: vec![NodeOperation::Leaf {
+            node: leaf.id(),
+            value: nos_data::value::DataValue::Chain(text),
+        }],
+    })
+}
+
+impl nos_north::tls::Core for ServerCore {
+    fn schema_server(&self) -> Arc<YangContext> {
+        Arc::clone(&self.schema_server)
+    }
+
+    fn schema_device(&self, id: &DeviceId) -> nos_north::tls::FutureCore<'_, Arc<YangContext>> {
+        let id = id.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.server.models(&id).await;
+            crate::observability::observe_request_j4(
+                "autre",
+                outcome.is_ok(),
+                None,
+                start.elapsed(),
+            );
+            outcome
+        })
+    }
+
+    fn list_devices(&self) -> nos_north::tls::FutureCore<'_, Vec<DeviceId>> {
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .server
+                .list_devices()
+                .await
+                .map(|list| list.into_iter().map(|device| device.id).collect());
+            crate::observability::observe_request_j4(
+                "autre",
+                outcome.is_ok(),
+                None,
+                start.elapsed(),
+            );
+            outcome
+        })
+    }
+
+    fn read_config(
+        &self,
+        identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+        target: &nos_north::tls::NorthboundTarget,
+        version: nos_north::tls::ReadVersion,
+    ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
+        let start = std::time::Instant::now();
+        let author = identity.clone();
+        let target = target.clone();
+        Box::pin(async move {
+            let outcome = async {
+                if datastore == nos_north::tls::Datastore::Candidate {
+                    match &target {
+                        nos_north::tls::NorthboundTarget::Device { id, .. } => {
+                            let state = self.load_candidate(id).await?;
+                            return Ok(Some(state.tree));
+                        }
+                        nos_north::tls::NorthboundTarget::Server(_) => {
+                            let mut tree = DataTree::new(Arc::clone(&self.schema_server));
+                            for device in self.server.list_devices().await? {
+                                let state = self.load_candidate(&device.id).await?;
+                                for (path, node) in state.tree.browse() {
+                                    if let Some(value) = node.value()
+                                        && self
+                                            .schema_server
+                                            .node(&path.to_string())
+                                            .is_ok_and(|schema| schema.is_config())
+                                    {
+                                        tree.define_text(&path, &value.canonical_form())
+                                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                                    }
+                                }
+                            }
+                            return Ok(Some(tree));
+                        }
+                    }
+                }
+                let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
+                    return self.read_server_tree().await.map(Some);
+                };
+                match version {
+                    nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
+                    nos_north::tls::ReadVersion::Commit(number_value) => {
+                        self.server.read_config(id, Some(number_value)).await
+                    }
+                    nos_north::tls::ReadVersion::Instant(instant) => {
+                        let schema = self.server.models(id).await?;
+                        self.server
+                            .store
+                            .read_version_a(id, instant, &schema)
+                            .map_err(|e| NorthError::Storage(Box::new(e)))
+                    }
+                }
+            }
+            .await;
+            observe_listener_call(&author, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn read_state(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: &nos_north::tls::NorthboundTarget,
+    ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
+        let identity = identity.clone();
+        let target = target.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = match target {
+                nos_north::tls::NorthboundTarget::Server(_) => {
+                    async {
+                        let transactions = self.server.transaction_states().await?;
+                        let waiting = transactions
+                            .iter()
+                            .filter(|t| {
+                                matches!(t.state, nos_txn::confirmed::ConfirmationState::Waiting)
+                            })
+                            .count();
+                        let mut tree = DataTree::new(Arc::clone(&self.schema_server));
+                        for (path, value) in [
+                            ("/nos-server:system-state/status", "running".to_owned()),
+                            (
+                                "/nos-server:system-state/pending-confirmed-commits",
+                                waiting.to_string(),
+                            ),
+                        ] {
+                            let path = nos_data::path::DataPath::parse(path)
+                                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                            tree.define_text(&path, &value)
+                                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                        }
+                        Ok(Some(tree))
+                    }
+                    .await
+                }
+                // J1-J3 does not expose an operational read of devices via `Server`.
+                nos_north::tls::NorthboundTarget::Device { .. } => Ok(None),
+            };
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn prepare_plan(
+        &self,
+        identity: &nos_north::tls::Identity,
+        modifications: Vec<nos_north::tls::NorthboundModification>,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::NorthPlan> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = async {
+                self.keep_cluster_write()?;
+                if modifications.len() != 1 {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Application,
+                        label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                        path: None,
+                        message: "J1-J3 ne fournit pas de plan multi-cible dans une seule opération de porte".to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                }
+                let modification = modifications.into_iter().next().ok_or_else(|| NorthError::Usage { message: "modification absente".to_owned() })?;
+                let Some(id) = modification.device else {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Application,
+                        label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                        path: None,
+                        message: "écriture de l'arbre de configuration serveur non raccordée à J1-J3".to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                };
+                let plan = self.server.compute_plan(&id, modification.target).await?;
+                let fingerprint = plan.fingerprint;
+                let empty = plan.is_empty();
+                Ok(nos_north::tls::NorthPlan { plan, fingerprint, devices: vec![id], empty })
+            }.await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn prepare_candidate_plan(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::NorthPlan> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            let _cycle = self.candidate_cycle.lock().await;
+            self.verify_candidate_lock(&identity)?;
+            let candidates = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|(id, state)| (id.clone(), state.clone()))
+                .collect::<Vec<_>>();
+            let mut candidates = candidates;
+            candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            if candidates.is_empty() {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: "candidate ne contient aucune configuration d'équipement".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            }
+            let mut plans = Vec::with_capacity(candidates.len());
+            for (id, state) in &candidates {
+                let schema = self.server.models(id).await?;
+                let current_base = self
+                    .server
+                    .store
+                    .read_config(id, &schema)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?
+                    .map(|c| c.version);
+                if current_base != state.base {
+                    return Err(candidate_expired_error());
+                }
+                plans.push(
+                    self.server
+                        .compute_plan(id, ModificationTarget::Wanted(state.tree.clone()))
+                        .await?,
+                );
+            }
+            let plan = plans
+                .first()
+                .cloned()
+                .ok_or_else(|| unconnected_operation_error("plan candidate vide"))?;
+            let id_plan = plan.id;
+            let fingerprint = plan.fingerprint;
+            let empty = plans.iter().all(Plan::is_empty);
+            let text = plans
+                .iter()
+                .map(Plan::display)
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.plans_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    id_plan,
+                    candidates.iter().map(|(id, _)| id.clone()).collect(),
+                );
+            self.candidate_plan_texts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id_plan, text);
+            Ok(nos_north::tls::NorthPlan {
+                plan,
+                fingerprint,
+                devices: candidates.into_iter().map(|(id, _)| id).collect(),
+                empty,
+            })
+        })
+    }
+
+    fn apply_plan(
+        &self,
+        identity: &nos_north::tls::Identity,
+        plan: &nos_north::tls::NorthPlan,
+        options: &nos_north::tls::NorthCommitOptions,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::NorthboundCommitResult> {
+        let identity = identity.clone();
+        let plan = plan.clone();
+        let options = options.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = async {
+                self.keep_cluster_write()?;
+                let _cycle = if self
+                    .plans_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains_key(&plan.plan.id)
+                {
+                    Some(self.candidate_cycle.lock().await)
+                } else {
+                    None
+                };
+                let candidate_ids = self
+                    .plans_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&plan.plan.id)
+                    .cloned();
+                if self
+                    .plans_candidate_expired
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&plan.plan.id)
+                {
+                    return Err(candidate_expired_error());
+                }
+                if let Some(ids) = &candidate_ids {
+                    self.verify_candidate_lock(&identity)?;
+                    for id in ids {
+                        let expected_base = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get(id)
+                            .and_then(|state| state.base);
+                        let schema = self.server.models(id).await?;
+                        let current_base = self
+                            .server
+                            .store
+                            .read_config(id, &schema)
+                            .map_err(|e| NorthError::Storage(Box::new(e)))?
+                            .map(|c| c.version);
+                        if current_base != expected_base {
+                            return Err(NorthError::Protocol {
+                                error_type: nos_north::errors::ErrorType::Application,
+                                label: nos_north::errors::ErrorLabel::OperationFailed,
+                                path: None,
+                                message: "candidate est fondé sur un running périmé".to_owned(),
+                                app_tag: Some("candidate-perime".to_owned()),
+                                info: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                if let Some(holder) = self
+                    .northbound_locks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&nos_north::tls::Datastore::Running)
+                    .filter(|holder| Some(holder.session) != identity.session)
+                    .cloned()
+                {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Protocol,
+                        label: nos_north::errors::ErrorLabel::LockDenied,
+                        path: None,
+                        message: "le datastore running est verrouillé par une autre session"
+                            .to_owned(),
+                        app_tag: None,
+                        info: vec![("session-id".to_owned(), holder.session.to_string())],
+                    });
+                }
+                if options.without_effect {
+                    return Ok(nos_north::tls::NorthboundCommitResult {
+                        transaction: plan.plan.id,
+                        version: None,
+                        plan_text: Some(
+                            self.candidate_plan_texts
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .get(&plan.plan.id)
+                                .cloned()
+                                .unwrap_or_else(|| plan.plan.display()),
+                        ),
+                    });
+                }
+                let confirmation = options.confirmed.as_ref();
+                let targets = candidate_ids
+                    .as_ref()
+                    .map(|ids| {
+                        let candidates = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        ids.iter()
+                            .filter_map(|id| {
+                                candidates.get(id).map(|state| {
+                                    (id.clone(), ModificationTarget::Wanted(state.tree.clone()))
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| {
+                        vec![(
+                            plan.plan.device.clone(),
+                            ModificationTarget::Wanted(plan.plan.desired.clone()),
+                        )]
+                    });
+                let transaction = self
+                    .server
+                    .schedule_transaction(
+                        targets,
+                        confirmation.map(|confirmed| confirmed.timeout),
+                        confirmation.and_then(|confirmed| confirmed.persist.clone()),
+                    )
+                    .await?;
+                if let Some(ids) = &candidate_ids {
+                    let candidates = self
+                        .candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for device in &transaction.devices {
+                        let expected_base = candidates
+                            .get(&device.plan.device)
+                            .and_then(|state| state.base);
+                        if expected_base.unwrap_or(CommitNumber(0)) != device.plan.version_base {
+                            return Err(candidate_expired_error());
+                        }
+                    }
+                    if transaction.devices.len() != ids.len() {
+                        return Err(candidate_expired_error());
+                    }
+                }
+                let mut message = options.message.clone();
+                if let Some(comment) = &options.comment {
+                    message.push_str(&format!(" commentaire {comment}"));
+                }
+                if let Some(label) = &options.label {
+                    message.push_str(&format!(" etiquette {label}"));
+                }
+                let report = self
+                    .server
+                    .apply_transaction(
+                        &transaction,
+                        Some(transaction.fingerprint),
+                        &message,
+                        &identity.name,
+                    )
+                    .await?;
+                if let Some(ids) = candidate_ids {
+                    let mut candidates = self
+                        .candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for id in ids {
+                        candidates.remove(&id);
+                    }
+                    self.plans_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    self.candidate_plan_texts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    self.plans_candidate_expired
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(plan.plan.id);
+                }
+                if matches!(
+                    report.outcome,
+                    nos_txn::transaction::TransactionResult::Waiting { .. }
+                ) && let Some(session) = identity.session
+                    && confirmation.is_none_or(|c| c.persist.is_none())
+                {
+                    self.confirmations_session
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(session, (report.id, identity.name.clone()));
+                }
+                Ok(nos_north::tls::NorthboundCommitResult {
+                    transaction: report.id,
+                    version: match report.outcome {
+                        nos_txn::transaction::TransactionResult::WasApplied { version } => {
+                            Some(version)
+                        }
+                        nos_txn::transaction::TransactionResult::NothingToDo
+                        | nos_txn::transaction::TransactionResult::Waiting { .. } => None,
+                    },
+                    plan_text: None,
+                })
+            }
+            .await;
+            let transaction_id = outcome
+                .as_ref()
+                .ok()
+                .map(|outcome| outcome.transaction.to_string());
+            observe_listener_call(&identity, &outcome, start, transaction_id);
+            outcome
+        })
+    }
+
+    fn modify_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+        modifications: Vec<nos_north::tls::NorthboundModification>,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            let _cycle = self.candidate_cycle.lock().await;
+            self.verify_candidate_lock(&identity)?;
+            if modifications.is_empty() {
+                return Ok(());
+            }
+            let mut candidates = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            for modification in modifications {
+                let id = match modification.device {
+                    Some(id) => id,
+                    None => {
+                        let present = candidates
+                            .keys()
+                            .min_by(|a, b| a.as_str().cmp(b.as_str()))
+                            .cloned();
+                        match present {
+                            Some(id) => id,
+                            None => self
+                                .server
+                                .list_devices()
+                                .await?
+                                .into_iter()
+                                .map(|e| e.id)
+                                .min_by(|a, b| a.as_str().cmp(b.as_str()))
+                                .ok_or_else(|| {
+                                    unconnected_operation_error("candidate sans équipement")
+                                })?,
+                        }
+                    }
+                };
+                let mut state = match candidates.get(&id).cloned() {
+                    Some(state) => state,
+                    None => self.load_candidate(&id).await?,
+                };
+                match modification.target {
+                    ModificationTarget::Wanted(tree) => {
+                        if tree.fingerprint_schema() == state.tree.fingerprint_schema() {
+                            state.tree = tree;
+                        } else {
+                            let mut converted = DataTree::new(Arc::clone(state.tree.schema()));
+                            for (path, node) in tree.browse() {
+                                if let Some(value) = node.value()
+                                    && converted
+                                        .schema()
+                                        .node(&path.to_string())
+                                        .is_ok_and(|s| s.is_config())
+                                {
+                                    converted
+                                        .define_text(&path, &value.canonical_form())
+                                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                                }
+                            }
+                            state.tree = converted;
+                        }
+                    }
+                    ModificationTarget::Edition(edition) => {
+                        let converted_revision =
+                            if edition.fingerprint_schema() == state.tree.fingerprint_schema() {
+                                edition
+                            } else {
+                                nos_data::merge::Edition {
+                                    schema: Arc::clone(state.tree.schema()),
+                                    roots: edition.roots,
+                                }
+                            };
+                        nos_data::merge::apply_edition(
+                            &mut state.tree,
+                            &converted_revision,
+                            nos_data::merge::DefaultOperation::Merge,
+                        )
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                    }
+                }
+                candidates.insert(id, state);
+            }
+            *self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = candidates;
+            self.invalidate_candidate_plans();
+            Ok(())
+        })
+    }
+
+    fn validate(
+        &self,
+        identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            if datastore != nos_north::tls::Datastore::Candidate {
+                self.keep_cluster_write()?;
+            }
+            let outcome = if datastore == nos_north::tls::Datastore::Candidate {
+                let candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .values()
+                    .map(|state| state.tree.clone())
+                    .collect::<Vec<_>>();
+                let trees = if candidates.is_empty() {
+                    vec![self.read_server_tree().await?]
+                } else {
+                    candidates
+                };
+                let mut error = None;
+                for tree in trees {
+                    if let Err(report) = nos_data::validation::validate(
+                        &tree,
+                        &nos_data::validation::OptionsValidation::default(),
+                    ) {
+                        error = Some(NorthError::Protocol {
+                            error_type: nos_north::errors::ErrorType::Application,
+                            label: nos_north::errors::ErrorLabel::OperationFailed,
+                            path: None,
+                            message: format!(
+                                "validation refusée : {} erreur(s)",
+                                report.errors.len()
+                            ),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                        break;
+                    }
+                }
+                error.map_or(Ok(()), Err)
+            } else {
+                let tree = self.read_server_tree().await?;
+                nos_data::validation::validate(
+                    &tree,
+                    &nos_data::validation::OptionsValidation::default(),
+                )
+                .map_err(|report| NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: format!("validation refusée : {} erreur(s)", report.errors.len()),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            };
+            observe_listener_call(&identity, &outcome, std::time::Instant::now(), None);
+            outcome
+        })
+    }
+
+    fn cancel_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            let _cycle = self.candidate_cycle.lock().await;
+            self.verify_candidate_lock(&identity)?;
+            self.candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.invalidate_candidate_plans();
+            Ok(())
+        })
+    }
+
+    fn set_lock(
+        &self,
+        identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            let Some(session) = identity.session else {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: "un verrou de datastore exige une session".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            };
+            let mut locks = self
+                .northbound_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(holder) = locks.get(&datastore) {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::LockDenied,
+                    path: None,
+                    message: "le datastore est déjà verrouillé".to_owned(),
+                    app_tag: None,
+                    info: vec![("session-id".to_owned(), holder.session.to_string())],
+                });
+            }
+            locks.insert(
+                datastore,
+                nos_north::tls::NorthboundLock {
+                    datastore,
+                    session,
+                    user: identity.name,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    fn release_lock(
+        &self,
+        identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            let Some(session) = identity.session else {
+                return Err(unconnected_operation_error(
+                    "libération de verrou sans session",
+                ));
+            };
+            let mut locks = self
+                .northbound_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match locks.get(&datastore) {
+                Some(holder) if holder.session == session => {
+                    locks.remove(&datastore);
+                    Ok(())
+                }
+                Some(holder) => Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::LockDenied,
+                    path: None,
+                    message: "la session ne détient pas le verrou".to_owned(),
+                    app_tag: None,
+                    info: vec![("session-id".to_owned(), holder.session.to_string())],
+                }),
+                None => Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::LockDenied,
+                    path: None,
+                    message: "le datastore n'est pas verrouillé".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                }),
+            }
+        })
+    }
+
+    fn session_terminated(&self, session: u32) -> nos_north::tls::FutureCore<'_, ()> {
+        Box::pin(async move {
+            self.northbound_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, lock| lock.session != session);
+            let transaction = self
+                .confirmations_session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&session);
+            if let Some((id, author)) =
+                transaction.filter(|_| !self.stop_progress.load(Ordering::SeqCst))
+            {
+                self.server
+                    .cancel_transaction_with_message(
+                        Some(id),
+                        None,
+                        "netconf session_terminee",
+                        &author,
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn holding_lock(
+        &self,
+        datastore: nos_north::tls::Datastore,
+    ) -> nos_north::tls::FutureCore<'_, Option<nos_north::tls::NorthboundLock>> {
+        Box::pin(async move {
+            Ok(self
+                .northbound_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&datastore)
+                .cloned())
+        })
+    }
+
+    fn confirmation_state(
+        &self,
+    ) -> nos_north::tls::FutureCore<'_, Option<nos_north::tls::NorthConfirmationState>> {
+        Box::pin(async move {
+            let states = self.server.transaction_states().await?;
+            let now = now().0;
+            Ok(states.into_iter().find_map(|state| {
+                if !matches!(state.state, nos_txn::confirmed::ConfirmationState::Waiting) {
+                    return None;
+                }
+                let remaining_ms = state.brand.until.0.saturating_sub(now);
+                Some(nos_north::tls::NorthConfirmationState {
+                    persist: Some(state.brand.token),
+                    seconds_remaining: remaining_ms.saturating_add(999) / 1000,
+                    user: state.author,
+                })
+            }))
+        })
+    }
+
+    fn confirm(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        let persist_id = persist_id.map(str::to_owned);
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            self.server
+                .confirm_transaction(
+                    None,
+                    persist_id.as_deref(),
+                    Some(&format!("{} confirmer", identity.listener.name())),
+                    &identity.name,
+                )
+                .await?;
+            if let Some(session) = identity.session {
+                self.confirmations_session
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&session);
+            }
+            Ok(())
+        })
+    }
+
+    fn cancel_confirmation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        let persist_id = persist_id.map(str::to_owned);
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            self.server
+                .cancel_transaction_with_message(
+                    None,
+                    persist_id.as_deref(),
+                    &format!("{} annuler_confirmation", identity.listener.name()),
+                    &identity.name,
+                )
+                .await?;
+            if let Some(session) = identity.session {
+                self.confirmations_session
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&session);
+            }
+            Ok(())
+        })
+    }
+
+    fn execute_operation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        device: Option<&DeviceId>,
+        entry: nos_data::codec_json::OperationTree,
+    ) -> nos_north::tls::FutureCore<'_, Option<nos_data::codec_json::OperationTree>> {
+        let identity = identity.clone();
+        let device = device.cloned();
+        let name = entry.operation.steps().last().map(|e| e.name.clone());
+        let id_path = entry
+            .operation
+            .steps()
+            .iter()
+            .find_map(|e| match &e.predicate {
+                nos_data::path::Predicate::Keys(keys) => keys
+                    .iter()
+                    .find(|(name, _)| name == "name")
+                    .and_then(|(_, value)| DeviceId::new(value).ok()),
+                _ => None,
+            });
+        Box::pin(async move {
+            let Some(name) = name else {
+                return Err(unconnected_operation_error("RPC/action sans nom"));
+            };
+            let id = device.or(id_path);
+            match name.as_str() {
+                "sync-from" => {
+                    self.keep_cluster_write()?;
+                    let id =
+                        id.ok_or_else(|| unconnected_operation_error("sync-from sans équipement"))?;
+                    self.server.sync_from(&id, &identity.name).await?;
+                    action_result_sync(&entry, &id, true)
+                }
+                "check-sync" | "compare-config" => {
+                    let id =
+                        id.ok_or_else(|| unconnected_operation_error("action sans équipement"))?;
+                    let report = self.server.verify_drifts(&id).await?;
+                    if name == "check-sync" {
+                        action_result_sync(&entry, &id, report.in_phase())
+                    } else {
+                        action_result_compares(&entry, report.text())
+                            .ok_or_else(|| unconnected_operation_error("compare-config : la sortie YANG ne contient pas de feuille textuelle reconnue"))
+                            .map(Some)
+                    }
+                }
+                "sync-to" => Err(unconnected_operation_error(
+                    "sync-to : aucune commande de J1-J3",
+                )),
+                _ => Err(unconnected_operation_error("RPC/action non raccordée")),
+            }
+        })
+    }
+
+    fn source_module(
+        &self,
+        name: &str,
+        revision: Option<&str>,
+    ) -> nos_north::tls::FutureCore<'_, String> {
+        let name = name.to_owned();
+        let revision = revision.map(str::to_owned);
+        Box::pin(async move {
+            let in_schema = self.schema_server.module_ref(&name);
+            let exact = revision
+                .as_ref()
+                .and_then(|r| self.sources_yang.get(&(name.clone(), Some(r.clone()))));
+            let text = match (&revision, in_schema) {
+                (Some(_), _) if exact.is_some() => exact,
+                (Some(r), Some(module)) if module.revision.as_ref() == Some(r) => self
+                    .sources_yang
+                    .get(&(name.clone(), module.revision.clone()))
+                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
+                (None, Some(module)) => self
+                    .sources_yang
+                    .get(&(name.clone(), module.revision.clone()))
+                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
+                _ => {
+                    return Err(unconnected_operation_error(
+                        "get-schema : module/révision absent du schéma chargé",
+                    ));
+                }
+            };
+            let Some(text) = text else {
+                return Err(unconnected_operation_error(
+                    "get-schema : le texte source de ce module n'est pas conservé",
+                ));
+            };
+            Ok(text.clone())
+        })
+    }
+
+    fn history_log(
+        &self,
+        identity: &nos_north::tls::Identity,
+        limit: usize,
+    ) -> nos_north::tls::FutureCore<'_, Vec<CommitSummary>> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.server.log(None).await.map(|mut log| {
+                log.truncate(limit);
+                log
+            });
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn authorize(
+        &self,
+        _identity: &nos_north::tls::Identity,
+        _action: nos_north::tls::AccessAction,
+        _target: &nos_north::tls::NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        // J4 follows the WP402 contract: any authenticated account is authorized until NACM in J7.
+        Ok(())
+    }
+
+    fn manage_device(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::DeviceResult> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.manage_internal_device(&identity, request).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn commit_queued(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> nos_north::tls::FutureCore<'_, u64> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_commit_queued(&identity, request).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn queue_item_status(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::QueueItemStatus> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_queue_item_status(&identity, item_id).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn queue_item_rollback(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> nos_north::tls::FutureCore<'_, u64> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_queue_item_rollback(&identity, item_id).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn lsa_devices_action(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::LsaAction,
+        devices: Vec<String>,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::tls::LsaDeviceResult>> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .lsa_run_devices_action(&identity, action, devices)
+                .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+}
+
+/// Alias of the future returned by the queue executor.
+type LowerExecutionFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    nos_txn::commit_queue::TerminatedItem,
+                    nos_txn::errors::CommitQueueError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+/// What the executor needs to apply one queue item. The J8 queue stores the encoded plan of each
+/// device, but a plan computed at deposit time would be stale when an older item on the same device
+/// finishes first. The job therefore keeps the wanted configuration of each device and the executor
+/// plans again just before sending. The job is held in memory, keyed by the transaction of the item.
+struct LowerJob {
+    author: String,
+    message: String,
+    targets: Vec<(DeviceId, DataTree)>,
+}
+
+/// What an executed item left behind: the configuration of each changed device before the item
+/// (used by `queue-item-rollback`) and the devices that failed with a sanitized reason.
+#[derive(Clone, Default)]
+struct LowerOutcome {
+    previous: Vec<(DeviceId, DataTree)>,
+    failed: Vec<(DeviceId, String)>,
+}
+
+/// State shared between the facade and the scheduler task of the lower queue.
+struct LowerShared {
+    server: Arc<Server>,
+    jobs: Mutex<HashMap<nos_txn::tracked::IdTransaction, LowerJob>>,
+    outcomes: Mutex<HashMap<u64, LowerOutcome>>,
+}
+
+/// The J8 queue of this node with what the `nos-lsa` operations add around it.
+struct LowerQueue {
+    queue: nos_txn::commit_queue::CommitQueue,
+    shared: Arc<LowerShared>,
+    /// `(user, label)` to item number: the idempotence of `commit-queued`.
+    labels: Mutex<HashMap<(String, String), u64>>,
+    /// Serializes deposits so that a label is looked up and recorded atomically.
+    deposit_lock: tokio::sync::Mutex<()>,
+    _handle: nos_txn::commit_queue::QueueHandle,
+}
+
+/// Queue alarms go to the log: the alarm table belongs to the CLI assembly, not to this node core.
+struct LowerAlarms;
+
+impl nos_txn::commit_queue::AlarmQueueSignal for LowerAlarms {
+    fn raise(
+        &self,
+        alarm: nos_txn::commit_queue::AlarmQueue,
+        element: nos_txn::commit_queue::IdElement,
+        device: Option<&DeviceId>,
+        _text: &str,
+    ) {
+        tracing::warn!(?alarm, item = %element, device = ?device.map(DeviceId::as_str), "commit queue alarm");
+    }
+
+    fn erase(
+        &self,
+        alarm: nos_txn::commit_queue::AlarmQueue,
+        element: nos_txn::commit_queue::IdElement,
+        _device: Option<&DeviceId>,
+    ) {
+        tracing::debug!(?alarm, item = %element, "commit queue alarm cleared");
+    }
+}
+
+/// Submission context of the queue: the connector is not used by an asynchronous deposit.
+struct LowerContext(NetconfConnector);
+
+impl nos_txn::commit_queue::RepositoryContext<NetconfConnector> for LowerContext {
+    fn connector(&self) -> &NetconfConnector {
+        &self.0
+    }
+}
+
+struct LowerExecutor(Arc<LowerShared>);
+
+impl nos_txn::commit_queue::QueueExecutor<NetconfConnector> for LowerExecutor {
+    fn execute<'a>(
+        &'a self,
+        element: &'a nos_txn::commit_queue::ItemQueue,
+    ) -> LowerExecutionFuture<'a> {
+        Box::pin(self.0.run(element))
+    }
+}
+
+/// A failure text for a result or a log: bounded to 256 bytes, never empty.
+fn describe_failure(error: &dyn std::fmt::Display) -> String {
+    let mut text = error.to_string().replace(['\n', '\r'], " ");
+    if text.len() > 256 {
+        let mut cut = 256;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    if text.trim().is_empty() {
+        "the device refused the change".to_owned()
+    } else {
+        text
+    }
+}
+
+fn lsa_denial(label: nos_north::errors::ErrorLabel, message: &str) -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label,
+        path: None,
+        message: message.to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+fn lsa_queue_error(error: nos_txn::errors::CommitQueueError) -> NorthError {
+    NorthError::CommitQueue(Box::new(error))
+}
+
+impl LowerShared {
+    /// Applies one item: the devices one after the other in name order, each in its own transaction
+    /// (so a refusing device does not undo a healthy one), then the error policy decides:
+    /// `continue` goes on and keeps what was done, `rollback` restores the devices already changed,
+    /// `stop` halts the item and locks it. A transient device error is not retried here: it is
+    /// reported like any other failure of the device.
+    async fn run(
+        &self,
+        element: &nos_txn::commit_queue::ItemQueue,
+    ) -> Result<nos_txn::commit_queue::TerminatedItem, nos_txn::errors::CommitQueueError> {
+        use nos_txn::commit_queue::ErrorOption;
+        let job = self
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&element.transaction);
+        let Some(job) = job else {
+            return Err(nos_txn::errors::CommitQueueError::CorruptQueue {
+                reason: "the payload of the item is not held by this process".to_owned(),
+            });
+        };
+        let mut previous = Vec::new();
+        let mut applied = Vec::new();
+        let mut failed: Vec<(DeviceId, String)> = Vec::new();
+        for (id, wanted) in job.targets {
+            let before = self.current_tree(&id).await;
+            match self.apply_one(&id, wanted, &job.message, &job.author).await {
+                Ok(()) => {
+                    if let Some(tree) = before {
+                        previous.push((id.clone(), tree));
+                    }
+                    applied.push(id);
+                }
+                Err(reason) => {
+                    failed.push((id, reason));
+                    if element.option_error != ErrorOption::Continue {
+                        break;
+                    }
+                }
+            }
+        }
+        if !failed.is_empty() && element.option_error == ErrorOption::Rollback {
+            for (id, tree) in previous.iter().rev() {
+                if let Err(reason) = self
+                    .apply_one(id, tree.clone(), &job.message, &job.author)
+                    .await
+                {
+                    tracing::warn!(device = %id, "rollback of a device failed after a queue item error");
+                    failed.push((id.clone(), format!("rollback failed: {reason}")));
+                }
+            }
+            applied.clear();
+            previous.clear();
+        }
+        self.outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                element.id.0,
+                LowerOutcome {
+                    previous,
+                    failed: failed.clone(),
+                },
+            );
+        if element.option_error == ErrorOption::Stop
+            && let Some((device, reason)) = failed.first().cloned()
+        {
+            return Err(nos_txn::errors::CommitQueueError::SendFailed { device, reason });
+        }
+        Ok(nos_txn::commit_queue::TerminatedItem {
+            id: element.id,
+            when: now(),
+            succeeded_all: applied,
+            failed_items: failed,
+        })
+    }
+
+    /// The kept copy of a device, read before an item changes it.
+    async fn current_tree(&self, id: &DeviceId) -> Option<DataTree> {
+        let schema = self.server.models(id).await.ok()?;
+        self.server
+            .store
+            .read_config(id, &schema)
+            .ok()
+            .flatten()
+            .map(|config| config.tree)
+    }
+
+    /// Plans and applies the wanted configuration of one device; the commit author is the caller.
+    async fn apply_one(
+        &self,
+        id: &DeviceId,
+        wanted: DataTree,
+        message: &str,
+        author: &str,
+    ) -> Result<(), String> {
+        let plan = self
+            .server
+            .schedule_transaction(
+                vec![(id.clone(), ModificationTarget::Wanted(wanted))],
+                None,
+                None,
+            )
+            .await
+            .map_err(|e| describe_failure(&e))?;
+        self.server
+            .apply_transaction(&plan, Some(plan.fingerprint), message, author)
+            .await
+            .map(|_| ())
+            .map_err(|e| describe_failure(&e))
+    }
+}
+
+impl LowerQueue {
+    fn known_label(&self, user: &str, label: &str) -> Option<u64> {
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(user.to_owned(), label.to_owned()))
+            .copied()
+    }
+
+    fn remember_label(&self, user: &str, label: String, item: u64) {
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((user.to_owned(), label), item);
+    }
+}
+
+impl ServerCore {
+    /// The queue of the `nos-lsa` operations, opened and started on first use (the scheduler task
+    /// needs a running runtime, which `ServerCore::new` may not have).
+    fn lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
+        let mut slot = self
+            .lower_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let shared = Arc::new(LowerShared {
+            server: Arc::clone(&self.server),
+            jobs: Mutex::new(HashMap::new()),
+            outcomes: Mutex::new(HashMap::new()),
+        });
+        let queue = nos_txn::commit_queue::CommitQueue::open(
+            Arc::clone(&self.server.store),
+            nos_txn::commit_queue::QueueSettings::default(),
+            Arc::new(LowerAlarms),
+        )
+        .map_err(lsa_queue_error)?;
+        let handle = queue
+            .start::<NetconfConnector>(Arc::new(LowerExecutor(Arc::clone(&shared))))
+            .map_err(lsa_queue_error)?;
+        let lower = Arc::new(LowerQueue {
+            queue,
+            shared,
+            labels: Mutex::new(HashMap::new()),
+            deposit_lock: tokio::sync::Mutex::new(()),
+            _handle: handle,
+        });
+        *slot = Some(Arc::clone(&lower));
+        Ok(lower)
+    }
+
+    /// NACM call point of the `nos-lsa` operations (the whole node, no device path).
+    fn authorize_lsa(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::AccessAction,
+    ) -> Result<(), NorthError> {
+        let target = nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        nos_north::tls::Core::authorize(self, identity, action, &target)
+    }
+
+    /// Enqueues the wanted configurations and returns the number of the new item. Nothing is
+    /// written outside the queue: the devices change only when the executor reaches the item.
+    async fn lsa_deposit(
+        &self,
+        lower: &LowerQueue,
+        author: &str,
+        message: String,
+        mode: nos_txn::commit_queue::Mode,
+        option_error: nos_txn::commit_queue::ErrorOption,
+        targets: Vec<(DeviceId, DataTree)>,
+    ) -> Result<u64, NorthError> {
+        let plan = self
+            .server
+            .schedule_transaction(
+                targets
+                    .into_iter()
+                    .map(|(id, tree)| (id, ModificationTarget::Wanted(tree)))
+                    .collect(),
+                None,
+                None,
+            )
+            .await?;
+        // The plan only gives the queue its devices and an identifier; the executor plans again.
+        self.server
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&plan.id);
+        let plan_id = plan.id;
+        let job = LowerJob {
+            author: author.to_owned(),
+            message,
+            targets: plan
+                .devices
+                .iter()
+                .filter(|device| !device.plan.is_empty())
+                .map(|device| (device.sequence.device.clone(), device.plan.desired.clone()))
+                .collect(),
+        };
+        // The job is in place before the deposit: the scheduler may pick the item at once.
+        lower
+            .shared
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plan_id, job);
+        let options = nos_txn::commit_queue::QueueOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: Some(mode),
+            option_error: Some(option_error),
+            lock: false,
+            block_the_others: false,
+            synchronous_timeout: None,
+        };
+        let context = LowerContext(NetconfConnector::new());
+        match lower.queue.deposit(&context, plan, options).await {
+            Ok(nos_txn::commit_queue::Deposition::Identifier(id)) => Ok(id.0),
+            Ok(nos_txn::commit_queue::Deposition::Finished(item)) => Ok(item.id.0),
+            Err(error) => {
+                lower
+                    .shared
+                    .jobs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&plan_id);
+                Err(lsa_queue_error(error))
+            }
+        }
+    }
+
+    /// `commit-queued` on a top node: the candidate holds lower nodes mounted as devices; each one
+    /// gets its plan, and the plans go to the two-stage queue, which sends them to the lower
+    /// nodes. The commit author of the caller travels with the deposit. Nothing is written to a
+    /// lower node here: the queue does it, and writes the top store when the lower nodes answered.
+    async fn lsa_top_commit_queued(
+        &self,
+        top: &Arc<crate::lsa_wiring::TopWiring>,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> Result<u64, NorthError> {
+        use nos_txn::lsa_queue::{LowerNodePayload, LowerNodePlan, LsaDepositResult, LsaOptions};
+        let _cycle = self.candidate_cycle.lock().await;
+        self.verify_candidate_lock(identity)?;
+        let mut candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.clone()))
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        if candidates.is_empty() {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "candidate holds no device configuration",
+            ));
+        }
+        if let Some((id, _)) = candidates
+            .iter()
+            .find(|(id, _)| top.lower_node_of(id).is_none())
+        {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                &format!("device {id} is not a lower node of the placement map"),
+            ));
+        }
+        let transaction = self
+            .server
+            .schedule_transaction(
+                candidates
+                    .iter()
+                    .map(|(id, state)| (id.clone(), ModificationTarget::Wanted(state.tree.clone())))
+                    .collect(),
+                None,
+                None,
+            )
+            .await?;
+        // As for the lower queue: the plan only gives the deposit its devices; the lower nodes
+        // apply the payload themselves, so the local transaction must not stay pending.
+        self.server
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&transaction.id);
+        let mut nodes = BTreeMap::new();
+        for device in transaction
+            .devices
+            .iter()
+            .filter(|device| !device.plan.is_empty())
+        {
+            let Some(entry) = top.lower_node_of(&device.sequence.device) else {
+                continue;
+            };
+            let payload_xml = String::from_utf8(device.plan.load.clone()).map_err(|_| {
+                lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    "the payload of a lower node is not UTF-8",
+                )
+            })?;
+            nodes.insert(
+                entry.id,
+                LowerNodePayload {
+                    base: Some(device.plan.version_base),
+                    // The accepted change is recorded in the top store as the exact payload sent.
+                    encoded_diff: device.plan.load.clone(),
+                    payload_xml,
+                    plan_fingerprint: device.plan.fingerprint,
+                },
+            );
+        }
+        let mut message = "commit-queued".to_owned();
+        if let Some(label) = request.label.as_deref().filter(|label| !label.is_empty()) {
+            message.push_str(&format!(" label {label}"));
+        }
+        let options = LsaOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: Some(if request.atomic {
+                nos_txn::commit_queue::Mode::Atomic
+            } else {
+                nos_txn::commit_queue::Mode::NotAtomic
+            }),
+            error_option: Some(queue_error_option(request.error_option)),
+            sync_timeout: None,
+            author: identity.name.clone(),
+            message,
+            comment: request.comment.clone().unwrap_or_default(),
+        };
+        let plan = LowerNodePlan {
+            transaction: transaction.id,
+            nodes,
+        };
+        let id = match top.deposit(plan, options).await {
+            Ok(LsaDepositResult::AsyncSubmitted { id, .. }) => id.0,
+            Ok(LsaDepositResult::Completed(element)) => element.id.0,
+            Err(error) => {
+                return Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    &describe_failure(&error),
+                ));
+            }
+        };
+        // The candidate is consumed by the deposit, as by a direct commit.
+        {
+            let mut stored = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, _) in &candidates {
+                stored.remove(id);
+            }
+        }
+        self.invalidate_candidate_plans();
+        Ok(id)
+    }
+
+    async fn lsa_commit_queued(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> Result<u64, NorthError> {
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
+        self.keep_cluster_write()?;
+        if let Some(top) = self.server.lsa_top() {
+            return self.lsa_top_commit_queued(&top, identity, request).await;
+        }
+        let lower = self.lower_queue()?;
+        let _serial = lower.deposit_lock.lock().await;
+        let label = request.label.clone().filter(|label| !label.is_empty());
+        if let Some(label) = &label
+            && let Some(item) = lower.known_label(&identity.name, label)
+        {
+            return Ok(item);
+        }
+        let _cycle = self.candidate_cycle.lock().await;
+        self.verify_candidate_lock(identity)?;
+        let mut candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.clone()))
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        if candidates.is_empty() {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "candidate holds no device configuration",
+            ));
+        }
+        // No freshness check against running: the item is planned again when it is executed, and an
+        // older queued item may still be waiting to change the same devices (the candidate is then
+        // legitimately older than running). The last queued candidate wins, as in a commit queue.
+        let mut message = "commit-queued".to_owned();
+        if let Some(comment) = &request.comment {
+            message.push_str(&format!(" comment {comment}"));
+        }
+        if let Some(label) = &label {
+            message.push_str(&format!(" label {label}"));
+        }
+        let mode = if request.atomic {
+            nos_txn::commit_queue::Mode::Atomic
+        } else {
+            nos_txn::commit_queue::Mode::NotAtomic
+        };
+        let item = self
+            .lsa_deposit(
+                &lower,
+                &identity.name,
+                message,
+                mode,
+                queue_error_option(request.error_option),
+                candidates
+                    .iter()
+                    .map(|(id, state)| (id.clone(), state.tree.clone()))
+                    .collect(),
+            )
+            .await?;
+        // The candidate is consumed by the deposit, as by a direct commit.
+        {
+            let mut stored = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, _) in &candidates {
+                stored.remove(id);
+            }
+        }
+        self.invalidate_candidate_plans();
+        if let Some(label) = label {
+            lower.remember_label(&identity.name, label, item);
+        }
+        Ok(item)
+    }
+
+    async fn lsa_queue_item_status(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> Result<nos_north::tls::QueueItemStatus, NorthError> {
+        use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
+        use nos_txn::commit_queue::{IdElement, ItemState, WaitResult};
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Read)?;
+        if let Some(top) = self.server.lsa_top() {
+            return lsa_top_item_status(&top, item_id);
+        }
+        let lower = self.lower_queue()?;
+        let id = IdElement(item_id);
+        let failed_of = |failed: &[(DeviceId, String)]| {
+            failed
+                .iter()
+                .map(|(device, reason)| LsaFailedDevice {
+                    name: device.as_str().to_owned(),
+                    reason: reason.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let status = |state, waiting_for, failed_devices| QueueItemStatus {
+            state,
+            waiting_for,
+            failed_devices,
+        };
+        match lower.queue.state(id) {
+            Some(ItemState::Waiting { wait }) => {
+                // The stored list is the one of the deposit: keep the items still in the queue.
+                let waiting_for = wait
+                    .iter()
+                    .filter(|older| lower.queue.state(**older).is_some())
+                    .map(|older| older.0)
+                    .collect::<Vec<_>>();
+                let state = if waiting_for.is_empty() {
+                    QueueItemState::Executing
+                } else {
+                    QueueItemState::Waiting
+                };
+                Ok(status(state, waiting_for, Vec::new()))
+            }
+            Some(ItemState::InProgress) => {
+                Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
+            }
+            Some(ItemState::Locked { .. }) => {
+                let failed = lower
+                    .shared
+                    .outcomes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&item_id)
+                    .map(|outcome| failed_of(&outcome.failed))
+                    .unwrap_or_default();
+                Ok(status(QueueItemState::Locked, Vec::new(), failed))
+            }
+            None => match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
+                Ok(WaitResult::Finished(item)) => {
+                    let state = if item.failed_items.is_empty() {
+                        QueueItemState::Completed
+                    } else {
+                        QueueItemState::Failed
+                    };
+                    Ok(status(state, Vec::new(), failed_of(&item.failed_items)))
+                }
+                Ok(WaitResult::Timeout) => {
+                    Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
+                }
+                Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::DataMissing,
+                    "unknown queue item",
+                )),
+                Err(error) => Err(lsa_queue_error(error)),
+            },
+        }
+    }
+
+    async fn lsa_queue_item_rollback(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> Result<u64, NorthError> {
+        use nos_txn::commit_queue::{IdElement, WaitResult};
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
+        self.keep_cluster_write()?;
+        if self.server.lsa_top().is_some() {
+            // The two-stage queue of a top node keeps no previous configuration: the rollback of a
+            // top item is a rollback of each lower item, done by the queue's own error policy.
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationNotSupported,
+                "queue-item-rollback is not available on a top node",
+            ));
+        }
+        let lower = self.lower_queue()?;
+        let _serial = lower.deposit_lock.lock().await;
+        let id = IdElement(item_id);
+        let unknown = || {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::DataMissing,
+                "unknown queue item",
+            )
+        };
+        let not_completed = || {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "the queue item is not completed",
+            )
+        };
+        if lower.queue.state(id).is_some() {
+            return Err(not_completed());
+        }
+        let finished = match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
+            Ok(WaitResult::Finished(item)) => item,
+            Ok(WaitResult::Timeout) => return Err(not_completed()),
+            Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => return Err(unknown()),
+            Err(error) => return Err(lsa_queue_error(error)),
+        };
+        if !finished.failed_items.is_empty() {
+            return Err(not_completed());
+        }
+        // The previous configurations are kept in memory: an item executed by an earlier run of the
+        // process cannot be rolled back.
+        let previous = lower
+            .shared
+            .outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item_id)
+            .map(|outcome| outcome.previous.clone())
+            .ok_or_else(unknown)?;
+        self.lsa_deposit(
+            &lower,
+            &identity.name,
+            format!("queue-item-rollback {item_id}"),
+            nos_txn::commit_queue::Mode::Atomic,
+            nos_txn::commit_queue::ErrorOption::Rollback,
+            previous,
+        )
+        .await
+    }
+
+    async fn lsa_run_devices_action(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::LsaAction,
+        devices: Vec<String>,
+    ) -> Result<Vec<nos_north::tls::LsaDeviceResult>, NorthError> {
+        use nos_devices::drifts::SyncState;
+        use nos_north::tls::{LsaAction, LsaDeviceResult, LsaDeviceStatus};
+        self.authorize_lsa(identity, action.access())?;
+        if action == LsaAction::SyncFrom {
+            self.keep_cluster_write()?;
+        }
+        let names = if devices.is_empty() {
+            self.server
+                .list_devices()
+                .await?
+                .into_iter()
+                .map(|device| device.id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        } else {
+            let mut seen = BTreeSet::new();
+            devices
+                .into_iter()
+                .filter(|name| seen.insert(name.clone()))
+                .collect()
+        };
+        let result = |device: String, status, diff, reason| LsaDeviceResult {
+            device,
+            status,
+            diff,
+            reason,
+        };
+        let mut results = Vec::with_capacity(names.len());
+        for name in names {
+            let Ok(id) = DeviceId::new(&name) else {
+                results.push(result(
+                    name,
+                    LsaDeviceStatus::Error,
+                    None,
+                    Some("invalid device name".to_owned()),
+                ));
+                continue;
+            };
+            let entry = match action {
+                LsaAction::SyncFrom => {
+                    match self.server.sync_from_internal(&id, &identity.name).await {
+                        Ok(_) => result(name, LsaDeviceStatus::Ok, None, None),
+                        Err(error) => result(
+                            name,
+                            LsaDeviceStatus::Error,
+                            None,
+                            Some(describe_failure(&error)),
+                        ),
+                    }
+                }
+                LsaAction::CheckSync | LsaAction::CompareConfig => {
+                    match self.server.verify_internal_drifts(&id).await {
+                        Ok(report) => match report.state {
+                            SyncState::InPhase => result(name, LsaDeviceStatus::InSync, None, None),
+                            SyncState::Drift => {
+                                let diff =
+                                    (action == LsaAction::CompareConfig).then(|| report.text());
+                                result(name, LsaDeviceStatus::OutOfSync, diff, None)
+                            }
+                            SyncState::NeverSynced => result(
+                                name,
+                                LsaDeviceStatus::Unknown,
+                                None,
+                                Some("the device was never synchronized".to_owned()),
+                            ),
+                        },
+                        Err(error) => result(
+                            name,
+                            LsaDeviceStatus::Unknown,
+                            None,
+                            Some(describe_failure(&error)),
+                        ),
+                    }
+                }
+            };
+            results.push(entry);
+        }
+        Ok(results)
+    }
+}
+
+/// Status of an element of the two-stage queue of a top node, from its state (active elements) or
+/// from the record of the completed ones.
+fn lsa_top_item_status(
+    top: &crate::lsa_wiring::TopWiring,
+    item_id: u64,
+) -> Result<nos_north::tls::QueueItemStatus, NorthError> {
+    use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
+    use nos_txn::lsa_queue::{LowerNodeFailure, LsaState};
+    let id = nos_txn::commit_queue::IdElement(item_id);
+    let failed_of = |failures: Vec<&LowerNodeFailure>| {
+        failures
+            .into_iter()
+            .map(|failure| LsaFailedDevice {
+                name: failure
+                    .device
+                    .clone()
+                    .unwrap_or_else(|| failure.lower_node.as_str().to_owned()),
+                reason: failure.reason.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let status = |state, waiting_for, failed_devices| QueueItemStatus {
+        state,
+        waiting_for,
+        failed_devices,
+    };
+    if let Some(state) = top.queue().state(id) {
+        let element = top.queue().detail(id).map_err(|error| {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                &describe_failure(&error),
+            )
+        })?;
+        let failures = element
+            .iter()
+            .flat_map(|element| element.nodes.values())
+            .filter_map(|change| change.failure.as_ref())
+            .collect::<Vec<_>>();
+        return Ok(match state {
+            LsaState::Waiting { waiting_for } => status(
+                QueueItemState::Waiting,
+                waiting_for.iter().map(|older| older.0).collect(),
+                Vec::new(),
+            ),
+            LsaState::Submitting | LsaState::WaitingLower { .. } => {
+                status(QueueItemState::Executing, Vec::new(), Vec::new())
+            }
+            LsaState::Completed => status(QueueItemState::Completed, Vec::new(), Vec::new()),
+            LsaState::Failed { .. } => {
+                status(QueueItemState::Failed, Vec::new(), failed_of(failures))
+            }
+            LsaState::Locked { .. } => {
+                status(QueueItemState::Locked, Vec::new(), failed_of(failures))
+            }
+        });
+    }
+    let finished = top.queue().completed(usize::MAX).map_err(|error| {
+        lsa_denial(
+            nos_north::errors::ErrorLabel::OperationFailed,
+            &describe_failure(&error),
+        )
+    })?;
+    match finished.iter().find(|element| element.id == id) {
+        Some(element) if element.failed.is_empty() => {
+            Ok(status(QueueItemState::Completed, Vec::new(), Vec::new()))
+        }
+        Some(element) => Ok(status(
+            QueueItemState::Failed,
+            Vec::new(),
+            failed_of(element.failed.values().collect()),
+        )),
+        None => Err(lsa_denial(
+            nos_north::errors::ErrorLabel::DataMissing,
+            "unknown queue item",
+        )),
+    }
+}
+
+fn queue_error_option(
+    option: nos_north::tls::LsaErrorOption,
+) -> nos_txn::commit_queue::ErrorOption {
+    match option {
+        nos_north::tls::LsaErrorOption::Continue => nos_txn::commit_queue::ErrorOption::Continue,
+        nos_north::tls::LsaErrorOption::Rollback => nos_txn::commit_queue::ErrorOption::Rollback,
+        nos_north::tls::LsaErrorOption::Stop => nos_txn::commit_queue::ErrorOption::Stop,
+    }
+}
+
+/// Host key fingerprint set when a device is created by the
+/// CLI: well-formed, but it matches no key. The connection
+/// is refused until `ssh fetch-host-keys` has recorded the real fingerprint.
+const FINGERPRINT_TO_RECOVER: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn device_cli_error(message: String) -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::MissingElement,
+        path: None,
+        message,
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+/// The server, with the CLI user as commit author (instead of `USER`).
+struct AuthorEngine<'a> {
+    server: &'a Server,
+    author: String,
+}
+
+impl Engine for AuthorEngine<'_> {
+    fn author_by_default(&self) -> String {
+        self.author.clone()
+    }
+
+    fn list_devices(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<Device>, NorthError>> + Send {
+        Engine::list_devices(self.server)
+    }
+
+    fn add_device(
+        &self,
+        device: Device,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
+        Engine::add_device(self.server, device, author)
+    }
+
+    fn remove_device(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
+        Engine::remove_device(self.server, id, author)
+    }
+
+    fn load_models(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<YangContext>, NorthError>> + Send {
+        Engine::load_models(self.server, id, author)
+    }
+
+    fn models(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<Arc<YangContext>, NorthError>> + Send {
+        Engine::models(self.server, id)
+    }
+
+    fn sync_from(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<SyncReport, NorthError>> + Send {
+        Engine::sync_from(self.server, id, author)
+    }
+
+    fn close_transactions(
+        &self,
+        id: &DeviceId,
+        author: &str,
+        reason: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<CommitNumber>, NorthError>> + Send {
+        Engine::close_transactions(self.server, id, author, reason)
+    }
+
+    fn transactions_to_resolve(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<Vec<UnfinishedTransaction>, NorthError>> + Send
+    {
+        Engine::transactions_to_resolve(self.server, id)
+    }
+
+    fn verify_drifts(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<DriftReport, NorthError>> + Send {
+        Engine::verify_drifts(self.server, id)
+    }
+
+    fn drift_detail(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        Engine::drift_detail(self.server, id)
+    }
+
+    fn read_config(
+        &self,
+        id: &DeviceId,
+        version: Option<CommitNumber>,
+    ) -> impl std::future::Future<Output = Result<Option<DataTree>, NorthError>> + Send {
+        Engine::read_config(self.server, id, version)
+    }
+
+    fn compute_plan(
+        &self,
+        id: &DeviceId,
+        target: ModificationTarget,
+    ) -> impl std::future::Future<Output = Result<Plan, NorthError>> + Send {
+        Engine::compute_plan(self.server, id, target)
+    }
+
+    fn apply_plan(
+        &self,
+        plan: &Plan,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<ApplicationReport, NorthError>> + Send {
+        Engine::apply_plan(self.server, plan, fingerprint, message, author)
+    }
+
+    fn log(
+        &self,
+        device: Option<&DeviceId>,
+    ) -> impl std::future::Future<Output = Result<Vec<CommitSummary>, NorthError>> + Send {
+        Engine::log(self.server, device)
+    }
+
+    fn detail_commit(
+        &self,
+        number_value: CommitNumber,
+    ) -> impl std::future::Future<Output = Result<Option<DetailCommit>, NorthError>> + Send {
+        Engine::detail_commit(self.server, number_value)
+    }
+}
+
+impl ServerCore {
+    /// Device management requested by the CLI: same store and same process as the
+    /// RESTCONF and NETCONF gates; permission requested first, writes refused on a cluster follower.
+    async fn manage_internal_device(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+    ) -> Result<nos_north::tls::DeviceResult, NorthError> {
+        use nos_north::tls::{AccessAction, DeviceRequest, DeviceResult};
+        let target = nos_north::tls::NorthboundTarget::Device {
+            id: request.device().clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        if let Some(nacm) = &self.nacm_equipements
+            && let Err(error) = nacm.authorize(identity, &request)
+        {
+            crate::observability::observe_nacm_denial("cli");
+            return Err(error);
+        }
+        nos_north::tls::Core::authorize(self, identity, request.action(), &target)?;
+        if request.action() == AccessAction::Write {
+            self.keep_cluster_write()?;
+        }
+        let author = identity.name.clone();
+        let engine = AuthorEngine {
+            server: &self.server,
+            author: author.clone(),
+        };
+        let simple = |text: String| DeviceResult {
+            text,
+            succeeded: true,
+        };
+        // A node of the bottom stage is synchronized through the cross-stage code (shallow or deep),
+        // not through the plain device path: the same three commands, another engine.
+        if let Some(top) = self.server.lsa_top()
+            && let Some(action) = lower_action_of(&request)
+            && let Some(entry) = top.lower_node_of(request.device())
+        {
+            let target = self
+                .server
+                .lsa_sync_target(
+                    &entry.id,
+                    &entry.inventory_device,
+                    top.is_locked(&entry.id),
+                    &author,
+                )
+                .await?;
+            let outcome = top
+                .run_action(action, target, &author, None)
+                .await
+                .map_err(|error| NorthError::Usage {
+                    message: describe_failure(&error),
+                })?;
+            return Ok(DeviceResult {
+                text: outcome.text,
+                succeeded: outcome.succeeded,
+            });
+        }
+        match request {
+            DeviceRequest::Declare(record) => {
+                self.server.declare_device_cli(record, &author).map(simple)
+            }
+            DeviceRequest::Remove(id) => {
+                let number_value = Engine::remove_device(&engine, &id, &author).await?;
+                Ok(simple(format!("{id} : retiré (commit {number_value})\n")))
+            }
+            DeviceRequest::RecoverHostKeys(id) => self
+                .server
+                .recover_host_keys_cli(&id, &author)
+                .await
+                .map(simple),
+            DeviceRequest::SyncFrom(id) => execute_text(&engine, &id, "sync-from").await,
+            DeviceRequest::CheckSync(id) => execute_text(&engine, &id, "check-sync").await,
+            DeviceRequest::CompareConfig(id) => execute_text(&engine, &id, "compare-config").await,
+        }
+    }
+}
+
+/// Devices that a top service instance targets: the values of its `device` leaves and leaf-lists
+/// (one name per physical device, as the placement map knows them). Names that are not valid
+/// device identifiers are left out; the placement then reports the missing device.
+fn lsa_service_targets(data: &DataTree) -> Vec<DeviceId> {
+    let mut seen = BTreeSet::new();
+    let mut targets = Vec::new();
+    for (_, view) in data.browse() {
+        if view.name() != "device" {
+            continue;
+        }
+        let Some(value) = view.value() else {
+            continue;
+        };
+        if let Ok(id) = DeviceId::new(&value.canonical_form())
+            && seen.insert(id.clone())
+        {
+            targets.push(id);
+        }
+    }
+    targets
+}
+
+/// The cross-stage action behind a `device` command, if it is one of the three that LSA serves.
+fn lower_action_of(
+    request: &nos_north::tls::DeviceRequest,
+) -> Option<crate::lsa_wiring::LowerAction> {
+    use crate::lsa_wiring::LowerAction;
+    use nos_north::tls::DeviceRequest;
+    match request {
+        DeviceRequest::SyncFrom(_) => Some(LowerAction::SyncFrom),
+        DeviceRequest::CheckSync(_) => Some(LowerAction::CheckSync),
+        DeviceRequest::CompareConfig(_) => Some(LowerAction::CompareConfig),
+        DeviceRequest::Declare(_)
+        | DeviceRequest::Remove(_)
+        | DeviceRequest::RecoverHostKeys(_) => None,
+    }
+}
+
+/// Runs the offline command `device <id> <action>` on the running server and returns its text
+/// (errors then result); "success" = exit code 0.
+async fn execute_text(
+    engine: &AuthorEngine<'_>,
+    id: &DeviceId,
+    action: &str,
+) -> Result<nos_north::tls::DeviceResult, NorthError> {
+    let args = vec!["equipement".to_owned(), id.to_string(), action.to_owned()];
+    let (mut output, mut errors) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let code = nos_north::commands::execute(&args, engine, &mut output, &mut errors).await;
+    let mut text = String::from_utf8_lossy(&errors).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output));
+    Ok(nos_north::tls::DeviceResult {
+        text,
+        succeeded: code == nos_north::commands::ExitCode::Success,
+    })
+}
+
+impl Server {
+    fn profile_names(&self) -> Vec<String> {
+        self.profiles
+            .names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Adds the device (address, profile and credentials required; host key to be fetched later) or
+    /// modifies only the fields entered for a known device.
+    fn declare_device_cli(
+        &self,
+        record: nos_north::tls::NorthDeviceRecord,
+        author: &str,
+    ) -> Result<String, NorthError> {
+        use nos_devices::inventory::{CredentialsSource, DeviceModification};
+        let error = |e: DeviceError| NorthError::Device(Box::new(e));
+        let inventory = Inventory::on(&self.store);
+        let profiles = self.profile_names();
+        let source =
+            |(user, password): (String, String)| CredentialsSource::Environment { user, password };
+        let id = record.id.clone();
+        if inventory.obtain(&id).map_err(error)?.is_none() {
+            let (Some(address), Some(profile), Some(identifiers)) =
+                (record.address, record.profile, record.identifiers)
+            else {
+                return Err(device_cli_error(format!(
+                    "{id} : adresse, profil et identifiants sont obligatoires pour un nouvel équipement"
+                )));
+            };
+            self.check_adapter_profile(&id, &profile)
+                .map_err(NorthError::Device)?;
+            let mut device = Device::new(
+                id.as_str(),
+                &address,
+                &profile,
+                source(identifiers),
+                FINGERPRINT_TO_RECOVER,
+            )
+            .map_err(error)?;
+            if let Some(port) = record.port {
+                device = device.with_port(port);
+            }
+            let number_value = inventory
+                .add(device, &profiles, author, now())
+                .map_err(error)?;
+            return Ok(format!(
+                "{id} : ajouté (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
+            ));
+        }
+        if let Some(profile) = &record.profile {
+            self.check_adapter_profile(&id, profile)
+                .map_err(NorthError::Device)?;
+        }
+        let modification = DeviceModification {
+            host: record.address,
+            port: record.port,
+            profile: record.profile,
+            fingerprint_host: None,
+            identifiers: record.identifiers.map(source),
+        };
+        match inventory
+            .modify(&id, modification, &profiles, author, now())
+            .map_err(error)?
+        {
+            Some(number_value) => Ok(format!("{id} : modifié (commit {number_value})\n")),
+            None => Ok(format!("{id} : inchangé\n")),
+        }
+    }
+
+    /// `ssh fetch-host-keys`: reads the host key (verification happens **before** any authentication
+    /// and refuses the dummy fingerprint: the received key is in the error), then records its fingerprint.
+    async fn recover_host_keys_cli(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> Result<String, NorthError> {
+        use nos_connect::errors::ConnectionError;
+        use nos_connect::netconf_transport::{
+            Authentication, HostVerification, Secret, SshTarget, TransportNetconf,
+            TransportTimeouts,
+        };
+        use nos_devices::inventory::DeviceModification;
+        let error = |e: DeviceError| NorthError::Device(Box::new(e));
+        let inventory = Inventory::on(&self.store);
+        let device = inventory
+            .obtain(id)
+            .map_err(error)?
+            .ok_or_else(|| error(DeviceError::UnknownDevice { id: id.clone() }))?;
+        if self
+            .profiles
+            .obtain(&device.profile)
+            .and_then(adapter_settings)
+            .is_some()
+        {
+            return Err(device_cli_error(format!(
+                "{id}: a device managed through an adapter has no SSH host key"
+            )));
+        }
+        let mut target = SshTarget::new_value(
+            &device.host,
+            "nos-empreinte",
+            Authentication::Password(Secret::new(String::new())),
+            HostVerification::Fingerprint(FINGERPRINT_TO_RECOVER.to_owned()),
+        );
+        target.port = device.port;
+        let received_entry =
+            match TransportNetconf::connect_ssh(&target, TransportTimeouts::default()).await {
+                Err(e) => match e.cause() {
+                    ConnectionError::HostKeyRefused {
+                        fingerprint_received,
+                        ..
+                    } => fingerprint_received.clone(),
+                    _ => return Err(error(DeviceError::from_connection(id.clone(), e))),
+                },
+                Ok(_) => {
+                    return Err(device_cli_error(format!(
+                        "{id} : la clé d'hôte n'a pas pu être lue"
+                    )));
+                }
+            };
+        if received_entry == device.fingerprint_host {
+            return Ok(format!("{id} : clé d'hôte inchangée {received_entry}\n"));
+        }
+        let modification = DeviceModification {
+            fingerprint_host: Some(received_entry.clone()),
+            ..DeviceModification::default()
+        };
+        inventory
+            .modify(id, modification, &self.profile_names(), author, now())
+            .map_err(error)?;
+        Ok(format!("{id} : clé d'hôte enregistrée {received_entry}\n"))
+    }
+}
+
+fn observe_listener_call<T>(
+    identity: &nos_north::tls::Identity,
+    outcome: &Result<T, NorthError>,
+    start: std::time::Instant,
+    transaction_id: Option<String>,
+) {
+    let listener = identity.listener.name();
+    let span = crate::observability::span_request_j4(
+        listener,
+        &identity.name,
+        &identity.address.to_string(),
+        None,
+    );
+    if let Some(transaction_id) = transaction_id.as_deref() {
+        span.record("transaction_id", transaction_id);
+    }
+    let _guard = span.enter();
+    tracing::info!(
+        outcome = if outcome.is_ok() { "succes" } else { "erreur" },
+        duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        "requête traitée par le cœur"
+    );
+    let error_tag = outcome.as_ref().err().and_then(|error| match error {
+        NorthError::Protocol { label, .. } => Some(label.text()),
+        _ => None,
+    });
+    crate::observability::observe_request_j4(listener, outcome.is_ok(), error_tag, start.elapsed());
+}
+
+#[derive(Default)]
+struct SchemasState {
+    by_fingerprint: HashMap<SchemaFingerprint, Arc<YangContext>>,
+    by_device: HashMap<DeviceId, (Vec<String>, Arc<YangContext>)>,
+    recent_closures: HashMap<DeviceId, Vec<CommitNumber>>,
+}
+
+/// J1 engine opening the store and the configured paths.
+pub struct Server {
+    data: PathBuf,
+    store: Arc<Store>,
+    audit_log: nos_store::audit::AuditLog,
+    table_alarms: Arc<nos_devices::alarms::AlarmTable>,
+    adapters: Option<AdaptersRuntime>,
+    profiles: ProfileRegistry,
+    cache: CacheSchemas,
+    schemas: Mutex<SchemasState>,
+    locks: LockManager,
+    settings: TransactionSettings,
+    transactions: Mutex<HashMap<nos_txn::tracked::IdTransaction, Transaction>>,
+    return_prepared: Mutex<Option<PrepareReturn>>,
+    services_registry: Arc<ServicePointRegistry>,
+    packages: Vec<PackageState>,
+    schemas_services: Arc<SchemaServices>,
+    memory_services: Mutex<Option<ServiceMemory>>,
+    loader_j6: Mutex<Option<Arc<nos_compat::loader::Loader>>>,
+    bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
+    /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
+    lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
+}
+
+#[derive(Default)]
+struct SchemaServices {
+    by_device: Mutex<BTreeMap<String, Arc<YangContext>>>,
+    by_package: Mutex<BTreeMap<String, Arc<YangContext>>>,
+    profiles: Mutex<HashMap<String, String>>,
+}
+
+#[derive(Clone, Copy)]
+enum ServiceOperationKind {
+    Create,
+    Modify,
+    Delete,
+    Redeploy,
+}
+
+/// Fine-grained service instance lock guard kept during application.
+pub struct ServiceLockGuard {
+    _guard: LockGuard,
+}
+
+impl FournisseurSchemasService for SchemaServices {
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+        self.by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(device)
+            .cloned()
+    }
+    fn profile(&self, device: &str) -> Option<String> {
+        self.profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(device)
+            .cloned()
+    }
+    fn devices(&self) -> Vec<String> {
+        self.by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+impl Server {
+    /// Returns a counted reference to the store for starting the Raft transport.
+    pub fn shared_store(&self) -> Arc<Store> {
+        Arc::clone(&self.store)
+    }
+
+    /// Attaches a package loader for commands run outside the daemon.
+    pub fn attach_loader_j6(&self, loader: Arc<nos_compat::loader::Loader>) {
+        *self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(loader);
+    }
+
+    /// Registers an external callback provided by the J6 Python bridge in the service registry.
+    pub fn record_external_callback(
+        &self,
+        point: &str,
+        callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback>,
+    ) -> Result<()> {
+        let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
+            Arc::new(CallbackTraceAdapter(callback));
+        self.services_registry
+            .record_external_callback(point, callback)
+            .map_err(|error| anyhow::anyhow!("enregistrement du point de service {point}: {error}"))
+    }
+
+    /// Opens the NOS store in the configured data directory.
+    ///
+    /// Input: `configuration`, the resolved server paths.
+    /// Output: the [`Server`] instance ready to run commands.
+    /// Errors: data directory creation, redb store opening, profile reading
+    /// or schema cache initialization impossible.
+    ///
+    /// ```no_run
+    /// use std::path::PathBuf;
+    /// use nos_server::assembly::Server;
+    /// use nos_server::config::Configuration;
+    ///
+    /// let config = Configuration {
+    ///     data: PathBuf::from("/tmp/nos-donnees"),
+    ///     cache_schemas: PathBuf::from("/tmp/nos-schemas"),
+    ///     profiles: PathBuf::from("./profils"),
+    ///     ..Configuration::default()
+    /// };
+    /// let Ok(_server) = Server::open(&config) else { return; };
+    /// ```
+    pub fn open(configuration: &Configuration) -> Result<Self> {
+        Self::open_with_admission(configuration, true)
+    }
+
+    /// Opens the server applying the community profile admission policy.
+    pub fn open_with_admission(
+        configuration: &Configuration,
+        admit_community_profiles: bool,
+    ) -> Result<Self> {
+        let registry_path = configuration.profiles.join("registre.yaml");
+        let support_levels = if registry_path.is_file() {
+            crate::config::load_profile_registry_levels(&registry_path)?
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        Self::open_with_registry(configuration, admit_community_profiles, &support_levels)
+    }
+
+    /// Opens the server with the admission policy and the levels read from a J5 registry.
+    pub fn open_with_registry(
+        configuration: &Configuration,
+        admit_community_profiles: bool,
+        support_levels: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
+        std::fs::create_dir_all(&configuration.data).with_context(|| {
+            format!(
+                "création du répertoire de données {}",
+                configuration.data.display()
+            )
+        })?;
+        let store = Arc::new(
+            Store::open(
+                &configuration.data.join("store.redb"),
+                StoreOptions::default(),
+            )
+            .with_context(|| {
+                format!("ouverture du magasin dans {}", configuration.data.display())
+            })?,
+        );
+        let audit_log = nos_store::audit::AuditLog::open(
+            Arc::clone(&store),
+            nos_store::audit::ConfigAudit::default(),
+        )
+        .context("ouverture du journal d'audit J7")?;
+        let table_alarms = Arc::new(
+            nos_devices::alarms::AlarmTable::open(
+                Arc::clone(&store),
+                nos_devices::alarms::AlarmSettings::by_default(),
+            )
+            .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
+        );
+        let profiles = load_server_profiles_with_levels(
+            &configuration.profiles,
+            admit_community_profiles,
+            support_levels,
+        )?;
+        let cache = CacheSchemas::new(configuration.cache_schemas.clone())
+            .context("initialisation du cache des modèles")?;
+        let services_registry = Arc::new(ServicePointRegistry::new());
+        let schemas_services = Arc::new(SchemaServices::default());
+        let devices = Inventory::on(&store)
+            .list_entries()
+            .context("lecture de l'inventaire au démarrage")?;
+        let mut service_profiles = schemas_services
+            .profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for device in devices {
+            service_profiles.insert(device.id.to_string(), device.profile);
+        }
+        drop(service_profiles);
+        let packages = if configuration.packages.is_some() || configuration.substitute.is_some() {
+            load_services(configuration, &services_registry, &schemas_services)?
+        } else {
+            Vec::new()
+        };
+        let adapters = configuration
+            .adapters
+            .as_ref()
+            .map(|section| {
+                AdaptersRuntime::open(section, Arc::clone(&store), Arc::clone(&table_alarms))
+            })
+            .transpose()?;
+        Ok(Self {
+            data: configuration.data.clone(),
+            store,
+            audit_log,
+            table_alarms,
+            adapters,
+            profiles,
+            cache,
+            schemas: Mutex::new(SchemasState::default()),
+            locks: LockManager::new(),
+            settings: TransactionSettings {
+                prepare_timeout: configuration.transactions.prepare_timeout,
+                decision_timeout: configuration.transactions.decision_timeout,
+                confirmation_timeout: configuration.transactions.confirmation_timeout,
+                parallelism: configuration.transactions.parallelism,
+                lock_timeout: Some(configuration.transactions.lock_timeout),
+                ..TransactionSettings::default()
+            },
+            transactions: Mutex::new(HashMap::new()),
+            return_prepared: Mutex::new(None),
+            services_registry,
+            packages,
+            schemas_services,
+            memory_services: Mutex::new(None),
+            loader_j6: Mutex::new(None),
+            bridge_j6: Mutex::new(None),
+            lsa_top: Mutex::new(None),
+        })
+    }
+
+    /// Attaches the LSA wiring of a top node. Services, `device` commands and the queue of the
+    /// gates go through it from then on; without it nothing changes.
+    pub fn attach_lsa_top(&self, top: Arc<crate::lsa_wiring::TopWiring>) {
+        *self.lsa_top.lock().unwrap_or_else(PoisonError::into_inner) = Some(top);
+    }
+
+    /// Detaches the LSA wiring (shutdown): it holds this server as its inventory source, so the
+    /// link is cut to let the server be dropped.
+    pub fn detach_lsa_top(&self) -> Option<Arc<crate::lsa_wiring::TopWiring>> {
+        self.lsa_top
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// The LSA wiring of a top node, if the server plays that role.
+    pub fn lsa_top(&self) -> Option<Arc<crate::lsa_wiring::TopWiring>> {
+        self.lsa_top
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Everything the cross-stage synchronization needs about a lower node mounted as `device`:
+    /// the schema of its service models (loaded from the node when it is not known yet), the read
+    /// filter of its profile and the comparison mode. `locked` comes from the queue.
+    async fn lsa_sync_target(
+        &self,
+        node: &nos_devices::lsa::LowerNodeId,
+        device: &DeviceId,
+        locked: bool,
+        author: &str,
+    ) -> Result<nos_devices::lsa_sync::LowerSyncTarget, NorthError> {
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(NorthError::Device)?;
+        let schema = match self.obtain_or_rebuild_schema(&record, profile) {
+            Ok(schema) => schema,
+            Err(error) if matches!(*error, DeviceError::UnknownCapabilities { .. }) => {
+                // First contact: the capabilities of the node are learned before anything is read.
+                self.load_models_internal(device, author).await?
+            }
+            Err(error) => return Err(NorthError::Device(error)),
+        };
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(NorthError::Device)?;
+        let settings = record
+            .offline_settings(profile)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let filter = nos_devices::sync::build_filter(device, &settings)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let service_filter_xml = match filter {
+            nos_connect::netconf_client::Filter::Subtree(bytes) => String::from_utf8(bytes)
+                .map_err(|_| NorthError::Usage {
+                    message: "the profile read filter is not UTF-8".to_owned(),
+                })?,
+            nos_connect::netconf_client::Filter::XPath(_) => {
+                return Err(NorthError::Usage {
+                    message: "an XPath filter does not suit LSA synchronization".to_owned(),
+                });
+            }
+        };
+        Ok(nos_devices::lsa_sync::LowerSyncTarget {
+            lower_node: node.clone(),
+            device_id: device.clone(),
+            schema,
+            service_filter_xml,
+            default_mode: settings.defaults_mode,
+            locked,
+        })
+    }
+
+    /// Resolves unfinished transactions before the J4 gates are opened.
+    pub async fn resume_at_startup(&self) -> Result<nos_txn::transaction::ResumptionReport> {
+        self.resume_transactions("systeme", false)
+            .await
+            .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
+    }
+
+    /// Persists the pending changes of the J7 alarm table.
+    pub fn persist_alarms_j7(&self) -> Result<usize> {
+        self.table_alarms
+            .persist()
+            .map_err(|_| anyhow::anyhow!("persistance de la table d'alarmes impossible"))
+    }
+
+    fn lock_schemas(&self) -> MutexGuard<'_, SchemasState> {
+        self.schemas.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn folder_libraries(&self) -> PathBuf {
+        self.data.join("schemas")
+    }
+
+    fn schema_device_path(&self, id: &DeviceId) -> PathBuf {
+        self.folder_libraries().join(format!("{id}.xml"))
+    }
+
+    fn schema_fingerprint_path(&self, fingerprint: &SchemaFingerprint) -> PathBuf {
+        self.folder_libraries().join(format!("{fingerprint}.xml"))
+    }
+
+    fn record_schema(
+        &self,
+        id: &DeviceId,
+        capabilities: Vec<String>,
+        schema: Arc<YangContext>,
+    ) -> Arc<YangContext> {
+        let fingerprint = schema.fingerprint();
+        let canonical_form = {
+            let mut state = self.lock_schemas();
+            let ctx = Arc::clone(
+                state
+                    .by_fingerprint
+                    .entry(fingerprint)
+                    .or_insert_with(|| Arc::clone(&schema)),
+            );
+            state
+                .by_device
+                .insert(id.clone(), (capabilities.clone(), Arc::clone(&ctx)));
+            ctx
+        };
+        self.publish_service_schema(id, &canonical_form);
+
+        let folder = self.folder_libraries();
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) => {
+                let xml = canonical_form.xml_library();
+                let device_content = encode_device_schema(&capabilities, &xml);
+                write_atomic(&self.schema_device_path(id), device_content.as_bytes());
+                write_atomic(&self.schema_fingerprint_path(&fingerprint), xml.as_bytes());
+            }
+            Err(e) => {
+                tracing::warn!(
+                    folder = %folder.display(),
+                    error = %e,
+                    "échec de la création du répertoire de bibliothèques de schémas"
+                );
+            }
+        }
+
+        canonical_form
+    }
+
+    fn publish_service_schema(&self, id: &DeviceId, schema: &Arc<YangContext>) {
+        self.schemas_services
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_string(), Arc::clone(schema));
+        match Inventory::on(&self.store).obtain(id) {
+            Ok(Some(device)) => {
+                self.schemas_services
+                    .profiles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id.to_string(), device.profile);
+            }
+            Ok(None) => {
+                tracing::error!(device = %id, "équipement absent lors de l'inscription du schéma service")
+            }
+            Err(error) => {
+                tracing::error!(device = %id, error = %error, "lecture de l'équipement lors de l'inscription du schéma service impossible")
+            }
+        }
+    }
+
+    fn device_and_profile(
+        &self,
+        id: &DeviceId,
+    ) -> Result<(Device, &DeviceProfile), Box<DeviceError>> {
+        let eq = Inventory::on(&self.store)
+            .obtain(id)
+            .map_err(Box::new)?
+            .ok_or_else(|| Box::new(DeviceError::UnknownDevice { id: id.clone() }))?;
+        let profile = self.profiles.obtain(&eq.profile).ok_or_else(|| {
+            Box::new(DeviceError::UnknownProfile {
+                profile: eq.profile.clone(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })?;
+        Ok((eq, profile))
+    }
+
+    fn obtain_or_rebuild_schema(
+        &self,
+        eq: &Device,
+        profile: &DeviceProfile,
+    ) -> Result<Arc<YangContext>, Box<DeviceError>> {
+        if let Some(settings) = adapter_settings(profile) {
+            // The models of an adapter device come from its package, not from a NETCONF hello.
+            let adapter = self
+                .adapter_of(eq, profile)?
+                .ok_or_else(|| Box::new(DeviceError::UnknownDevice { id: eq.id.clone() }))?;
+            let canonical = {
+                let mut state = self.lock_schemas();
+                Arc::clone(
+                    state
+                        .by_fingerprint
+                        .entry(adapter.schema.fingerprint())
+                        .or_insert_with(|| Arc::clone(&adapter.schema)),
+                )
+            };
+            tracing::trace!(package = %settings.package, "models of an adapter device");
+            self.publish_service_schema(&eq.id, &canonical);
+            return Ok(canonical);
+        }
+        if eq.capabilities.is_empty() {
+            self.lock_schemas().by_device.remove(&eq.id);
+            return Err(Box::new(DeviceError::UnknownCapabilities {
+                device: eq.id.clone(),
+            }));
+        }
+
+        {
+            let mut state = self.lock_schemas();
+            if let Some((caps_mem, ctx)) = state.by_device.get(&eq.id) {
+                if *caps_mem == eq.capabilities {
+                    self.publish_service_schema(&eq.id, ctx);
+                    return Ok(Arc::clone(ctx));
+                }
+                state.by_device.remove(&eq.id);
+            }
+        }
+
+        let dev_path = self.schema_device_path(&eq.id);
+        if let Ok(bytes) = std::fs::read(&dev_path)
+            && let Some((caps_fichier, xml)) = decode_device_schema(&bytes)
+            && caps_fichier == eq.capabilities
+            && let Ok(set) = ModuleSet::from_library_xml(xml, "ietf-datastores:running")
+        {
+            let fp = set.fingerprint();
+            let found = self.lock_schemas().by_fingerprint.get(&fp).cloned();
+            if let Some(ctx) = found {
+                self.lock_schemas()
+                    .by_device
+                    .insert(eq.id.clone(), (eq.capabilities.clone(), Arc::clone(&ctx)));
+                self.publish_service_schema(&eq.id, &ctx);
+                return Ok(ctx);
+            }
+            if let Ok(builder) = ContextBuilder::from_set(&set, &self.cache)
+                && let Ok(compile) = builder.compile()
+            {
+                let ctx = Arc::new(compile);
+                return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx));
+            }
+        }
+
+        let mut set = ModuleSet::from_capabilities(&eq.capabilities).map_err(|source| {
+            Box::new(DeviceError::Models {
+                device: eq.id.clone(),
+                source,
+            })
+        })?;
+
+        if profile.modules.source == ModelSource::GetSchema {
+            let mut additions = Vec::new();
+            for name in &profile.modules.departure {
+                let already_present = set
+                    .entries()
+                    .iter()
+                    .any(|e| e.name == *name && e.conformance == Conformance::Implemented);
+                if !already_present {
+                    additions.push(ModuleEntry::new_value(name, None, Conformance::Implemented));
+                }
+            }
+            if !additions.is_empty() {
+                let complement = ModuleSet::from_entries(additions).map_err(|source| {
+                    Box::new(DeviceError::Models {
+                        device: eq.id.clone(),
+                        source,
+                    })
+                })?;
+                set.complete_with(&complement).map_err(|source| {
+                    Box::new(DeviceError::Models {
+                        device: eq.id.clone(),
+                        source,
+                    })
+                })?;
+            }
+        }
+
+        profile
+            .apply_selection(&mut set)
+            .map_err(|e| Box::new(DeviceError::from_connection(eq.id.clone(), e)))?;
+
+        let fp = set.fingerprint();
+        let found = self.lock_schemas().by_fingerprint.get(&fp).cloned();
+        if let Some(ctx) = found {
+            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx));
+        }
+
+        let builder = ContextBuilder::from_set(&set, &self.cache).map_err(|source| {
+            Box::new(DeviceError::Models {
+                device: eq.id.clone(),
+                source,
+            })
+        })?;
+        let compile = builder.compile().map_err(|source| {
+            Box::new(DeviceError::Models {
+                device: eq.id.clone(),
+                source,
+            })
+        })?;
+        let ctx = Arc::new(compile);
+        Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx))
+    }
+
+    async fn load_models_internal(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> Result<Arc<YangContext>, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return self
+                .obtain_or_rebuild_schema(&eq, profile)
+                .map_err(NorthError::Device);
+        }
+        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let connector = NetconfConnector::per_profile(profile.clone());
+        let mut session = connector.open(&target, None).await.map_err(|e| {
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
+        })?;
+
+        let caps = session.capabilities().all_of_them.clone();
+        let schema_existing = {
+            let state = self.lock_schemas();
+            state.by_device.get(&eq.id).and_then(|(caps_mem, ctx)| {
+                (!caps_mem.is_empty() && *caps_mem == caps).then(|| Arc::clone(ctx))
+            })
+        };
+
+        let res_schema = if let Some(ctx) = schema_existing {
+            Ok(ctx)
+        } else {
+            let mut cache = self.cache.clone();
+            nos_devices::sync::load_models(&eq.id, &mut session, profile, &mut cache).await
+        };
+
+        if let Err(e) = session.close().await {
+            tracing::warn!(
+                device = %eq.id,
+                error = %e,
+                "échec de la fermeture de session NETCONF"
+            );
+        }
+
+        let schema = res_schema.map_err(|e| NorthError::Device(Box::new(e)))?;
+        Inventory::on(&self.store)
+            .memorize_capabilities(&eq.id, &caps, author, now())
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+
+        Ok(self.record_schema(&eq.id, caps, schema))
+    }
+
+    async fn sync_from_internal(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> Result<SyncReport, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
+            return self.sync_from_adapter(&eq, adapter, author).await;
+        }
+        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let connector = NetconfConnector::per_profile(profile.clone());
+        let mut session = connector.open(&target, None).await.map_err(|e| {
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
+        })?;
+
+        let caps_session = session.capabilities().all_of_them.clone();
+        let schema_already_ready = if !eq.capabilities.is_empty() && eq.capabilities == caps_session
+        {
+            self.obtain_or_rebuild_schema(&eq, profile).ok()
+        } else {
+            None
+        };
+
+        let schema = match schema_already_ready {
+            Some(ctx) => ctx,
+            None => {
+                let mut cache = self.cache.clone();
+                match nos_devices::sync::load_models(&eq.id, &mut session, profile, &mut cache)
+                    .await
+                {
+                    Ok(ctx) => ctx,
+                    Err(e) => {
+                        if let Err(err_ferm) = session.close().await {
+                            tracing::warn!(
+                                device = %eq.id,
+                                error = %err_ferm,
+                                "échec de la fermeture de session NETCONF"
+                            );
+                        }
+                        return Err(NorthError::Device(Box::new(e)));
+                    }
+                }
+            }
+        };
+
+        let settings = session.settings().cloned();
+        let outcome = nos_devices::sync::sync_on_session(
+            &mut session,
+            &eq,
+            settings.as_ref(),
+            &schema,
+            &self.store,
+            author,
+            now(),
+        )
+        .await;
+
+        if let Err(e) = session.close().await {
+            tracing::warn!(
+                device = %eq.id,
+                error = %e,
+                "échec de la fermeture de session NETCONF"
+            );
+        }
+
+        let report = outcome.map_err(|e| NorthError::Device(Box::new(e)))?;
+        tracing::info!(
+            device = %eq.id,
+            version = ?report.version,
+            size = report.size,
+            duration_ms = report.duration.as_millis() as u64,
+            "sync-from terminé"
+        );
+
+        self.record_schema(&eq.id, report.capabilities.clone(), schema);
+
+        // Any call to `sync_from` outside `Command::SyncFrom` must close
+        // unfinished transactions (WP127 spec). If closing fails here, we
+        // log the error and still return the sync report
+        // (`commands.rs` contract: `Command::SyncFrom` displays the report then
+        // calls `close_transactions` again, an idempotent operation).
+        match nos_txn::tracked::close_transactions_unfinished(
+            &self.store,
+            &eq.id,
+            author,
+            now(),
+            &format!("sync-from {}", eq.id),
+        ) {
+            Ok(commits_clos) => {
+                if !commits_clos.is_empty() {
+                    self.lock_schemas()
+                        .recent_closures
+                        .insert(eq.id.clone(), commits_clos);
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    device = %eq.id,
+                    error = %e,
+                    "échec de la clôture des transactions inachevées après sync-from"
+                );
+            }
+        }
+
+        Ok(report)
+    }
+
+    async fn verify_internal_drifts(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
+            return self.verify_adapter_drifts(&eq, adapter).await;
+        }
+
+        let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
+            Ok(s) => s,
+            Err(e) if matches!(*e, DeviceError::UnknownCapabilities { .. }) => {
+                let empty = ContextBuilder::new().compile().map_err(|source| {
+                    NorthError::Device(Box::new(DeviceError::Models {
+                        device: eq.id.clone(),
+                        source,
+                    }))
+                })?;
+                Arc::new(empty)
+            }
+            Err(e) => return Err(NorthError::Device(e)),
+        };
+
+        let connector = NetconfConnector::per_profile(profile.clone());
+        nos_devices::drifts::verify_drifts(&connector, &eq, None, &schema, &self.store)
+            .await
+            .map_err(|e| NorthError::Device(Box::new(e)))
+    }
+
+    fn read_internal_config(
+        &self,
+        id: &DeviceId,
+        version: Option<CommitNumber>,
+    ) -> Result<Option<DataTree>, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+
+        let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
+            Ok(s) => s,
+            Err(e)
+                if version.is_none() && matches!(*e, DeviceError::UnknownCapabilities { .. }) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(NorthError::Device(e)),
+        };
+
+        match version {
+            None => self
+                .store
+                .read_config(id, &schema)
+                .map(|opt| opt.map(|c| c.tree))
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+            Some(number_value) => self
+                .store
+                .read_version(id, number_value, &schema)
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+        }
+    }
+
+    fn compute_plan_internal(
+        &self,
+        id: &DeviceId,
+        target: ModificationTarget,
+    ) -> Result<Plan, NorthError> {
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Err(NorthError::Usage {
+                message: format!(
+                    "{id}: a device managed through an adapter is changed with the transaction commands"
+                ),
+            });
+        }
+        let settings = eq
+            .offline_settings(profile)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let schema = self
+            .obtain_or_rebuild_schema(&eq, profile)
+            .map_err(NorthError::Device)?;
+        let inventory = Inventory::on(&self.store);
+        nos_txn::plan::prepare_plan(id, target, &inventory, &self.store, &schema, &settings)
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
+    }
+
+    async fn apply_plan_internal(
+        &self,
+        plan: &Plan,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> Result<ApplicationReport, NorthError> {
+        let (eq, profile) = self
+            .device_and_profile(&plan.device)
+            .map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Err(NorthError::Usage {
+                message: format!(
+                    "{}: a device managed through an adapter is changed with the transaction commands",
+                    plan.device
+                ),
+            });
+        }
+        let settings = eq
+            .offline_settings(profile)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let schema = self
+            .obtain_or_rebuild_schema(&eq, profile)
+            .map_err(NorthError::Device)?;
+        let connector = NetconfConnector::per_profile(profile.clone());
+        let options = OptionsApplication {
+            fingerprint_expected: fingerprint,
+            timestamp: now(),
+            author: author.to_owned(),
+            message: message.to_owned(),
+            schema,
+            settings,
+        };
+        // This path explicitly calls `NetconfConnector`; the other transports are
+        // wired by later packages, even if the profile declares several.
+        let transport = "netconf";
+        let transaction_id = plan.id.to_string();
+        let span =
+            crate::observability::span_transaction_j5(&transaction_id, &profile.name, transport);
+        let start = std::time::Instant::now();
+        let outcome =
+            nos_txn::application::apply_plan(plan, &connector, &eq, &self.store, &options)
+                .instrument(span)
+                .await
+                .map_err(|e| NorthError::Transaction(Box::new(e)));
+        let network_error = matches!(
+            &outcome,
+            Err(NorthError::Transaction(error))
+                if matches!(error.as_ref(), nos_txn::errors::TxnError::DeviceFailure { source, .. }
+                    if matches!(source.cause(),
+                        nos_connect::errors::ConnectionError::Network { .. }
+                            | nos_connect::errors::ConnectionError::Ssh { .. }
+                            | nos_connect::errors::ConnectionError::TimeoutExceeded { .. }
+                            | nos_connect::errors::ConnectionError::ClosedSession
+                            | nos_connect::errors::ConnectionError::InvalidFrame { .. }))
+        );
+        crate::observability::observer_transaction_j5(
+            &profile.name,
+            transport,
+            outcome.is_ok(),
+            network_error,
+            start.elapsed(),
+        );
+        outcome
+    }
+
+    fn schema_for_commit(&self, fingerprint: &SchemaFingerprint) -> Option<Arc<YangContext>> {
+        let found = self.lock_schemas().by_fingerprint.get(fingerprint).cloned();
+        if let Some(ctx) = found {
+            return Some(ctx);
+        }
+
+        let path_borrowed = self.schema_fingerprint_path(fingerprint);
+        if let Ok(bytes) = std::fs::read(&path_borrowed)
+            && let Ok(set) = ModuleSet::from_library_xml(&bytes, "ietf-datastores:running")
+            && let Ok(builder) = ContextBuilder::from_set(&set, &self.cache)
+            && let Ok(compile) = builder.compile()
+        {
+            let ctx = Arc::new(compile);
+            let mut state = self.lock_schemas();
+            let canonical_form = Arc::clone(
+                state
+                    .by_fingerprint
+                    .entry(ctx.fingerprint())
+                    .or_insert_with(|| Arc::clone(&ctx)),
+            );
+            return Some(canonical_form);
+        }
+
+        let devices = match Inventory::on(&self.store).list_entries() {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::error!(error = %error, "lecture de l'inventaire pour retrouver un schéma impossible");
+                return None;
+            }
+        };
+        for eq in devices {
+            if let Some(profile) = self.profiles.obtain(&eq.profile)
+                && let Ok(ctx) = self.obtain_or_rebuild_schema(&eq, profile)
+                && ctx.fingerprint() == *fingerprint
+            {
+                return Some(ctx);
+            }
+        }
+        None
+    }
+
+    fn memory_service(&self) -> Result<ServiceMemory, nos_services::errors::ServiceError> {
+        let mut memory = self
+            .memory_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if memory.is_none() {
+            *memory = Some(load_memory_store(&self.store).map_err(|error| {
+                nos_services::errors::ServiceError::MemoryStorage {
+                    reason: error.to_string(),
+                }
+            })?);
+        }
+        memory
+            .clone()
+            .ok_or_else(|| nos_services::errors::ServiceError::MemoryStorage {
+                reason: "mémoire de service indisponible".to_owned(),
+            })
+    }
+
+    fn schema_service(&self, point: &str) -> Option<Arc<YangContext>> {
+        let schemas = self
+            .schemas_services
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let packages = self
+            .schemas_services
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        schemas
+            .values()
+            .chain(packages.values())
+            .find_map(|schema| {
+                fn find_it(node: nos_yang::schema::NodeSchema<'_>, point: &str) -> bool {
+                    if node.service_point().as_deref() == Some(point) {
+                        return true;
+                    }
+                    node.children_data()
+                        .into_iter()
+                        .any(|child| find_it(child, point))
+                }
+                schema
+                    .roots()
+                    .into_iter()
+                    .any(|root| find_it(root, point))
+                    .then(|| Arc::clone(schema))
+            })
+    }
+
+    fn point_instance(&self, instance: &IdInstance) -> Option<String> {
+        let path = instance.path().ok()?;
+        let step = path.steps().first()?;
+        let module = step.module.as_deref()?;
+        let devices = self
+            .schemas_services
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let packages = self
+            .schemas_services
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        devices
+            .values()
+            .chain(packages.values())
+            .find_map(|schema| {
+                schema
+                    .node(&format!("/{module}:{}", step.name))
+                    .ok()
+                    .and_then(|node| node.service_point())
+            })
+    }
+
+    /// Counts the persisted instances whose schema resolves the service point.
+    pub fn active_service_instances(&self) -> Result<BTreeMap<String, f64>> {
+        let mut counts = BTreeMap::new();
+        for key in self.store.annex_keys(MEMORY_ANNEX_PREFIX)? {
+            let Some(text) = key.strip_prefix(MEMORY_ANNEX_PREFIX) else {
+                continue;
+            };
+            let path = nos_data::path::DataPath::parse(text)
+                .with_context(|| format!("chemin d'instance invalide dans l'annexe {key}"))?;
+            let instance = IdInstance::from_path(&path);
+            if let Some(point) = self.point_instance(&instance) {
+                *counts.entry(point).or_insert(0.0) += 1.0;
+            }
+        }
+        Ok(counts)
+    }
+
+    fn instances_by_package(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, nos_services::errors::ServiceError>
+    {
+        let owners: BTreeMap<(String, String), String> = self
+            .schemas_services
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .flat_map(|(package, schema)| {
+                schema
+                    .service_points()
+                    .into_iter()
+                    .map(|(_, node)| {
+                        (
+                            (node.module().to_owned(), node.name().to_owned()),
+                            package.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let memory = self.memory_service()?;
+        let mut results = BTreeMap::<String, Vec<String>>::new();
+        for instance in memory.instances() {
+            let Ok(path) = instance.path() else {
+                continue;
+            };
+            let Some(step) = path.steps().first() else {
+                continue;
+            };
+            let Some(module) = step.module.as_deref() else {
+                continue;
+            };
+            if let Some(package) = owners.get(&(module.to_owned(), step.name.clone())) {
+                results
+                    .entry(package.clone())
+                    .or_default()
+                    .push(instance.text().to_owned());
+            }
+        }
+        Ok(results)
+    }
+
+    fn load_service_data(
+        &self,
+        xml: &str,
+        schema: &Arc<YangContext>,
+    ) -> Result<DataTree, nos_services::errors::ServiceError> {
+        let xml_cleaned = xml.trim_start();
+        let envelope = if xml_cleaned.starts_with("<data") || xml_cleaned.starts_with("<config") {
+            xml.to_owned()
+        } else {
+            format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{xml}</data>")
+        };
+        nos_data::codec_xml::decoder_xml(
+            schema,
+            envelope.as_bytes(),
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .map_err(|e| nos_services::errors::ServiceError::Data(Box::new(e)))
+    }
+
+    async fn compute_service_plan(
+        &self,
+        request: &nos_north::commands::ServiceRequest,
+    ) -> Result<
+        (
+            nos_services::cycle::PlanService,
+            Option<nos_txn::transaction::PlanTransaction>,
+            Arc<YangContext>,
+            ServiceFreshness,
+            ServiceLockGuard,
+        ),
+        NorthError,
+    > {
+        let (point, data_xml, key, kind) = match request {
+            nos_north::commands::ServiceRequest::Create { point, data_xml } => (
+                point.as_str(),
+                Some(data_xml.as_str()),
+                None,
+                ServiceOperationKind::Create,
+            ),
+            nos_north::commands::ServiceRequest::Modify {
+                point,
+                key,
+                data_xml,
+            } => (
+                point.as_str(),
+                Some(data_xml.as_str()),
+                Some(key.as_str()),
+                ServiceOperationKind::Modify,
+            ),
+            nos_north::commands::ServiceRequest::Delete { point, key } => (
+                point.as_str(),
+                None,
+                Some(key.as_str()),
+                ServiceOperationKind::Delete,
+            ),
+            nos_north::commands::ServiceRequest::Redeploy { point, key } => (
+                point.as_str(),
+                None,
+                Some(key.as_str()),
+                ServiceOperationKind::Redeploy,
+            ),
+        };
+        let schema = self
+            .schema_service(point)
+            .ok_or_else(|| NorthError::Usage {
+                message: format!("aucun schéma chargé pour le point de service {point}"),
+            })?;
+        let data = if let Some(xml) = data_xml {
+            self.load_service_data(xml, &schema)
+                .map_err(|e| NorthError::Service(Box::new(e)))?
+        } else {
+            let suffix = key.unwrap_or_default();
+            let annexes = self
+                .store
+                .annex_keys("service_donnees/")
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            let mut found = None;
+            for annex in annexes {
+                let Some(texte_id) = annex.strip_prefix("service_donnees/") else {
+                    continue;
+                };
+                let Ok(chemin_id) = nos_data::path::DataPath::parse(texte_id) else {
+                    continue;
+                };
+                let id = IdInstance::from_path(&chemin_id);
+                if self.point_instance(&id).as_deref() != Some(point)
+                    || !instance_key_matches(&chemin_id, suffix)
+                {
+                    continue;
+                }
+                let bytes = self
+                    .store
+                    .read_annex(&annex)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?
+                    .ok_or_else(|| NorthError::Usage {
+                        message: "annexe de données de service absente".to_owned(),
+                    })?;
+                found = Some(String::from_utf8(bytes).map_err(|e| NorthError::Usage {
+                    message: e.to_string(),
+                })?);
+                break;
+            }
+            let xml = found.ok_or_else(|| NorthError::Usage {
+                message: "instance de service inconnue".to_owned(),
+            })?;
+            self.load_service_data(&xml, &schema)
+                .map_err(|e| NorthError::Service(Box::new(e)))?
+        };
+        let path = data
+            .roots()
+            .first()
+            .map(|v| v.path())
+            .ok_or_else(|| NorthError::Usage {
+                message: "le XML ne contient aucune instance de service".to_owned(),
+            })?;
+        let instance_xml = IdInstance::from_path(&path);
+        if let Some(key) = key
+            && !instance_key_matches(&path, key)
+        {
+            return Err(NorthError::Usage {
+                message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
+            });
+        }
+        // The instance identifier comes from the validated XML. The lock is taken before
+        // any read of memory or of the side versions/configurations.
+        let instance = instance_xml;
+        let operation = match kind {
+            ServiceOperationKind::Create => OperationService::Create {
+                instance: instance.clone(),
+                point: point.to_owned(),
+            },
+            ServiceOperationKind::Modify | ServiceOperationKind::Redeploy => {
+                OperationService::Modify {
+                    instance: instance.clone(),
+                    point: point.to_owned(),
+                }
+            }
+            ServiceOperationKind::Delete => OperationService::Delete {
+                instance: instance.clone(),
+            },
+        };
+        let cycle = CycleServices::new(
+            Arc::clone(&self.services_registry),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let operations = [operation];
+        let keys = cycle
+            .lock_keys(&data, &operations)
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let guard = self
+            .lock_instances(&keys)
+            .await
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let memory = self
+            .memory_service()
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        if key.is_some() && !memory.instances().contains(&instance) {
+            return Err(NorthError::Service(Box::new(
+                nos_services::errors::ServiceError::InstanceUnknown {
+                    instance: instance.clone(),
+                },
+            )));
+        }
+        let mut configs = DevicesState::new();
+        let mut device_names = if matches!(kind, ServiceOperationKind::Create) {
+            BTreeSet::new()
+        } else {
+            memory
+                .device_instances(&instance)
+                .map_err(|e| NorthError::Service(Box::new(e)))?
+        };
+        // On a top node the devices of the service are placed on lower nodes; the lower nodes that
+        // receive the service need their kept configuration in the cycle, like any touched device.
+        let lsa_top = self.lsa_top();
+        let lsa_targets = lsa_top
+            .as_ref()
+            .map(|_| lsa_service_targets(&data))
+            .unwrap_or_default();
+        if let Some(top) = &lsa_top
+            && !matches!(kind, ServiceOperationKind::Delete)
+        {
+            let placements = top.place(&lsa_targets).map_err(|e| NorthError::Usage {
+                message: describe_failure(&e),
+            })?;
+            device_names.extend(
+                placements
+                    .into_iter()
+                    .map(|placement| placement.lower_node.as_str().to_owned()),
+            );
+        }
+        let mut freshness = ServiceFreshness::default();
+        for name in device_names {
+            let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
+                message: e.to_string(),
+            })?;
+            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+            let schema_device = self
+                .obtain_or_rebuild_schema(&record, profile)
+                .map_err(NorthError::Device)?;
+            let stored = self
+                .store
+                .read_config(&id, &schema_device)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            if let Some(config) = stored {
+                freshness.copies.insert(name.clone(), config.version);
+                configs.insert(name, config.tree);
+            } else {
+                configs.insert(name, DataTree::new(schema_device));
+            }
+        }
+        let memory_key = format!("{MEMORY_ANNEX_PREFIX}{}", instance.text());
+        freshness.annexes.insert(
+            memory_key.clone(),
+            self.store
+                .commit_number_annex(&memory_key)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?,
+        );
+        let data_key = format!("{DATA_ANNEX_PREFIX}{}", instance.text());
+        freshness.annexes.insert(
+            data_key.clone(),
+            self.store
+                .commit_number_annex(&data_key)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?,
+        );
+        let entry = CycleEntry {
+            data: &data,
+            configs: &configs,
+            memory: &memory,
+            operations: &operations,
+        };
+        let plan = if let Some(top) = &lsa_top {
+            // Top node: every template is evaluated once per lower node (placement of the devices of
+            // the service), and the FASTMAP memory, undo and inverse are the usual ones.
+            let targets = BTreeMap::from([(instance.clone(), lsa_targets)]);
+            top.dispatcher()
+                .plan_cycle(&self.services_registry, &entry, &targets)
+                .map_err(|e| NorthError::Usage {
+                    message: describe_failure(&e),
+                })?
+        } else {
+            cycle
+                .compute(&entry)
+                .map_err(|e| NorthError::Service(Box::new(e)))?
+        };
+        Ok((plan, None, schema, freshness, guard))
+    }
+
+    async fn apply_plan_service(
+        &self,
+        request: &nos_north::commands::ServiceRequest,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        let (plan_service, _, _, freshness, _guard) = self.compute_service_plan(request).await?;
+        if plan_service.is_empty() && !plan_service.memory_modified() {
+            return Ok(nos_north::commands::ServiceReport {
+                version: None,
+                devices: Vec::new(),
+            });
+        }
+        let options = OptionsTransaction {
+            fingerprint_expected: fingerprint,
+            ..OptionsTransaction::new_items(author, message)
+        };
+        let cycle = CycleServices::new(
+            Arc::clone(&self.services_registry),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let outcome = match cycle
+            .apply(&plan_service, self, options, self, &freshness)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                *self
+                    .memory_services
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                return Err(NorthError::Service(Box::new(error)));
+            }
+        };
+        *self
+            .memory_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(plan_service.memory_after().clone());
+        let report = outcome.report;
+        let version = match report.as_ref().map(|report| &report.outcome) {
+            Some(nos_txn::transaction::TransactionResult::WasApplied { version }) => Some(*version),
+            _ => None,
+        };
+        Ok(nos_north::commands::ServiceReport {
+            version,
+            devices: report.map(|report| report.devices).unwrap_or_default(),
+        })
+    }
+
+    async fn verify_internal_service_sync(
+        &self,
+        point: &str,
+        key: &str,
+    ) -> Result<nos_services::redeployment::ServiceSyncState, NorthError> {
+        let _implementation = self
+            .services_registry
+            .obtain(point)
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let memory = self
+            .memory_service()
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let instance = memory
+            .instances()
+            .into_iter()
+            .find(|id| {
+                self.point_instance(id).as_deref() == Some(point)
+                    && id
+                        .path()
+                        .ok()
+                        .is_some_and(|path| instance_key_matches(&path, key))
+            })
+            .ok_or_else(|| NorthError::Usage {
+                message: "instance de service inconnue".to_owned(),
+            })?;
+        let point_schema = self.point_instance(&instance);
+        if point_schema.as_deref() != Some(point) {
+            return Err(NorthError::Usage {
+                message: format!("le point de service de l'instance ne correspond pas à {point}"),
+            });
+        }
+        let schema = self
+            .schema_service(point)
+            .ok_or_else(|| NorthError::Usage {
+                message: format!("aucun schéma chargé pour le point de service {point}"),
+            })?;
+        let data_key = format!("service_donnees/{}", instance.text());
+        let xml = self
+            .store
+            .read_annex(&data_key)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?
+            .ok_or_else(|| NorthError::Usage {
+                message: "données de l'instance absentes".to_owned(),
+            })?;
+        let xml = String::from_utf8(xml).map_err(|e| NorthError::Usage {
+            message: e.to_string(),
+        })?;
+        let data = self
+            .load_service_data(&xml, &schema)
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let mut real_values = DevicesState::new();
+        for device in memory
+            .device_instances(&instance)
+            .map_err(|e| NorthError::Service(Box::new(e)))?
+        {
+            let id = DeviceId::new(&device).map_err(|e| NorthError::Usage {
+                message: e.to_string(),
+            })?;
+            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+            let schema_device = self
+                .obtain_or_rebuild_schema(&record, profile)
+                .map_err(NorthError::Device)?;
+            let target =
+                Inventory::ssh_target(&record).map_err(|e| NorthError::Device(Box::new(e)))?;
+            let connector = NetconfConnector::per_profile(profile.clone());
+            let connection_duration = profile.timeouts.connection;
+            let mut session =
+                tokio::time::timeout(connection_duration, connector.open(&target, None))
+                    .await
+                    .map_err(|_| {
+                        NorthError::Device(Box::new(DeviceError::from_connection(
+                            id.clone(),
+                            nos_connect::errors::ConnectionError::TimeoutExceeded {
+                                operation: "connexion".to_owned(),
+                                duration: connection_duration,
+                            },
+                        )))
+                    })?
+                    .map_err(|e| {
+                        NorthError::Device(Box::new(DeviceError::from_connection(id.clone(), e)))
+                    })?;
+            let settings = match session.settings() {
+                Some(settings) => settings.clone(),
+                None => record
+                    .offline_settings(profile)
+                    .map_err(|e| NorthError::Device(Box::new(e)))?,
+            };
+            let read_timeout = profile.timeouts.response;
+            let outcome = tokio::time::timeout(
+                read_timeout,
+                nos_devices::sync::read_device_config(&id, &mut session, &settings, &schema_device),
+            )
+            .await
+            .map_err(|_| {
+                NorthError::Device(Box::new(DeviceError::from_connection(
+                    id.clone(),
+                    nos_connect::errors::ConnectionError::TimeoutExceeded {
+                        operation: "get-config".to_owned(),
+                        duration: read_timeout,
+                    },
+                )))
+            })?
+            .map_err(|e| NorthError::Device(Box::new(e)));
+            let close_timeout = profile.timeouts.response;
+            let closing = tokio::time::timeout(close_timeout, session.close()).await;
+            if outcome.is_ok() {
+                match closing {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        return Err(NorthError::Device(Box::new(DeviceError::from_connection(
+                            id, e,
+                        ))));
+                    }
+                    Err(_) => {
+                        return Err(NorthError::Device(Box::new(DeviceError::from_connection(
+                            id,
+                            nos_connect::errors::ConnectionError::TimeoutExceeded {
+                                operation: "close-session".to_owned(),
+                                duration: close_timeout,
+                            },
+                        ))));
+                    }
+                }
+            }
+            real_values.insert(device, outcome?);
+        }
+        let configs = real_values.clone();
+        let operations = [];
+        let entry = CycleEntry {
+            data: &data,
+            configs: &configs,
+            memory: &memory,
+            operations: &operations,
+        };
+        let cycle = CycleServices::new(
+            Arc::clone(&self.services_registry),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        nos_services::redeployment::verify_sync(&cycle, &entry, &real_values, &instance)
+            .map_err(|e| NorthError::Service(Box::new(e)))
+    }
+}
+
+fn load_server_profiles_with_levels(
+    directory: &std::path::Path,
+    admit_community_profiles: bool,
+    support_levels: &std::collections::BTreeMap<String, String>,
+) -> Result<ProfileRegistry> {
+    let entries = std::fs::read_dir(directory)
+        .with_context(|| format!("lecture du répertoire des profils {}", directory.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| {
+            format!(
+                "lecture d'une entrée de profils dans {}",
+                directory.display()
+            )
+        })?;
+        let path = entry.path();
+        if path.is_dir() && path.join("profil.yaml").is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut registry = ProfileRegistry::new();
+    for path in paths {
+        let outcome = nos_connect::profile::DeviceProfile::do_load(&path).and_then(|profile| {
+            if path.file_name().and_then(|name| name.to_str()) != Some(profile.name.as_str()) {
+                return Err(nos_connect::errors::ConnectionError::InvalidProfile {
+                    path_or_name: path.display().to_string(),
+                    line: None,
+                    field: Some("nom".to_owned()),
+                    reason: "le dossier doit porter le nom du profil".to_owned(),
+                });
+            }
+            let name = profile.name.clone();
+            let registry_level = support_levels.get(&name).map(String::as_str);
+            let community = registry_level
+                .map(|level| level == "communautaire")
+                .unwrap_or(
+                    profile.support_level
+                        == nos_connect::profile::SupportLevel::Community,
+                );
+            let level = match registry_level {
+                Some("certifie") => "validé sur matériel",
+                Some("simulateur") => "testé sur simulateur",
+                Some("communautaire") => "communautaire non vérifié",
+                _ => profile.support_level.label(),
+            };
+            if !admit_community_profiles && community {
+                tracing::warn!(profile = %name, support_level = level, "profil communautaire ignoré selon la politique configurée");
+                return Ok(());
+            }
+            registry.add(profile)?;
+            tracing::info!(profile = %name, support_level = level, "profil d'équipement chargé");
+            Ok(())
+        });
+        if let Err(error) = outcome {
+            tracing::error!(path = %path.display(), error = %error, "profil d'équipement ignoré");
+        }
+    }
+    Ok(registry)
+}
+
+fn load_memory_store(store: &Store) -> Result<ServiceMemory> {
+    let keys = store.annex_keys(MEMORY_ANNEX_PREFIX)?;
+    let mut annexes = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(text) = key.strip_prefix(MEMORY_ANNEX_PREFIX) else {
+            continue;
+        };
+        let path = nos_data::path::DataPath::parse(text)
+            .with_context(|| format!("identifiant d'annexe invalide {key}"))?;
+        let id = IdInstance::from_path(&path);
+        let bytes = read_mandatory_annex(store, &key)?;
+        annexes.push((id, bytes));
+    }
+    ServiceMemory::since_annexes(&annexes).map_err(anyhow::Error::msg)
+}
+
+impl MemoryStorage for Server {
+    async fn do_load(&self) -> Result<ServiceLoading, nos_services::errors::ServiceError> {
+        let memory_keys = self
+            .store
+            .annex_keys(MEMORY_ANNEX_PREFIX)
+            .map_err(|e| memory_storage_error(e.to_string()))?;
+        let mut memories = Vec::with_capacity(memory_keys.len());
+        let mut freshness = ServiceFreshness::default();
+        for key in memory_keys {
+            let suffix = key
+                .strip_prefix(MEMORY_ANNEX_PREFIX)
+                .ok_or_else(|| memory_storage_error(format!("préfixe absent de {key}")))?;
+            let path = nos_data::path::DataPath::parse(suffix)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            let id = IdInstance::from_path(&path);
+            let bytes = self
+                .store
+                .read_annex(&key)
+                .map_err(|e| memory_storage_error(e.to_string()))?
+                .ok_or_else(|| memory_storage_error(format!("annexe absente : {key}")))?;
+            let version = self
+                .store
+                .commit_number_annex(&key)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            freshness.annexes.insert(key, version);
+            memories.push((id, bytes));
+        }
+        let data_keys = self
+            .store
+            .annex_keys(DATA_ANNEX_PREFIX)
+            .map_err(|e| memory_storage_error(e.to_string()))?;
+        let mut data = BTreeMap::new();
+        for key in data_keys {
+            let suffix = key
+                .strip_prefix(DATA_ANNEX_PREFIX)
+                .ok_or_else(|| memory_storage_error(format!("préfixe absent de {key}")))?;
+            let path = nos_data::path::DataPath::parse(suffix)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            let id = IdInstance::from_path(&path);
+            let bytes = self
+                .store
+                .read_annex(&key)
+                .map_err(|e| memory_storage_error(e.to_string()))?
+                .ok_or_else(|| memory_storage_error(format!("annexe absente : {key}")))?;
+            let text = String::from_utf8(bytes).map_err(|e| memory_storage_error(e.to_string()))?;
+            data.insert(id, text);
+        }
+        let memory = ServiceMemory::since_annexes(&memories)?;
+        Ok(ServiceLoading {
+            memory,
+            data,
+            freshness,
+        })
+    }
+
+    async fn record(
+        &self,
+        plan: &nos_services::cycle::PlanService,
+        _transaction: &nos_txn::tracked::IdTransaction,
+    ) -> Result<AnnexesService, nos_services::errors::ServiceError> {
+        nos_services::memory::plan_annexes(plan)
+    }
+}
+
+fn memory_storage_error(reason: String) -> nos_services::errors::ServiceError {
+    nos_services::errors::ServiceError::MemoryStorage { reason }
+}
+
+fn read_mandatory_annex(store: &Store, key: &str) -> Result<Vec<u8>> {
+    store
+        .read_annex(key)?
+        .ok_or_else(|| anyhow::anyhow!("annexe de mémoire listée mais absente : {key}"))
+}
+
+fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
+    let configured = std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
+        || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some();
+    if !configured {
+        return Ok(None);
+    }
+    MasterKey::from_environment()
+        .map(Some)
+        .map_err(|error| NorthError::Usage {
+            message: format!("configuration de la clé maîtresse invalide : {error}"),
+        })
+}
+
+impl TransactionExecutor for Server {
+    type Guard = ServiceLockGuard;
+
+    async fn lock_instances(
+        &self,
+        keys: &[String],
+    ) -> Result<Self::Guard, nos_services::errors::ServiceError> {
+        let wait_start = std::time::Instant::now();
+        let mut identifiers = BTreeSet::new();
+        for key in keys {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut hasher);
+            let id = DeviceId::new(&format!("svc-{:016x}", hasher.finish()))
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            identifiers.insert(id);
+        }
+        let guard = self
+            .locks
+            .acquire(
+                &identifiers,
+                nos_txn::tracked::IdTransaction::new(),
+                self.settings.lock_timeout,
+            )
+            .await
+            .map_err(|e| nos_services::errors::ServiceError::Transaction(Box::new(e)))?;
+        crate::observability::observe_lock_wait(wait_start.elapsed());
+        Ok(ServiceLockGuard { _guard: guard })
+    }
+
+    fn schedule(
+        &self,
+        transaction: &Transaction,
+        options: &OptionsTransaction,
+        _annexes: &AnnexesService,
+    ) -> Result<nos_txn::transaction::PlanTransaction, nos_txn::errors::TxnError> {
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let context = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
+        transaction.schedule(&context, options).inspect(|plan| {
+            tracing::Span::current().record("transaction_id", plan.id.to_string());
+        })
+    }
+
+    async fn apply(
+        &self,
+        transaction: &Transaction,
+        plan: &nos_txn::transaction::PlanTransaction,
+        options: &OptionsTransaction,
+        _annexes: &AnnexesService,
+        freshness: &ServiceFreshness,
+    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError> {
+        for (name, expected) in &freshness.copies {
+            let id = DeviceId::new(name).map_err(|e| memory_storage_error(e.to_string()))?;
+            let record = Inventory::on(&self.store)
+                .obtain(&id)
+                .map_err(|e| memory_storage_error(e.to_string()))?
+                .ok_or_else(|| memory_storage_error(format!("équipement absent : {name}")))?;
+            let profile = self
+                .profiles
+                .obtain(&record.profile)
+                .ok_or_else(|| memory_storage_error(format!("profil absent pour {name}")))?;
+            let schema = self
+                .obtain_or_rebuild_schema(&record, profile)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            let present = self
+                .store
+                .read_config(&id, &schema)
+                .map_err(|e| memory_storage_error(e.to_string()))?
+                .map(|config| config.version);
+            if present != Some(*expected) {
+                return Err(nos_services::errors::ServiceError::ServiceConflict {
+                    element: format!("equipement {name}"),
+                });
+            }
+        }
+        for (key, expected) in &freshness.annexes {
+            let present = self
+                .store
+                .commit_number_annex(key)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            if present != *expected {
+                return Err(nos_services::errors::ServiceError::ServiceConflict {
+                    element: format!("annexe {key}"),
+                });
+            }
+        }
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut context =
+            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+                .with_audit(&self.audit_log)
+                .with_settings(self.settings.clone());
+        let key = if std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
+            || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some()
+        {
+            Some(MasterKey::from_environment().map_err(|e| memory_storage_error(e.to_string()))?)
+        } else {
+            None
+        };
+        if let Some(key) = key.as_ref() {
+            context = context.with_master_key(key);
+        }
+        let options = OptionsTransaction {
+            persist: Some(plan.token.clone()),
+            confirmed: plan.confirmed,
+            ..options.clone()
+        };
+        transaction
+            .apply(&context, plan, &options)
+            .await
+            .map_err(|e| nos_services::errors::ServiceError::Transaction(Box::new(e)))
+    }
+
+    async fn write_annex_only(
+        &self,
+        id: nos_txn::tracked::IdTransaction,
+        options: &OptionsTransaction,
+        annexes: &AnnexesService,
+        freshness: &ServiceFreshness,
+    ) -> Result<nos_txn::transaction::TransactionReport, nos_services::errors::ServiceError> {
+        for (key, expected) in &freshness.annexes {
+            let present = self
+                .store
+                .commit_number_annex(key)
+                .map_err(|e| memory_storage_error(e.to_string()))?;
+            if present != *expected {
+                return Err(nos_services::errors::ServiceError::ServiceConflict {
+                    element: format!("annexe {key}"),
+                });
+            }
+        }
+        let mut transaction = Transaction::new_value();
+        for annex in &annexes.writes {
+            transaction.write_annex(&annex.key, annex.bytes.clone());
+        }
+        for key in &annexes.removals {
+            transaction.remove_annex(key);
+        }
+        let _request_identifier = id;
+        let plan = self
+            .schedule(&transaction, options, annexes)
+            .map_err(|e| nos_services::errors::ServiceError::Transaction(Box::new(e)))?;
+        self.apply(&transaction, &plan, options, annexes, freshness)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Substitute {
+    version: u32,
+    service_point: String,
+    rules: Vec<SubstituteRule>,
+}
+
+const SERVICE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
+
+fn read_service_file(file: &Path, refuse_link: bool) -> Result<String, String> {
+    let metadata = if refuse_link {
+        std::fs::symlink_metadata(file)
+    } else {
+        std::fs::metadata(file)
+    }
+    .map_err(|error| format!("{} : lecture impossible : {error}", file.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "{} : un fichier régulier est attendu",
+            file.display()
+        ));
+    }
+    if refuse_link && metadata.file_type().is_symlink() {
+        return Err(format!(
+            "{} : les liens symboliques sont refusés",
+            file.display()
+        ));
+    }
+    let mut open_file = std::fs::File::open(file)
+        .map_err(|error| format!("{} : ouverture impossible : {error}", file.display()))?;
+    let mut bytes = Vec::new();
+    open_file
+        .by_ref()
+        .take(SERVICE_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{} : lecture impossible : {error}", file.display()))?;
+    if bytes.len() as u64 > SERVICE_FILE_LIMIT {
+        return Err(format!("{} : dépasse la limite de lecture", file.display()));
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| format!("{} : UTF-8 invalide : {error}", file.display()))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubstituteRule {
+    profile: String,
+    template: String,
+    devices: String,
+    #[serde(default)]
+    variables: HashMap<String, String>,
+}
+
+fn load_services(
+    configuration: &Configuration,
+    registry: &Arc<ServicePointRegistry>,
+    schemas: &Arc<SchemaServices>,
+) -> Result<Vec<PackageState>> {
+    let mut states = Vec::new();
+    let mut processed_substitute = false;
+    if let Some(folder) = configuration.packages.as_deref() {
+        let metadata = std::fs::metadata(folder)
+            .with_context(|| format!("lecture du dossier de paquets {}", folder.display()))?;
+        if !metadata.is_dir() {
+            anyhow::bail!("--paquets doit désigner un dossier : {}", folder.display());
+        }
+        std::fs::read_dir(folder)
+            .with_context(|| format!("dossier de paquets illisible : {}", folder.display()))?;
+        match load_folder_tolerant(folder) {
+            Ok(outcome) => {
+                let source_ncs = NcsModelSource::from_environment();
+                let mut valid_templates = HashMap::<(String, String), Arc<Template>>::new();
+                for package in outcome.packages {
+                    let name = package.name().to_owned();
+                    let mut builder = ContextBuilder::new();
+                    if let Ok(Some(source)) = &source_ncs {
+                        match source.clone().add_to_builder(builder) {
+                            Ok(avec_ncs) => builder = avec_ncs,
+                            Err(error) => {
+                                signal_package(&name, &error.to_string());
+                                states.push(PackageState {
+                                    name,
+                                    error: Some(error.to_string()),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    if let Err(error) = &source_ncs {
+                        signal_package(&name, &error.to_string());
+                        states.push(PackageState {
+                            name,
+                            error: Some(error.to_string()),
+                        });
+                        continue;
+                    }
+                    let mut failure = None;
+                    for file in package.yang_models() {
+                        if let Some(parent) = file.parent() {
+                            builder = builder.search_path(parent);
+                        }
+                        let content = match read_service_file(file, true) {
+                            Ok(content) => content,
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        };
+                        let format = match file
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .as_deref()
+                        {
+                            Some("yang") => nos_yang::context::FormatSource::Yang,
+                            Some("yin") => nos_yang::context::FormatSource::Yin,
+                            _ => {
+                                failure =
+                                    Some(format!("extension YANG invalide : {}", file.display()));
+                                break;
+                            }
+                        };
+                        let current = std::mem::replace(&mut builder, ContextBuilder::new());
+                        match current.add_module_text(&content, format) {
+                            Ok(next) => builder = next,
+                            Err(error) => {
+                                failure = Some(error.to_string());
+                                break;
+                            }
+                        }
+                    }
+                    let mut schema_package = None;
+                    if failure.is_none() && !package.yang_models().is_empty() {
+                        match builder.compile() {
+                            Ok(schema) => schema_package = Some(Arc::new(schema)),
+                            Err(error) => failure = Some(error.to_string()),
+                        }
+                    }
+                    let mut templates = Vec::new();
+                    if failure.is_none() {
+                        for entry in package.templates() {
+                            let content = match read_service_file(entry.file(), true) {
+                                Ok(content) => content,
+                                Err(error) => {
+                                    failure = Some(format!(
+                                        "lecture de {} impossible : {error}",
+                                        entry.file().display()
+                                    ));
+                                    break;
+                                }
+                            };
+                            match Template::parse(entry.name(), &content) {
+                                Ok(template) => templates.push(template),
+                                Err(error) => {
+                                    failure = Some(error.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(reason) = failure {
+                        signal_package(&name, &reason);
+                        states.push(PackageState {
+                            name,
+                            error: Some(reason),
+                        });
+                        continue;
+                    }
+                    let temporary = ServicePointRegistry::new();
+                    for template in &templates {
+                        if template.servicepoint().is_some()
+                            && let Err(error) = temporary.record_template(template.clone())
+                        {
+                            failure = Some(error.to_string());
+                            break;
+                        }
+                        if let Some(point) = template.servicepoint()
+                            && registry.obtain(point).is_ok()
+                        {
+                            failure = Some(format!("point de service déjà enregistré : {point}"));
+                            break;
+                        }
+                    }
+                    if let Some(reason) = failure {
+                        signal_package(&name, &reason);
+                        states.push(PackageState {
+                            name,
+                            error: Some(reason),
+                        });
+                        continue;
+                    }
+                    for template in templates {
+                        let template = Arc::new(template);
+                        let template_name = template.name().to_owned();
+                        valid_templates
+                            .insert((name.clone(), template_name), Arc::clone(&template));
+                        if template.servicepoint().is_none() {
+                            continue;
+                        }
+                        if let Err(error) = registry.record_template((*template).clone()) {
+                            let reason = error.to_string();
+                            failure = Some(reason);
+                            break;
+                        }
+                    }
+                    if let Some(reason) = failure {
+                        signal_package(&name, &reason);
+                        states.push(PackageState {
+                            name,
+                            error: Some(reason),
+                        });
+                        continue;
+                    }
+                    if let Some(schema) = schema_package {
+                        schemas
+                            .by_package
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(name.clone(), schema);
+                    }
+                    states.push(PackageState { name, error: None });
+                }
+                for (name, error) in outcome.discarded {
+                    let reason = error.to_string();
+                    signal_package(&name, &reason);
+                    states.push(PackageState {
+                        name,
+                        error: Some(reason),
+                    });
+                }
+                if let Some(file) = configuration.substitute.as_deref() {
+                    processed_substitute = true;
+                    match validate_substitute(file) {
+                        Ok(substitute) => {
+                            let references = substitute
+                                .rules
+                                .iter()
+                                .map(|r| {
+                                    let matches = valid_templates
+                                        .iter()
+                                        .filter(|((_, name), _)| name == &r.template)
+                                        .map(|((package, name), template)| {
+                                            ((package.clone(), name.clone()), Arc::clone(template))
+                                        })
+                                        .collect::<Vec<_>>();
+                                    (r.template.clone(), matches)
+                                })
+                                .collect::<Vec<_>>();
+                            if let Some((name, _)) = references
+                                .iter()
+                                .find(|(_, templates)| templates.len() != 1)
+                            {
+                                let reason = format!("template {name} absent ou ambigu");
+                                eprintln!(
+                                    "avertissement : substitut {} : {reason}",
+                                    file.display()
+                                );
+                                tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+                            } else {
+                                let templates =
+                                    references.into_iter().flat_map(|(_, refs)| refs).collect();
+                                let callback = Arc::new(CallbackFromSubstitute {
+                                    substitute: substitute.clone(),
+                                    templates,
+                                    schemas: Arc::clone(schemas),
+                                });
+                                if let Err(error) = registry.record(
+                                    &substitute.service_point,
+                                    Implementation::Callback(callback),
+                                ) {
+                                    let reason = error.to_string();
+                                    eprintln!(
+                                        "avertissement : substitut {} : {reason}",
+                                        file.display()
+                                    );
+                                    tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+                                }
+                            }
+                        }
+                        Err(reason) => {
+                            eprintln!("avertissement : substitut {reason}");
+                            tracing::warn!(error = %reason, "substitut de service ignoré");
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "dossier de paquets invalide {} : {error}",
+                    folder.display()
+                ));
+            }
+        }
+    }
+    if !processed_substitute && let Some(file) = configuration.substitute.as_deref() {
+        match validate_substitute(file) {
+            Err(reason) => {
+                eprintln!("avertissement : substitut {reason}");
+                tracing::warn!(error = %reason, "substitut de service ignoré");
+            }
+            Ok(substitute) => {
+                let reason = format!(
+                    "template {} introuvable car aucun paquet n'a été chargé",
+                    substitute.rules[0].template
+                );
+                eprintln!("avertissement : substitut {} : {reason}", file.display());
+                tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+            }
+        }
+    }
+    Ok(states)
+}
+
+struct CallbackFromSubstitute {
+    substitute: Substitute,
+    templates: HashMap<(String, String), Arc<Template>>,
+    schemas: Arc<SchemaServices>,
+}
+
+impl ServiceCallback for CallbackFromSubstitute {
+    fn create(
+        &self,
+        context: &TemplateContext<'_>,
+    ) -> Result<Effects, nos_services::errors::ServiceError> {
+        let prefixes = Prefixes::new();
+        let path = context.instance().clone();
+        let tree = context.data();
+        let xpath = XPathContext::new(tree, &path);
+        let mut effects = Vec::new();
+        let provider: Arc<dyn FournisseurSchemasService> = self.schemas.clone();
+        let mut seen_devices = std::collections::BTreeSet::new();
+        let mut matching_devices = std::collections::BTreeSet::new();
+        for rule in &self.substitute.rules {
+            let expression = Expression::parse(&rule.devices, &prefixes).map_err(|e| {
+                nos_services::errors::ServiceError::CallbackFailed {
+                    point: self.substitute.service_point.clone(),
+                    reason: e.to_string(),
+                }
+            })?;
+            let candidates = expression.evaluate_nodes(&xpath).map_err(|e| {
+                nos_services::errors::ServiceError::CallbackFailed {
+                    point: self.substitute.service_point.clone(),
+                    reason: e.to_string(),
+                }
+            })?;
+            for candidate in candidates {
+                let view = tree.obtain(&candidate);
+                let device = view
+                    .and_then(|v| v.value())
+                    .map(|v| v.canonical_form())
+                    .unwrap_or_else(|| {
+                        candidate
+                            .last_step()
+                            .map(|e| e.name.clone())
+                            .unwrap_or_default()
+                    });
+                seen_devices.insert(device.clone());
+                if self.schemas.profile(&device).as_deref() == Some(rule.profile.as_str()) {
+                    matching_devices.insert(device.clone());
+                } else {
+                    continue;
+                }
+                let mut template_context =
+                    TemplateContext::new(tree, path.clone(), Arc::clone(&provider))
+                        .with_variable("DEVICE", &device);
+                for (name, value) in &rule.variables {
+                    let expr = Expression::parse(value, &prefixes).map_err(|e| {
+                        nos_services::errors::ServiceError::CallbackFailed {
+                            point: self.substitute.service_point.clone(),
+                            reason: e.to_string(),
+                        }
+                    })?;
+                    let value = expr
+                        .evaluate(&xpath)
+                        .and_then(|v| v.as_chain(&xpath))
+                        .map_err(|e| nos_services::errors::ServiceError::CallbackFailed {
+                            point: self.substitute.service_point.clone(),
+                            reason: e.to_string(),
+                        })?;
+                    template_context = template_context.with_variable(name, &value);
+                }
+                let template = self
+                    .templates
+                    .iter()
+                    .find(|((_, name), _)| name == &rule.template)
+                    .map(|(_, template)| template)
+                    .ok_or_else(|| nos_services::errors::ServiceError::CallbackFailed {
+                        point: self.substitute.service_point.clone(),
+                        reason: format!("template {} introuvable", rule.template),
+                    })?;
+                let output = template.apply(&template_context).map_err(|e| {
+                    nos_services::errors::ServiceError::CallbackFailed {
+                        point: self.substitute.service_point.clone(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                effects.extend_from_slice(output.effects());
+            }
+        }
+        if let Some(device) = seen_devices.difference(&matching_devices).next() {
+            return Err(nos_services::errors::ServiceError::CallbackFailed {
+                point: self.substitute.service_point.clone(),
+                reason: format!("l'équipement {device} ne correspond à aucun profil de règle"),
+            });
+        }
+        if effects.is_empty() {
+            return Err(nos_services::errors::ServiceError::CallbackFailed {
+                point: self.substitute.service_point.clone(),
+                reason: format!(
+                    "aucun équipement de profil correspondant ({})",
+                    self.substitute
+                        .rules
+                        .iter()
+                        .map(|r| r.profile.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            });
+        }
+        Ok(Effects::new(effects))
+    }
+    fn dependencies(&self) -> Vec<String> {
+        self.substitute
+            .rules
+            .iter()
+            .flat_map(|r| {
+                let mut dependencies = vec![r.devices.clone()];
+                dependencies.extend(r.variables.values().cloned());
+                if let Some((_, template)) = self
+                    .templates
+                    .iter()
+                    .find(|((_, name), _)| name == &r.template)
+                {
+                    dependencies.extend(template.dependencies());
+                }
+                dependencies.into_iter()
+            })
+            .collect()
+    }
+}
+
+fn signal_package(name: &str, reason: &str) {
+    let on_name = name
+        .chars()
+        .flat_map(char::escape_default)
+        .collect::<String>();
+    eprintln!("avertissement : paquet {on_name} : {reason}");
+    tracing::warn!(package = %on_name, error = %reason, "paquet écarté au démarrage");
+}
+
+fn validate_substitute(file: &Path) -> Result<Substitute, String> {
+    let content = read_service_file(file, true)?;
+    let substitute: Substitute = yaml_serde::from_str(&content)
+        .map_err(|error| format!("{} : YAML invalide : {error}", file.display()))?;
+    if substitute.version != 1 {
+        return Err(format!(
+            "{} : version {} refusée (1 attendue)",
+            file.display(),
+            substitute.version
+        ));
+    }
+    if substitute.rules.is_empty() {
+        return Err(format!("{} : la liste regles est vide", file.display()));
+    }
+    let prefixes = Prefixes::new();
+    for rule in &substitute.rules {
+        Expression::parse(&rule.devices, &prefixes)
+            .map_err(|e| format!("{} : XPath equipements invalide : {e}", file.display()))?;
+        for expression in rule.variables.values() {
+            Expression::parse(expression, &prefixes)
+                .map_err(|e| format!("{} : XPath de variable invalide : {e}", file.display()))?;
+        }
+    }
+    let _references = (
+        &substitute.service_point,
+        substitute
+            .rules
+            .iter()
+            .map(|rule| {
+                (
+                    &rule.profile,
+                    &rule.template,
+                    &rule.devices,
+                    &rule.variables,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    Ok(substitute)
+}
+
+impl ServicesEngine for Server {
+    fn list_services(
+        &self,
+    ) -> impl std::future::Future<Output = Result<ServiceList, NorthError>> + Send {
+        let outcome = (|| {
+            let mut points: Vec<_> = self
+                .services_registry
+                .points()
+                .into_iter()
+                .map(|point| nos_north::commands::ServicePointList {
+                    point,
+                    instances: Vec::new(),
+                })
+                .collect();
+            let keys = self
+                .store
+                .annex_keys("service_donnees/")
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            for key in keys {
+                if let Some(instance) = key.strip_prefix("service_donnees/") {
+                    let path = nos_data::path::DataPath::parse(instance).map_err(|e| {
+                        NorthError::Usage {
+                            message: e.to_string(),
+                        }
+                    })?;
+                    let value_key = instance_key(&path).unwrap_or_else(|| instance.to_owned());
+                    let instance_id = IdInstance::from_path(&path);
+                    let servicepoint = self.point_instance(&instance_id);
+                    if let Some(point) = servicepoint {
+                        if let Some(entry) = points.iter_mut().find(|p| p.point == point) {
+                            entry.instances.push(value_key.clone());
+                        }
+                    } else {
+                        tracing::warn!(instance = %instance, "point de service non résolu pour une instance persistée");
+                    }
+                }
+            }
+            for point in &mut points {
+                point.instances.sort();
+                point.instances.dedup();
+            }
+            Ok(ServiceList {
+                points,
+                packages: self.packages.clone(),
+            })
+        })();
+        std::future::ready(outcome)
+    }
+
+    async fn compute_service(
+        &self,
+        request: &nos_north::commands::ServiceRequest,
+        format: nos_services::preview::PreviewFormat,
+        meta_data: bool,
+    ) -> Result<nos_north::commands::ServiceProject, NorthError> {
+        let (plan, transaction, _schema, _fraicheur, _guard) =
+            self.compute_service_plan(request).await?;
+        let text = make_preview(
+            &plan,
+            transaction.as_ref(),
+            format,
+            &PreviewOptions {
+                with_meta_data: meta_data,
+            },
+        )
+        .map_err(|e| NorthError::Service(Box::new(e)))?;
+        Ok(nos_north::commands::ServiceProject {
+            text,
+            fingerprint: transaction.map(|t| t.fingerprint),
+            empty: plan.is_empty(),
+            memory_modified: plan.memory_modified(),
+        })
+    }
+
+    fn apply_service(
+        &self,
+        request: &nos_north::commands::ServiceRequest,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<nos_north::commands::ServiceReport, NorthError>> + Send
+    {
+        self.apply_plan_service(request, fingerprint, message, author)
+    }
+
+    fn verify_service_sync(
+        &self,
+        point: &str,
+        key: &str,
+    ) -> impl std::future::Future<
+        Output = Result<nos_services::redeployment::ServiceSyncState, NorthError>,
+    > + Send {
+        self.verify_internal_service_sync(point, key)
+    }
+
+    fn modifications_service(
+        &self,
+        point: &str,
+        key: &str,
+        inverse: bool,
+        format: nos_services::preview::FormatModifications,
+    ) -> impl std::future::Future<Output = Result<String, NorthError>> + Send {
+        let outcome = (|| {
+            let implementation = self
+                .services_registry
+                .obtain(point)
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            let _ = implementation;
+            let memory = self
+                .memory_service()
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            let instance = find_instance_by_key(&memory, point, key, &self.schemas_services)
+                .ok_or_else(|| NorthError::Usage {
+                    message: "instance de service inconnue".to_owned(),
+                })?;
+            let modifications = if inverse {
+                memory.inverse_modifications(&instance)
+            } else {
+                memory.modifications(&instance)
+            }
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+            let schemas = SchemasFromServer { server: self };
+            render_changes(&modifications, format, &schemas)
+                .map_err(|e| NorthError::Service(Box::new(e)))
+        })();
+        std::future::ready(outcome)
+    }
+}
+
+struct SchemasFromServer<'a> {
+    server: &'a Server,
+}
+
+fn instance_key(path: &nos_data::path::DataPath) -> Option<String> {
+    match &path.steps().last()?.predicate {
+        nos_data::path::Predicate::Keys(keys) => Some(
+            keys.iter()
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        nos_data::path::Predicate::DataValue(value) => Some(value.clone()),
+        nos_data::path::Predicate::NoneValue => None,
+    }
+}
+
+fn instance_key_matches(path: &nos_data::path::DataPath, key: &str) -> bool {
+    use nos_data::path::Predicate;
+    let Some(step) = path.steps().last() else {
+        return false;
+    };
+    match &step.predicate {
+        Predicate::Keys(keys) => {
+            let values: Vec<_> = key.split(',').collect();
+            keys.len() == values.len()
+                && keys
+                    .iter()
+                    .zip(values)
+                    .all(|((_, value), requested)| value == requested)
+        }
+        Predicate::DataValue(value) => value == key,
+        Predicate::NoneValue => false,
+    }
+}
+
+fn find_instance_by_key(
+    memory: &ServiceMemory,
+    point: &str,
+    key: &str,
+    schemas: &SchemaServices,
+) -> Option<IdInstance> {
+    memory.instances().into_iter().find(|instance| {
+        let Ok(path) = instance.path() else {
+            return false;
+        };
+        let Some(step) = path.steps().first() else {
+            return false;
+        };
+        let Some(module) = step.module.as_deref() else {
+            return false;
+        };
+        let devices = schemas
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let packages = schemas
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let good_point = devices.values().chain(packages.values()).any(|schema| {
+            schema
+                .node(&format!("/{module}:{}", step.name))
+                .ok()
+                .and_then(|node| node.service_point())
+                .as_deref()
+                == Some(point)
+        });
+        good_point && instance_key_matches(&path, key)
+    })
+}
+
+impl FournisseurSchemasService for SchemasFromServer<'_> {
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+        let id = match DeviceId::new(device) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::error!(device, error = %error, "identifiant équipement invalide pour le service");
+                return None;
+            }
+        };
+        let (eq, profile) = match self.server.device_and_profile(&id) {
+            Ok(device) => device,
+            Err(error) => {
+                tracing::error!(device, error = %error, "équipement ou profil absent pour le service");
+                return None;
+            }
+        };
+        match self.server.obtain_or_rebuild_schema(&eq, profile) {
+            Ok(schema) => Some(schema),
+            Err(error) => {
+                tracing::error!(device, error = %error, "construction du schéma équipement impossible");
+                None
+            }
+        }
+    }
+    fn profile(&self, device: &str) -> Option<String> {
+        let id = match DeviceId::new(device) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::error!(device, error = %error, "identifiant équipement invalide pour le profil service");
+                return None;
+            }
+        };
+        match self.server.device_and_profile(&id) {
+            Ok((eq, _)) => Some(eq.profile),
+            Err(error) => {
+                tracing::error!(device, error = %error, "lecture du profil équipement impossible");
+                None
+            }
+        }
+    }
+    fn devices(&self) -> Vec<String> {
+        match Inventory::on(&self.server.store).list_entries() {
+            Ok(devices) => devices
+                .into_iter()
+                .map(|eq| eq.id.to_string())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            Err(error) => {
+                tracing::error!(error = %error, "lecture de l'inventaire pour les services impossible");
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl nos_north::commands::UsersEngine for Server {
+    fn list_users(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
+        std::future::ready(
+            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+                .map(|base| base.list_entries()),
+        )
+    }
+
+    fn add_user(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.create(name, password));
+        std::future::ready(outcome)
+    }
+
+    fn delete_user(
+        &self,
+        name: &str,
+    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.delete(name));
+        std::future::ready(outcome)
+    }
+
+    fn change_user_password(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.change_password(name, password));
+        std::future::ready(outcome)
+    }
+
+    fn add_user_key(
+        &self,
+        name: &str,
+        openssh_key: &str,
+    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.add_public_key(name, openssh_key));
+        std::future::ready(outcome)
+    }
+
+    fn delete_user_key(
+        &self,
+        name: &str,
+        fingerprint: &str,
+    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
+        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+            .and_then(|mut base| base.delete_public_key(name, fingerprint));
+        std::future::ready(outcome)
+    }
+
+    fn list_user_keys(
+        &self,
+        name: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
+        std::future::ready(
+            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
+                .and_then(|base| base.public_keys(name)),
+        )
+    }
+}
+
+impl nos_north::commands::PackagesEngine for Server {
+    fn list_packages(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_north::commands::PackageSummary>, NorthError>,
+    > + Send {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            loader
+                .map(|loader| {
+                    loader
+                        .state()
+                        .into_iter()
+                        .map(|package| nos_north::commands::PackageSummary {
+                            name: package.name,
+                            version: package.version,
+                            active: package.status == nos_compat::loader::PackageStatus::Active,
+                            error: package.error.map(|error| error.to_string()),
+                            warnings: package.warnings,
+                            components: package
+                                .components
+                                .into_iter()
+                                .map(|component| nos_north::commands::ComponentSummary {
+                                    name: component.name,
+                                    kind: component.kind.label().to_owned(),
+                                    class_name: component.class_name,
+                                    status: component.status.text().to_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| NorthError::Packages {
+                    reason: "serveur non démarré".to_owned(),
+                }),
+        )
+    }
+
+    fn reload_packages(
+        &self,
+        force: bool,
+    ) -> impl std::future::Future<Output = Result<nos_north::commands::PackagesReport, NorthError>> + Send
+    {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let daemon_active = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let instances_by_package = if daemon_active {
+            self.instances_by_package()
+                .map_err(|error| NorthError::Packages {
+                    reason: format!(
+                        "lecture des instances de service avant rechargement : {error}"
+                    ),
+                })
+        } else {
+            Ok(BTreeMap::new())
+        };
+        async move {
+            if !daemon_active {
+                return Err(NorthError::Packages {
+                    reason: "serveur non démarré".to_owned(),
+                });
+            }
+            let loader = loader.ok_or_else(|| NorthError::Packages {
+                reason: "serveur non démarré".to_owned(),
+            })?;
+            let instances_by_package = instances_by_package?;
+            let report = loader
+                .reload(&nos_compat::loader::ReloadOptions {
+                    force,
+                    instances_by_package,
+                })
+                .await
+                .map_err(|error| NorthError::Packages {
+                    reason: error.to_string(),
+                })?;
+            let bridge = self
+                .bridge_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .ok_or_else(|| NorthError::Packages {
+                    reason: "serveur non démarré".to_owned(),
+                })?;
+            let vm_modified: BTreeSet<String> = report
+                .vm_to_stop
+                .iter()
+                .chain(&report.vm_to_relaunch)
+                .cloned()
+                .collect();
+            for point in bridge
+                .points_recorded()
+                .into_iter()
+                .filter(|p| vm_modified.contains(p.vm.name()))
+            {
+                let _ = self
+                    .services_registry
+                    .remove_external_callback(&point.point);
+            }
+            for vm in report.vm_to_stop.iter().chain(&report.vm_to_relaunch) {
+                let id = nos_compat::python_bridge::IdVm::new(vm);
+                bridge
+                    .stop_vm(&id)
+                    .await
+                    .map_err(|error| NorthError::Packages {
+                        reason: error.to_string(),
+                    })?;
+            }
+            let vms_to_launch: BTreeSet<String> = report
+                .vm_to_launch
+                .iter()
+                .chain(&report.vm_to_relaunch)
+                .cloned()
+                .collect();
+            for definition in loader
+                .definitions_vm()
+                .into_iter()
+                .filter(|d| vms_to_launch.contains(&d.name))
+            {
+                bridge
+                    .launch_vm(definition)
+                    .await
+                    .map_err(|error| NorthError::Packages {
+                        reason: error.to_string(),
+                    })?;
+            }
+            for point in bridge.points_recorded() {
+                if vms_to_launch.contains(point.vm.name()) {
+                    let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
+                        Arc::new(CallbackTraceAdapter(bridge.callback_for(&point.point)));
+                    self.services_registry
+                        .replace_external_callback(&point.point, callback)
+                        .map_err(|error| NorthError::Packages {
+                            reason: error.to_string(),
+                        })?;
+                }
+            }
+            Ok(nos_north::commands::PackagesReport {
+                results: report
+                    .results
+                    .into_iter()
+                    .map(|r| nos_north::commands::PackageReloadResult {
+                        name: r.name,
+                        ok: r.ok,
+                        error: r.error.map(|error| error.to_string()),
+                    })
+                    .collect(),
+                added_items: u32::try_from(report.added_items.len()).unwrap_or(u32::MAX),
+                removed_entries: u32::try_from(report.removed_entries.len()).unwrap_or(u32::MAX),
+                modifies: u32::try_from(report.modifies.len()).unwrap_or(u32::MAX),
+                warnings: report.warnings,
+            })
+        }
+    }
+
+    fn vms_state(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<nos_north::commands::VmSummary>, NorthError>> + Send
+    {
+        let bridge = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        std::future::ready(
+            bridge
+                .map(|bridge| {
+                    bridge
+                        .vms_state()
+                        .into_iter()
+                        .map(|vm| nos_north::commands::VmSummary {
+                            name: vm.id.name().to_owned(),
+                            status: vm.status.text().to_owned(),
+                            relaunches: vm.relaunches,
+                            packages: vm.packages,
+                            last_error: vm
+                                .last_error
+                                .map(|e| format!("{} ({})", e.class_name, e.message)),
+                            components: vm
+                                .components
+                                .into_iter()
+                                .map(|c| nos_north::commands::VmComponentSummary {
+                                    package: c.package,
+                                    class_name: c.class_name,
+                                    status: c.status.text().to_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                })
+                .ok_or_else(|| NorthError::Packages {
+                    reason: "serveur non démarré".to_owned(),
+                }),
+        )
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_name = match path.file_name().and_then(|s| s.to_str()) {
+        Some(name) => format!(".{name}.{}.{n}.tmp", std::process::id()),
+        None => format!(".schema.{}.{n}.tmp", std::process::id()),
+    };
+    let tmp_path = path.with_file_name(temp_name);
+    if let Err(e) = std::fs::write(&tmp_path, bytes) {
+        tracing::warn!(
+            path = %tmp_path.display(),
+            error = %e,
+            "échec de l'écriture temporaire de la bibliothèque de schémas"
+        );
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        tracing::warn!(
+            source = %tmp_path.display(),
+            target = %path.display(),
+            error = %e,
+            "échec du renommage atomique de la bibliothèque de schémas"
+        );
+        if let Err(err_suppr) = std::fs::remove_file(&tmp_path) {
+            tracing::warn!(
+                path = %tmp_path.display(),
+                error = %err_suppr,
+                "échec du nettoyage du fichier temporaire de schéma"
+            );
+        }
+    }
+}
+
+fn encode_device_schema(capabilities: &[String], xml: &str) -> String {
+    let mut out = String::from("<!--nos-capacites-v1\n");
+    for cap in capabilities {
+        for byte in cap.as_bytes() {
+            if write!(&mut out, "{byte:02x}").is_err() {
+                break;
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("-->\n");
+    out.push_str(xml);
+    out
+}
+
+fn decode_device_schema(bytes: &[u8]) -> Option<(Vec<String>, &[u8])> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let remains = text.strip_prefix("<!--nos-capacites-v1\n")?;
+    let (header, xml) = remains.split_once("-->\n")?;
+    let mut capabilities = Vec::new();
+    for line in header.lines() {
+        if !line.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut bytes_cap = Vec::with_capacity(line.len() / 2);
+        for i in (0..line.len()).step_by(2) {
+            let b = u8::from_str_radix(&line[i..i + 2], 16).ok()?;
+            bytes_cap.push(b);
+        }
+        let cap = String::from_utf8(bytes_cap).ok()?;
+        capabilities.push(cap);
+    }
+    Some((capabilities, xml.as_bytes()))
+}
+
+impl SchemasProvider for Server {
+    fn schema(&self, fingerprint: SchemaFingerprint) -> Option<Arc<YangContext>> {
+        self.schema_for_commit(&fingerprint)
+    }
+}
+
+impl Engine for Server {
+    fn author_by_default(&self) -> String {
+        std::env::var("USER")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "inconnu".to_owned())
+    }
+
+    fn list_devices(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<Device>, NorthError>> + Send {
+        std::future::ready(
+            Inventory::on(&self.store)
+                .list_entries()
+                .map_err(|e| NorthError::Device(Box::new(e))),
+        )
+    }
+
+    fn add_device(
+        &self,
+        device: Device,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
+        let profiles: Vec<String> = self
+            .profiles
+            .names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let outcome = match self.check_adapter_profile(&device.id, &device.profile) {
+            Err(error) => Err(NorthError::Device(error)),
+            Ok(()) => Inventory::on(&self.store)
+                .add(device, &profiles, author, now())
+                .map_err(|e| NorthError::Device(Box::new(e))),
+        };
+        std::future::ready(outcome)
+    }
+
+    fn remove_device(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
+        let outcome = Inventory::on(&self.store)
+            .remove(id, author, now())
+            .map_err(|e| NorthError::Device(Box::new(e)));
+        if outcome.is_ok() {
+            self.lock_schemas().by_device.remove(id);
+            let path = self.schema_device_path(id);
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(
+                    device = %id,
+                    path = %path.display(),
+                    error = %e,
+                    "échec de la suppression de la bibliothèque de schémas de l'équipement retiré"
+                );
+            }
+        }
+        std::future::ready(outcome)
+    }
+
+    fn load_models(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<YangContext>, NorthError>> + Send {
+        self.load_models_internal(id, author)
+    }
+
+    fn models(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<Arc<YangContext>, NorthError>> + Send {
+        let res = self
+            .device_and_profile(id)
+            .and_then(|(eq, profile)| self.obtain_or_rebuild_schema(&eq, profile))
+            .map_err(NorthError::Device);
+        std::future::ready(res)
+    }
+
+    fn sync_from(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<SyncReport, NorthError>> + Send {
+        self.sync_from_internal(id, author)
+    }
+
+    fn close_transactions(
+        &self,
+        id: &DeviceId,
+        author: &str,
+        reason: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<CommitNumber>, NorthError>> + Send {
+        let res =
+            nos_txn::tracked::close_transactions_unfinished(&self.store, id, author, now(), reason)
+                .map(|commits| {
+                    // `sync_from` has already called `close_transactions_unfinished` (idempotent
+                    // operation) and recorded the closed commits in `recent_closures`. When
+                    // `Command::SyncFrom` calls `close_transactions` with the reason `"sync-from <id>"`,
+                    // this second call finds nothing more to close (`commits.is_empty()`) and is given
+                    // `recent_closures` so that the CLI output reports the closed transactions.
+                    let recent_entries = self.lock_schemas().recent_closures.remove(id);
+                    if commits.is_empty() && reason.starts_with("sync-from ") {
+                        recent_entries.unwrap_or_default()
+                    } else {
+                        commits
+                    }
+                })
+                .map_err(|e| NorthError::Transaction(Box::new(e)));
+        std::future::ready(res)
+    }
+
+    fn transactions_to_resolve(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<Vec<UnfinishedTransaction>, NorthError>> + Send
+    {
+        std::future::ready(
+            nos_txn::tracked::unfinished_transactions(&self.store, Some(id))
+                .map_err(|e| NorthError::Transaction(Box::new(e))),
+        )
+    }
+
+    fn verify_drifts(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Result<DriftReport, NorthError>> + Send {
+        self.verify_internal_drifts(id)
+    }
+
+    fn drift_detail(
+        &self,
+        id: &DeviceId,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        self.adapter_drift_detail(id)
+    }
+
+    fn read_config(
+        &self,
+        id: &DeviceId,
+        version: Option<CommitNumber>,
+    ) -> impl std::future::Future<Output = Result<Option<DataTree>, NorthError>> + Send {
+        std::future::ready(self.read_internal_config(id, version))
+    }
+
+    fn compute_plan(
+        &self,
+        id: &DeviceId,
+        target: ModificationTarget,
+    ) -> impl std::future::Future<Output = Result<Plan, NorthError>> + Send {
+        std::future::ready(self.compute_plan_internal(id, target))
+    }
+
+    fn apply_plan(
+        &self,
+        plan: &Plan,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<ApplicationReport, NorthError>> + Send {
+        self.apply_plan_internal(plan, fingerprint, message, author)
+    }
+
+    fn log(
+        &self,
+        device: Option<&DeviceId>,
+    ) -> impl std::future::Future<Output = Result<Vec<CommitSummary>, NorthError>> + Send {
+        std::future::ready(
+            self.store
+                .log(&LogFilter {
+                    device: device.cloned(),
+                    ..LogFilter::default()
+                })
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+        )
+    }
+
+    fn detail_commit(
+        &self,
+        number_value: CommitNumber,
+    ) -> impl std::future::Future<Output = Result<Option<DetailCommit>, NorthError>> + Send {
+        std::future::ready(
+            self.store
+                .detail_commit(number_value, self)
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+        )
+    }
+}
+
+impl crate::lsa_wiring::LowerTargets for Server {
+    fn connection(
+        &self,
+        device: &DeviceId,
+    ) -> Result<(nos_connect::netconf_transport::SshTarget, DeviceProfile), String> {
+        use nos_devices::inventory::CredentialsSource;
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(|error| describe_failure(&error))?;
+        // The credentials are read here, at the moment of the connection: they never travel through
+        // the configuration, the map or a log. Errors name a variable, never a value.
+        let target = match &record.identifiers {
+            CredentialsSource::Environment { .. } => Inventory::ssh_target(&record),
+            CredentialsSource::Digits(_) => {
+                let key = optional_master_key()
+                    .map_err(|error| describe_failure(&error))?
+                    .ok_or_else(|| {
+                        "the credentials of the lower node are encrypted and no master key is configured"
+                            .to_owned()
+                    })?;
+                Inventory::ssh_target_with(&record, &key)
+            }
+        }
+        .map_err(|error| describe_failure(&error))?;
+        Ok((target, profile.clone()))
+    }
+
+    fn devices(&self) -> Result<Vec<Device>, String> {
+        Inventory::on(&self.store)
+            .list_entries()
+            .map_err(|error| describe_failure(&error))
+    }
+}
+
+impl DeviceProvider for Server {
+    fn schema(&self, device: &Device) -> Result<Arc<YangContext>, nos_txn::errors::TxnError> {
+        let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
+            nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
+                profile: device.profile.clone(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            }))
+        })?;
+        self.obtain_or_rebuild_schema(device, profile)
+            .map_err(nos_txn::errors::TxnError::Device)
+    }
+
+    fn settings(
+        &self,
+        device: &Device,
+    ) -> Result<nos_connect::profile::EffectiveSettings, nos_txn::errors::TxnError> {
+        let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
+            nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
+                profile: device.profile.clone(),
+                known_items: self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            }))
+        })?;
+        if adapter_settings(profile).is_some() {
+            return Ok(adapter_effective_settings(profile));
+        }
+        device
+            .offline_settings(profile)
+            .map_err(|e| nos_txn::errors::TxnError::Device(Box::new(e)))
+    }
+}
+
+impl ReturnVerifier for Server {
+    fn verify_freshness(
+        &self,
+        returns: &[ReturnTarget],
+    ) -> Result<Vec<ReturnTarget>, nos_txn::errors::TxnError> {
+        if returns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let preparation = self
+            .return_prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(preparation) = preparation else {
+            let Some(returned) = returns.first() else {
+                return Ok(Vec::new());
+            };
+            return Err(nos_txn::errors::TxnError::TransactionConflict {
+                device: returned.device.clone(),
+                base: returned.base,
+                present: None,
+                branches: Vec::new(),
+            });
+        };
+        preparation
+            .verify_freshness(&self.store, self)
+            .map(|targets| {
+                targets
+                    .into_iter()
+                    .map(|c| ReturnTarget {
+                        device: c.device,
+                        base: c.base,
+                        target: c.target,
+                    })
+                    .collect()
+            })
+            .map_err(nos_txn::errors::TxnError::Storage)
+    }
+}
+
+impl TransactionsEngine for Server {
+    async fn schedule_transaction(
+        &self,
+        targets: Vec<(DeviceId, ModificationTarget)>,
+        confirmed: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
+        let start = std::time::Instant::now();
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut context =
+            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+                .with_audit(&self.audit_log)
+                .with_settings(self.settings.clone());
+        let key = optional_master_key()?;
+        if let Some(key) = key.as_ref() {
+            context = context.with_master_key(key);
+        }
+        let ids: Vec<DeviceId> = targets.iter().map(|(id, _)| id.clone()).collect();
+        if let Some(participants) = self.adapter_participants(&ids).await? {
+            context = context.with_participants(participants);
+        }
+        let mut transaction =
+            Transaction::new_value().avec_allow_best_effort(self.adapters_allow_best_effort());
+        for (id, target) in targets {
+            transaction
+                .modify(id, target)
+                .map_err(|e| NorthError::Transaction(Box::new(e)))?;
+        }
+        let options = OptionsTransaction {
+            confirmed,
+            persist,
+            ..OptionsTransaction::new_items("nos-server", "")
+        };
+        let plan_result = transaction.schedule(&context, &options);
+        crate::observability::observe_step_j2(start.elapsed());
+        let plan = plan_result.map_err(|e| NorthError::Transaction(Box::new(e)))?;
+        self.transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plan.id, transaction);
+        Ok(plan)
+    }
+
+    async fn apply_transaction(
+        &self,
+        plan: &nos_txn::transaction::PlanTransaction,
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> Result<nos_txn::transaction::TransactionReport, NorthError> {
+        let start = std::time::Instant::now();
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut context =
+            TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+                .with_audit(&self.audit_log)
+                .with_settings(self.settings.clone())
+                .with_return_verifier(self);
+        let key = optional_master_key()?;
+        if let Some(key) = key.as_ref() {
+            context = context.with_master_key(key);
+        }
+        let ids: Vec<DeviceId> = plan
+            .devices
+            .iter()
+            .map(|device| device.plan.device.clone())
+            .collect();
+        if let Some(participants) = self.adapter_participants(&ids).await? {
+            context = context.with_participants(participants);
+        }
+        let options = OptionsTransaction {
+            author: author.to_owned(),
+            message: message.to_owned(),
+            fingerprint_expected: fingerprint,
+            confirmed: plan.confirmed,
+            persist: Some(plan.token.clone()),
+        };
+        let transaction = self
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&plan.id)
+            .ok_or_else(|| NorthError::Usage {
+                message: "le plan de transaction n'appartient pas à cette invocation du serveur"
+                    .to_owned(),
+            })?;
+        let outcome = transaction
+            .apply(&context, plan, &options)
+            .await
+            .map_err(|e| NorthError::Transaction(Box::new(e)));
+        crate::observability::observe_step_j2(start.elapsed());
+        outcome
+    }
+
+    async fn confirm_transaction(
+        &self,
+        id: Option<nos_txn::tracked::IdTransaction>,
+        persist_id: Option<&str>,
+        message: Option<&str>,
+        author: &str,
+    ) -> Result<ConfirmationReport, NorthError> {
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
+        let key = optional_master_key()?;
+        if let Some(key) = key.as_ref() {
+            ctx = ctx.with_master_key(key);
+        }
+        let identifier = self
+            .transaction_states()
+            .await?
+            .into_iter()
+            .find(|state| persist_id.is_none_or(|token| state.brand.token == token))
+            .map(|state| state.brand.id);
+        let message_text =
+            identifier.map(|id| format!("{} [transaction {id}]", message.unwrap_or("confirmer")));
+        let mut options = OptionsConfirmation::new_items(author);
+        options.persist_id = persist_id.map(str::to_owned);
+        options.message = message_text;
+        nos_txn::confirmed::confirm(&ctx, id, &options)
+            .await
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
+    }
+
+    async fn cancel_transaction(
+        &self,
+        id: Option<nos_txn::tracked::IdTransaction>,
+        persist_id: Option<&str>,
+        author: &str,
+    ) -> Result<ConfirmationReport, NorthError> {
+        self.cancel_transaction_with_message(id, persist_id, "annuler confirmation", author)
+            .await
+    }
+    fn transaction_states(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<nos_txn::confirmed::ConfirmationInProgress>, NorthError>,
+    > + Send {
+        std::future::ready(
+            nos_txn::confirmed::confirmations_state(&self.store, Timestamp(SystemClock.now().0))
+                .map_err(|e| NorthError::Transaction(Box::new(e))),
+        )
+    }
+
+    async fn resume_transactions(
+        &self,
+        author: &str,
+        overwrite: bool,
+    ) -> Result<nos_txn::transaction::ResumptionReport, NorthError> {
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone())
+            .with_return_verifier(self);
+        let key = optional_master_key()?;
+        if let Some(key) = key.as_ref() {
+            ctx = ctx.with_master_key(key);
+        }
+        nos_txn::transaction::resume_transactions(&ctx, author, overwrite)
+            .await
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
+    }
+
+    fn modify_device(
+        &self,
+        id: &DeviceId,
+        modification: nos_devices::inventory::DeviceModification,
+        author: &str,
+    ) -> impl std::future::Future<Output = Result<Option<CommitNumber>, NorthError>> + Send {
+        let profiles = self
+            .profiles
+            .names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        std::future::ready(
+            Inventory::on(&self.store)
+                .modify(id, modification, &profiles, author, now())
+                .map_err(|e| NorthError::Device(Box::new(e))),
+        )
+    }
+
+    async fn record_credentials(
+        &self,
+        id: &DeviceId,
+        var_user: &str,
+        var_password: &str,
+        author: &str,
+    ) -> Result<CommitNumber, NorthError> {
+        let user = std::env::var(var_user)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                NorthError::Device(Box::new(DeviceError::AbsentCredentials {
+                    device: id.clone(),
+                    variable: var_user.to_owned(),
+                }))
+            })?;
+        let password = std::env::var(var_password)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                NorthError::Device(Box::new(DeviceError::AbsentCredentials {
+                    device: id.clone(),
+                    variable: var_password.to_owned(),
+                }))
+            })?;
+        let key = MasterKey::from_environment().map_err(|e| NorthError::Device(Box::new(e)))?;
+        let digits = nos_devices::identifiers::encrypt(&user, &password, &key, id)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let modification = nos_devices::inventory::DeviceModification {
+            identifiers: Some(nos_devices::inventory::CredentialsSource::Digits(digits)),
+            ..Default::default()
+        };
+        Inventory::on(&self.store)
+            .modify(
+                id,
+                modification,
+                &self
+                    .profiles
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                author,
+                now(),
+            )
+            .map_err(|e| NorthError::Device(Box::new(e)))?
+            .ok_or_else(|| NorthError::Usage {
+                message: "l'enregistrement des identifiants n'a créé aucun commit".to_owned(),
+            })
+    }
+
+    fn read_config_a(
+        &self,
+        id: &DeviceId,
+        instant: Timestamp,
+    ) -> impl std::future::Future<Output = Result<Option<DataTree>, NorthError>> + Send {
+        let res = self
+            .device_and_profile(id)
+            .map_err(NorthError::Device)
+            .and_then(|(eq, profile)| {
+                self.obtain_or_rebuild_schema(&eq, profile)
+                    .map_err(NorthError::Device)
+                    .and_then(|schema| {
+                        self.store
+                            .read_version_a(id, instant, &schema)
+                            .map_err(|e| NorthError::Storage(Box::new(e)))
+                    })
+            });
+        std::future::ready(res)
+    }
+
+    fn log_filter(
+        &self,
+        filter: &HistoryFilter,
+    ) -> impl std::future::Future<Output = Result<Vec<CommitSummary>, NorthError>> + Send {
+        let f = TimeFilter {
+            since: filter.since,
+            until: filter.until,
+            device: filter.device.clone(),
+            author: filter.author.clone(),
+            limit: filter.limit,
+            ..Default::default()
+        };
+        std::future::ready(
+            self.store
+                .versions_between(&f)
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+        )
+    }
+
+    fn history_of_path(
+        &self,
+        filter: &HistoryFilter,
+    ) -> impl std::future::Future<Output = Result<Vec<nos_north::commands::LinePath>, NorthError>> + Send
+    {
+        let outcome = match (filter.device.as_ref(), filter.path.as_ref()) {
+            (Some(id), Some(path)) => self
+                .store
+                .history_path(
+                    id,
+                    path,
+                    &TimeFilter {
+                        since: filter.since,
+                        until: filter.until,
+                        author: filter.author.clone(),
+                        limit: filter.limit,
+                        ..Default::default()
+                    },
+                    self,
+                )
+                .map(|lines| {
+                    lines
+                        .into_iter()
+                        .map(|l| LinePath {
+                            commit: l.commit,
+                            nature: match l.nature {
+                                nos_store::history_log::ChangeNature::Creation => {
+                                    ChangeNature::Creation
+                                }
+                                nos_store::history_log::ChangeNature::Modification => {
+                                    ChangeNature::Modification
+                                }
+                                nos_store::history_log::ChangeNature::Deletion => {
+                                    ChangeNature::Deletion
+                                }
+                            },
+                        })
+                        .collect()
+                })
+                .map_err(|e| NorthError::Storage(Box::new(e))),
+            _ => Err(NorthError::Usage {
+                message: "historique --chemin exige --equipement et --chemin".to_owned(),
+            }),
+        };
+        std::future::ready(outcome)
+    }
+
+    fn prepare_return(
+        &self,
+        target: CommitNumber,
+        devices: &[DeviceId],
+    ) -> impl std::future::Future<Output = Result<nos_north::commands::PreparedRollback, NorthError>>
+    + Send {
+        let scope = if devices.is_empty() {
+            nos_store::returned::ReturnScope::All
+        } else {
+            nos_store::returned::ReturnScope::Devices(devices.to_vec())
+        };
+        let outcome = self
+            .store
+            .prepare_return(target, &scope, self)
+            .map(|p| {
+                *self
+                    .return_prepared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(p.clone());
+                nos_north::commands::PreparedRollback {
+                    target: p.commit_target,
+                    blocks: p
+                        .devices
+                        .into_iter()
+                        .map(|e| ReturnTarget {
+                            device: e.device,
+                            base: e.current_version,
+                            target: e.target,
+                        })
+                        .collect(),
+                    ignored_fields: p
+                        .ignored_fields
+                        .into_iter()
+                        .map(|i| {
+                            (
+                                i.device,
+                                match i.reason {
+                                    nos_store::returned::IgnoreReason::WithoutTargetConfig => {
+                                        "aucune configuration à la version visée".to_owned()
+                                    }
+                                    nos_store::returned::IgnoreReason::RemovedFrom => {
+                                        "équipement retiré depuis".to_owned()
+                                    }
+                                },
+                            )
+                        })
+                        .collect(),
+                }
+            })
+            .map_err(|e| NorthError::Storage(Box::new(e)));
+        std::future::ready(outcome)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Adapters (J11): packages, supervised processes, notifications, metrics
+// ------------------------------------------------------------------------------------------------
+
+/// What the server keeps for adapter devices. It exists only when the configuration has an
+/// `adapters` section; without it, nothing here runs and nothing is created on disk.
+struct AdaptersRuntime {
+    shared: Arc<AdaptersShared>,
+    /// Keeps the metrics provider alive as long as the server (the registry holds it weakly).
+    _measures: Arc<crate::observability::AdapterMeasureSource>,
+}
+
+/// State shared by the adapter operations and the notification sinks. Dropping it (with the
+/// server) drops the supervisor, which stops every adapter process.
+struct AdaptersShared {
+    config: AdaptersConfig,
+    catalog: AdapterCatalog,
+    store: Arc<Store>,
+    alarms: Arc<nos_devices::alarms::AlarmTable>,
+    /// Started on first use: no process, socket or directory exists before a device needs one.
+    registry: tokio::sync::OnceCell<Arc<AdapterRegistry>>,
+    hub: NotificationHub,
+    schemas: Mutex<BTreeMap<String, Arc<YangContext>>>,
+    streams: tokio::sync::Mutex<BTreeMap<String, AttachedStream>>,
+    counters: Mutex<BTreeMap<String, PackageCounters>>,
+}
+
+/// Notification stream attached for one package: the adapter instance and the devices it covers.
+struct AttachedStream {
+    backend: usize,
+    devices: BTreeSet<DeviceId>,
+}
+
+/// Counters that must not go back when a process or a stream is replaced.
+#[derive(Default)]
+struct PackageCounters {
+    lost_streams: u64,
+    dropped_closed: u64,
+    restarts_base: u64,
+    restarts_seen: u64,
+}
+
+/// Everything needed to talk to the adapter of one device.
+struct AdapterDevice {
+    shared: Arc<AdaptersShared>,
+    package: String,
+    target: ConnectionTarget,
+    refs: CredentialRefs,
+    schema: Arc<YangContext>,
+}
+
+/// The host key fingerprint the inventory holds for a device, in the OpenSSH `SHA256:...` form that
+/// NETCONF sessions also use. `None` when the device has none: the built-in adapters then refuse SSH.
+fn host_fingerprint_of(device: &Device) -> Option<String> {
+    let fingerprint = device.fingerprint_host.trim();
+    (!fingerprint.is_empty()).then(|| fingerprint.to_owned())
+}
+
+/// The adapter settings of a profile, if its transport is `adapter`.
+fn adapter_settings(profile: &DeviceProfile) -> Option<&ProfileAdapterSettings> {
+    profile
+        .extensions
+        .transports
+        .iter()
+        .find_map(|transport| match transport {
+            ProfileTransport::Adapter(settings) => Some(settings),
+            _ => None,
+        })
+}
+
+/// Transaction settings of an adapter device: the adapter owns the write sequence, so only the
+/// comparison rules of the profile matter.
+fn adapter_effective_settings(profile: &DeviceProfile) -> nos_connect::profile::EffectiveSettings {
+    nos_connect::profile::EffectiveSettings {
+        target: profile.target_datastore,
+        acquire_lock: false,
+        validate: false,
+        deletion: profile.deletion,
+        default_operation: profile.default_operation,
+        defaults_mode: profile
+            .defaults_mode
+            .unwrap_or(nos_data::defaults::DefaultMode::Explicit),
+        read_filters: profile.read_filters.clone(),
+    }
+}
+
+/// Error shown to the operator for a failed adapter call. No credential value can be in it.
+fn adapter_north_error(id: &DeviceId, error: &AdapterError) -> NorthError {
+    match error {
+        AdapterError::MissingCredentialVar { variable } => {
+            NorthError::Device(Box::new(DeviceError::AbsentCredentials {
+                device: id.clone(),
+                variable: variable.clone(),
+            }))
+        }
+        other => NorthError::Device(Box::new(DeviceError::from_connection(
+            id.clone(),
+            nos_connect::errors::ConnectionError::DeniedOperation {
+                reason: other.to_string(),
+            },
+        ))),
+    }
+}
+
+/// `true` for the failures that mean "the adapter or the device cannot be reached".
+fn adapter_connection_lost(error: &AdapterError) -> bool {
+    matches!(
+        error,
+        AdapterError::Unavailable { .. }
+            | AdapterError::StartFailed { .. }
+            | AdapterError::Timeout { .. }
+            | AdapterError::Unreachable { .. }
+            | AdapterError::NotConnected { .. }
+    )
+}
+
+fn adapter_alarm_key(device: &DeviceId, identity: &str) -> nos_devices::alarms::AlarmKey {
+    nos_devices::alarms::AlarmKey {
+        device: device.clone(),
+        managed_object: nos_devices::alarms::ManagedObject::Text(device.as_str().to_owned()),
+        alarm_type: nos_devices::alarms::AlarmType::Other(identity.to_owned()),
+        specific_problem: String::new(),
+    }
+}
+
+/// Alarms raised by the adapters themselves (`NotificationKind::Alarm`).
+struct AdapterAlarmSink {
+    table: Arc<nos_devices::alarms::AlarmTable>,
+}
+
+impl AlarmSink for AdapterAlarmSink {
+    fn raise_alarm(
+        &self,
+        device: &DeviceId,
+        severity: nos_devices::alarms::AlarmSeverity,
+        source_text: &str,
+        _payload_json: &str,
+    ) {
+        let key = adapter_alarm_key(device, "nos-adapter-alarm");
+        let time = nos_connect::notifications::DateTime::now();
+        let outcome = if severity == nos_devices::alarms::AlarmSeverity::Erased {
+            self.table.erase(&key, time, source_text).map(|_| ())
+        } else {
+            self.table
+                .raise(nos_devices::alarms::AlarmSignal {
+                    key,
+                    severity,
+                    text: source_text.to_owned(),
+                    event_time: time,
+                })
+                .map(|_| ())
+        };
+        if outcome.is_err() {
+            tracing::warn!(device = %device, "an adapter alarm was refused by the alarm table");
+        }
+    }
+}
+
+/// Events and state changes: only their kind is journaled (the payload may hold configuration).
+struct AdapterEventSink;
+
+impl EventSink for AdapterEventSink {
+    fn emit_event(&self, device: &DeviceId, kind: &str, payload_json: &str) {
+        tracing::debug!(
+            device = %device,
+            kind,
+            payload_bytes = payload_json.len(),
+            "adapter notification"
+        );
+    }
+}
+
+/// An adapter asked for a resynchronization (configuration changed, or notifications were lost):
+/// the operator is told through a warning alarm until the next `sync-from`.
+struct AdapterResyncSink {
+    table: Arc<nos_devices::alarms::AlarmTable>,
+}
+
+impl ResyncSink for AdapterResyncSink {
+    fn request_resync(&self, device: &DeviceId) {
+        let signal = nos_devices::alarms::AlarmSignal {
+            key: adapter_alarm_key(device, "nos-adapter-resync"),
+            severity: nos_devices::alarms::AlarmSeverity::Warning,
+            text: "the adapter asked for a resynchronization check; run check-sync".to_owned(),
+            event_time: nos_connect::notifications::DateTime::now(),
+        };
+        if self.table.raise(signal).is_err() {
+            tracing::warn!(device = %device, "the resynchronization alarm was refused");
+        }
+    }
+}
+
+impl AdaptersRuntime {
+    fn open(
+        config: &AdaptersConfig,
+        store: Arc<Store>,
+        alarms: Arc<nos_devices::alarms::AlarmTable>,
+    ) -> Result<Self> {
+        let catalog = AdapterCatalog::scan(&config.directory)
+            .map_err(|error| anyhow::anyhow!("adapters.directory: {error}"))?;
+        let hub = NotificationHub::new(
+            HubConfig::default(),
+            Arc::new(AdapterAlarmSink {
+                table: Arc::clone(&alarms),
+            }),
+            Arc::new(AdapterEventSink),
+            Arc::new(AdapterResyncSink {
+                table: Arc::clone(&alarms),
+            }),
+        );
+        let shared = Arc::new(AdaptersShared {
+            config: config.clone(),
+            catalog,
+            store,
+            alarms,
+            registry: tokio::sync::OnceCell::new(),
+            hub,
+            schemas: Mutex::new(BTreeMap::new()),
+            streams: tokio::sync::Mutex::new(BTreeMap::new()),
+            counters: Mutex::new(BTreeMap::new()),
+        });
+        let weak = Arc::downgrade(&shared);
+        let measures: Arc<crate::observability::AdapterMeasureSource> = Arc::new(move || {
+            weak.upgrade()
+                .map(|shared| shared.measures())
+                .unwrap_or_default()
+        });
+        crate::observability::register_adapter_measures(&measures);
+        Ok(Self {
+            shared,
+            _measures: measures,
+        })
+    }
+}
+
+impl AdaptersShared {
+    fn supervisor_config(&self) -> SupervisorConfig {
+        let section = &self.config;
+        let defaults = nos_adapter::protocol::RpcDeadlines::default();
+        let pick =
+            |seconds: Option<u64>, default: Duration| seconds.map_or(default, Duration::from_secs);
+        let wanted = &section.rpc_deadlines;
+        SupervisorConfig {
+            state_directory: section.state_directory.clone(),
+            startup_timeout: Duration::from_secs(section.startup_timeout_s),
+            health_interval: Duration::from_secs(section.health_interval_s),
+            restart_initial: Duration::from_secs(section.restart.initial_s),
+            restart_max: Duration::from_secs(section.restart.max_s),
+            max_start_failures: section.restart.start_failures,
+            max_message_bytes: section.max_message_bytes,
+            rpc_deadlines: nos_adapter::protocol::RpcDeadlines {
+                describe: pick(wanted.describe_s, defaults.describe),
+                connect: pick(wanted.connect_s, defaults.connect),
+                disconnect: pick(wanted.disconnect_s, defaults.disconnect),
+                get_config: pick(wanted.get_config_s, defaults.get_config),
+                get_state: pick(wanted.get_state_s, defaults.get_state),
+                prepare: pick(wanted.prepare_s, defaults.prepare),
+                commit: pick(wanted.commit_s, defaults.commit),
+                abort: pick(wanted.abort_s, defaults.abort),
+                revert: pick(wanted.revert_s, defaults.revert),
+                fingerprint: pick(wanted.fingerprint_s, defaults.fingerprint),
+                action: pick(wanted.action_s, defaults.action),
+                notifications_open: pick(wanted.notifications_open_s, defaults.notifications_open),
+                ping: pick(wanted.ping_s, defaults.ping),
+            },
+            ..SupervisorConfig::default()
+        }
+    }
+
+    /// The registry, with its supervisor, created on first use.
+    async fn registry(&self) -> Result<Arc<AdapterRegistry>, AdapterError> {
+        self.registry
+            .get_or_try_init(|| async {
+                let config = self.supervisor_config();
+                std::fs::create_dir_all(&config.state_directory).map_err(|error| {
+                    AdapterError::Io {
+                        path: config.state_directory.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                let supervisor = AdapterSupervisor::start(self.catalog.clone(), config).await?;
+                Ok(Arc::new(AdapterRegistry::new(
+                    Arc::new(supervisor),
+                    Arc::clone(&self.store),
+                )))
+            })
+            .await
+            .map(Arc::clone)
+    }
+
+    /// The YANG context of a package: all the modules of its `yang/` directory.
+    fn schema_of(&self, package: &str) -> Result<Arc<YangContext>, String> {
+        let mut cache = self.schemas.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(schema) = cache.get(package) {
+            return Ok(Arc::clone(schema));
+        }
+        let found = self
+            .catalog
+            .get(package)
+            .ok_or_else(|| format!("unknown adapter package {package}"))?;
+        let mut builder = ContextBuilder::new();
+        for file in &found.yang_modules {
+            let text = std::fs::read_to_string(file).map_err(|error| {
+                format!(
+                    "adapter package {package}: cannot read a model ({})",
+                    error.kind()
+                )
+            })?;
+            builder = builder
+                .add_module_text(&text, nos_yang::context::FormatSource::Yang)
+                .map_err(|error| format!("adapter package {package}: invalid model: {error}"))?;
+        }
+        let schema = Arc::new(
+            builder
+                .compile()
+                .map_err(|error| format!("adapter package {package}: invalid models: {error}"))?,
+        );
+        cache.insert(package.to_owned(), Arc::clone(&schema));
+        Ok(schema)
+    }
+
+    /// Counters for the metrics; the totals never go back.
+    fn measures(&self) -> Vec<crate::observability::AdapterMeasure> {
+        let status = self
+            .registry
+            .get()
+            .map(|registry| registry.status())
+            .unwrap_or_default();
+        let hub = self.hub.status();
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        self.catalog
+            .names()
+            .into_iter()
+            .map(|name| {
+                let current = status
+                    .iter()
+                    .find(|report| report.name == name)
+                    .map_or(0, |report| u64::from(report.restarts));
+                let live_dropped = hub
+                    .streams
+                    .iter()
+                    .find(|stream| stream.adapter == name)
+                    .map_or(0, |stream| stream.dropped);
+                let entry = counters.entry(name.to_owned()).or_default();
+                if current < entry.restarts_seen {
+                    entry.restarts_base = entry.restarts_base.saturating_add(entry.restarts_seen);
+                }
+                entry.restarts_seen = current;
+                crate::observability::AdapterMeasure {
+                    adapter: name.to_owned(),
+                    restarts: entry.restarts_base.saturating_add(current),
+                    lost_streams: entry.lost_streams,
+                    dropped_notifications: entry.dropped_closed.saturating_add(live_dropped),
+                }
+            })
+            .collect()
+    }
+}
+
+impl Server {
+    /// Allows `best-effort` adapters in transactions (`adapters.allow_best_effort`).
+    fn adapters_allow_best_effort(&self) -> bool {
+        self.adapters
+            .as_ref()
+            .is_some_and(|runtime| runtime.shared.config.allow_best_effort)
+    }
+
+    /// The adapter section and package a profile needs, or the reason the device is refused.
+    fn adapters_for(
+        &self,
+        device: &DeviceId,
+        profile: &str,
+        settings: &ProfileAdapterSettings,
+    ) -> Result<&Arc<AdaptersShared>, Box<DeviceError>> {
+        let refuse = |reason: String| {
+            Box::new(DeviceError::IncompatibleProfile {
+                device: device.clone(),
+                reason,
+            })
+        };
+        let package = &settings.package;
+        let Some(runtime) = &self.adapters else {
+            return Err(refuse(format!(
+                "profile {profile} uses the adapter package {package}, but the configuration has no `adapters` section"
+            )));
+        };
+        let Some(found) = runtime.shared.catalog.get(package) else {
+            return Err(refuse(format!(
+                "profile {profile} uses the unknown adapter package {package}"
+            )));
+        };
+        nos_adapter::package::validate_settings(
+            package,
+            &found.manifest.settings_schema,
+            &settings.settings,
+        )
+        .map_err(|error| refuse(error.to_string()))?;
+        Ok(&runtime.shared)
+    }
+
+    /// Refuses a device whose profile needs an adapter package the server does not have.
+    fn check_adapter_profile(
+        &self,
+        device: &DeviceId,
+        profile: &str,
+    ) -> Result<(), Box<DeviceError>> {
+        let Some(found) = self.profiles.obtain(profile) else {
+            return Ok(());
+        };
+        if let Some(settings) = adapter_settings(found) {
+            self.adapters_for(device, profile, settings)?;
+        }
+        Ok(())
+    }
+
+    /// The adapter side of a device, or `None` for a device of another transport. No network.
+    fn adapter_of(
+        &self,
+        eq: &Device,
+        profile: &DeviceProfile,
+    ) -> Result<Option<AdapterDevice>, Box<DeviceError>> {
+        let Some(settings) = adapter_settings(profile) else {
+            return Ok(None);
+        };
+        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, settings)?);
+        let schema = shared.schema_of(&settings.package).map_err(|reason| {
+            Box::new(DeviceError::IncompatibleProfile {
+                device: eq.id.clone(),
+                reason,
+            })
+        })?;
+        let mut username_var = None;
+        let mut secret_vars = BTreeMap::new();
+        for (name, variable) in &settings.credential_refs {
+            if matches!(name.as_str(), "user" | "username") {
+                username_var = Some(variable.clone());
+            } else {
+                secret_vars.insert(name.clone(), variable.clone());
+            }
+        }
+        Ok(Some(AdapterDevice {
+            shared,
+            package: settings.package.clone(),
+            target: ConnectionTarget {
+                device: eq.id.to_string(),
+                address: eq.host.clone(),
+                port: settings.port.unwrap_or(eq.port),
+                settings_json: settings.settings.to_string(),
+                host_fingerprint: host_fingerprint_of(eq),
+            },
+            refs: CredentialRefs::new(username_var, secret_vars),
+            schema,
+        }))
+    }
+
+    /// The devices of the inventory that run through `package`.
+    fn adapter_device_ids(&self, package: &str) -> BTreeSet<DeviceId> {
+        let devices = match Inventory::on(&self.store).list_entries() {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot list the devices of an adapter package");
+                return BTreeSet::new();
+            }
+        };
+        devices
+            .into_iter()
+            .filter(|device| {
+                self.profiles
+                    .obtain(&device.profile)
+                    .and_then(adapter_settings)
+                    .is_some_and(|settings| settings.package == package)
+            })
+            .map(|device| device.id)
+            .collect()
+    }
+
+    /// Alarm `connection-failure` for a device the adapter cannot reach, cleared on success.
+    fn adapter_connection_alarm(&self, shared: &AdaptersShared, id: &DeviceId, lost: Option<&str>) {
+        let key =
+            nos_devices::alarms::device_key(id, nos_devices::alarms::AlarmType::LostConnection);
+        let time = nos_connect::notifications::DateTime::now();
+        let outcome = match lost {
+            Some(text) => shared
+                .alarms
+                .raise(nos_devices::alarms::AlarmSignal {
+                    key,
+                    severity: nos_devices::alarms::AlarmSeverity::Major,
+                    text: text.to_owned(),
+                    event_time: time,
+                })
+                .map(|_| ()),
+            None => shared
+                .alarms
+                .erase(&key, time, "the adapter answers again")
+                .map(|_| ()),
+        };
+        if outcome.is_err() {
+            tracing::warn!(device = %id, "the connection alarm was refused by the alarm table");
+        }
+    }
+
+    /// Turns a failed adapter call into the operator error, raising the connection alarm when
+    /// the adapter could not be reached.
+    fn adapter_failed(
+        &self,
+        adapter: &AdapterDevice,
+        id: &DeviceId,
+        error: AdapterError,
+    ) -> NorthError {
+        if adapter_connection_lost(&error) {
+            self.adapter_connection_alarm(&adapter.shared, id, Some(&error.to_string()));
+        }
+        adapter_north_error(id, &error)
+    }
+
+    /// The connected backend of a device (the adapter process is started on first use).
+    async fn adapter_backend(
+        &self,
+        adapter: &AdapterDevice,
+        id: &DeviceId,
+    ) -> Result<Arc<dyn AdapterBackend>, NorthError> {
+        let connected = async {
+            let registry = adapter.shared.registry().await?;
+            registry
+                .connected_backend(&adapter.package, id, &adapter.target, &adapter.refs)
+                .await
+        };
+        match connected.await {
+            Ok(backend) => {
+                self.adapter_connection_alarm(&adapter.shared, id, None);
+                self.attach_adapter_stream(adapter, &backend).await;
+                Ok(backend)
+            }
+            Err(error) => Err(self.adapter_failed(adapter, id, error)),
+        }
+    }
+
+    /// Opens (or reopens, after an adapter restart or a new device) the notification stream.
+    async fn attach_adapter_stream(
+        &self,
+        adapter: &AdapterDevice,
+        backend: &Arc<dyn AdapterBackend>,
+    ) {
+        let shared = &adapter.shared;
+        let identity = Arc::as_ptr(backend).cast::<()>() as usize;
+        let devices = self.adapter_device_ids(&adapter.package);
+        let mut streams = shared.streams.lock().await;
+        let replaced = match streams.get(&adapter.package) {
+            Some(known) if known.backend == identity && known.devices == devices => return,
+            Some(known) => Some(known.backend != identity),
+            None => None,
+        };
+        let notifies = match backend.describe().await {
+            Ok(capabilities) => capabilities.notifications,
+            Err(error) => {
+                tracing::warn!(adapter = %adapter.package, %error, "cannot read the adapter capabilities");
+                return;
+            }
+        };
+        streams.insert(
+            adapter.package.clone(),
+            AttachedStream {
+                backend: identity,
+                devices: devices.clone(),
+            },
+        );
+        if !notifies {
+            return;
+        }
+        {
+            let status = shared.hub.status();
+            let mut counters = shared
+                .counters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = counters.entry(adapter.package.clone()).or_default();
+            if let Some(stream) = status
+                .streams
+                .iter()
+                .find(|stream| stream.adapter == adapter.package)
+            {
+                entry.dropped_closed = entry.dropped_closed.saturating_add(stream.dropped);
+            }
+            if replaced == Some(true) {
+                entry.lost_streams = entry.lost_streams.saturating_add(1);
+            }
+        }
+        if let Err(error) = shared
+            .hub
+            .attach(
+                &adapter.package,
+                Arc::clone(backend),
+                devices.into_iter().collect(),
+                Arc::clone(&adapter.schema),
+            )
+            .await
+        {
+            tracing::warn!(adapter = %adapter.package, %error, "cannot open the notification stream");
+        }
+    }
+
+    /// `sync-from` of an adapter device: the adapter is asked for its configuration and
+    /// fingerprint, both are stored in one commit.
+    async fn sync_from_adapter(
+        &self,
+        eq: &Device,
+        adapter: AdapterDevice,
+        author: &str,
+    ) -> Result<SyncReport, NorthError> {
+        let started = std::time::Instant::now();
+        let backend = self.adapter_backend(&adapter, &eq.id).await?;
+        let storage = |e| NorthError::Storage(Box::new(e));
+        let before = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(storage)?
+            .map(|stored| stored.tree);
+        let report = nos_adapter::sync::sync_from(
+            &*backend,
+            &eq.id,
+            &adapter.schema,
+            &self.store,
+            author,
+            now(),
+            false,
+        )
+        .await
+        .map_err(|error| self.adapter_failed(&adapter, &eq.id, error))?;
+        let after = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(storage)?
+            .map(|stored| stored.tree)
+            .unwrap_or_else(|| DataTree::new(Arc::clone(&adapter.schema)));
+        let kept = before.unwrap_or_else(|| DataTree::new(Arc::clone(&adapter.schema)));
+        let changes = nos_data::diff::diff(&kept, &after)
+            .map_err(|e| NorthError::Data(Box::new(e)))?
+            .summary();
+        tracing::info!(
+            device = %eq.id,
+            version = ?report.version,
+            size = after.size(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "sync-from finished (adapter)"
+        );
+        match nos_txn::tracked::close_transactions_unfinished(
+            &self.store,
+            &eq.id,
+            author,
+            now(),
+            &format!("sync-from {}", eq.id),
+        ) {
+            Ok(closed) => {
+                if !closed.is_empty() {
+                    self.lock_schemas()
+                        .recent_closures
+                        .insert(eq.id.clone(), closed);
+                }
+            }
+            Err(error) => {
+                tracing::error!(device = %eq.id, error = %error, "cannot close the unfinished transactions after sync-from");
+            }
+        }
+        Ok(SyncReport {
+            version: report.version,
+            unchanged: report.unchanged,
+            changes,
+            size: after.size(),
+            duration: started.elapsed(),
+            capabilities: Vec::new(),
+        })
+    }
+
+    /// Drift of an adapter device: the stored copy against the configuration the adapter reports.
+    /// A device that was never synchronized is not contacted.
+    async fn verify_adapter_drifts(
+        &self,
+        eq: &Device,
+        adapter: AdapterDevice,
+    ) -> Result<DriftReport, NorthError> {
+        let stored = self
+            .store
+            .read_config(&eq.id, &adapter.schema)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if stored.is_none() {
+            return Ok(DriftReport {
+                state: nos_devices::drifts::SyncState::NeverSynced,
+                difference: nos_data::diff::Difference::empty(Arc::clone(&adapter.schema)),
+                version_reference: None,
+            });
+        }
+        let backend = self.adapter_backend(&adapter, &eq.id).await?;
+        nos_adapter::sync::compare_config(&*backend, &eq.id, &adapter.schema, &self.store)
+            .await
+            .map_err(|error| self.adapter_failed(&adapter, &eq.id, error))
+    }
+
+    /// Text added to `check-sync` when an adapter device is out of sync: the fingerprint the
+    /// device reports and the one stored by the last `sync-from` or transaction.
+    async fn adapter_drift_detail(&self, id: &DeviceId) -> Option<String> {
+        let (eq, profile) = self.device_and_profile(id).ok()?;
+        let adapter = self.adapter_of(&eq, profile).ok()??;
+        let backend = self.adapter_backend(&adapter, id).await.ok()?;
+        let report = nos_adapter::sync::check_sync(
+            &*backend,
+            id,
+            &adapter.schema,
+            &self.store,
+            false,
+            false,
+        )
+        .await
+        .ok()?;
+        match (
+            report.status,
+            report.received_signature,
+            report.expected_signature,
+        ) {
+            (nos_adapter::sync::CheckSyncStatus::OutOfSync, Some(received), Some(expected)) => {
+                Some(format!(
+                    "fingerprint received {received}, expected {expected}"
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Builds the participants of the adapter devices of a transaction. The registry returned is
+    /// handed to `nos-txn`; `None` when no device of the transaction uses an adapter (the
+    /// transaction then follows exactly the NETCONF path).
+    async fn adapter_participants(
+        &self,
+        ids: &[DeviceId],
+    ) -> Result<Option<Arc<dyn nos_txn::participant::ParticipantRegistry>>, NorthError> {
+        let mut view = None;
+        for id in ids {
+            let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+            let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? else {
+                continue;
+            };
+            let registry = match adapter.shared.registry().await {
+                Ok(registry) => registry,
+                Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
+            };
+            match registry
+                .participant_for_device(
+                    &adapter.package,
+                    id.clone(),
+                    adapter.target.clone(),
+                    Arc::clone(&adapter.schema),
+                    adapter.refs.clone(),
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.adapter_connection_alarm(&adapter.shared, id, None);
+                    view = Some(registry.txn_registry());
+                }
+                Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
+            }
+        }
+        Ok(view)
+    }
+
+    /// Stops every adapter process now and waits until they are gone. Dropping the server does
+    /// the same without waiting.
+    pub async fn shutdown_adapters(&self) {
+        let Some(runtime) = &self.adapters else {
+            return;
+        };
+        let shared = &runtime.shared;
+        let attached: Vec<String> = shared.streams.lock().await.keys().cloned().collect();
+        for package in attached {
+            shared.hub.detach(&package).await;
+        }
+        shared.streams.lock().await.clear();
+        if let Some(registry) = shared.registry.get() {
+            registry.stop_all().await;
+        }
+    }
+}
+
+/// Unix timestamp in milliseconds for store writes.
+///
+/// Input: none (reads the system clock).
+/// Output: [`Timestamp`] in milliseconds since the Unix epoch.
+///
+/// ```
+/// use nos_server::assembly::now;
+///
+/// assert!(now().0 > 0);
+/// ```
+pub fn now() -> Timestamp {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0);
+    Timestamp(millis)
+}
+
+impl Server {
+    /// Attaches the J6 loader and its Python supervisor to this server.
+    pub fn attach_j6(
+        &self,
+        loader: Arc<nos_compat::loader::Loader>,
+        bridge: Arc<nos_compat::python_bridge::PythonBridge>,
+    ) {
+        *self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(loader);
+        *self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
+    }
+
+    async fn cancel_transaction_with_message(
+        &self,
+        id: Option<nos_txn::tracked::IdTransaction>,
+        persist_id: Option<&str>,
+        message: &str,
+        author: &str,
+    ) -> Result<ConfirmationReport, NorthError> {
+        let connector = NetconfConnector::new();
+        let clock = SystemClock;
+        let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
+            .with_audit(&self.audit_log)
+            .with_settings(self.settings.clone());
+        let key = optional_master_key()?;
+        if let Some(key) = key.as_ref() {
+            ctx = ctx.with_master_key(key);
+        }
+        let identifier = self
+            .transaction_states()
+            .await?
+            .into_iter()
+            .find(|state| {
+                id.is_some_and(|id| state.brand.id == id)
+                    || persist_id.is_some_and(|token| state.brand.token == token)
+            })
+            .map(|state| state.brand.id);
+        let message_text = identifier.map(|id| format!("{message} [transaction {id}]"));
+        let mut options = OptionsConfirmation::new_items(author);
+        options.persist_id = persist_id.map(str::to_owned);
+        options.message = message_text;
+        nos_txn::confirmed::cancel(&ctx, id, &options)
+            .await
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
+    }
+}
+
+/// Checks that the first part of a control request belongs to the allowed J8 families.
+pub fn family_control_permitted(arguments: &[String]) -> bool {
+    matches!(
+        arguments.first().map(String::as_str),
+        Some("grappe" | "mise-a-jour" | "file" | "aide")
+    )
+}
+
+/// Refuses a write if the local Raft node is not the leader.
+pub fn refuse_if_follower(node: Option<&crate::cluster::ClusterNode>) -> Result<(), NorthError> {
+    let Some(node) = node else {
+        return Ok(());
+    };
+    adapt_result_guards_cluster(node.refuse_if_follower())
+}
+
+fn adapt_result_guards_cluster(
+    outcome: Result<(), crate::cluster::ClusterError>,
+) -> Result<(), NorthError> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(crate::cluster::ClusterError::LeaderStep { known_leader }) => {
+            let leader = known_leader.unwrap_or_else(|| "inconnu".to_owned());
+            Err(NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Application,
+                label: nos_north::errors::ErrorLabel::OperationFailed,
+                path: None,
+                message: format!("opération impossible, ressource indisponible; meneur : {leader}"),
+                app_tag: Some("pas-meneur".to_owned()),
+                info: vec![("meneur".to_owned(), leader)],
+            })
+        }
+        Err(crate::cluster::ClusterError::Storage(error)) => {
+            Err(NorthError::Storage(Box::new(error)))
+        }
+        Err(_) => Err(NorthError::Protocol {
+            error_type: nos_north::errors::ErrorType::Application,
+            label: nos_north::errors::ErrorLabel::OperationFailed,
+            path: None,
+            message: "opération impossible, quorum de grappe indisponible".to_owned(),
+            app_tag: Some("pas-meneur".to_owned()),
+            info: Vec::new(),
+        }),
+    }
+}
+
+/// Binds a control Unix socket with a private directory and rights limited to the user.
+#[cfg(unix)]
+pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("création du dossier de contrôle {}", parent.display()))?;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("protection du dossier de contrôle {}", parent.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)
+            .with_context(|| format!("retrait de l'ancienne socket {}", path.display()))?,
+        Ok(_) => anyhow::bail!("le chemin de contrôle existe et n'est pas une socket"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("inspection de {}", path.display()));
+        }
+    }
+    let listener = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("création de la socket de contrôle {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("protection de la socket de contrôle {}", path.display()))?;
+    Ok(listener)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // exigence: NSO-TXN-COMMITQUEUE-22
+    #[test]
+    fn lsa_lower_failure_text_is_bounded_single_line_and_never_empty() {
+        let long = "é".repeat(400);
+        let text = describe_failure(&long);
+        assert!(text.len() <= 256);
+        assert!(text.chars().all(|c| c == 'é'));
+        assert_eq!(
+            describe_failure(&"first\nsecond"),
+            "first second".to_owned()
+        );
+        assert!(!describe_failure(&"  ").is_empty());
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-05
+    #[test]
+    fn lsa_lower_error_option_maps_to_the_queue_policy() {
+        use nos_north::tls::LsaErrorOption;
+        use nos_txn::commit_queue::ErrorOption;
+        assert_eq!(
+            queue_error_option(LsaErrorOption::Continue),
+            ErrorOption::Continue
+        );
+        assert_eq!(
+            queue_error_option(LsaErrorOption::Rollback),
+            ErrorOption::Rollback
+        );
+        assert_eq!(queue_error_option(LsaErrorOption::Stop), ErrorOption::Stop);
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-06
+    #[test]
+    fn lsa_lower_denial_carries_the_requested_label() {
+        let outcome = lsa_denial(
+            nos_north::errors::ErrorLabel::DataMissing,
+            "unknown queue item",
+        );
+        assert!(matches!(
+            outcome,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::DataMissing,
+                ..
+            }
+        ));
+    }
+
+    struct NoTargets;
+
+    impl crate::lsa_wiring::LowerTargets for NoTargets {
+        fn connection(
+            &self,
+            _device: &DeviceId,
+        ) -> Result<(nos_connect::netconf_transport::SshTarget, DeviceProfile), String> {
+            Err("no credentials in this test".to_owned())
+        }
+
+        fn devices(&self) -> Result<Vec<Device>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn lsa_test_top(name: &str) -> (Arc<crate::lsa_wiring::TopWiring>, PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("lsa_wiring_asm_{name}_{}.yaml", std::process::id()));
+        std::fs::write(
+            &path,
+            "lower_nodes:\n  - name: lower-1\n    cluster: lower-cluster-1\n    devices:\n      - exact: pe1\n",
+        )
+        .expect("write the map");
+        let config = crate::config::LsaConfig {
+            role: crate::config::LsaRole::Top,
+            map: Some(path.clone()),
+            connect_timeout_s: 1,
+            request_timeout_s: 1,
+            poll_interval_ms: 50,
+            deep_by_default: false,
+        };
+        let top = crate::lsa_wiring::TopWiring::open(
+            &config,
+            Arc::new(NoTargets),
+            Arc::new(Store::in_memory().expect("store")),
+            nos_txn::lsa_queue::LsaSettings::default(),
+            None,
+        )
+        .expect("top wiring");
+        (top, path)
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_device_commands_map_to_cross_stage_actions() {
+        use crate::lsa_wiring::LowerAction;
+        use nos_north::tls::DeviceRequest;
+        let id = DeviceId::new("lower-1").expect("id");
+        assert_eq!(
+            lower_action_of(&DeviceRequest::SyncFrom(id.clone())),
+            Some(LowerAction::SyncFrom)
+        );
+        assert_eq!(
+            lower_action_of(&DeviceRequest::CheckSync(id.clone())),
+            Some(LowerAction::CheckSync)
+        );
+        assert_eq!(
+            lower_action_of(&DeviceRequest::CompareConfig(id.clone())),
+            Some(LowerAction::CompareConfig)
+        );
+        assert_eq!(lower_action_of(&DeviceRequest::Remove(id.clone())), None);
+        assert_eq!(lower_action_of(&DeviceRequest::RecoverHostKeys(id)), None);
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[tokio::test]
+    async fn lsa_wiring_server_without_lsa_section_has_no_top_wiring() {
+        let folder = folder_test("lsa-absent");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&configuration).expect("server");
+        assert!(server.lsa_top().is_none());
+        let (top, path) = lsa_test_top("attach");
+        server.attach_lsa_top(top);
+        assert!(server.lsa_top().is_some());
+        assert!(server.detach_lsa_top().is_some());
+        assert!(server.lsa_top().is_none());
+        drop(server);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: NSO-DEVICE-SYNCFROM-01
+    #[test]
+    fn lsa_wiring_service_targets_of_an_empty_instance_are_empty() {
+        let schema = ContextBuilder::new().compile().expect("empty schema");
+        let tree = DataTree::new(Arc::new(schema));
+        assert!(lsa_service_targets(&tree).is_empty());
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-06
+    #[tokio::test]
+    async fn lsa_wiring_top_item_status_follows_the_two_stage_queue() {
+        use nos_north::tls::QueueItemState;
+        use nos_txn::lsa_queue::{LowerNodePlan, LsaDepositResult, LsaOptions};
+        let (top, path) = lsa_test_top("status");
+        // An element without lower node completes at once and is then found among the completed.
+        let options = LsaOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: None,
+            error_option: None,
+            sync_timeout: None,
+            author: "alice".to_owned(),
+            message: "test".to_owned(),
+            comment: String::new(),
+        };
+        let plan = LowerNodePlan {
+            transaction: nos_txn::tracked::IdTransaction::new(),
+            nodes: BTreeMap::new(),
+        };
+        let id = match top.deposit(plan, options).await.expect("deposit") {
+            LsaDepositResult::Completed(element) => element.id.0,
+            LsaDepositResult::AsyncSubmitted { id, .. } => id.0,
+        };
+        let status = lsa_top_item_status(&top, id).expect("status of the deposited item");
+        assert_eq!(status.state, QueueItemState::Completed);
+        assert!(status.failed_devices.is_empty());
+        let unknown = lsa_top_item_status(&top, id + 1000).expect_err("unknown item");
+        assert!(matches!(
+            unknown,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::DataMissing,
+                ..
+            }
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn adapter_target_gets_host_fingerprint_of_device() {
+        let mut device = Device::new(
+            "olt1",
+            "192.0.2.10",
+            "cli-profile",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        )
+        .expect("device");
+        assert_eq!(
+            host_fingerprint_of(&device).as_deref(),
+            Some("SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ")
+        );
+        device.fingerprint_host = String::new();
+        assert_eq!(host_fingerprint_of(&device), None);
+    }
+
+    #[test]
+    fn assembly_write_points_guarded_by_node() {
+        let outcome = adapt_result_guards_cluster(Err(crate::cluster::ClusterError::LeaderStep {
+            known_leader: Some("127.0.0.1:4571".to_owned()),
+        }));
+        assert!(
+            matches!(outcome, Err(NorthError::Protocol { ref app_tag, ref info, .. })
+            if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(key, value)| key == "meneur" && value == "127.0.0.1:4571"))
+        );
+    }
+
+    #[tokio::test]
+    async fn assembly_startup_without_connection_device() {
+        let folder = folder_test("demarrage-paresseux-j8");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&configuration).expect("serveur initialisé sans connecteur");
+        let devices = server.list_devices().await.expect("inventaire local lu");
+        assert!(devices.is_empty());
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn socket_control_permissions_0600_and_families_permitted() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("nos-controle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("controle.sock");
+        let listener = open_control_socket(&path).expect("socket privée ouverte");
+        assert_eq!(
+            std::fs::metadata(&path)
+                .expect("métadonnées")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&folder)
+                .expect("dossier")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert!(family_control_permitted(&[
+            "grappe".to_owned(),
+            "statut".to_owned()
+        ]));
+        assert!(family_control_permitted(&["file".to_owned()]));
+        assert!(!family_control_permitted(&["transaction".to_owned()]));
+        drop(listener);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    use nos_north::commands::{ExitCode, execute, execute_j2};
+    use nos_store::engine::NewCommit;
+    use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, ModuleYang, Simulator};
+    use nos_testkit::sim_store::{Datastore, NodeXml};
+    use nos_txn::plan::PlanFingerprint;
+    use nos_txn::tracked::{IdTransaction, start_message};
+    use std::path::PathBuf;
+
+    const MODULE_NOKIA_CONF: &str = r#"module nokia-conf {
+        yang-version 1.1;
+        namespace "urn:nokia.com:sros:ns:yang:sr:conf";
+        prefix conf;
+        revision 2025-10-01;
+        container configure {
+            container system {
+                leaf name {
+                    type string;
+                }
+            }
+        }
+    }"#;
+
+    const MODULE_NCS_ACTIONS: &str = r#"module ncs {
+        yang-version 1.1;
+        namespace "urn:ncs";
+        prefix ncs;
+        container devices {
+            list device {
+                key name;
+                leaf name { type string; }
+                action sync-from {
+                    input { }
+                    output {
+                        list sync-result {
+                            key device;
+                            leaf device { type string; }
+                            leaf result { type boolean; }
+                        }
+                    }
+                }
+            }
+        }
+    }"#;
+
+    fn args_vec(slice: &[&str]) -> Vec<String> {
+        slice.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn configuration_j4_activates_restconf_only_if_section_present() {
+        let folder = folder_test("j4-restconf-configure");
+        let with_restconf = folder.join("avec-restconf.yaml");
+        let without_restconf = folder.join("sans-restconf.yaml");
+        std::fs::write(
+            &with_restconf,
+            "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    port: 18443\n    certificate: serveur.pem\n    key: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+        std::fs::write(&without_restconf, "version: 1\nlisteners: {}\n")
+            .expect("configuration sans RESTCONF écrite");
+
+        let active =
+            crate::config::load_j4(&with_restconf).expect("configuration RESTCONF chargée");
+        let inactive =
+            crate::config::load_j4(&without_restconf).expect("configuration sans RESTCONF chargée");
+
+        assert!(active.restconf.is_some());
+        assert!(inactive.restconf.is_none());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn configuration_j4_preserves_restconf_own_transport() {
+        let folder = folder_test("j4-restconf-transport-configure");
+        let path = folder.join("serveur.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.2\n    port: 18443\n    certificate: serveur.pem\n    key: serveur.cle\n",
+        )
+        .expect("configuration RESTCONF écrite");
+
+        let configuration = crate::config::load_j4(&path).expect("configuration RESTCONF chargée");
+        let restconf = configuration.restconf.expect("section RESTCONF présente");
+
+        assert_eq!(
+            restconf.address,
+            "127.0.0.2:18443".parse().expect("adresse valide")
+        );
+        assert_eq!(restconf.port, 18443);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn folder_test(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("nos-wp323-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("dossier de test créé");
+        path
+    }
+
+    // exigence: BRIEF-PROD-4
+    #[test]
+    fn policy_rejects_community_profile_without_interrupting_load() {
+        let root = folder_test("profil-communautaire");
+        let folder = root.join("profil-test");
+        std::fs::create_dir_all(&folder).expect("dossier de profil créé");
+        let yaml = include_str!("../../../profils/nokia-sros/profil.yaml")
+            .replace("name: nokia-sros", "name: profil-test");
+        std::fs::write(folder.join("profil.yaml"), yaml).expect("profil écrit");
+
+        let levels = std::collections::BTreeMap::from([(
+            "profil-test".to_owned(),
+            "communautaire".to_owned(),
+        )]);
+        let admitted = load_server_profiles_with_levels(&root, true, &levels)
+            .expect("profil chargé avec admission");
+        let refused =
+            load_server_profiles_with_levels(&root, false, &levels).expect("chargement poursuivi");
+
+        assert!(admitted.obtain("profil-test").is_some());
+        assert!(refused.obtain("profil-test").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // exigence: NSO-PKG-STRUCTURE-02
+    #[test]
+    fn accepted_substitute_example_and_denied_invalid_schema() {
+        let root = folder_test("substitut");
+        let valid = root.join("valide.yaml");
+        std::fs::write(
+            &valid,
+            "version: 1\nservice_point: vpn-service\nrules: [{profile: nokia-sros, template: vpn-template, devices: \"/device\"}]\n",
+        )
+        .expect("substitut valide écrit");
+        let substitute = validate_substitute(&valid).expect("substitut local valide");
+        assert_eq!(substitute.version, 1);
+
+        let unknown = root.join("inconnu.yaml");
+        std::fs::write(&unknown, "version: 1\ncle_inconnue: x\n").expect("fichier écrit");
+        assert!(validate_substitute(&unknown).is_err());
+        let version = root.join("version.yaml");
+        std::fs::write(
+            &version,
+            "version: 2\nservice_point: p\nrules: [{profile: p, template: t, devices: /}]\n",
+        )
+        .expect("fichier écrit");
+        assert!(validate_substitute(&version).is_err());
+        let empty = root.join("vide.yaml");
+        std::fs::write(&empty, "version: 1\nservice_point: p\nrules: []\n").expect("fichier écrit");
+        assert!(validate_substitute(&empty).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // unrecognized spec reference (not an active citation): NSO-PKG-CHARGEMENT-01
+    #[test]
+    fn package_broken_is_discarded_without_blocking_others() {
+        let root = folder_test("paquets");
+        for name in ["bon-a", "casse", "bon-b"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).expect("paquet créé");
+            let content = if name == "casse" {
+                "<ncs-package>"
+            } else {
+                "<ncs-package><name>nom</name></ncs-package>"
+            };
+            std::fs::write(folder.join("package-meta-data.xml"), content)
+                .expect("descripteur écrit");
+        }
+        let configuration = Configuration {
+            packages: Some(root.clone()),
+            substitute: None,
+            ..Configuration::default()
+        };
+        let registry = Arc::new(ServicePointRegistry::new());
+        let states = load_services(
+            &configuration,
+            &registry,
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("dossier de paquets lisible");
+        assert_eq!(states.len(), 3);
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "casse" && state.error.is_some())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "bon-a" && state.error.is_none())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "bon-b" && state.error.is_none())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_schemas_templates_and_isolate_package_errors() {
+        let root = folder_test("chargement-complet");
+        let packages = root.join("paquets");
+        let xml_template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"paquet-point\"><configure/></config-template>";
+        for name in [
+            "a-yang-ok",
+            "yang-invalide",
+            "template-invalide",
+            "z-doublon",
+        ] {
+            let package = packages.join(name);
+            std::fs::create_dir_all(&package).expect("paquet créé");
+            std::fs::write(
+                package.join("package-meta-data.xml"),
+                format!("<ncs-package><name>{name}</name></ncs-package>"),
+            )
+            .expect("descripteur écrit");
+            if name == "a-yang-ok" {
+                let yang = package.join("src/yang");
+                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
+                std::fs::write(
+                    yang.join("paquet-test.yang"),
+                    r#"module paquet-test { yang-version 1.1; namespace "urn:paquet:test"; prefix pt; revision 2025-01-01; container configure { leaf name { type string; } } }"#,
+                )
+                .expect("modèle YANG écrit");
+                let templates = package.join("templates");
+                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                std::fs::write(templates.join("service.xml"), xml_template)
+                    .expect("template de service écrit");
+                std::fs::write(
+                    templates.join("commun.xml"),
+                    "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>",
+                )
+                .expect("template sans point écrit");
+            } else if name == "yang-invalide" {
+                let yang = package.join("src/yang");
+                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
+                std::fs::write(
+                    yang.join("casse.yang"),
+                    "module casse { ceci n'est pas du YANG",
+                )
+                .expect("modèle invalide écrit");
+            } else {
+                let templates = package.join("templates");
+                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                let content = if name == "z-doublon" {
+                    xml_template
+                } else {
+                    "<config-template"
+                };
+                std::fs::write(templates.join("service.xml"), content).expect("template écrit");
+            }
+        }
+        let substitute = root.join("substitut.yaml");
+        std::fs::write(
+            &substitute,
+            "version: 1\nservice_point: paquet-point\nrules: [{profile: p, template: absent, devices: '/device'}]\n",
+        )
+        .expect("substitut écrit");
+        let registry = Arc::new(ServicePointRegistry::new());
+        let schemas = Arc::new(SchemaServices::default());
+        let states = load_services(
+            &Configuration {
+                packages: Some(packages),
+                substitute: Some(substitute),
+                ..Configuration::default()
+            },
+            &registry,
+            &schemas,
+        )
+        .expect("les erreurs individuelles restent isolées");
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "a-yang-ok" && state.error.is_none())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "yang-invalide" && state.error.is_some())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "template-invalide" && state.error.is_some())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "z-doublon" && state.error.is_some())
+        );
+        assert!(
+            schemas
+                .by_package
+                .lock()
+                .expect("schémas accessibles")
+                .contains_key("a-yang-ok")
+        );
+        assert!(matches!(
+            registry.obtain("paquet-point"),
+            Ok(Implementation::OnlyTemplate(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn substitute_conflict_guards_already_recorded_template() {
+        let root = folder_test("substitut-conflit");
+        let package = root.join("paquets").join("vpn");
+        std::fs::create_dir_all(package.join("templates")).expect("dossier templates créé");
+        std::fs::write(
+            package.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        std::fs::write(
+            package.join("templates/t.xml"),
+            "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"><configure/></config-template>",
+        )
+        .expect("template écrit");
+        let substitute = root.join("substitut.yaml");
+        std::fs::write(
+            &substitute,
+            "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n",
+        )
+        .expect("substitut écrit");
+        let registry = Arc::new(ServicePointRegistry::new());
+        let states = load_services(
+            &Configuration {
+                packages: Some(root.join("paquets")),
+                substitute: Some(substitute),
+                ..Configuration::default()
+            },
+            &registry,
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("le conflit de rappel reste un avertissement");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].error, None);
+        assert!(matches!(
+            registry.obtain("vpn-service"),
+            Ok(Implementation::OnlyTemplate(_))
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // unrecognized spec reference (not an active citation): NSO-PKG-CHARGEMENT-01
+    #[test]
+    fn second_template_failure_does_not_publish_first() {
+        let root = folder_test("paquet-atomique-templates");
+        let package = root.join("vpn");
+        std::fs::create_dir_all(package.join("templates")).expect("dossier templates créé");
+        std::fs::write(
+            package.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        let template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>";
+        std::fs::write(package.join("templates/a.xml"), template).expect("premier template écrit");
+        std::fs::write(package.join("templates/b.xml"), template).expect("second template écrit");
+        let registry = Arc::new(ServicePointRegistry::new());
+        let states = load_services(
+            &Configuration {
+                packages: Some(root.clone()),
+                substitute: None,
+                ..Configuration::default()
+            },
+            &registry,
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("échec isolé au niveau paquet");
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "vpn" && state.error.is_some())
+        );
+        assert!(matches!(
+            registry.obtain("vpn-service"),
+            Err(nos_services::errors::ServiceError::UnknownServicePoint { .. })
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn substitute_recorded_callback_only_on_its_point() {
+        let root = folder_test("substitut-rappel");
+        let package = root.join("paquets").join("vpn");
+        std::fs::create_dir_all(package.join("templates")).expect("dossier créé");
+        std::fs::write(
+            package.join("package-meta-data.xml"),
+            "<ncs-package><name>vpn</name></ncs-package>",
+        )
+        .expect("descripteur écrit");
+        std::fs::write(package.join("templates/t.xml"), "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>").expect("template écrit");
+        let substitute = root.join("substitut.yaml");
+        std::fs::write(&substitute, "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n").expect("substitut écrit");
+        let configuration = Configuration {
+            packages: Some(root.join("paquets")),
+            substitute: Some(substitute),
+            ..Configuration::default()
+        };
+        let registry = Arc::new(ServicePointRegistry::new());
+        let schemas = Arc::new(SchemaServices::default());
+        let packages =
+            load_services(&configuration, &registry, &schemas).expect("dossier de paquets valide");
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].error, None);
+        assert_eq!(registry.points(), vec!["vpn-service"]);
+        assert!(matches!(
+            registry.obtain("vpn-service"),
+            Ok(Implementation::Callback(_))
+        ));
+        assert!(matches!(
+            registry.obtain("autre"),
+            Err(nos_services::errors::ServiceError::UnknownServicePoint { .. })
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn callback_substitute_signaled_device_whose_profile_has_no_rule() {
+        let yang = r#"module rappel-test { yang-version 1.1; namespace "urn:rappel:test"; prefix rt;
+            list service { key name; leaf name { type string; } leaf device { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
+                .expect("schéma compilé"),
+        );
+        let data = nos_data::codec_xml::decoder_xml(
+            &schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><service xmlns=\"urn:rappel:test\"><name>x</name><device>r1</device></service></data>",
+            &nos_data::codec_xml::DecodingOptions::default(),
+        ).expect("données décodées");
+        let instance = data.roots()[0].path();
+        let provider = Arc::new(SchemaServices::default());
+        provider
+            .profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("r1".to_owned(), "autre".to_owned());
+        let template = Arc::new(
+            Template::parse(
+                "vide",
+                "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"/>",
+            )
+            .expect("template analysé"),
+        );
+        let callback = CallbackFromSubstitute {
+            substitute: Substitute {
+                version: 1,
+                service_point: "vpn-service".to_owned(),
+                rules: vec![SubstituteRule {
+                    profile: "nokia".to_owned(),
+                    template: "vide".to_owned(),
+                    devices: "device".to_owned(),
+                    variables: HashMap::new(),
+                }],
+            },
+            templates: HashMap::from([(("fixture".to_owned(), "vide".to_owned()), template)]),
+            schemas: provider,
+        };
+        let schema_provider: Arc<dyn FournisseurSchemasService> = callback.schemas.clone();
+        let context = TemplateContext::new(&data, instance, schema_provider);
+        let error = callback
+            .create(&context)
+            .expect_err("profil sans règle refusé");
+        assert!(
+            matches!(error, nos_services::errors::ServiceError::CallbackFailed { reason, .. } if reason.contains("r1"))
+        );
+        callback
+            .schemas
+            .profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("r1".to_owned(), "nokia".to_owned());
+        let error = callback
+            .create(&context)
+            .expect_err("template sans effet signalé");
+        assert!(
+            matches!(error, nos_services::errors::ServiceError::CallbackFailed { reason, .. } if reason.contains("aucun équipement"))
+        );
+    }
+
+    async fn start_nokia_simulator(
+        user: &str,
+        password: &str,
+    ) -> nos_testkit::sim_netconf::SimulatorHandle {
+        start_nokia_simulator_with_commit(user, password, false).await
+    }
+
+    async fn start_nokia_simulator_j2(
+        user: &str,
+        password: &str,
+    ) -> nos_testkit::sim_netconf::SimulatorHandle {
+        start_nokia_simulator_with_commit(user, password, true).await
+    }
+
+    async fn start_nokia_simulator_with_commit(
+        user: &str,
+        password: &str,
+        with_confirmed_commit: bool,
+    ) -> nos_testkit::sim_netconf::SimulatorHandle {
+        let mut config_sim = if with_confirmed_commit {
+            ConfigSimulator::new_j2(
+                "sim-wp127-j2",
+                Authentication::Password {
+                    user: user.to_owned(),
+                    password: password.to_owned(),
+                },
+            )
+        } else {
+            ConfigSimulator::new_value(
+                "sim-wp127",
+                Authentication::Password {
+                    user: user.to_owned(),
+                    password: password.to_owned(),
+                },
+            )
+        };
+        config_sim.capabilities_additional = vec![
+            "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01".to_owned(),
+        ];
+        config_sim.modules = vec![ModuleYang {
+            name: "nokia-conf".to_owned(),
+            revision: "2025-10-01".to_owned(),
+            namespace_names: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
+            text: MODULE_NOKIA_CONF.to_owned(),
+        }];
+        let xml_init = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-initial</name></system></configure></data>"#;
+        config_sim.config_initial = Some(Arc::new(
+            NodeXml::parse(xml_init).expect("xml initial valide"),
+        ));
+        Simulator::start(config_sim)
+            .await
+            .expect("simulateur démarré")
+    }
+
+    // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
+    // exigence-na: RFC6241-7-SHOULD-2 This test checks the RESTCONF/NETCONF success path, not the handling of rpc-error in RPC replies.
+    #[tokio::test]
+    async fn assembly_j4_linked_https_netconf_history_and_metrics_same_engine() {
+        let var_user = "CARGO_PKG_NAME";
+        let var_password = "CARGO_MANIFEST_DIR";
+        let user_device = std::env::var(var_user).expect("variable de test définie");
+        let secret_device = std::env::var(var_password).expect("secret de test défini");
+        let simulator = start_nokia_simulator_j2(&user_device, &secret_device).await;
+        let simulator_port = simulator.address().port().to_string();
+        let fingerprint_host = simulator.fingerprint_host_key();
+        let folder = folder_test("j4-coeur-restconf-netconf");
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let (code, _, error) = execute_without_secret(
+            &[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "127.0.0.1",
+                "--port",
+                &simulator_port,
+                "--profil",
+                "nokia-sros",
+                "--empreinte-hote",
+                &fingerprint_host,
+                "--var-utilisateur",
+                var_user,
+                "--var-mot-de-passe",
+                var_password,
+            ],
+            &server,
+            &secret_device,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success, "{error}");
+        let (code, _, error) =
+            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret_device)
+                .await;
+        assert_eq!(code, ExitCode::Success, "{error}");
+
+        let mut users = nos_north::users::UserBase::empty();
+        users
+            .create("porte-test", "mot-de-passe-test-j4-423")
+            .expect("compte de porte créé");
+        let authenticator = nos_north::users::LocalAuthenticator::try_new(
+            Arc::new(std::sync::RwLock::new(users)),
+            Vec::new(),
+            std::time::Duration::from_secs(30),
+            1,
+        )
+        .expect("authentificateur créé");
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("certificat généré");
+        let certificate_path = folder.join("serveur.pem");
+        let key_path = folder.join("serveur.cle");
+        std::fs::write(&certificate_path, certificate.cert.pem()).expect("certificat écrit");
+        std::fs::write(&key_path, certificate.signing_key.serialize_pem()).expect("clé écrite");
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &key_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .expect("permissions de clé restreintes");
+        let schema_server = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .expect("module de configuration ajouté")
+                .add_module_text(MODULE_NCS_ACTIONS, nos_yang::context::FormatSource::Yang)
+                .expect("module d'action NCS ajouté")
+                .compile()
+                .expect("schéma de configuration serveur compilé"),
+        );
+        let core = Arc::new(ServerCore::with_sources(
+            Arc::clone(&server),
+            Arc::clone(&schema_server),
+            HashMap::from([(
+                ("nokia-conf".to_owned(), Some("2025-10-01".to_owned())),
+                MODULE_NOKIA_CONF.to_owned(),
+            )]),
+        ));
+        let source_module =
+            nos_north::tls::Core::source_module(&*core, "nokia-conf", Some("2025-10-01"))
+                .await
+                .expect("texte YANG connu rendu");
+        assert_eq!(source_module, MODULE_NOKIA_CONF);
+        let core_contract: Arc<dyn nos_north::tls::Core> = core.clone();
+        let authenticator: Arc<dyn nos_north::tls::Authenticator> = Arc::new(authenticator);
+        let context = Arc::new(nos_north::tls::ListenersContext::new(
+            Arc::clone(&core_contract),
+            authenticator,
+            nos_north::tls::ListenerLimits::default(),
+        ));
+        let port_free = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("port RESTCONF disponible")
+            .local_addr()
+            .expect("adresse du port disponible")
+            .port();
+        let configuration_path = folder.join("serveur-j4.yaml");
+        std::fs::write(
+            &configuration_path,
+            format!(
+                "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    port: {port_free}\n    certificate: {}\n    key: {}\n",
+                certificate_path.display(),
+                key_path.display()
+            ),
+        )
+        .expect("configuration RESTCONF écrite");
+        let configuration_j4 =
+            crate::config::load_j4(&configuration_path).expect("configuration RESTCONF chargée");
+        let restconf = configuration_j4
+            .restconf
+            .expect("porte RESTCONF activée par sa configuration");
+        let tls = nos_north::tls::ConfigTls::new_value(restconf.certificate, restconf.key);
+        let https = nos_north::restconf::start_https(restconf.address, &tls, Arc::clone(&context))
+            .await
+            .expect("porte HTTPS démarrée");
+        assert_eq!(https.local_address(), restconf.address);
+        let url = format!(
+            "https://127.0.0.1:{}/restconf/data/ncs:devices/device=r1/config/nokia-conf:configure/system",
+            https.local_address().port()
+        );
+        let body = folder.join("modification.json");
+        let put_output = folder.join("sortie-put.txt");
+        std::fs::write(&body, r#"{"nokia-conf:system":{"name":"valeur-j4-423"}}"#)
+            .expect("corps écrit");
+        let put_response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new("curl")
+                .args([
+                    "--silent",
+                    "--show-error",
+                    "--insecure",
+                    "--http1.1",
+                    "--noproxy",
+                    "*",
+                    "--user",
+                    "porte-test:mot-de-passe-test-j4-423",
+                    "-X",
+                    "PUT",
+                    "-H",
+                    "Content-Type: application/yang-data+json",
+                    "--data-binary",
+                ])
+                .arg(format!("@{}", body.display()))
+                .args([
+                    "-o",
+                    put_output.to_str().expect("chemin UTF-8"),
+                    "-w",
+                    "%{http_code}",
+                    &url,
+                ])
+                .output(),
+        )
+        .await
+        .expect("requête RESTCONF bornée")
+        .expect("curl lancé");
+        let status_put = String::from_utf8_lossy(&put_response.stdout)
+            .trim()
+            .to_owned();
+        let error_body = std::fs::read_to_string(&put_output).unwrap_or_default();
+        assert!(
+            put_response.status.success() && ["201", "204"].contains(&status_put.as_str()),
+            "PUT RESTCONF : {status_put}, {error_body}, {}",
+            String::from_utf8_lossy(&put_response.stderr)
+        );
+        let get_response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new("curl")
+                .args([
+                    "--silent",
+                    "--show-error",
+                    "--insecure",
+                    "--http1.1",
+                    "--noproxy",
+                    "*",
+                    "--user",
+                    "porte-test:mot-de-passe-test-j4-423",
+                    &url,
+                ])
+                .output(),
+        )
+        .await
+        .expect("lecture RESTCONF bornée")
+        .expect("curl lancé");
+        let get_body = String::from_utf8_lossy(&get_response.stdout);
+        assert!(
+            get_response.status.success() && get_body.contains("valeur-j4-423"),
+            "GET RESTCONF : {get_body}"
+        );
+
+        let id = DeviceId::new("r1").expect("identifiant valide");
+        let history_log = server.log(Some(&id)).await.expect("historique lu");
+        assert!(
+            history_log
+                .iter()
+                .any(|commit| commit.author == "porte-test"),
+            "l'auteur RESTCONF doit apparaître dans l'historique"
+        );
+        let restconf_entry = history_log
+            .iter()
+            .find(|commit| commit.author == "porte-test")
+            .expect("entrée RESTCONF présente dans l'historique");
+        assert!(
+            restconf_entry.message.starts_with("restconf PUT "),
+            "le message d'historique commence par la porte et l'opération : {}",
+            restconf_entry.message
+        );
+        let transaction_marker = restconf_entry
+            .message
+            .lines()
+            .last()
+            .and_then(|line| line.strip_prefix("transaction "))
+            .expect("marqueur de transaction en fin de message");
+        assert_eq!(
+            restconf_entry.message.matches(transaction_marker).count(),
+            1,
+            "une seule occurrence de l'identifiant final doit figurer dans le message : {}",
+            restconf_entry.message
+        );
+        let mut confirmed_configuration = server
+            .read_config(&id, None)
+            .await
+            .expect("configuration courante lue")
+            .expect("configuration initialisée");
+        let name_path = nos_data::path::DataPath::parse("/nokia-conf:configure/system/name")
+            .expect("chemin de feuille valide");
+        confirmed_configuration
+            .define_text(&name_path, "valeur-confirmee-j4-423")
+            .expect("valeur confirmée valide");
+        let modification = nos_north::tls::NorthboundModification {
+            device: Some(id.clone()),
+            target: ModificationTarget::Wanted(confirmed_configuration),
+        };
+        let identity_listener = nos_north::tls::Identity::new_value(
+            "porte-test",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("IP valide"),
+            nos_north::tls::Listener::Restconf,
+        );
+        let identity = nos_north::tls::Identity::new_value(
+            "porte-test",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("IP valide"),
+            nos_north::tls::Listener::Netconf,
+        )
+        .with_session(7);
+        let session = nos_north::tls::InfoSession {
+            id: 7,
+            identity,
+            opened_at: now(),
+            rpc_received: 1,
+            rpc_in_error: 0,
+        };
+        let operations = nos_north::netconf_server::operations::OperationsNetconf::new_items(
+            Arc::clone(&context),
+        );
+        let edit_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>candidate-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let candidate_edit_response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                edit_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("edit-config candidate borné");
+        assert!(
+            String::from_utf8_lossy(&candidate_edit_response.xml).contains("<ok"),
+            "edit-config candidate : {}",
+            String::from_utf8_lossy(&candidate_edit_response.xml)
+        );
+        let running_before_commit = server
+            .read_config(&id, None)
+            .await
+            .expect("running lu avant commit")
+            .expect("running initialisé");
+        assert_eq!(
+            running_before_commit
+                .obtain(&name_path)
+                .and_then(|n| n.value())
+                .map(|v| v.canonical_form()),
+            Some("valeur-j4-423".to_owned()),
+            "edit-config candidate ne modifie pas running"
+        );
+        nos_north::tls::Core::set_lock(
+            &*core,
+            &session.identity,
+            nos_north::tls::Datastore::Candidate,
+        )
+        .await
+        .expect("verrou candidate posé");
+        let identity_other_session = nos_north::tls::Identity::new_value(
+            "autre-session",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("IP valide"),
+            nos_north::tls::Listener::Netconf,
+        )
+        .with_session(8);
+        let edit_locked = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="20"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>refuse-sous-verrou-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let session_other = nos_north::tls::InfoSession {
+            id: 8,
+            identity: identity_other_session.clone(),
+            opened_at: now(),
+            rpc_received: 1,
+            rpc_in_error: 0,
+        };
+        let modification_denial = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                edit_locked,
+                &session_other,
+            ),
+        )
+        .await
+        .expect("édition candidate concurrente bornée");
+        assert!(
+            String::from_utf8_lossy(&modification_denial.xml).contains("lock-denied"),
+            "verrou NETCONF candidate : {}",
+            String::from_utf8_lossy(&modification_denial.xml)
+        );
+        let plan_locked = nos_north::tls::Core::prepare_candidate_plan(&*core, &session.identity)
+            .await
+            .expect("plan candidate préparé sous verrou");
+        let publication_denial = nos_north::tls::Core::apply_plan(
+            &*core,
+            &identity_other_session,
+            &plan_locked,
+            &nos_north::tls::NorthCommitOptions::new_items("publication refusée"),
+        )
+        .await;
+        assert!(matches!(
+            publication_denial,
+            Err(NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::LockDenied,
+                ..
+            })
+        ));
+        nos_north::tls::Core::release_lock(
+            &*core,
+            &session.identity,
+            nos_north::tls::Datastore::Candidate,
+        )
+        .await
+        .expect("verrou candidate libéré");
+        let commit_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="3"><commit/></rpc>"#;
+        let candidate_commit_response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                commit_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("commit candidate borné");
+        let candidate_commit_body = String::from_utf8_lossy(&candidate_commit_response.xml);
+        assert!(
+            candidate_commit_body.contains("<ok"),
+            "commit candidate : {candidate_commit_body}"
+        );
+        let running_after_commit = server
+            .read_config(&id, None)
+            .await
+            .expect("running lu après commit")
+            .expect("running initialisé après commit");
+        assert_eq!(
+            running_after_commit
+                .obtain(&name_path)
+                .and_then(|n| n.value())
+                .map(|v| v.canonical_form()),
+            Some("candidate-j4-423".to_owned()),
+            "commit candidate publie la modification"
+        );
+        let history_candidate = server
+            .log(Some(&id))
+            .await
+            .expect("historique candidate lu");
+        assert!(
+            history_candidate
+                .iter()
+                .any(|commit| commit.author == "porte-test"),
+            "commit candidate écrit une entrée dans l'historique"
+        );
+        let edit_abandon = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="4"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>discard-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                edit_abandon,
+                &session,
+            ),
+        )
+        .await
+        .expect("édition candidate à abandonner bornée");
+        let abandon = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="5"><discard-changes/></rpc>"#;
+        let response_abandon = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                abandon,
+                &session,
+            ),
+        )
+        .await
+        .expect("discard-changes borné");
+        assert!(
+            String::from_utf8_lossy(&response_abandon.xml).contains("<ok"),
+            "discard-changes : {}",
+            String::from_utf8_lossy(&response_abandon.xml)
+        );
+        let reading_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="6"><get-config><source><candidate/></source></get-config></rpc>"#;
+        let candidate_response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                reading_candidate,
+                &session,
+            ),
+        )
+        .await
+        .expect("get-config candidate borné");
+        assert!(
+            String::from_utf8_lossy(&candidate_response.xml).contains("candidate-j4-423"),
+            "discard-changes remet candidate au niveau de running : {}",
+            String::from_utf8_lossy(&candidate_response.xml)
+        );
+        let edit_expired = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>candidate-perime-j4-423</name></system></configure></config></edit-config></rpc>"#;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                edit_expired,
+                &session,
+            ),
+        )
+        .await
+        .expect("édition candidate périmée bornée");
+        let mut running_external = server
+            .read_config(&id, None)
+            .await
+            .expect("running relu avant écriture externe")
+            .expect("running présent");
+        running_external
+            .define_text(&name_path, "running-externe-j4-423")
+            .expect("valeur externe valide");
+        let plan_external = nos_north::tls::Core::prepare_plan(
+            &*core,
+            &identity_listener,
+            vec![nos_north::tls::NorthboundModification {
+                device: Some(id.clone()),
+                target: ModificationTarget::Wanted(running_external),
+            }],
+        )
+        .await
+        .expect("plan running concurrent préparé");
+        nos_north::tls::Core::apply_plan(
+            &*core,
+            &identity_listener,
+            &plan_external,
+            &nos_north::tls::NorthCommitOptions::new_items("écriture concurrente"),
+        )
+        .await
+        .expect("running concurrent publié");
+        let commit_expired = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="8"><commit/></rpc>"#;
+        let expired_response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                commit_expired,
+                &session,
+            ),
+        )
+        .await
+        .expect("commit candidate périmé borné");
+        assert!(
+            String::from_utf8_lossy(&expired_response.xml).contains("candidate-perime"),
+            "commit sur running périmé : {}",
+            String::from_utf8_lossy(&expired_response.xml)
+        );
+        nos_north::tls::Core::cancel_candidate(&*core, &session.identity)
+            .await
+            .expect("candidate périmé abandonné");
+        let plan_confirmed =
+            nos_north::tls::Core::prepare_plan(&*core, &identity_listener, vec![modification])
+                .await
+                .expect("plan de commit confirmé préparé");
+        let mut options_confirmed =
+            nos_north::tls::NorthCommitOptions::new_items("restconf commit confirmé");
+        options_confirmed.confirmed = Some(nos_north::tls::ConfirmedNorthbound {
+            timeout: std::time::Duration::from_secs(30),
+            persist: None,
+        });
+        let confirmed_result = nos_north::tls::Core::apply_plan(
+            &*core,
+            &identity_listener,
+            &plan_confirmed,
+            &options_confirmed,
+        )
+        .await
+        .expect("commit confirmé appliqué");
+        assert!(confirmed_result.version.is_none());
+        let confirmed_state = nos_north::tls::Core::confirmation_state(&*core)
+            .await
+            .expect("état du commit confirmé lu")
+            .expect("confirmation active");
+        let waiting_expired = nos_txn::confirmed::MarkWait {
+            id: confirmed_result.transaction,
+            until: Timestamp(1),
+            token: confirmed_state.persist.expect("persist-id présent"),
+            devices: vec![id.clone()],
+            message: "commit confirmé de porte".to_owned(),
+        };
+        server
+            .store
+            .validate_commit(NewCommit {
+                author: "porte-test".to_owned(),
+                message: nos_txn::confirmed::wait_message(&waiting_expired),
+                timestamp: now(),
+                changes: Vec::new(),
+            })
+            .expect("échéance expirée persistée");
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><get-config><source><running/></source></get-config></rpc>"#;
+        let netconf_response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            nos_north::netconf_server::session::RpcProcessing::process_rpc(
+                &operations,
+                rpc,
+                &session,
+            ),
+        )
+        .await
+        .expect("get-config borné");
+        let netconf_body = String::from_utf8_lossy(&netconf_response.xml);
+        assert!(
+            netconf_body.contains("running-externe-j4-423"),
+            "get-config NETCONF : {netconf_body}"
+        );
+        let metrics = folder.join("metriques.prom");
+        crate::observability::write_service_metrics(&metrics, &BTreeMap::new())
+            .expect("métriques exposées");
+        let exposition = std::fs::read_to_string(metrics).expect("exposition relue");
+        assert!(
+            exposition.contains("nos_requetes_total{porte=\"restconf\",resultat=\"succes\"}"),
+            "compteur RESTCONF absent: {exposition}"
+        );
+        https.stop().await;
+        drop(operations);
+        drop(context);
+        drop(core_contract);
+        drop(core);
+        drop(server);
+        let server_resumed = Arc::new(Server::open(&configuration).expect("serveur redémarré"));
+        let report_resumption = server_resumed
+            .resume_at_startup()
+            .await
+            .expect("confirmation expirée reprise avant les portes");
+        assert!(
+            report_resumption.transactions.iter().any(|transaction| {
+                transaction.id == confirmed_result.transaction
+                    && transaction.devices.iter().any(|(device, issue)| {
+                        device == &id
+                            && matches!(
+                                issue,
+                                nos_txn::transaction::IssueResumption::WasCancelled
+                                    | nos_txn::transaction::IssueResumption::Restored
+                                    | nos_txn::transaction::IssueResumption::AlreadyCopied
+                            )
+                    })
+            }),
+            "la confirmation expirée doit être résolue avant de démarrer HTTPS"
+        );
+        let resumed_configuration = server_resumed
+            .read_config(&id, None)
+            .await
+            .expect("copie relue après reprise")
+            .expect("copie restaurée");
+        assert_eq!(
+            resumed_configuration
+                .obtain(&name_path)
+                .and_then(|node| node.value())
+                .map(nos_data::value::DataValue::canonical_form)
+                .as_deref(),
+            Some("running-externe-j4-423")
+        );
+        let core_resumed = ServerCore::new(Arc::clone(&server_resumed), Arc::clone(&schema_server));
+        let core_resumed: Arc<dyn nos_north::tls::Core> = Arc::new(core_resumed);
+        let mut users_resumed = nos_north::users::UserBase::empty();
+        users_resumed
+            .create("porte-test", "mot-de-passe-test-j4-423")
+            .expect("compte de porte repris créé");
+        let authenticator_resumed = nos_north::users::LocalAuthenticator::try_new(
+            Arc::new(std::sync::RwLock::new(users_resumed)),
+            Vec::new(),
+            std::time::Duration::from_secs(30),
+            1,
+        )
+        .expect("authentificateur recréé");
+        let resumed_context = Arc::new(nos_north::tls::ListenersContext::new(
+            Arc::clone(&core_resumed),
+            Arc::new(authenticator_resumed),
+            nos_north::tls::ListenerLimits::default(),
+        ));
+        let action_path =
+            nos_data::path::DataPath::parse("/ncs:devices/device[name='r1']/sync-from")
+                .expect("chemin d'action valide");
+        let action_request = nos_north::restconf::data::RestconfRequest {
+            method: nos_north::restconf::request::HttpMethod::Post,
+            uri: "/restconf/data/ncs:devices/device=r1/sync-from".to_owned(),
+            in_headers: Vec::new(),
+            body: Vec::new(),
+            identity: session.identity.clone(),
+        };
+        let action_response = nos_north::restconf::operations::execute_action(
+            &resumed_context,
+            &action_request,
+            &nos_north::tls::NorthboundTarget::Server(action_path),
+        )
+        .await;
+        assert_eq!(
+            action_response.status,
+            200,
+            "action RESTCONF sync-from : {}",
+            String::from_utf8_lossy(&action_response.body)
+        );
+        let action_body = String::from_utf8_lossy(&action_response.body);
+        assert!(
+            action_body.contains("sync-result")
+                && action_body.contains("device")
+                && action_body.contains("r1")
+                && action_body.contains("result")
+                && action_body.contains("true"),
+            "résultat sync-from selon le modèle tailf-ncs : {action_body}"
+        );
+        let configuration_sync = server_resumed
+            .read_config(&id, None)
+            .await
+            .expect("configuration relue après sync-from")
+            .expect("configuration synchronisée présente");
+        assert_eq!(
+            configuration_sync
+                .obtain(&name_path)
+                .and_then(|node| node.value())
+                .map(nos_data::value::DataValue::canonical_form)
+                .as_deref(),
+            Some("running-externe-j4-423"),
+            "sync-from aligne la copie locale sur le simulateur"
+        );
+        drop(simulator);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    struct DeviceFixtureCallback {
+        effect: nos_services::template::evaluation::DeviceEffect,
+    }
+
+    impl ServiceCallback for DeviceFixtureCallback {
+        fn create(
+            &self,
+            _: &TemplateContext<'_>,
+        ) -> Result<Effects, nos_services::errors::ServiceError> {
+            Ok(Effects::new(vec![self.effect.clone()]))
+        }
+
+        fn dependencies(&self) -> Vec<String> {
+            vec!["/".to_owned()]
+        }
+    }
+
+    #[tokio::test]
+    async fn check_sync_service_rereads_real_configuration_by_netconf() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("variable utilisateur définie");
+        let secret = std::env::var(var_p).expect("variable du secret définie");
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let port = sim.address().port().to_string();
+        let fingerprint_host = sim.fingerprint_host_key();
+        let folder = folder_test("check-sync-netconf-service");
+        let config = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&config).expect("serveur ouvert");
+        let (code, _, errors) = execute_without_secret(
+            &[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "--profil",
+                "nokia-sros",
+                "--empreinte-hote",
+                &fingerprint_host,
+                "--var-utilisateur",
+                var_u,
+                "--var-mot-de-passe",
+                var_p,
+            ],
+            &server,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success, "{errors}");
+        let (code, _, errors) =
+            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret).await;
+        assert_eq!(code, ExitCode::Success, "{errors}");
+
+        let yang_ncs = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
+        let yang_service = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            import tailf-ncs { prefix ncs; }
+            list service { key name; ncs:servicepoint "vpn-service"; leaf name { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang_ncs, nos_yang::context::FormatSource::Yang)
+                .and_then(|c| {
+                    c.add_module_text(yang_service, nos_yang::context::FormatSource::Yang)
+                })
+                .and_then(ContextBuilder::compile)
+                .expect("schéma de service compilé"),
+        );
+        server
+            .schemas_services
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("service-fixture".to_owned(), schema);
+        let effect = nos_services::template::evaluation::DeviceEffect {
+            device: "r1".to_owned(),
+            path: nos_data::path::DataPath::parse(
+                "/nokia-conf:configure/nokia-conf:system/nokia-conf:name",
+            )
+            .expect("chemin de configuration valide"),
+            operation: nos_services::template::OperationTemplate::Replacement,
+            value: Some(nos_data::value::DataValue::Chain("sr-service".to_owned())),
+            insertion: None,
+        };
+        server
+            .services_registry
+            .record(
+                "vpn-service",
+                Implementation::Callback(Arc::new(DeviceFixtureCallback { effect })),
+            )
+            .expect("rappel enregistré");
+        let request = nos_north::commands::ServiceRequest::Create {
+            point: "vpn-service".to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
+        };
+        let project = server
+            .compute_service(&request, nos_services::preview::PreviewFormat::Diff, false)
+            .await
+            .expect("service planifié");
+        assert!(!project.empty);
+        let (first_one, second) = tokio::join!(
+            server.apply_service(
+                &request,
+                project.fingerprint,
+                "création concurrente",
+                "alice"
+            ),
+            server.apply_service(
+                &request,
+                project.fingerprint,
+                "création concurrente",
+                "alice"
+            ),
+        );
+        assert!(
+            first_one.is_ok() || second.is_ok(),
+            "une application concurrente doit aboutir ou signaler un conflit"
+        );
+        if let (Ok(a), Ok(b)) = (&first_one, &second) {
+            assert_ne!(
+                a.devices.is_empty(),
+                b.devices.is_empty(),
+                "la seconde application doit recalculer sous verrou et devenir sans effet"
+            );
+        }
+        assert!(matches!(
+            server
+                .verify_service_sync("vpn-service", "x")
+                .await
+                .expect("check-sync relit l'équipement"),
+            nos_services::redeployment::ServiceSyncState::Synced
+        ));
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[tokio::test]
+    async fn assembly_new_store_and_empty_list() {
+        let folder = std::env::temp_dir().join(format!("nos-server-neuf-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("nos-cache-neuf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&cache);
+        let config = Configuration {
+            data: folder.clone(),
+            cache_schemas: cache.clone(),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&config).expect("magasin neuf ouvert");
+        let list = server.list_devices().await.expect("inventaire listé");
+        assert!(list.is_empty());
+
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        let code = execute(
+            &args_vec(&["equipement", "lister"]),
+            &server,
+            &mut output,
+            &mut errors,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(output.is_empty());
+        assert!(errors.is_empty());
+
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    #[tokio::test]
+    async fn connection_services_reads_store_and_returns_point_errors() {
+        let folder = folder_test("services-moteur");
+        let cache = folder.join("cache");
+        let config = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: cache,
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            packages: None,
+            substitute: None,
+            ..Configuration::default()
+        };
+        let server = Server::open(&config).expect("magasin neuf ouvert");
+        assert!(
+            server
+                .memory_service()
+                .expect("mémoire vide")
+                .instances()
+                .is_empty()
+        );
+        let list = server
+            .list_services()
+            .await
+            .expect("liste lue depuis le magasin");
+        assert!(list.points.is_empty());
+        assert!(list.packages.is_empty());
+        let request = nos_north::commands::ServiceRequest::Create {
+            point: "absent".to_owned(),
+            data_xml: "<objet/>".to_owned(),
+        };
+        assert!(
+            server
+                .compute_service(&request, nos_services::preview::PreviewFormat::Diff, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .apply_service(&request, None, "", "alice")
+                .await
+                .is_err()
+        );
+        assert!(server.verify_service_sync("absent", "x").await.is_err());
+        assert!(
+            server
+                .modifications_service(
+                    "absent",
+                    "x",
+                    false,
+                    nos_services::preview::FormatModifications::Cli
+                )
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn decode_service_accepts_envelope_xml_and_refuses_invalid_xml() {
+        let yang = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            list service { key name; leaf name { type string; } leaf value { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
+                .expect("schéma compilé"),
+        );
+        let folder = folder_test("decode-service");
+        let server = Server::open(&Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            packages: None,
+            substitute: None,
+            ..Configuration::default()
+        })
+        .expect("serveur ouvert");
+        let tree = server
+            .load_service_data(
+                "<service xmlns=\"urn:service:fixture\"><name>x</name><value>y</value></service>",
+                &schema,
+            )
+            .expect("instance décodée");
+        assert_eq!(tree.roots().len(), 1);
+        assert!(server.load_service_data("<service", &schema).is_err());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn persistent_service_creation_without_device_via_j2_annexes() {
+        let yang_tailf = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
+        let yang_service = r#"module service-fixture { yang-version 1.1; namespace "urn:service:fixture"; prefix sf;
+            import tailf-ncs { prefix ncs; }
+            list service { key name; ncs:servicepoint "vpn-service"; leaf name { type string; } }
+        }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang_tailf, nos_yang::context::FormatSource::Yang)
+                .and_then(|c| {
+                    c.add_module_text(yang_service, nos_yang::context::FormatSource::Yang)
+                })
+                .and_then(ContextBuilder::compile)
+                .expect("schéma de service compilé"),
+        );
+        let folder = folder_test("service-persistant");
+        let config = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            packages: None,
+            substitute: None,
+            ..Configuration::default()
+        };
+        let server = Server::open(&config).expect("serveur ouvert");
+        server
+            .schemas_services
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("service-fixture".to_owned(), Arc::clone(&schema));
+        let template = Template::parse("empty", "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>").expect("template analysé");
+        server
+            .services_registry
+            .record_template(template)
+            .expect("template enregistré");
+        let request = nos_north::commands::ServiceRequest::Create {
+            point: "vpn-service".to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
+        };
+        let project = server
+            .compute_service(&request, nos_services::preview::PreviewFormat::Xml, false)
+            .await
+            .expect("dry-run calculé");
+        assert!(project.empty);
+        assert!(project.memory_modified);
+        let report = server
+            .apply_service(
+                &request,
+                project.fingerprint,
+                "creation de service",
+                "alice",
+            )
+            .await
+            .expect("application annexe seule");
+        assert!(report.version.is_some());
+        assert_eq!(
+            server
+                .store
+                .annex_keys("service_memoire/")
+                .expect("annexe créée")
+                .len(),
+            1
+        );
+        let list = server.list_services().await.expect("instances listées");
+        assert_eq!(list.points[0].instances, vec!["x"]);
+        assert!(
+            server
+                .modifications_service(
+                    "vpn-service",
+                    "x",
+                    false,
+                    nos_services::preview::FormatModifications::Cli
+                )
+                .await
+                .expect("modifications lues")
+                .is_empty()
+        );
+        assert!(matches!(
+            server
+                .verify_service_sync("vpn-service", "x")
+                .await
+                .expect("synchro vérifiée"),
+            nos_services::redeployment::ServiceSyncState::Synced
+        ));
+        let modification = nos_north::commands::ServiceRequest::Modify {
+            point: "vpn-service".to_owned(),
+            key: "x".to_owned(),
+            data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
+        };
+        let project_modification = server
+            .compute_service(
+                &modification,
+                nos_services::preview::PreviewFormat::Diff,
+                false,
+            )
+            .await
+            .expect("modification calculée");
+        assert!(project_modification.empty);
+        let redeployment = nos_north::commands::ServiceRequest::Redeploy {
+            point: "vpn-service".to_owned(),
+            key: "x".to_owned(),
+        };
+        assert!(
+            server
+                .compute_service(
+                    &redeployment,
+                    nos_services::preview::PreviewFormat::Diff,
+                    false
+                )
+                .await
+                .expect("re-deploy calculé")
+                .empty
+        );
+        let deletion = nos_north::commands::ServiceRequest::Delete {
+            point: "vpn-service".to_owned(),
+            key: "x".to_owned(),
+        };
+        let report_deleted = server
+            .apply_service(&deletion, None, "suppression de service", "alice")
+            .await
+            .expect("suppression appliquée");
+        assert!(report_deleted.version.is_some());
+        let keys = server
+            .store
+            .annex_keys("service_memoire/")
+            .expect("annexe mémoire écrite");
+        assert!(keys.is_empty());
+        drop(server);
+        let service = Server::open(&config).expect("redémarrage réussi");
+        assert_eq!(
+            service
+                .memory_service()
+                .expect("mémoire rechargée")
+                .instances()
+                .len(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: BRIEF-SEC-2, BRIEF-SEC-5
+    #[tokio::test]
+    async fn transaction_state_new_does_not_claim_master_key() {
+        let folder =
+            std::env::temp_dir().join(format!("nos-server-j2-etat-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("nos-cache-j2-etat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&cache);
+        let config = Configuration {
+            data: folder.clone(),
+            cache_schemas: cache.clone(),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&config).expect("magasin neuf ouvert");
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        let code = execute_j2(
+            &args_vec(&["transaction", "etat"]),
+            &server,
+            &mut output,
+            &mut errors,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(errors.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn clock_does_not_return_zero_in_normal_run() {
+        assert!(now().0 > 0);
+    }
+
+    async fn execute_without_secret(
+        args: &[&str],
+        server: &Server,
+        secret: &str,
+    ) -> (ExitCode, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = execute(&args_vec(args), server, &mut out, &mut err).await;
+        let out_text = String::from_utf8_lossy(&out).into_owned();
+        let err_text = String::from_utf8_lossy(&err).into_owned();
+        assert!(
+            !out_text.contains(secret),
+            "fuite du secret sur la sortie standard pour {args:?}"
+        );
+        assert!(
+            !err_text.contains(secret),
+            "fuite du secret sur la sortie d'erreur pour {args:?}"
+        );
+        (code, out_text, err_text)
+    }
+
+    // exigence: BRIEF-TEST-1, BRIEF-SEC-1
+    #[tokio::test]
+    async fn traversal_end_to_end_with_netconf_simulator() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let port = sim.address().port().to_string();
+        let fingerprint_host = sim.fingerprint_host_key();
+
+        let root_temp = std::env::temp_dir().join(format!("nos-server-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_temp);
+        let config = Configuration {
+            data: root_temp.join("donnees"),
+            cache_schemas: root_temp.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+
+        let server = Server::open(&config).expect("ouverture serveur");
+        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+
+        // 1. Adding device r1
+        let (code, out, _err) = execute_without_secret(
+            &[
+                "equipement",
+                "r1",
+                "ajouter",
+                "--hote",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "--profil",
+                "nokia-sros",
+                "--empreinte-hote",
+                &fingerprint_host,
+                "--var-utilisateur",
+                var_u,
+                "--var-mot-de-passe",
+                var_p,
+            ],
+            &server,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(out.contains("r1 : ajouté"));
+
+        // 2. Before sync, check-sync reports "never synchronized"
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "check-sync"], &server, &secret).await;
+        assert_eq!(code, ExitCode::Drift);
+        assert!(out.contains("jamais synchronisé"));
+
+        // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
+        let (code, out, err) =
+            execute_without_secret(&["equipement", "r1", "charger-modeles"], &server, &secret)
+                .await;
+        assert_eq!(code, ExitCode::Success, "err: {err}");
+        assert!(out.contains("r1 : modèles chargés"));
+
+        let ctx1 = server.models(&id_r1).await.expect("contexte 1");
+        let ctx2 = server.models(&id_r1).await.expect("contexte 2");
+        assert!(
+            Arc::ptr_eq(&ctx1, &ctx2),
+            "le ContexteYang compilé doit être réutilisé tant que l'empreinte ne change pas"
+        );
+
+        // 4. sync-from
+        let (code, out, err) =
+            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret).await;
+        assert_eq!(code, ExitCode::Success, "err: {err}");
+        assert!(out.contains("r1 : synchronisé"));
+
+        // 5. show-config
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "show-config"], &server, &secret).await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(out.contains("<name>sr-initial</name>"));
+
+        // 6. plan (offline, including on a new Serveur instance)
+        drop(server);
+        let serveur2 = Server::open(&config).expect("réouverture serveur");
+        let (code, texte_plan, err) = execute_without_secret(
+            &[
+                "equipement",
+                "r1",
+                "plan",
+                "--set",
+                "/nokia-conf:configure/system/name=sr-modifie",
+            ],
+            &serveur2,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success, "err: {err}");
+        assert!(texte_plan.contains("sr-modifie"));
+        assert!(texte_plan.contains("empreinte :"));
+
+        // 7. apply
+        let (code, out, err) = execute_without_secret(
+            &[
+                "equipement",
+                "r1",
+                "appliquer",
+                "--set",
+                "/nokia-conf:configure/system/name=sr-modifie",
+                "--message",
+                "renommer systeme",
+            ],
+            &serveur2,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success, "err: {err}");
+        assert!(out.contains("appliqué : équipement r1"));
+
+        // 8. check-sync and compare-config ("in phase")
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "check-sync"], &serveur2, &secret).await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(out.contains("r1 : en phase"));
+
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+                .await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(out.is_empty());
+
+        // 9. history and detail of the last commit
+        let (code, texte_hist, _err) =
+            execute_without_secret(&["historique"], &serveur2, &secret).await;
+        assert_eq!(code, ExitCode::Success);
+        assert!(texte_hist.contains("renommer systeme"));
+
+        let last = serveur2
+            .store
+            .last_commit()
+            .expect("lecture dernier commit")
+            .expect("au moins un commit");
+        let number_str = last.0.to_string();
+        let (code, texte_detail, err) = execute_without_secret(
+            &["historique", &number_str, "--equipement", "r1"],
+            &serveur2,
+            &secret,
+        )
+        .await;
+        assert_eq!(code, ExitCode::Success, "err: {err}");
+        assert!(texte_detail.contains("renommer systeme"));
+        assert!(texte_detail.contains("sr-modifie"));
+
+        // 10. Induced drift: out-of-band change on the simulator, then check-sync and compare-config
+        let xml_derived = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-derive</name></system></configure></data>"#;
+        sim.replace_config(
+            Datastore::Running,
+            NodeXml::parse(xml_derived).expect("xml dérive valide"),
+        );
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "check-sync"], &serveur2, &secret).await;
+        assert_eq!(code, ExitCode::Drift);
+        assert!(out.contains("écart avec la copie"));
+
+        let (code, out, _err) =
+            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+                .await;
+        assert_eq!(code, ExitCode::Drift);
+        assert!(out.contains("sr-derive"));
+
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(root_temp);
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[tokio::test]
+    async fn two_devices_same_models_and_commit_detail() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let port = sim.address().port().to_string();
+        let fingerprint_host = sim.fingerprint_host_key();
+
+        let root_temp = std::env::temp_dir().join(format!("nos-server-2eq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_temp);
+        let config = Configuration {
+            data: root_temp.join("donnees"),
+            cache_schemas: root_temp.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+
+        let server = Server::open(&config).expect("ouverture serveur");
+        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let id_r2 = DeviceId::new("r2").expect("id r2 valide");
+
+        for id in ["r1", "r2"] {
+            let (code, _out, err) = execute_without_secret(
+                &[
+                    "equipement",
+                    id,
+                    "ajouter",
+                    "--hote",
+                    "127.0.0.1",
+                    "--port",
+                    &port,
+                    "--profil",
+                    "nokia-sros",
+                    "--empreinte-hote",
+                    &fingerprint_host,
+                    "--var-utilisateur",
+                    var_u,
+                    "--var-mot-de-passe",
+                    var_p,
+                ],
+                &server,
+                &secret,
+            )
+            .await;
+            assert_eq!(code, ExitCode::Success, "err: {err}");
+        }
+
+        let r1_sync = server.sync_from(&id_r1, "alice").await.expect("sync r1");
+        let r2_sync = server.sync_from(&id_r2, "alice").await.expect("sync r2");
+        let commit_r1 = r1_sync.version.expect("version r1");
+        let commit_r2 = r2_sync.version.expect("version r2");
+
+        // Cold reopening: `by_fingerprint` and `by_device` are empty.
+        // The first `models(&id_r1)` populates `by_fingerprint`, the second `models(&id_r2)`
+        // takes the `by_fingerprint.get(&fp)` branch (without double locking).
+        drop(server);
+        let server_cold = Server::open(&config).expect("réouverture à froid");
+        let ctx_r1 = server_cold.models(&id_r1).await.expect("modeles r1");
+        let ctx_r2 = server_cold.models(&id_r2).await.expect("modeles r2");
+        assert!(
+            Arc::ptr_eq(&ctx_r1, &ctx_r2),
+            "r1 et r2 partagent la même instance Arc<ContexteYang>"
+        );
+
+        // Same check, going through reconstruction from the capabilities (without .xml files).
+        drop(server_cold);
+        let _ = std::fs::remove_dir_all(config.data.join("schemas"));
+        let server_without_xml = Server::open(&config).expect("réouverture sans xml");
+        let ctx_caps_r1 = server_without_xml
+            .models(&id_r1)
+            .await
+            .expect("modeles r1 depuis capacités");
+        let ctx_caps_r2 = server_without_xml
+            .models(&id_r2)
+            .await
+            .expect("modeles r2 depuis capacités");
+        assert!(Arc::ptr_eq(&ctx_caps_r1, &ctx_caps_r2));
+
+        // And check via `detail_commit` cold (without .xml files).
+        drop(server_without_xml);
+        let _ = std::fs::remove_dir_all(config.data.join("schemas"));
+        let server_detail = Server::open(&config).expect("réouverture pour detail_commit");
+        let d1 = server_detail
+            .detail_commit(commit_r1)
+            .await
+            .expect("detail_commit r1")
+            .expect("commit r1 présent");
+        let d2 = server_detail
+            .detail_commit(commit_r2)
+            .await
+            .expect("detail_commit r2")
+            .expect("commit r2 présent");
+        assert_eq!(d1.summary.number_value, commit_r1);
+        assert_eq!(d2.summary.number_value, commit_r2);
+
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(root_temp);
+    }
+
+    // exigence: BRIEF-TEST-1
+    #[tokio::test]
+    async fn invalidation_context_if_capabilities_change_and_device_removal() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let port = sim.address().port().to_string();
+        let fingerprint_host = sim.fingerprint_host_key();
+
+        let root_temp =
+            std::env::temp_dir().join(format!("nos-server-inval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_temp);
+        let config = Configuration {
+            data: root_temp.join("donnees"),
+            cache_schemas: root_temp.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+
+        let server = Server::open(&config).expect("ouverture serveur");
+        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let eq = Device {
+            id: id_r1.clone(),
+            host: "127.0.0.1".to_owned(),
+            port: port.parse().expect("port valide"),
+            profile: "nokia-sros".to_owned(),
+            identifiers: nos_devices::inventory::CredentialsSource::Environment {
+                user: var_u.to_owned(),
+                password: var_p.to_owned(),
+            },
+            fingerprint_host,
+            capabilities: Vec::new(),
+        };
+        server.add_device(eq, "alice").await.expect("ajout r1");
+        let ctx_initial = server
+            .load_models(&id_r1, "alice")
+            .await
+            .expect("chargement initial");
+        assert!(server.schema_device_path(&id_r1).exists());
+
+        // A new revision of `nokia-conf` is dropped into the cache and into the
+        // registered capabilities of r1: the in-memory context and the `<id>.xml` file (written with the
+        // old capabilities) must be invalidated in favor of the new compiled schema.
+        let module_v2 = MODULE_NOKIA_CONF.replace("revision 2025-10-01;", "revision 2025-11-01;");
+        std::fs::write(
+            config.cache_schemas.join("nokia-conf@2025-11-01.yang"),
+            module_v2,
+        )
+        .expect("écriture module nokia-conf@2025-11-01 dans le cache");
+
+        let new_caps: Vec<String> = Inventory::on(&server.store)
+            .obtain(&id_r1)
+            .expect("lecture r1")
+            .expect("r1 existe")
+            .capabilities
+            .into_iter()
+            .map(|c| c.replace("revision=2025-10-01", "revision=2025-11-01"))
+            .collect();
+        Inventory::on(&server.store)
+            .memorize_capabilities(&id_r1, &new_caps, "alice", now())
+            .expect("mémorisation nouvelles capacités");
+
+        let ctx_fresh = server
+            .models(&id_r1)
+            .await
+            .expect("modeles après changement de capacités");
+        assert_ne!(
+            ctx_initial.fingerprint(),
+            ctx_fresh.fingerprint(),
+            "le contexte doit être reconstruit quand les capacités enregistrées diffèrent du fichier"
+        );
+
+        // A failed removal (unknown device) returns an error, while the
+        // successful removal of r1 does delete its schema file `<id>.xml`.
+        let id_unknown = DeviceId::new("inconnu").expect("id valide");
+        assert!(server.remove_device(&id_unknown, "alice").await.is_err());
+        assert!(server.schema_device_path(&id_r1).exists());
+
+        server
+            .remove_device(&id_r1, "alice")
+            .await
+            .expect("retrait r1 réussi");
+        assert!(!server.schema_device_path(&id_r1).exists());
+
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(root_temp);
+    }
+
+    // exigence: BRIEF-TEST-1
+    // unrecognized spec reference (not an active citation): NSO-TXN-ATOMIQUE-02
+    #[tokio::test]
+    async fn sync_closes_unfinished_transaction_including_unchanged() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
+        let password = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+
+        let sim = start_nokia_simulator(&user, &password).await;
+        let port = sim.address().port().to_string();
+        let fingerprint_host = sim.fingerprint_host_key();
+
+        let root_temp =
+            std::env::temp_dir().join(format!("nos-server-clot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_temp);
+        let config = Configuration {
+            data: root_temp.join("donnees"),
+            cache_schemas: root_temp.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+
+        let server = Server::open(&config).expect("ouverture serveur");
+        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let eq = Device {
+            id: id_r1.clone(),
+            host: "127.0.0.1".to_owned(),
+            port: port.parse().expect("port valide"),
+            profile: "nokia-sros".to_owned(),
+            identifiers: nos_devices::inventory::CredentialsSource::Environment {
+                user: var_u.to_owned(),
+                password: var_p.to_owned(),
+            },
+            fingerprint_host,
+            capabilities: Vec::new(),
+        };
+        server.add_device(eq, "alice").await.expect("ajout r1");
+
+        // First synchronization to establish the reference copy.
+        let r1 = server
+            .sync_from(&id_r1, "alice")
+            .await
+            .expect("premier sync-from");
+        assert!(!r1.unchanged);
+
+        // An unfinished transaction is inserted into the store.
+        let fp = PlanFingerprint::from_bytes([0x11; 32]);
+        server
+            .store
+            .validate_commit(NewCommit {
+                author: "alice".to_owned(),
+                message: start_message(IdTransaction::from_value(0x42), &id_r1, &fp),
+                timestamp: now(),
+                changes: Vec::new(),
+            })
+            .expect("marqueur début");
+        assert_eq!(
+            server
+                .transactions_to_resolve(&id_r1)
+                .await
+                .expect("lecture transactions")
+                .len(),
+            1
+        );
+
+        // Direct call to synchroniser_depuis (outside the sync-from command of WP125)
+        // while the configuration on the device is unchanged.
+        let r2 = server
+            .sync_from(&id_r1, "alice")
+            .await
+            .expect("second sync-from inchangé");
+        assert!(r2.unchanged);
+        assert!(
+            server
+                .transactions_to_resolve(&id_r1)
+                .await
+                .expect("transactions après sync inchangé")
+                .is_empty(),
+            "la transaction inachevée doit être close après synchroniser_depuis, même inchangé"
+        );
+
+        // Same check when the configuration has changed on the simulator.
+        let xml_mod = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-externe</name></system></configure></data>"#;
+        sim.replace_config(
+            Datastore::Running,
+            NodeXml::parse(xml_mod).expect("xml modifié"),
+        );
+        server
+            .store
+            .validate_commit(NewCommit {
+                author: "alice".to_owned(),
+                message: start_message(IdTransaction::from_value(0x43), &id_r1, &fp),
+                timestamp: now(),
+                changes: Vec::new(),
+            })
+            .expect("second marqueur début");
+        assert_eq!(
+            server
+                .transactions_to_resolve(&id_r1)
+                .await
+                .expect("lecture transactions")
+                .len(),
+            1
+        );
+
+        let r3 = server
+            .sync_from(&id_r1, "alice")
+            .await
+            .expect("troisième sync-from avec changement");
+        assert!(!r3.unchanged);
+        assert!(
+            server
+                .transactions_to_resolve(&id_r1)
+                .await
+                .expect("transactions après sync modifié")
+                .is_empty(),
+            "la transaction inachevée doit être close après synchroniser_depuis"
+        );
+
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(root_temp);
+    }
+
+    #[test]
+    fn memory_annex_announced_but_absent_is_error() {
+        let root = folder_test("annexe-absente");
+        let store =
+            Store::open(&root.join("store.redb"), StoreOptions::default()).expect("magasin créé");
+        let error = read_mandatory_annex(&store, "service_memoire/module:service[name='x']")
+            .expect_err("annexe absente refusée");
+        assert!(
+            error
+                .to_string()
+                .contains("annexe de mémoire listée mais absente")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn point_instance_resolves_two_points_with_same_key() {
+        let yang_ncs = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
+        let yang_a = r#"module service-a { yang-version 1.1; namespace "urn:service:a"; prefix a; import tailf-ncs { prefix ncs; } list vpn { key name; ncs:servicepoint "pointA"; leaf name { type string; } } }"#;
+        let yang_b = r#"module service-b { yang-version 1.1; namespace "urn:service:b"; prefix b; import tailf-ncs { prefix ncs; } list vpn { key name; ncs:servicepoint "pointB"; leaf name { type string; } } }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang_ncs, nos_yang::context::FormatSource::Yang)
+                .and_then(|builder| {
+                    builder.add_module_text(yang_a, nos_yang::context::FormatSource::Yang)
+                })
+                .and_then(|builder| {
+                    builder.add_module_text(yang_b, nos_yang::context::FormatSource::Yang)
+                })
+                .and_then(ContextBuilder::compile)
+                .expect("schéma des deux points compilé"),
+        );
+        let folder = folder_test("points-meme-cle");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&configuration).expect("serveur ouvert");
+        server
+            .schemas_services
+            .by_device
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("schema-test".to_owned(), schema);
+        let path = nos_data::path::DataPath::parse("/service-b:vpn[name='vpn1']")
+            .expect("chemin du point B analysé");
+        let instance = IdInstance::from_path(&path);
+        assert_eq!(server.point_instance(&instance).as_deref(), Some("pointB"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn key_service_compare_all_keys_in_their_order() {
+        let path = nos_data::path::DataPath::parse("/service-a:vpn[first='alpha'][second='beta']")
+            .expect("chemin à clés multiples analysé");
+        assert!(instance_key_matches(&path, "alpha,beta"));
+        assert!(!instance_key_matches(&path, "beta,alpha"));
+        assert!(!instance_key_matches(&path, "alpha"));
+        let comma_path =
+            nos_data::path::DataPath::parse("/service-a:vpn[first='alpha,beta'][second='gamma']")
+                .expect("chemin à valeur contenant une virgule analysé");
+        assert!(!instance_key_matches(&comma_path, "alpha,beta,gamma"));
+    }
+
+    #[tokio::test]
+    async fn two_concurrent_modifications_of_same_instance_are_serialized() {
+        let folder = folder_test("verrou-service-concurrent");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            transactions: crate::config::ServerSettings {
+                lock_timeout: std::time::Duration::from_millis(2),
+                ..Default::default()
+            },
+            ..Configuration::default()
+        };
+        let server = Server::open(&configuration).expect("serveur ouvert");
+        let keys = vec!["service:pointA/service-a:vpn[name='vpn1']".to_owned()];
+        let guard = server
+            .lock_instances(&keys)
+            .await
+            .expect("premier verrou obtenu");
+        let second = server.lock_instances(&keys).await;
+        assert!(
+            second.is_err(),
+            "la seconde modification concurrente doit échouer"
+        );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn reading_template_is_bounded_and_refuses_symbolic_links() {
+        let root = folder_test("fichier-borne");
+        let normal = root.join("normal.xml");
+        std::fs::write(&normal, "<template/>").expect("template écrit");
+        assert_eq!(
+            read_service_file(&normal, true).as_deref(),
+            Ok("<template/>")
+        );
+        let too_big = root.join("trop-grand.xml");
+        std::fs::write(&too_big, vec![b'x'; SERVICE_FILE_LIMIT as usize + 1])
+            .expect("fichier de test écrit");
+        assert!(read_service_file(&too_big, true).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("lien.yaml");
+            std::os::unix::fs::symlink(&normal, &link).expect("lien de test créé");
+            assert!(read_service_file(&link, true).is_err());
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn memory_corrupted_does_not_prevent_opening_but_fails_service_loading() {
+        let folder = folder_test("memoire-lazy-corrompue");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        {
+            let server = Server::open(&configuration).expect("ouverture sans lire la mémoire");
+            server
+                .store
+                .validate_commit(NewCommit {
+                    author: "test".to_owned(),
+                    message: "annexe de test corrompue".to_owned(),
+                    timestamp: now(),
+                    changes: vec![nos_store::engine::DeviceChange::Annex {
+                        key: format!("{MEMORY_ANNEX_PREFIX}/fixture:service[name='x']"),
+                        bytes: Some(vec![0, 1, 2]),
+                    }],
+                })
+                .expect("annexe corrompue enregistrée");
+        }
+        let server = Server::open(&configuration).expect("J1/J2 ne lit pas la mémoire service");
+        assert!(
+            server
+                .memory_services
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
+        );
+        let error = server
+            .do_load()
+            .await
+            .expect_err("chargement service refuse la corruption");
+        assert!(matches!(
+            error,
+            nos_services::errors::ServiceError::CorruptedMemory { .. }
+        ));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn schemas_of_all_devices_ordered_and_visible() {
+        let schemas = SchemaServices::default();
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .compile()
+                .expect("schéma vide compilé"),
+        );
+        {
+            let mut by_device = schemas
+                .by_device
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            by_device.insert("r-b".to_owned(), Arc::clone(&schema));
+            by_device.insert("r-a".to_owned(), schema);
+        }
+        schemas
+            .profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend([
+                (String::from("r-a"), String::from("même-profil")),
+                (String::from("r-b"), String::from("même-profil")),
+            ]);
+        schemas
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                "paquet-schema".to_owned(),
+                Arc::new(
+                    ContextBuilder::new()
+                        .compile()
+                        .expect("schéma paquet compilé"),
+                ),
+            );
+        assert_eq!(schemas.devices(), vec!["r-a", "r-b"]);
+        assert_eq!(schemas.profile("r-a").as_deref(), Some("même-profil"));
+        assert_eq!(schemas.profile("r-b").as_deref(), Some("même-profil"));
+    }
+
+    /// WP423 regression (4th and 5th passes): concurrency on the shared candidate, `persist`,
+    /// server shutdown. The tests go through the `Core` trait, as the gates do.
+    mod regression_j4 {
+        use super::*;
+        use nos_data::path::DataPath;
+        use nos_north::tls::{
+            ConfirmedNorthbound, Core, Datastore, Identity, Listener, Method, NorthCommitOptions,
+            NorthboundModification, ReadVersion,
+        };
+
+        const MODULE_TWO_LEAVES: &str = r#"module nokia-conf {
+            yang-version 1.1;
+            namespace "urn:nokia.com:sros:ns:yang:sr:conf";
+            prefix conf;
+            revision 2025-10-01;
+            container configure {
+                container system {
+                    leaf name { type string; }
+                    leaf contact { type string; }
+                }
+            }
+        }"#;
+
+        struct PostJ4 {
+            folder: PathBuf,
+            configuration: Configuration,
+            server: Arc<Server>,
+            core: Arc<ServerCore>,
+            simulators: Vec<nos_testkit::sim_netconf::SimulatorHandle>,
+            ids: Vec<DeviceId>,
+        }
+
+        /// Starts a server on a temporary directory with `count` local simulated devices
+        /// (`r1`, `r2`…) already synchronized; each one has `name = device_ref-<n>-initial` and
+        /// `contact = contact-initial`.
+        async fn mount_post_j4(name: &str, count: usize) -> PostJ4 {
+            let var_u = "CARGO_PKG_NAME";
+            let var_p = "CARGO_MANIFEST_DIR";
+            let user = std::env::var(var_u).expect("variable de test définie");
+            let secret = std::env::var(var_p).expect("secret de test défini");
+            let folder = folder_test(name);
+            let configuration = Configuration {
+                data: folder.join("donnees"),
+                cache_schemas: folder.join("cache-schemas"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                ..Configuration::default()
+            };
+            let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+            let mut simulators = Vec::new();
+            let mut ids = Vec::new();
+            for rank in 1..=count {
+                let mut config_sim = ConfigSimulator::new_j2(
+                    &format!("sim-wp423-{rank}"),
+                    Authentication::Password {
+                        user: user.clone(),
+                        password: secret.clone(),
+                    },
+                );
+                config_sim.capabilities_additional = vec![
+                    "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01"
+                        .to_owned(),
+                ];
+                config_sim.modules = vec![ModuleYang {
+                    name: "nokia-conf".to_owned(),
+                    revision: "2025-10-01".to_owned(),
+                    namespace_names: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
+                    text: MODULE_TWO_LEAVES.to_owned(),
+                }];
+                let xml_init = format!(
+                    r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>equip-{rank}-initial</name><contact>contact-initial</contact></system></configure></data>"#
+                );
+                config_sim.config_initial = Some(Arc::new(
+                    NodeXml::parse(&xml_init).expect("xml initial valide"),
+                ));
+                let simulator = Simulator::start(config_sim)
+                    .await
+                    .expect("simulateur démarré");
+                let identifier = format!("r{rank}");
+                let port = simulator.address().port().to_string();
+                let fingerprint = simulator.fingerprint_host_key();
+                let (code, _, error) = execute_without_secret(
+                    &[
+                        "equipement",
+                        &identifier,
+                        "ajouter",
+                        "--hote",
+                        "127.0.0.1",
+                        "--port",
+                        &port,
+                        "--profil",
+                        "nokia-sros",
+                        "--empreinte-hote",
+                        &fingerprint,
+                        "--var-utilisateur",
+                        var_u,
+                        "--var-mot-de-passe",
+                        var_p,
+                    ],
+                    &server,
+                    &secret,
+                )
+                .await;
+                assert_eq!(code, ExitCode::Success, "{error}");
+                let (code, _, error) = execute_without_secret(
+                    &["equipement", &identifier, "sync-from"],
+                    &server,
+                    &secret,
+                )
+                .await;
+                assert_eq!(code, ExitCode::Success, "{error}");
+                ids.push(DeviceId::new(&identifier).expect("identifiant valide"));
+                simulators.push(simulator);
+            }
+            let schema_server = Arc::new(
+                ContextBuilder::new()
+                    .add_module_text(MODULE_TWO_LEAVES, nos_yang::context::FormatSource::Yang)
+                    .expect("module ajouté")
+                    .compile()
+                    .expect("schéma serveur compilé"),
+            );
+            let core = Arc::new(ServerCore::new(Arc::clone(&server), schema_server));
+            PostJ4 {
+                folder,
+                configuration,
+                server,
+                core,
+                simulators,
+                ids,
+            }
+        }
+
+        fn identity_test(session: u32) -> Identity {
+            Identity::new_value(
+                "porte-test",
+                Method::Password,
+                "127.0.0.1".parse().expect("IP valide"),
+                Listener::Netconf,
+            )
+            .with_session(session)
+        }
+
+        fn leaf_path(leaf: &str) -> DataPath {
+            DataPath::parse(&format!("/nokia-conf:configure/system/{leaf}"))
+                .expect("chemin de feuille valide")
+        }
+
+        fn value_of(tree: &DataTree, leaf: &str) -> Option<String> {
+            tree.obtain(&leaf_path(leaf))
+                .and_then(|node| node.value())
+                .map(nos_data::value::DataValue::canonical_form)
+        }
+
+        async fn running(server: &Server, id: &DeviceId, leaf: &str) -> Option<String> {
+            let tree = server
+                .read_config(id, None)
+                .await
+                .expect("running lu")
+                .expect("running présent");
+            value_of(&tree, leaf)
+        }
+
+        async fn candidate(core: &ServerCore, id: &DeviceId, leaf: &str) -> Option<String> {
+            let tree = Core::read_config(
+                core,
+                &identity_test(900),
+                Datastore::Candidate,
+                &nos_north::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: DataPath::root(),
+                },
+                ReadVersion::Current,
+            )
+            .await
+            .expect("candidate lue")
+            .expect("candidate présente");
+            value_of(&tree, leaf)
+        }
+
+        fn candidate_empty(core: &ServerCore) -> bool {
+            core.candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        }
+
+        /// Edit of `candidate` (merge) of a single leaf.
+        async fn edition(
+            server: &Server,
+            id: &DeviceId,
+            leaf: &str,
+            value: &str,
+        ) -> NorthboundModification {
+            let schema = server.models(id).await.expect("schéma de l'équipement");
+            let xml = format!(
+                r#"<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><{leaf}>{value}</{leaf}></system></configure>"#
+            );
+            let edition = nos_data::codec_xml::decoder_edition_xml(
+                &schema,
+                xml.as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            )
+            .expect("édition décodée");
+            NorthboundModification {
+                device: Some(id.clone()),
+                target: ModificationTarget::Edition(edition),
+            }
+        }
+
+        /// Direct write to `running`: the desired tree is the modified current copy.
+        async fn desired(
+            server: &Server,
+            id: &DeviceId,
+            leaf: &str,
+            value: &str,
+        ) -> NorthboundModification {
+            let mut tree = server
+                .read_config(id, None)
+                .await
+                .expect("running lu")
+                .expect("running présent");
+            tree.define_text(&leaf_path(leaf), value)
+                .expect("valeur valide");
+            NorthboundModification {
+                device: Some(id.clone()),
+                target: ModificationTarget::Wanted(tree),
+            }
+        }
+
+        fn is_candidate_expired(error: &NorthError) -> bool {
+            matches!(
+                error,
+                NorthError::Protocol { app_tag: Some(tag), label, .. }
+                    if tag == "candidate-perime"
+                        && *label == nos_north::errors::ErrorLabel::OperationFailed
+            )
+        }
+
+        fn end(post: PostJ4) {
+            let PostJ4 {
+                folder,
+                server,
+                core,
+                simulators,
+                ..
+            } = post;
+            drop(core);
+            drop(server);
+            drop(simulators);
+            let _ = std::fs::remove_dir_all(folder);
+        }
+
+        // exigence: RFC6241-8.3.1-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn two_modify_candidate_concurrent_keep_both_modifications() {
+            let post = mount_post_j4("wp423-modif-concurrentes", 1).await;
+            let id = post.ids[0].clone();
+            for turn in 0..40 {
+                Core::cancel_candidate(&*post.core, &identity_test(1))
+                    .await
+                    .expect("candidate remise à zéro");
+                let name = edition(&post.server, &id, "name", &format!("nom-{turn}")).await;
+                let contact =
+                    edition(&post.server, &id, "contact", &format!("contact-{turn}")).await;
+                let (c1, c2) = (Arc::clone(&post.core), Arc::clone(&post.core));
+                let (a, b) = tokio::join!(
+                    tokio::spawn(async move {
+                        Core::modify_candidate(&*c1, &identity_test(1), vec![name]).await
+                    }),
+                    tokio::spawn(async move {
+                        Core::modify_candidate(&*c2, &identity_test(2), vec![contact]).await
+                    }),
+                );
+                a.expect("tâche 1 terminée").expect("modification nom");
+                b.expect("tâche 2 terminée").expect("modification contact");
+                assert_eq!(
+                    candidate(&post.core, &id, "name").await,
+                    Some(format!("nom-{turn}")),
+                    "tour {turn} : la modification de `name` est perdue"
+                );
+                assert_eq!(
+                    candidate(&post.core, &id, "contact").await,
+                    Some(format!("contact-{turn}")),
+                    "tour {turn} : la modification de `contact` est perdue"
+                );
+            }
+            end(post);
+        }
+
+        // exigence: RFC6241-8.3.1-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn commit_candidate_and_cancel_candidate_do_not_resurrect_any_entry() {
+            let post = mount_post_j4("wp423-commit-annuler", 1).await;
+            let id = post.ids[0].clone();
+            let session = identity_test(1);
+            let mut expected = "equip-1-initial".to_owned();
+
+            // Abort then commit of an already-prepared plan: refused, running intact.
+            let modification = edition(&post.server, &id, "name", "abandonne").await;
+            Core::modify_candidate(&*post.core, &session, vec![modification])
+                .await
+                .expect("candidate modifiée");
+            let plan = Core::prepare_candidate_plan(&*post.core, &session)
+                .await
+                .expect("plan de candidate");
+            Core::cancel_candidate(&*post.core, &session)
+                .await
+                .expect("candidate annulée");
+            let error = Core::apply_plan(
+                &*post.core,
+                &session,
+                &plan,
+                &NorthCommitOptions::new_items("netconf commit"),
+            )
+            .await
+            .expect_err("un plan de candidate annulée ne se publie pas");
+            assert!(is_candidate_expired(&error), "{error:?}");
+            assert_eq!(
+                running(&post.server, &id, "name").await,
+                Some(expected.clone())
+            );
+            assert!(candidate_empty(&post.core), "aucune entrée ressuscitée");
+
+            // Simultaneous commit and abort: one then the other, never a mix.
+            for turn in 0..15 {
+                let value = format!("tour-{turn}");
+                let modification = edition(&post.server, &id, "name", &value).await;
+                Core::modify_candidate(&*post.core, &session, vec![modification])
+                    .await
+                    .expect("candidate modifiée");
+                let plan = Core::prepare_candidate_plan(&*post.core, &session)
+                    .await
+                    .expect("plan de candidate");
+                let (c1, c2) = (Arc::clone(&post.core), Arc::clone(&post.core));
+                let (commit, cancellation) = tokio::join!(
+                    tokio::spawn(async move {
+                        Core::apply_plan(
+                            &*c1,
+                            &identity_test(1),
+                            &plan,
+                            &NorthCommitOptions::new_items("netconf commit"),
+                        )
+                        .await
+                    }),
+                    tokio::spawn(
+                        async move { Core::cancel_candidate(&*c2, &identity_test(2)).await }
+                    ),
+                );
+                cancellation
+                    .expect("tâche d'annulation terminée")
+                    .expect("annulation");
+                match commit.expect("tâche de commit terminée") {
+                    Ok(_) => expected = value,
+                    Err(error) => assert!(
+                        is_candidate_expired(&error),
+                        "tour {turn} : refus inattendu {error:?}"
+                    ),
+                }
+                assert!(
+                    candidate_empty(&post.core),
+                    "tour {turn} : une entrée de candidate est ressuscitée"
+                );
+                assert_eq!(
+                    running(&post.server, &id, "name").await,
+                    Some(expected.clone()),
+                    "tour {turn} : running doit refléter l'issue du commit"
+                );
+                assert_eq!(
+                    candidate(&post.core, &id, "name").await,
+                    Some(expected.clone()),
+                    "tour {turn} : la candidate relue doit égaler running"
+                );
+                Core::cancel_candidate(&*post.core, &session)
+                    .await
+                    .expect("candidate relue remise à zéro");
+            }
+            end(post);
+        }
+
+        // exigence: RFC6241-8.3.1-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn two_commits_of_candidate_on_same_base_only_one_succeeds() {
+            let post = mount_post_j4("wp423-commits-simultanes", 1).await;
+            let id = post.ids[0].clone();
+            let session = identity_test(1);
+            for (variant, deux_plans) in [("meme-plan", false), ("deux-plans", true)] {
+                let value = format!("valeur-{variant}");
+                let modification = edition(&post.server, &id, "name", &value).await;
+                Core::modify_candidate(&*post.core, &session, vec![modification])
+                    .await
+                    .expect("candidate modifiée");
+                let plan_a = Core::prepare_candidate_plan(&*post.core, &session)
+                    .await
+                    .expect("premier plan");
+                let plan_b = if deux_plans {
+                    Core::prepare_candidate_plan(&*post.core, &session)
+                        .await
+                        .expect("second plan")
+                } else {
+                    plan_a.clone()
+                };
+                let prior = post
+                    .server
+                    .log(Some(&id))
+                    .await
+                    .expect("journal lu")
+                    .iter()
+                    .filter(|commit| commit.message.starts_with("netconf commit"))
+                    .count();
+                let (c1, c2) = (Arc::clone(&post.core), Arc::clone(&post.core));
+                let (a, b) = tokio::join!(
+                    tokio::spawn(async move {
+                        Core::apply_plan(
+                            &*c1,
+                            &identity_test(1),
+                            &plan_a,
+                            &NorthCommitOptions::new_items("netconf commit"),
+                        )
+                        .await
+                    }),
+                    tokio::spawn(async move {
+                        Core::apply_plan(
+                            &*c2,
+                            &identity_test(2),
+                            &plan_b,
+                            &NorthCommitOptions::new_items("netconf commit"),
+                        )
+                        .await
+                    }),
+                );
+                let results = [a.expect("tâche A terminée"), b.expect("tâche B terminée")];
+                let succeeded_all = results.iter().filter(|r| r.is_ok()).count();
+                let expired_entries = results
+                    .iter()
+                    .filter(|r| r.as_ref().err().is_some_and(is_candidate_expired))
+                    .count();
+                assert_eq!(
+                    (succeeded_all, expired_entries),
+                    (1, 1),
+                    "{variant} : un commit réussit, l'autre est candidate-perime : {results:?}"
+                );
+                let after = post
+                    .server
+                    .log(Some(&id))
+                    .await
+                    .expect("journal lu")
+                    .iter()
+                    .filter(|commit| commit.message.starts_with("netconf commit"))
+                    .count();
+                assert_eq!(after, prior + 1, "{variant} : un seul commit écrit");
+                assert_eq!(running(&post.server, &id, "name").await, Some(value));
+                Core::cancel_candidate(&*post.core, &session)
+                    .await
+                    .expect("candidate remise à zéro");
+            }
+            end(post);
+        }
+
+        // exigence: RFC6241-8.3.1-MUST-1
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn candidate_on_two_devices_plan_and_commit_cover_both() {
+            let post = mount_post_j4("wp423-deux-equipements", 2).await;
+            let (r1, r2) = (post.ids[0].clone(), post.ids[1].clone());
+            let session = identity_test(1);
+
+            // r1 is in the candidate but unchanged; only r2 differs: the plan is not empty.
+            let unchanged = edition(&post.server, &r1, "name", "equip-1-initial").await;
+            let change = edition(&post.server, &r2, "contact", "contact-r2").await;
+            Core::modify_candidate(&*post.core, &session, vec![unchanged, change])
+                .await
+                .expect("candidate modifiée");
+            let plan = Core::prepare_candidate_plan(&*post.core, &session)
+                .await
+                .expect("plan de candidate");
+            assert_eq!(plan.devices, vec![r1.clone(), r2.clone()]);
+            assert!(
+                !plan.empty,
+                "la différence de r2 ne doit pas être masquée par r1"
+            );
+            let mut has_blank = NorthCommitOptions::new_items("netconf commit");
+            has_blank.without_effect = true;
+            let outcome = Core::apply_plan(&*post.core, &session, &plan, &has_blank)
+                .await
+                .expect("commit à blanc");
+            let text = outcome.plan_text.expect("texte du plan");
+            assert!(
+                text.contains("contact-r2"),
+                "le plan à blanc doit décrire r2 : {text}"
+            );
+            assert_eq!(
+                running(&post.server, &r2, "contact").await.as_deref(),
+                Some("contact-initial")
+            );
+
+            // Both modified devices: the commit changes both.
+            let modification_r1 = edition(&post.server, &r1, "contact", "contact-r1").await;
+            Core::modify_candidate(&*post.core, &session, vec![modification_r1])
+                .await
+                .expect("r1 modifié");
+            let plan = Core::prepare_candidate_plan(&*post.core, &session)
+                .await
+                .expect("plan de candidate");
+            assert_eq!(plan.devices, vec![r1.clone(), r2.clone()]);
+            assert!(!plan.empty);
+            Core::apply_plan(
+                &*post.core,
+                &session,
+                &plan,
+                &NorthCommitOptions::new_items("netconf commit"),
+            )
+            .await
+            .expect("commit de la candidate");
+            assert_eq!(
+                running(&post.server, &r1, "contact").await.as_deref(),
+                Some("contact-r1")
+            );
+            assert_eq!(
+                running(&post.server, &r2, "contact").await.as_deref(),
+                Some("contact-r2")
+            );
+            assert!(candidate_empty(&post.core));
+            end(post);
+        }
+
+        // exigence: RFC6241-8.4.1-MUST-5
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn session_end_keeps_confirmed_commit_with_persist_and_cancels_without() {
+            let post = mount_post_j4("wp423-persist", 1).await;
+            let id = post.ids[0].clone();
+            let core = &*post.core;
+
+            // With `persist`: ending the session does not cancel it.
+            let session = identity_test(31);
+            let plan = Core::prepare_plan(
+                core,
+                &session,
+                vec![desired(&post.server, &id, "name", "avec-persist").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = NorthCommitOptions::new_items("netconf commit");
+            options.confirmed = Some(ConfirmedNorthbound {
+                timeout: std::time::Duration::from_secs(300),
+                persist: Some("jeton-wp423".to_owned()),
+            });
+            Core::apply_plan(core, &session, &plan, &options)
+                .await
+                .expect("commit confirmé avec persist");
+            Core::session_terminated(core, 31)
+                .await
+                .expect("fin de session");
+            let state = Core::confirmation_state(core)
+                .await
+                .expect("état lu")
+                .expect("le commit confirmé avec persist survit à sa session");
+            assert_eq!(state.persist.as_deref(), Some("jeton-wp423"));
+            // The local copy only advances on confirmation.
+            assert_eq!(
+                running(&post.server, &id, "name").await.as_deref(),
+                Some("equip-1-initial")
+            );
+            Core::confirm(core, &identity_test(32), state.persist.as_deref())
+                .await
+                .expect("confirmation depuis une autre session");
+            assert_eq!(
+                running(&post.server, &id, "name").await.as_deref(),
+                Some("avec-persist")
+            );
+            assert!(
+                Core::confirmation_state(core)
+                    .await
+                    .expect("état lu")
+                    .is_none()
+            );
+
+            // Without `persist`: ending the session cancels it and running rolls back.
+            let session = identity_test(33);
+            let plan = Core::prepare_plan(
+                core,
+                &session,
+                vec![desired(&post.server, &id, "name", "sans-persist").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = NorthCommitOptions::new_items("netconf commit");
+            options.confirmed = Some(ConfirmedNorthbound {
+                timeout: std::time::Duration::from_secs(300),
+                persist: None,
+            });
+            Core::apply_plan(core, &session, &plan, &options)
+                .await
+                .expect("commit confirmé sans persist");
+            assert!(
+                Core::confirmation_state(core)
+                    .await
+                    .expect("état lu")
+                    .is_some()
+            );
+            Core::session_terminated(core, 33)
+                .await
+                .expect("fin de session");
+            assert!(
+                Core::confirmation_state(core)
+                    .await
+                    .expect("état lu")
+                    .is_none(),
+                "sans persist, la fin de session annule le commit confirmé"
+            );
+            assert_eq!(
+                running(&post.server, &id, "name").await.as_deref(),
+                Some("avec-persist")
+            );
+            end(post);
+        }
+
+        // exigence: RFC6241-8.4.1-MUST-5
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn stop_server_neither_confirmed_nor_cancelled_then_resumption_processed_it() {
+            let post = mount_post_j4("wp423-arret", 1).await;
+            let id = post.ids[0].clone();
+            let session = identity_test(41);
+            let plan = Core::prepare_plan(
+                &*post.core,
+                &session,
+                vec![desired(&post.server, &id, "name", "en-attente-arret").await],
+            )
+            .await
+            .expect("plan préparé");
+            let mut options = NorthCommitOptions::new_items("netconf commit");
+            options.confirmed = Some(ConfirmedNorthbound {
+                timeout: std::time::Duration::from_secs(300),
+                persist: None,
+            });
+            let outcome = Core::apply_plan(&*post.core, &session, &plan, &options)
+                .await
+                .expect("commit confirmé sans persist");
+
+            // Shutdown path of `serve_j4`: `mark_stop`, then closing the sessions.
+            post.core.mark_stop();
+            Core::session_terminated(&*post.core, 41)
+                .await
+                .expect("fermeture de session à l'arrêt");
+            let state = Core::confirmation_state(&*post.core)
+                .await
+                .expect("état lu")
+                .expect("l'arrêt ne doit pas annuler le commit confirmé");
+            let token = state.persist.clone().expect("jeton présent");
+            let in_progress = post
+                .server
+                .transaction_states()
+                .await
+                .expect("transactions lues");
+            assert!(
+                in_progress.iter().any(|t| t.brand.id == outcome.transaction
+                    && t.state == nos_txn::confirmed::ConfirmationState::Waiting),
+                "toujours en attente dans le magasin : {in_progress:?}"
+            );
+
+            // Restart: recovery sees the pending, not-yet-due wait and leaves it; once
+            // the deadline has passed, it resolves it by a rollback to the copy.
+            let PostJ4 {
+                folder,
+                configuration,
+                server,
+                core,
+                simulators,
+                ..
+            } = post;
+            drop(core);
+            drop(server);
+            let resumed = Arc::new(Server::open(&configuration).expect("serveur redémarré"));
+            let report = resumed
+                .resume_at_startup()
+                .await
+                .expect("reprise au démarrage");
+            assert!(
+                report.waiting.contains(&outcome.transaction),
+                "la reprise doit reconnaître l'attente non échue : {report:?}"
+            );
+            assert!(
+                report.transactions.is_empty(),
+                "rien n'est encore à résoudre"
+            );
+            let deadline_past = nos_txn::confirmed::MarkWait {
+                id: outcome.transaction,
+                until: Timestamp(1),
+                token,
+                devices: vec![id.clone()],
+                message: "arrêt du serveur".to_owned(),
+            };
+            resumed
+                .store
+                .validate_commit(NewCommit {
+                    author: "porte-test".to_owned(),
+                    message: nos_txn::confirmed::wait_message(&deadline_past),
+                    timestamp: now(),
+                    changes: Vec::new(),
+                })
+                .expect("échéance passée persistée");
+            let report = resumed
+                .resume_at_startup()
+                .await
+                .expect("reprise après échéance");
+            assert!(
+                report
+                    .transactions
+                    .iter()
+                    .any(|t| t.id == outcome.transaction
+                        && t.devices.iter().any(|(device, issue)| {
+                            device == &id
+                                && matches!(
+                                    issue,
+                                    nos_txn::transaction::IssueResumption::WasCancelled
+                                        | nos_txn::transaction::IssueResumption::Restored
+                                        | nos_txn::transaction::IssueResumption::AlreadyCopied
+                                )
+                        })),
+                "la reprise du démarrage suivant doit traiter le commit : {report:?}"
+            );
+            assert_eq!(
+                running(&resumed, &id, "name").await.as_deref(),
+                Some("equip-1-initial")
+            );
+            drop(resumed);
+            drop(simulators);
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    fn identity_cli_test(name: &str) -> nos_north::tls::Identity {
+        nos_north::tls::Identity::new_value(
+            name,
+            nos_north::tls::Method::Password,
+            std::net::IpAddr::from([127, 0, 0, 1]),
+            nos_north::tls::Listener::Cli,
+        )
+    }
+
+    fn cli_test_record(
+        name: &str,
+        port: u16,
+        user: &str,
+        password: &str,
+    ) -> nos_north::tls::DeviceRequest {
+        nos_north::tls::DeviceRequest::Declare(nos_north::tls::NorthDeviceRecord {
+            id: DeviceId::new(name).expect("nom valide"),
+            address: Some("127.0.0.1".to_owned()),
+            port: Some(port),
+            profile: Some("nokia-sros".to_owned()),
+            identifiers: Some((user.to_owned(), password.to_owned())),
+        })
+    }
+
+    // exigence: NSO-DEVICE-SCHEMAS-08
+    // exigence: NSO-DEVICE-HOSTKEY-01
+    // exigence: BRIEF-SEC-5
+    #[tokio::test]
+    async fn devices_cli_declare_keys_sync_check_compare_then_remove() {
+        use nos_north::tls::{Core, DeviceRequest};
+        let var_user = "CARGO_PKG_NAME";
+        let var_password = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_user).expect("variable de test définie");
+        let secret = std::env::var(var_password).expect("secret de test défini");
+        let simulator = start_nokia_simulator_j2(&user, &secret).await;
+        let port = simulator.address().port();
+        let folder = folder_test("equipements-cli");
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let schema_server = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .expect("module ajouté")
+                .compile()
+                .expect("schéma compilé"),
+        );
+        let core = ServerCore::new(Arc::clone(&server), schema_server);
+        let alice = identity_cli_test("alice");
+        let id = DeviceId::new("sros1").expect("nom valide");
+
+        let addition = core
+            .manage_device(
+                &alice,
+                cli_test_record("sros1", port, var_user, var_password),
+            )
+            .await
+            .expect("équipement ajouté");
+        assert!(
+            addition.succeeded && addition.text.contains("sros1 : ajouté"),
+            "{addition:?}"
+        );
+
+        // An incomplete record for a new device is refused.
+        let incomplete = core
+            .manage_device(
+                &alice,
+                DeviceRequest::Declare(nos_north::tls::NorthDeviceRecord {
+                    id: DeviceId::new("sros2").expect("nom valide"),
+                    address: Some("127.0.0.1".to_owned()),
+                    port: None,
+                    profile: None,
+                    identifiers: None,
+                }),
+            )
+            .await;
+        assert!(incomplete.is_err(), "fiche incomplète refusée");
+
+        // Before the host key is fetched, the connection is refused.
+        let prior = core
+            .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
+            .await
+            .expect("résultat rendu");
+        assert!(!prior.succeeded, "clé d'hôte absente : {prior:?}");
+
+        let keys = core
+            .manage_device(&alice, DeviceRequest::RecoverHostKeys(id.clone()))
+            .await
+            .expect("clé d'hôte lue");
+        assert!(
+            keys.text.contains(&simulator.fingerprint_host_key()),
+            "empreinte du simulateur : {keys:?}"
+        );
+        let record = Inventory::on(&server.store)
+            .obtain(&id)
+            .expect("fiche lue")
+            .expect("fiche présente");
+        assert_eq!(record.fingerprint_host, simulator.fingerprint_host_key());
+        let still = core
+            .manage_device(&alice, DeviceRequest::RecoverHostKeys(id.clone()))
+            .await
+            .expect("clé d'hôte relue");
+        assert!(still.text.contains("inchangée"), "{still:?}");
+
+        let sync = core
+            .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
+            .await
+            .expect("sync-from");
+        assert!(
+            sync.succeeded && sync.text.contains("synchronisé"),
+            "{sync:?}"
+        );
+        let check = core
+            .manage_device(&alice, DeviceRequest::CheckSync(id.clone()))
+            .await
+            .expect("check-sync");
+        assert!(check.succeeded, "{check:?}");
+        let drifts = core
+            .manage_device(&alice, DeviceRequest::CompareConfig(id.clone()))
+            .await
+            .expect("compare-config");
+        assert!(drifts.succeeded, "{drifts:?}");
+        for text in [&addition.text, &keys.text, &sync.text, &check.text] {
+            assert!(!text.contains(&secret), "aucun secret dans les sorties");
+        }
+
+        // Inventory commits carry the CLI user as author.
+        let log = Engine::log(&*server, Some(&id)).await.expect("journal");
+        assert!(
+            log.iter().any(|c| c.author == "alice"),
+            "auteur alice : {log:?}"
+        );
+
+        // Partial modification then removal.
+        let modification = core
+            .manage_device(
+                &alice,
+                DeviceRequest::Declare(nos_north::tls::NorthDeviceRecord {
+                    id: id.clone(),
+                    address: None,
+                    port: Some(port),
+                    profile: None,
+                    identifiers: None,
+                }),
+            )
+            .await
+            .expect("modification");
+        assert!(modification.text.contains("inchangé"), "{modification:?}");
+        let removal = core
+            .manage_device(&alice, DeviceRequest::Remove(id.clone()))
+            .await
+            .expect("retrait");
+        assert!(removal.text.contains("sros1 : retiré"), "{removal:?}");
+        assert!(
+            Inventory::on(&server.store)
+                .obtain(&id)
+                .expect("fiche lue")
+                .is_none()
+        );
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: NSO-OPS-NACM-03
+    // exigence: NSO-OPS-NACM-12
+    #[tokio::test]
+    async fn equipment_nacm_denies_before_store_and_counts_cli_refusal() {
+        use nos_north::tls::{Core, DeviceRequest};
+
+        let folder = folder_test("nacm-equipements-assemblage");
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("serveur ouvert"));
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma vide"));
+        let policy: yaml_serde::Value = yaml_serde::from_str(
+            "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-sync, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
+        )
+        .expect("YAML de politique valide");
+        let nacm = crate::nacm_equipements::NacmEquipements::from_yaml(&policy)
+            .expect("politique compilée");
+        let core = ServerCore::new(Arc::clone(&server), schema).avec_nacm_equipements(nacm);
+        let id = DeviceId::new("absent").expect("identifiant valide");
+
+        let metrics = folder.join("metriques.prom");
+        crate::observability::write_metrics(&metrics).expect("métriques initiales écrites");
+        let prior = std::fs::read_to_string(&metrics).expect("métriques lues");
+        let valeur_avant = cli_nacm_counter(&prior);
+
+        let outcome = core
+            .manage_device(
+                &identity_cli_test("bob"),
+                DeviceRequest::SyncFrom(id.clone()),
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::AccessDenied,
+                ..
+            })
+        ));
+        assert!(
+            Inventory::on(&server.store)
+                .obtain(&id)
+                .expect("lecture de l'inventaire")
+                .is_none()
+        );
+        assert!(
+            Engine::list_devices(&*server)
+                .await
+                .expect("inventaire listé")
+                .is_empty()
+        );
+
+        let authorized = core
+            .manage_device(&identity_cli_test("alice"), DeviceRequest::SyncFrom(id))
+            .await;
+        assert!(!matches!(
+            authorized,
+            Err(NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::AccessDenied,
+                ..
+            })
+        ));
+
+        crate::observability::write_metrics(&metrics).expect("métriques finales écrites");
+        let after = std::fs::read_to_string(&metrics).expect("métriques finales lues");
+        assert_eq!(cli_nacm_counter(&after), valeur_avant + 1);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn cli_nacm_counter(metrics: &str) -> u64 {
+        metrics
+            .lines()
+            .find(|line| line.starts_with("nos_nacm_refus_total{porte=\"cli\"}"))
+            .and_then(|line| line.split_whitespace().last())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default()
+    }
+}

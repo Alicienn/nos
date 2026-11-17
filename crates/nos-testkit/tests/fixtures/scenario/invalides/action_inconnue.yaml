@@ -1,14 +1,14 @@
 version: 1
-nom: action_inconnue
+name: action_inconnue
 description: Une étape porte une action que le format ne connaît pas (défaut structurel)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: inconnue
-    cible: sim
+  - name: inconnue
+    target: sim
     teleporter: {}

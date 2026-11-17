@@ -1,5 +1,5 @@
 version: 1
-nom: gnmi_capabilities
+name: gnmi_capabilities
 description: "Étape gnmi capabilities : version et encodages annoncés"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.2-MUST-1]
 cibles:
@@ -11,11 +11,11 @@ cibles:
           interface:
             - name: eth1
               config: {name: eth1, mtu: 1500, description: lien}
-etapes:
-  - nom: capacites
-    cible: eq
+steps:
+  - name: capacites
+    target: eq
     gnmi:
       capabilities: {}
-    attendu:
+    expected:
       version_gnmi: "0.10.0"
       encodages_contiennent: [JSON_IETF, JSON]

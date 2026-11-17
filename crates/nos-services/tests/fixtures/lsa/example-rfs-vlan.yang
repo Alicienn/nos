@@ -1,0 +1,19 @@
+module example-rfs-vlan {
+  yang-version 1.1;
+  namespace "urn:example:rfs-vlan";
+  prefix rfs;
+  description "Invented resource-facing service model (lower node, imported by the top node).";
+
+  list vlan-rfs {
+    key "name";
+    leaf name { type string { length "1..64"; } }
+    leaf vlan-id {
+      type uint16 { range "1..4094"; }
+    }
+    list member {
+      key "device";
+      leaf device { type string; }
+      leaf port { type string; }
+    }
+  }
+}

@@ -3225,6 +3225,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9737e026353e5cd0736f98eddae28665118eb6f6600902a7f50db585621fecb6"
 
 [[package]]
+name = "nos-adapter"
+version = "0.0.0"
+dependencies = [
+ "hyper-util",
+ "nos-connect",
+ "nos-data",
+ "nos-devices",
+ "nos-store",
+ "nos-testkit",
+ "nos-txn",
+ "nos-yang",
+ "proptest",
+ "prost 0.13.5",
+ "regex",
+ "russh",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
 name = "nos-compat"
 version = "0.0.0"
 dependencies = [
@@ -3251,6 +3281,9 @@ dependencies = [
 name = "nos-connect"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
  "hyper-util",
  "nos-data",
  "nos-testkit",
@@ -3259,10 +3292,12 @@ dependencies = [
  "prost 0.13.5",
  "quick-xml",
  "rcgen",
+ "regex",
  "russh",
  "rustls",
  "rustls-pki-types",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
@@ -3303,10 +3338,13 @@ dependencies = [
  "nos-testkit",
  "nos-yang",
  "proptest",
+ "regex",
+ "serde",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3344,6 +3382,7 @@ name = "nos-server"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "nos-adapter",
  "nos-compat",
  "nos-connect",
  "nos-data",
@@ -3384,6 +3423,7 @@ dependencies = [
  "nos-yang",
  "proptest",
  "quick-xml",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3420,6 +3460,7 @@ dependencies = [
 name = "nos-testkit"
 version = "0.0.0"
 dependencies = [
+ "http-body-util",
  "hyper",
  "hyper-util",
  "proptest",

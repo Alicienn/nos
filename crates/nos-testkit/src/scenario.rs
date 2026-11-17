@@ -1,33 +1,33 @@
-//! Format et moteur de scénarios de bout en bout.
+//! Format and end-to-end scenario engine.
 //!
-//! Contrat de WP017 (moteur) et WP018 (action `comparer`).
+//! Contract of WP017 (engine) and WP018 (action `compare`).
 //!
-//! Un scénario est un fichier YAML (clés fixées) :
+//! A scenario is a YAML file (fixed keys):
 //!
-//! - `version: 1`, `nom` (`[a-z0-9_]+`), `description`, `exigences` (liste non vide
-//!   d'identifiants précis), `banc` (`true` si le scénario a besoin du banc Containerlab),
-//!   `variables` (valeurs non secrètes), `cibles`, `etapes` ;
-//! - cible `type: netconf` : `hote`, `port`, `utilisateur`, `mot_de_passe` (obligatoirement
-//!   une référence `${VAR}` lue dans l'environnement), `empreinte`, `delai_s` ;
-//! - cible `type: simulateur` : `config_initiale`, `schema`, `capacites`, `comportements`
-//!   (chemins relatifs au fichier de scénario) ;
-//! - étape : `nom` (unique), `cible` (obligatoire pour les actions réseau seulement),
-//!   `session` (défaut `principale`), une seule clé d'action, `attendu`, `capturer_sous`,
-//!   `delai_s`.
+//! - `version: 1`, `name` (`[a-z0-9_]+`), `description`, `requirements` (non-empty list
+//!   of precise identifiers), `bench` (`true` if the scenario needs the Containerlab bench),
+//!   `variables` (non-secret values), `targets`, `steps`;
+//! - target `type: netconf`: `host`, `port`, `user`, `password` (must be
+//!   a `${VAR}` reference read from the environment), `fingerprint`, `timeout_s`;
+//! - target `type: simulator`: `config_initial`, `schema`, `capabilities`, `behaviors`
+//!   (paths relative to the scenario file);
+//! - step: `name` (unique), `target` (mandatory for network actions only),
+//!   `session` (default `principal`), a single action key, `expected`, `capture_sub`,
+//!   `timeout_s`.
 //!
-//! `${NOM}` est remplacé par `variables`, puis par l'environnement. Les nombres (`port`,
-//! `delai_s`, `secondes`) peuvent être une référence `${VAR}` ([`ValeurOuReference`]),
-//! résolue à l'exécution. Partout où un fichier est attendu, un chemin qui commence par
-//! `capture:` est lu dans le dossier de captures.
+//! `${NAME}` is replaced by `variables`, then by the environment. Numbers (`port`,
+//! `timeout_s`, `seconds`) may be a `${VAR}` reference ([`ValueOrReference`]),
+//! resolved at run time. Wherever a file is expected, a path that starts with
+//! `capture:` is read from the captures folder.
 //!
-//! # Qui contrôle quoi
+//! # Who checks what
 //!
-//! - [`Scenario::analyser`] / [`Scenario::charger`] : contrôles **structurels** (YAML,
-//!   `version != 1`, `nom` mal formé, `exigences` vide, étape sans clé d'action, avec
-//!   plusieurs clés d'action ou avec une action inconnue, cible d'un type inconnu). Un
-//!   échec est `Err(ErreurScenario::Invalide { problemes })`.
-//! - [`Scenario::verifier`] : contrôles **sémantiques** sur un scénario déjà valide, sans
-//!   réseau ni environnement.
+//! - [`Scenario::parse`] / [`Scenario::do_load`]: **structural** checks (YAML, `version != 1`, `name`
+//!   malformed, `requirements` empty, step without an action key, with
+//!   several action keys or with an unknown action, target
+//!   of an unknown type). A failure is `Err(ScenarioError::Invalid { problems })`.
+//! - [`Scenario::verify`]: **semantic** checks on an already valid scenario, without
+//!   network or environment.
 
 mod cli_ssh;
 mod jsonrpc;
@@ -47,294 +47,291 @@ mod gnmi;
 mod kit;
 
 use crate::client_netconf::{
-    ClientNetconf, ErreurClient, OptionsEdition, ParametresConnexion, PolitiqueCleHote, ReponseRpc,
+    ClientError, ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, RpcResponse,
     Secret, SessionNetconf,
 };
-use crate::comparaison::{Aspect, Capture, ReglesComparaison, comparer_captures};
-use crate::sim_comportements::Comportements;
+use crate::comparison::{Aspect, Capture, ComparisonRules, compare_captures};
+use crate::sim_behaviors::Behaviors;
 use crate::sim_netconf::{
-    Authentification, ConfigSimulateur, MessageJournal, PoigneeSimulateur, Sens, Simulateur,
-    VersionBase, journal_vers_yaml,
+    Authentication, ConfigSimulator, Direction, LogMessage, Simulator, SimulatorHandle,
+    VersionBase, log_to_yaml,
 };
 use crate::sim_store::{
-    Datastore, ErreurRpc, NS_NETCONF_BASE, NoeudXml, OperationDefaut, OptionErreur, SchemaLeger,
-    Selecteur, TagErreur, TypeErreur,
+    Datastore, ErrorOption, ErrorType, LightSchema, NS_NETCONF_BASE, NodeXml, OperationDefault,
+    RpcError, Selector, TagError,
 };
 use serde_json::Value as JsonValue;
 
-/// Valeur littérale, ou référence `${VAR}` résolue à l'exécution (variables du scénario,
-/// puis environnement ; sinon [`ErreurScenario::VariableManquante`]).
+/// Literal value, or `${VAR}` reference resolved at run time (scenario variables,
+/// then environment; otherwise [`ScenarioError::MissingVariable`]).
 ///
-/// En YAML : `port: 830` (valeur) ou `port: "${PORT_NSO}"` (référence).
+/// In YAML: `port: 830` (value) or `port: "${PORT_NSO}"` (reference).
 ///
-/// `Scenario::verifier` contrôle que chaque référence a exactement le motif `${NOM}`
-/// (`NOM` en `[A-Za-z_][A-Za-z0-9_]*`). Si la valeur résolue à l'exécution ne se convertit
-/// pas dans le type attendu (port « abc », délai négatif...), `executer` renvoie
-/// [`ErreurScenario::Execution`] (nom de l'étape et valeur fautive dans `raison`).
+/// `Scenario::verify` checks that each reference has exactly the pattern `${NAME}`
+/// (`NAME` in `[A-Za-z_][A-Za-z0-9_]*`). If the value resolved at run time does not convert
+/// to the expected type (port "abc", negative delay...), `execute` returns
+/// [`ScenarioError::Execution`] (step name and faulty value in `reason`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValeurOuReference<T> {
-    /// Valeur littérale.
-    Valeur(T),
-    /// Référence : le texte `${VAR}` tel qu'écrit.
+pub enum ValueOrReference<T> {
+    /// Literal value.
+    DataValue(T),
+    /// Reference: the text `${VAR}` as written.
     Reference(String),
 }
 
-/// Cible `type: netconf` : un cible externe ou un simulateur déjà lancé.
+/// Target `type: netconf`: an external target or an already running simulator.
 #[derive(Clone, PartialEq, Eq)]
-pub struct CibleNetconf {
-    /// Hôte (peut être une référence `${VAR}`).
-    pub hote: String,
-    /// Port, ou référence `${VAR}`.
-    pub port: ValeurOuReference<u16>,
-    /// Nom d'utilisateur (peut être une référence `${VAR}`).
-    pub utilisateur: String,
-    /// Référence `${VAR}` du mot de passe ; un littéral est invalide (`verifier`).
-    pub mot_de_passe: String,
-    /// Empreinte attendue de la clé d'hôte (`SHA256:...`) ; `None` : tout accepter.
-    pub empreinte: Option<String>,
-    /// Délai maximal, en secondes (`None` : 30).
-    pub delai_s: Option<ValeurOuReference<u64>>,
+pub struct NetconfTarget {
+    /// Host (may be a `${VAR}` reference).
+    pub host: String,
+    /// Port, or `${VAR}` reference.
+    pub port: ValueOrReference<u16>,
+    /// User name (may be a `${VAR}` reference).
+    pub user: String,
+    /// `${VAR}` reference for the password; a literal is invalid (`verify`).
+    pub password: String,
+    /// Expected host key fingerprint (`SHA256:...`); `None`: accept everything.
+    pub fingerprint: Option<String>,
+    /// Maximum delay, in seconds (`None`: 30).
+    pub timeout_s: Option<ValueOrReference<u64>>,
 }
 
-/// Cible `type: simulateur` : un simulateur lancé dans le processus par le moteur, avec des
-/// identifiants aléatoires.
+/// Target `type: simulator`: a simulator started in the process
+/// by the engine, with random identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CibleSimulateur {
-    /// Fichier XML de la configuration initiale (élément `<data>`), relatif au scénario.
-    pub config_initiale: Option<String>,
-    /// Fichier YAML du schéma léger, relatif au scénario.
+pub struct SimulatorTarget {
+    /// XML file of the initial configuration (element `<data>`), relative to the scenario.
+    pub config_initial: Option<String>,
+    /// YAML file of the light schema, relative to the scenario.
     pub schema: Option<String>,
-    /// Capacités supplémentaires annoncées.
-    pub capacites: Vec<String>,
-    /// Fichier YAML des comportements, relatif au scénario.
-    pub comportements: Option<String>,
+    /// Additional capabilities announced.
+    pub capabilities: Vec<String>,
+    /// YAML file of the behaviors, relative to the scenario.
+    pub behaviors: Option<String>,
 }
 
-/// Cible HTTPS RESTCONF ou JSON-RPC, avec TLS vérifié et secret masqué en `Debug`.
+/// HTTPS RESTCONF or JSON-RPC target, with verified TLS and secret masked as `Debug`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct CibleHttp {
-    /// Hôte du serveur.
-    pub hote: String,
+pub struct HttpTarget {
+    /// Server host.
+    pub host: String,
     /// Port HTTPS.
-    pub port: ValeurOuReference<u16>,
-    /// Utilisateur HTTP Basic.
-    pub utilisateur: String,
-    /// Mot de passe (référence `${VAR}` en scénario).
-    pub mot_de_passe: String,
-    /// Autorité PEM ou empreinte SHA256 épinglée.
-    pub autorite: Option<String>,
-    /// Empreinte SHA256 épinglée du certificat.
-    pub empreinte: Option<String>,
+    pub port: ValueOrReference<u16>,
+    /// HTTP Basic user.
+    pub user: String,
+    /// Password (`${VAR}` reference in the scenario).
+    pub password: String,
+    /// PEM authority or pinned SHA256 fingerprint.
+    pub authority: Option<String>,
+    /// Pinned SHA256 fingerprint of the certificate.
+    pub fingerprint: Option<String>,
 }
 
-/// Cible SSH interactive, empreinte de clé d'hôte obligatoire.
+/// Interactive SSH target, host key fingerprint mandatory.
 #[derive(Clone, PartialEq, Eq)]
-pub struct CibleSsh {
-    /// Hôte du serveur.
-    pub hote: String,
+pub struct SshTarget {
+    /// Server host.
+    pub host: String,
     /// Port SSH.
-    pub port: ValeurOuReference<u16>,
-    /// Utilisateur SSH.
-    pub utilisateur: String,
-    /// Mot de passe (référence `${VAR}` en scénario).
-    pub mot_de_passe: String,
-    /// Empreinte SHA256 de la clé d'hôte.
-    pub empreinte: Option<String>,
+    pub port: ValueOrReference<u16>,
+    /// SSH user.
+    pub user: String,
+    /// Password (`${VAR}` reference in the scenario).
+    pub password: String,
+    /// SHA256 fingerprint of the host key.
+    pub fingerprint: Option<String>,
 }
 
-/// Une cible de scénario. `Debug` masque le mot de passe de [`CibleNetconf`].
+/// A scenario target. `Debug` masks the password of [`NetconfTarget`].
 #[derive(Clone, PartialEq, Eq)]
-pub enum Cible {
-    /// Équipement NETCONF existant.
-    Netconf(CibleNetconf),
-    /// Simulateur lancé par le moteur.
-    Simulateur(CibleSimulateur),
-    /// Simulateur gNMI local, lancé avec TLS temporaire.
-    SimulateurGnmi(CibleSimulateurGnmi),
+pub enum Target {
+    /// Existing NETCONF device.
+    Netconf(NetconfTarget),
+    /// Simulator started by the engine.
+    Simulator(SimulatorTarget),
+    /// Local gNMI simulator, started with temporary TLS.
+    GnmiSimulator(GnmiSimulatorTarget),
     /// Client HTTPS.
-    Http(CibleHttp),
-    /// Client SSH interactif.
-    Ssh(CibleSsh),
+    Http(HttpTarget),
+    /// Interactive SSH client.
+    Ssh(SshTarget),
 }
 
-/// Réglages du simulateur gNMI de scénario.
+/// Settings of the scenario gNMI simulator.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct CibleSimulateurGnmi {
-    /// Données JSON RFC 7951 par origine.
-    pub donnees_initiales: BTreeMap<String, serde_json::Value>,
-    /// Mode du datastore (`standard`, `etat-reflete` ou `lecture-seule`).
+pub struct GnmiSimulatorTarget {
+    /// RFC 7951 JSON data per origin.
+    pub data_initial: BTreeMap<String, serde_json::Value>,
+    /// Datastore mode (`standard`, `state-reflete` or `reading-sole`).
     pub mode_datastore: String,
 }
 
-impl fmt::Debug for CibleSimulateurGnmi {
+impl fmt::Debug for GnmiSimulatorTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SimulateurGnmi")
-            .field(
-                "origines",
-                &self.donnees_initiales.keys().collect::<Vec<_>>(),
-            )
+            .field("origines", &self.data_initial.keys().collect::<Vec<_>>())
             .field("mode_datastore", &self.mode_datastore)
             .finish()
     }
 }
 
-/// Commande gNMI d'une étape. Le contenu n'apparaît jamais dans `Debug`.
+/// gNMI command of a step. The content never appears in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct CommandeGnmi(serde_json::Value);
+pub struct GnmiCommand(serde_json::Value);
 
-impl CommandeGnmi {
-    pub(crate) fn valeur(&self) -> &serde_json::Value {
+impl GnmiCommand {
+    pub(crate) fn value(&self) -> &serde_json::Value {
         &self.0
     }
 }
 
-impl fmt::Debug for CommandeGnmi {
+impl fmt::Debug for GnmiCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CommandeGnmi(***)")
     }
 }
 
-impl fmt::Debug for Cible {
+impl fmt::Debug for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Cible::Netconf(c) => f
+            Target::Netconf(c) => f
                 .debug_struct("Netconf")
-                .field("hote", &c.hote)
+                .field("hote", &c.host)
                 .field("port", &c.port)
-                .field("utilisateur", &c.utilisateur)
+                .field("user", &c.user)
                 .field("mot_de_passe", &"***")
-                .field("empreinte", &c.empreinte)
-                .field("delai_s", &c.delai_s)
+                .field("fingerprint", &c.fingerprint)
+                .field("timeout_s", &c.timeout_s)
                 .finish(),
-            Cible::Simulateur(c) => f.debug_tuple("Simulateur").field(c).finish(),
-            Cible::SimulateurGnmi(c) => f.debug_tuple("SimulateurGnmi").field(c).finish(),
-            Cible::Http(c) => f
+            Target::Simulator(c) => f.debug_tuple("Simulateur").field(c).finish(),
+            Target::GnmiSimulator(c) => f.debug_tuple("SimulateurGnmi").field(c).finish(),
+            Target::Http(c) => f
                 .debug_struct("Http")
-                .field("hote", &c.hote)
+                .field("hote", &c.host)
                 .field("port", &c.port)
-                .field("utilisateur", &c.utilisateur)
+                .field("user", &c.user)
                 .field("mot_de_passe", &"***")
-                .field("autorite", &c.autorite)
-                .field("empreinte", &c.empreinte)
+                .field("authority", &c.authority)
+                .field("fingerprint", &c.fingerprint)
                 .finish(),
-            Cible::Ssh(c) => f
+            Target::Ssh(c) => f
                 .debug_struct("Ssh")
-                .field("hote", &c.hote)
+                .field("hote", &c.host)
                 .field("port", &c.port)
-                .field("utilisateur", &c.utilisateur)
+                .field("user", &c.user)
                 .field("mot_de_passe", &"***")
-                .field("empreinte", &c.empreinte)
+                .field("fingerprint", &c.fingerprint)
                 .finish(),
         }
     }
 }
 
-/// Contenu XML donné en ligne ou par fichier. Utilisé partout où le format YAML accepte du
-/// XML : `xml` / `fichier` d'un `rpc`, `config`, `filtre`, `source` d'un `copy-config`,
-/// `contient_xml`, `egal_xml`.
+/// XML content given inline or by file. Used
+/// everywhere the YAML format accepts XML: `xml` / `file`
+/// of a `rpc`, `config`, `filter`, `source` of a `copy-config`, `contains_xml`, `equal_xml`.
 ///
-/// En YAML : une chaîne qui commence par `<` est du XML en ligne ; toute autre chaîne est
-/// un chemin de fichier (relatif au scénario, ou `capture:...`).
+/// In YAML: a string that starts with `<` is inline XML; any other string is
+/// a file path (relative to the scenario, or `capture:...`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceXml {
-    /// XML en ligne.
+    /// Inline XML.
     Xml(String),
-    /// Chemin d'un fichier (relatif au scénario, ou `capture:...`).
-    Fichier(String),
+    /// File path (relative to the scenario, or `capture:...`).
+    File(String),
 }
 
-/// Ce que capture une étape `capturer`.
+/// What a `capture` step captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CaptureDemandee {
-    /// Contenu de `<data>` lu sur la cible de l'étape.
+pub enum RequestedCapture {
+    /// Content of `<data>` read from the step's target.
     Config {
-        /// Datastore à lire.
+        /// Datastore to read.
         datastore: Datastore,
-        /// Filtre de sous-arbre facultatif.
-        filtre: Option<SourceXml>,
+        /// Optional subtree filter.
+        filter: Option<SourceXml>,
     },
-    /// Une partie de la réponse d'une étape précédente.
-    Reponse {
-        /// Nom de l'étape.
-        etape: String,
-        /// Sélecteur dans la réponse (`None` : toute la réponse).
-        selecteur: Option<String>,
-        /// Capturer le texte XML (`true`) plutôt que le texte des nœuds.
-        texte_xml: bool,
+    /// A part of the response of a previous step.
+    Response {
+        /// Step name.
+        step: String,
+        /// Selector in the response (`None`: the whole response).
+        selector: Option<String>,
+        /// Capture the XML text (`true`) rather than the text of the nodes.
+        xml_text: bool,
     },
-    /// Le journal des échanges de la session de l'étape, en vue **équipement**
-    /// (`Sens::Recu` = reçu par l'équipement ; le moteur inverse les sens du journal du
-    /// client de test, qui est en vue client).
-    Journal,
+    /// The exchange log of the step's session, from the **device** view
+    /// (`Direction::Received` = received by the device; the engine reverses the direction
+    /// of the test client's log, which is in client view).
+    Log,
 }
 
-/// Action d'une étape (une seule par étape).
+/// Action of a step (only one per step).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Action {
-    /// Exécute une commande gNMI.
+    /// Runs a gNMI command.
     Gnmi {
-        /// Commande gNMI sérialisée, validée par le vérificateur.
-        commande: CommandeGnmi,
+        /// Serialized gNMI command, validated by the checker.
+        command: GnmiCommand,
     },
-    /// Audite un profil avec le kit de conformité.
+    /// Audits a profile with the compliance kit.
     Kit {
-        /// Dossier du profil, relatif au scénario.
-        profil: String,
-        /// Codes des contrôles à exécuter.
-        controles: Vec<String>,
+        /// Folder of the profile, relative to the scenario.
+        profile: String,
+        /// Codes of the checks to run.
+        checks: Vec<String>,
     },
-    /// Ouvre la session.
-    Connecter,
-    /// Envoie un RPC (contenu placé dans `<rpc>`).
+    /// Opens the session.
+    Connect,
+    /// Sends an RPC (content placed in `<rpc>`).
     Rpc {
-        /// Contenu du RPC.
-        contenu: SourceXml,
+        /// Content of the RPC.
+        content: SourceXml,
     },
     /// `<get-config>`.
     GetConfig {
         /// Datastore source.
         source: Datastore,
-        /// Filtre de sous-arbre facultatif.
-        filtre: Option<SourceXml>,
+        /// Optional subtree filter.
+        filter: Option<SourceXml>,
     },
     /// `<edit-config>`.
     EditConfig {
-        /// Datastore cible.
-        cible: Datastore,
-        /// Contenu de `<config>`.
+        /// Target datastore.
+        target: Datastore,
+        /// Content of `<config>`.
         config: SourceXml,
         /// `default-operation`.
-        operation_defaut: OperationDefaut,
+        default_operation: OperationDefault,
         /// `error-option`.
-        option_erreur: OptionErreur,
+        option_error: ErrorOption,
     },
     /// `<copy-config>`.
     CopyConfig {
-        /// Datastore cible.
-        cible: Datastore,
-        /// Contenu de `<source>` (par exemple `<running/>` ou `<config>...</config>`).
+        /// Target datastore.
+        target: Datastore,
+        /// Content of `<source>` (for example `<running/>` or `<config>...</config>`).
         source: SourceXml,
     },
     /// `<delete-config>`.
     DeleteConfig {
-        /// Datastore supprimé.
+        /// Deleted datastore.
         datastore: Datastore,
     },
     /// `<lock>`.
     Lock {
-        /// Datastore verrouillé.
+        /// Locked datastore.
         datastore: Datastore,
     },
     /// `<unlock>`.
     Unlock {
-        /// Datastore déverrouillé.
+        /// Unlocked datastore.
         datastore: Datastore,
     },
     /// `<get>`.
     Get {
-        /// Filtre de sous-arbre facultatif.
-        filtre: Option<SourceXml>,
+        /// Optional subtree filter.
+        filter: Option<SourceXml>,
     },
     /// `<commit>`.
     Commit,
@@ -342,583 +339,583 @@ pub enum Action {
     DiscardChanges,
     /// `<close-session>`.
     CloseSession,
-    /// `<kill-session>` visant une autre session du scénario.
+    /// `<kill-session>` targeting another session of the scenario.
     KillSession {
-        /// Nom de la session à tuer.
-        session_de: String,
+        /// Name of the session to kill.
+        session_of: String,
     },
-    /// Capture dans le dossier de captures.
-    Capturer {
-        /// Ce qu'on capture.
-        contenu: CaptureDemandee,
-        /// Chemin relatif dans le dossier de captures.
-        vers: String,
+    /// Capture in the captures folder.
+    Capture {
+        /// What is captured.
+        content: RequestedCapture,
+        /// Relative path in the captures folder.
+        to: String,
     },
-    /// Compare deux dossiers de capture.
-    Comparer {
-        /// Premier dossier.
+    /// Compares two capture folders.
+    Compare {
+        /// First folder.
         a: String,
-        /// Second dossier.
+        /// Second folder.
         b: String,
-        /// Aspects comparés.
+        /// Aspects compared.
         aspects: Vec<Aspect>,
-        /// Fichier de règles (`None` : règles par défaut).
-        regles: Option<String>,
+        /// Rules file (`None`: default rules).
+        rules: Option<String>,
     },
-    /// Attend un nombre de secondes.
-    Attendre {
-        /// Durée, en secondes (ou référence `${VAR}`).
-        secondes: ValeurOuReference<u64>,
+    /// Waits a number of seconds.
+    Wait {
+        /// Duration, in seconds (or `${VAR}` reference).
+        seconds: ValueOrReference<u64>,
     },
-    /// Lance un binaire `nos-*` du workspace.
-    Programme {
-        /// Nom du binaire (uniquement `nos-*`).
-        nom: String,
+    /// Runs a `nos-*` binary of the workspace.
+    Program {
+        /// Binary name (`nos-*` only).
+        name: String,
         /// Arguments.
         arguments: Vec<String>,
     },
-    /// Requête RESTCONF.
+    /// RESTCONF request.
     Restconf {
-        /// Méthode HTTP.
-        methode: String,
-        /// Chemin RESTCONF.
-        chemin: String,
-        /// Paramètres de requête.
-        parametres: BTreeMap<String, String>,
-        /// En-têtes HTTP.
-        en_tetes: BTreeMap<String, String>,
-        /// Corps facultatif.
-        corps: Option<CorpsHttp>,
+        /// HTTP method.
+        method: String,
+        /// RESTCONF path.
+        path: String,
+        /// Query parameters.
+        parameters: BTreeMap<String, String>,
+        /// HTTP headers.
+        in_headers: BTreeMap<String, String>,
+        /// Optional body.
+        body: Option<HttpBody>,
     },
-    /// Appel JSON-RPC 2.0.
+    /// JSON-RPC 2.0 call.
     Jsonrpc {
-        /// Méthode JSON-RPC.
-        methode: String,
-        /// Paramètres JSON-RPC.
-        parametres: JsonValue,
+        /// JSON-RPC method.
+        method: String,
+        /// JSON-RPC parameters.
+        parameters: JsonValue,
     },
-    /// Suite de commandes CLI dans une session SSH.
+    /// Series of CLI commands in an SSH session.
     CliSsh {
-        /// Commandes envoyées dans le terminal.
-        lignes: Vec<String>,
-        /// Délai par invite, en secondes.
-        delai_s: Option<u64>,
+        /// Commands sent to the terminal.
+        lines: Vec<String>,
+        /// Delay per prompt, in seconds.
+        timeout_s: Option<u64>,
     },
-    /// Répète des branches réseau en parallèle.
-    Parallele {
-        /// Nombre de répétitions du groupe.
+    /// Runs network branches in parallel.
+    Parallel {
+        /// Number of repetitions of the group.
         repetitions: u32,
-        /// Branches exécutées en concurrence.
-        branches: Vec<Branche>,
+        /// Branches run concurrently.
+        branches: Vec<Branch>,
     },
 }
 
-/// Corps HTTP de RESTCONF.
+/// RESTCONF HTTP body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CorpsHttp {
-    /// Valeur JSON sérialisée avant l'envoi.
+pub enum HttpBody {
+    /// JSON value serialized before sending.
     Json(JsonValue),
-    /// Document XML en ligne.
+    /// Inline XML document.
     Xml(String),
-    /// Chemin de fichier relatif au scénario.
-    Fichier(String),
+    /// File path relative to the scenario.
+    File(String),
 }
 
-/// Une branche d'étape parallèle.
+/// A parallel step branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Branche {
-    /// Nom de cible.
-    pub cible: String,
+pub struct Branch {
+    /// Target name.
+    pub target: String,
     /// Session logique.
     pub session: String,
-    /// Action réseau de cette branche.
+    /// Network action of this branch.
     pub action: Box<Action>,
-    /// Attente spécifique à cette branche.
-    pub attendu: Option<Attendu>,
+    /// Wait specific to this branch.
+    pub expected: Option<Expected>,
 }
 
-fn branche_parallele_valide(cible: Option<&Cible>, action: &Action) -> bool {
+fn parallel_branch_valid(target: Option<&Target>, action: &Action) -> bool {
     matches!(
-        (cible, action),
-        (Some(Cible::Http(_)), Action::Restconf { .. })
-            | (Some(Cible::Ssh(_)), Action::CliSsh { .. })
+        (target, action),
+        (Some(Target::Http(_)), Action::Restconf { .. })
+            | (Some(Target::Ssh(_)), Action::CliSsh { .. })
     )
 }
 
-/// Erreur attendue (`attendu.erreur`).
+/// Expected error (`expected.error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ErreurAttendue {
-    /// `error-type` attendu.
-    pub type_erreur: TypeErreur,
-    /// `error-tag` attendu.
-    pub tag: TagErreur,
+pub struct ExpectedError {
+    /// Expected `error-type`.
+    pub error_type: ErrorType,
+    /// Expected `error-tag`.
+    pub tag: TagError,
 }
 
-/// Résultat attendu d'une étape. `Default` (dérivé) : aucune attente.
+/// Expected result of a step. `Default` (derived): no expectation.
 ///
-/// **Sémantique des comparaisons XML.** Le XML « observé » est le contenu de `<data>`
-/// (sans l'élément `<data>` lui-même) pour `get` et `get-config`, et le contenu de
-/// `<rpc-reply>` (sans l'élément lui-même) pour toute autre action. Le XML attendu est un
-/// **élément racine** (un document XML) ; il est comparé à **chacun des enfants** du
-/// contenu observé, après canonicalisation (règles par défaut de `canonicaliser`) :
-/// - `contient_xml` réussit si la racine attendue est **incluse comme sous-arbre** dans l'un
-///   de ces enfants (même élément, mêmes attributs et texte ; chaque enfant attendu existe
-///   dans l'observé ; l'observé peut avoir des nœuds en plus) ;
-/// - `egal_xml` exige que le contenu observé ait **exactement un enfant** et qu'il soit égal
-///   (canonique) au XML attendu. Pour comparer plusieurs enfants à la fois, envelopper le
-///   XML attendu dans `<data>` : il est alors comparé au contenu observé entier, enveloppé
-///   de la même façon.
+/// **XML comparison semantics.** The "observed" XML is the content of `<data>`
+/// (without the `<data>` element itself) for `get` and `get-config`, and the content of
+/// `<rpc-reply>` (without the element itself) for any other action. The expected XML is an
+/// **root element** (one XML document); it is compared with **each of the children** of the
+/// observed content, after canonicalization (default rules of `canonicalize`):
+/// - `contains_xml` succeeds if the expected root is **included as a subtree** in one
+///   of these children (same element, same attributes and text; each expected child exists
+///   in the observed; the observed may have extra nodes);
+/// - `equal_xml` requires the observed content to have **exactly one child** and to be equal
+///   (canonical) to the expected XML. To compare several children at once, wrap
+///   the expected XML in `<data>`: it is then compared with the entire observed content, wrapped
+///   the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Attendu {
-    /// La réponse est `<ok/>` ou des données sans `<rpc-error>` de sévérité `error`.
+pub struct Expected {
+    /// The response is `<ok/>`, or data without `<rpc-error>` of severity `error`.
     pub ok: bool,
-    /// Indique si le scénario a explicitement fourni `ok` (distinct de la valeur par défaut).
-    pub ok_explicite: bool,
-    /// La réponse contient cette `<rpc-error>`.
-    pub erreur: Option<ErreurAttendue>,
-    /// Le XML observé contient ce XML (inclusion de sous-arbre).
-    pub contient_xml: Option<SourceXml>,
-    /// Le XML observé est égal à ce XML (après canonicalisation).
-    pub egal_xml: Option<SourceXml>,
-    /// Les capacités du serveur contiennent toutes ces chaînes.
-    pub capacites_contiennent: Vec<String>,
-    /// La connexion doit échouer.
-    pub echec_connexion: bool,
-    /// Le résultat d'une étape `comparer` doit être identique.
-    pub identique: Option<bool>,
-    /// Code de sortie attendu d'une étape `programme`.
-    pub code_sortie: Option<i32>,
-    /// La sortie d'une étape `programme` contient chacun de ces textes.
-    pub sortie_contient: Vec<String>,
-    /// Valeurs JSON attendues pour une lecture gNMI.
-    pub valeurs: Option<Vec<serde_json::Value>>,
-    /// Code gRPC attendu, par exemple `NOT_FOUND`.
+    /// Indicates whether the scenario explicitly provided `ok` (distinct from the default value).
+    pub ok_explicit: bool,
+    /// The response contains this `<rpc-error>`.
+    pub error: Option<ExpectedError>,
+    /// The observed XML contains this XML (subtree inclusion).
+    pub contains_xml: Option<SourceXml>,
+    /// The observed XML is equal to this XML (after canonicalization).
+    pub equal_xml: Option<SourceXml>,
+    /// The server capabilities contain all these strings.
+    pub capabilities_contain: Vec<String>,
+    /// The connection must fail.
+    pub connection_failure: bool,
+    /// The result of a `compare` step must be identical.
+    pub identical: Option<bool>,
+    /// Expected exit code of a `program` step.
+    pub exit_code: Option<i32>,
+    /// The output of a `program` step contains each of these texts.
+    pub output_contains: Vec<String>,
+    /// Expected JSON values for a gNMI read.
+    pub values: Option<Vec<serde_json::Value>>,
+    /// Expected gRPC code, for example `NOT_FOUND`.
     pub code_grpc: Option<String>,
-    /// Fragments attendus dans le message gRPC.
-    pub message_grpc_contient: Vec<String>,
-    /// Version gNMI attendue par `Capabilities`.
+    /// Expected fragments in the gRPC message.
+    pub grpc_contains_message: Vec<String>,
+    /// gNMI version expected by `Capabilities`.
     pub version_gnmi: Option<String>,
-    /// Encodages attendus parmi ceux de `Capabilities`.
-    pub encodages_contiennent: Vec<String>,
-    /// Verdicts de contrôles attendus dans l'audit du profil.
+    /// Expected encodings among those of `Capabilities`.
+    pub encodings_contain: Vec<String>,
+    /// Expected check verdicts in the profile audit.
     pub verdicts_kit: BTreeMap<String, String>,
-    /// Niveau de support attendu par l'audit.
-    pub niveau_atteint: Option<String>,
-    /// Codes HTTP permis.
-    pub statut: Option<u16>,
-    /// Ensemble de codes HTTP permis.
-    pub statut_parmi: Vec<u16>,
-    /// En-têtes HTTP attendus.
-    pub en_tetes_contiennent: BTreeMap<String, String>,
-    /// Sous-arbre JSON attendu.
-    pub corps_json_contient: Option<JsonValue>,
-    /// JSON attendu exactement, fourni en fichier.
-    pub corps_json_egal: Option<String>,
-    /// XML HTTP attendu exactement.
-    pub corps_egal_xml: Option<String>,
-    /// Corps HTTP vide attendu.
-    pub corps_vide: bool,
-    /// Résultat JSON-RPC attendu contenant ce sous-arbre.
-    pub resultat_contient: Option<JsonValue>,
-    /// Type d'erreur JSON-RPC attendu.
-    pub erreur_type: Option<String>,
-    /// Le serveur a posé un cookie de session.
-    pub cookie_pose: bool,
-    /// Cookie Secure et HttpOnly attendu.
-    pub cookie_securise: bool,
-    /// Invite CLI attendue en fin d'étape.
-    pub invite_finale: Option<String>,
-    /// Durée maximale de l'étape en millisecondes.
-    pub duree_max_ms: Option<u64>,
+    /// Support level expected by the audit.
+    pub level_reached: Option<String>,
+    /// Allowed HTTP codes.
+    pub status: Option<u16>,
+    /// Set of allowed HTTP codes.
+    pub status_among: Vec<u16>,
+    /// Expected HTTP headers.
+    pub in_headers_contain: BTreeMap<String, String>,
+    /// Expected JSON subtree.
+    pub json_body_contains: Option<JsonValue>,
+    /// JSON expected exactly, provided in a file.
+    pub json_body_equal: Option<String>,
+    /// Expected HTTP XML exactly.
+    pub xml_body_equal: Option<String>,
+    /// Expected empty HTTP body.
+    pub empty_body: bool,
+    /// Expected JSON-RPC result containing this subtree.
+    pub result_contains: Option<JsonValue>,
+    /// Expected JSON-RPC error type.
+    pub error_type: Option<String>,
+    /// The server set a session cookie.
+    pub cookie_set: bool,
+    /// Expected Secure and HttpOnly cookie.
+    pub cookie_secured: bool,
+    /// Expected CLI prompt at the end of the step.
+    pub prompt_final: Option<String>,
+    /// Maximum step duration in milliseconds.
+    pub max_duration_ms: Option<u64>,
 }
 
-/// Une étape d'un scénario.
+/// A step of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Etape {
-    /// Nom, unique dans le scénario (`verifier`).
-    pub nom: String,
-    /// Nom de la cible. Obligatoire pour les actions réseau (`connecter`, `rpc`,
+pub struct Step {
+    /// Name, unique in the scenario (`verify`).
+    pub name: String,
+    /// Target name. Mandatory for network actions (`connect`, `rpc`,
     /// `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `get`,
-    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capturer` de type
-    /// `config` ou `journal`) : `verifier` l'exige seulement pour elles.
-    pub cible: Option<String>,
-    /// Nom de la session (défaut `principale`).
+    /// `commit`, `discard-changes`, `close-session`, `kill-session`, `capture` of type
+    /// `config` or `log`): `verify` requires it only for them.
+    pub target: Option<String>,
+    /// Session name (default `principal`).
     pub session: String,
     /// Action.
     pub action: Action,
-    /// Attente facultative.
-    pub attendu: Option<Attendu>,
-    /// Chemin de capture automatique de la réponse (facultatif).
-    pub capturer_sous: Option<String>,
-    /// Délai maximal de l'étape, en secondes (ou référence `${VAR}`).
-    pub delai_s: Option<ValeurOuReference<u64>>,
-    /// Variables à retenir à partir de la réponse JSON-RPC.
-    pub retenir: BTreeMap<String, String>,
+    /// Optional wait.
+    pub expected: Option<Expected>,
+    /// Automatic capture path for the response (optional).
+    pub capture_sub: Option<String>,
+    /// Maximum step delay, in seconds (or `${VAR}` reference).
+    pub timeout_s: Option<ValueOrReference<u64>>,
+    /// Variables to retain from the JSON-RPC response.
+    pub retain: BTreeMap<String, String>,
 }
 
-/// Un scénario chargé.
+/// A loaded scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scenario {
-    /// Version du format (1).
+    /// Format version (1).
     pub version: u32,
-    /// Nom (`[a-z0-9_]+`).
-    pub nom: String,
+    /// Name (`[a-z0-9_]+`).
+    pub name: String,
     /// Description.
     pub description: String,
-    /// Identifiants d'exigences couvertes (liste non vide).
-    pub exigences: Vec<String>,
-    /// `true` si le scénario a besoin du banc Containerlab.
-    pub banc: bool,
-    /// Variables non secrètes.
+    /// Identifiers of covered requirements (non-empty list).
+    pub requirements: Vec<String>,
+    /// `true` if the scenario needs the Containerlab bench.
+    pub bench: bool,
+    /// Non-secret variables.
     pub variables: BTreeMap<String, String>,
-    /// Cibles, par nom.
-    pub cibles: BTreeMap<String, Cible>,
-    /// Étapes, dans l'ordre.
-    pub etapes: Vec<Etape>,
-    /// Dossier du fichier de scénario (base des chemins relatifs).
-    pub dossier: PathBuf,
+    /// Targets, by name.
+    pub targets: BTreeMap<String, Target>,
+    /// Steps, in order.
+    pub steps: Vec<Step>,
+    /// Folder of the scenario file (base for relative paths).
+    pub folder: PathBuf,
 }
 
-/// Problème trouvé dans un scénario.
+/// Problem found in a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Probleme {
-    /// Fichier concerné (`None` quand le texte vient de `Scenario::analyser`, sans fichier).
-    pub chemin: Option<PathBuf>,
-    /// Étape concernée, s'il y en a une.
-    pub etape: Option<String>,
-    /// Description du problème.
+pub struct Problem {
+    /// File concerned (`None` when the text comes from `Scenario::parse`, with no file).
+    pub path: Option<PathBuf>,
+    /// Step concerned, if any.
+    pub step: Option<String>,
+    /// Description of the problem.
     pub message: String,
 }
 
 impl Scenario {
-    /// Charge un scénario depuis un fichier : lit le fichier, puis appelle
-    /// [`Scenario::analyser`] avec le dossier du fichier.
+    /// Loads a scenario from a file: reads the file, then calls
+    /// [`Scenario::parse`] with the folder of the file.
     ///
-    /// Les contrôles sont **structurels** seulement ; appeler [`Scenario::verifier`] pour
-    /// les contrôles sémantiques. Les erreurs de `analyser` reçoivent le `chemin` du fichier.
+    /// The checks are **structural** only; call [`Scenario::verify`] for
+    /// the semantic checks. Errors of `parse` receive the `path` of the file.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurScenario::Lecture`], [`ErreurScenario::Yaml`] ou
-    /// [`ErreurScenario::Invalide`] (avec `chemin: Some(fichier)`).
+    /// [`ScenarioError::Read`], [`ScenarioError::Yaml`] or
+    /// [`ScenarioError::Invalid`] (with `path: Some(file)`).
     ///
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenario = Scenario::charger(Path::new("tests/bout-en-bout/j0_exemple/lecture.yaml"));
+    /// let scenario = Scenario::do_load(Path::new("tests/bout-en-bout/j0_exemple/lecture.yaml"));
     /// assert!(scenario.is_ok());
     /// ```
-    pub fn charger(chemin: &Path) -> Result<Scenario, ErreurScenario> {
-        let taille = std::fs::metadata(chemin)
-            .map_err(|e| ErreurScenario::Lecture {
-                chemin: chemin.to_path_buf(),
-                raison: e.to_string(),
+    pub fn do_load(path: &Path) -> Result<Scenario, ScenarioError> {
+        let size = std::fs::metadata(path)
+            .map_err(|e| ScenarioError::Read {
+                path: path.to_path_buf(),
+                reason: e.to_string(),
             })?
             .len();
-        if taille > TAILLE_MAX_SCENARIO {
-            return Err(ErreurScenario::Lecture {
-                chemin: chemin.to_path_buf(),
-                raison: "fichier de scénario supérieur à 8 Mio".to_string(),
+        if size > SCENARIO_SIZE_MAX {
+            return Err(ScenarioError::Read {
+                path: path.to_path_buf(),
+                reason: "fichier de scénario supérieur à 8 Mio".to_string(),
             });
         }
-        let texte = std::fs::read_to_string(chemin).map_err(|e| ErreurScenario::Lecture {
-            chemin: chemin.to_path_buf(),
-            raison: e.to_string(),
+        let text = std::fs::read_to_string(path).map_err(|e| ScenarioError::Read {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
         })?;
-        let dossier = chemin.parent().map(Path::to_path_buf).unwrap_or_default();
-        Scenario::analyser(&texte, &dossier).map_err(|e| avec_chemin(e, chemin))
+        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        Scenario::parse(&text, &folder).map_err(|e| with_path(e, path))
     }
 
-    /// Analyse le texte d'un scénario ; `dossier` sert de base aux chemins relatifs.
+    /// Parses the text of a scenario; `folder` serves as the base for relative paths.
     ///
-    /// Contrôles **structurels** : YAML valide ; `version == 1` ; `nom` conforme à
-    /// `[a-z0-9_]+` ; `exigences` non vide ; chaque étape a exactement **une** clé d'action,
-    /// connue ; chaque cible a un `type` connu. Aucun accès au disque, au réseau ni à
-    /// l'environnement.
+    /// **Structural** checks: valid YAML; `version == 1`; `name` conforming to
+    /// `[a-z0-9_]+`; `requirements` non-empty; each step has exactly **one** action key,
+    /// known; each target has a known `type`. No access to disk, network or
+    /// environment.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurScenario::Yaml`] pour du YAML illisible (`chemin: None`), ou
-    /// [`ErreurScenario::Invalide`] avec `chemin: None` et la liste complète des problèmes
-    /// structurels.
+    /// [`ScenarioError::Yaml`] for unreadable YAML (`path: None`), or
+    /// [`ScenarioError::Invalid`] with `path: None` and the full list of
+    /// structural problems.
     ///
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenario = Scenario::analyser("version: 1\nnom: vide\n", Path::new("."));
+    /// let scenario = Scenario::parse("version: 1\nname: vide\n", Path::new("."));
     /// assert!(scenario.is_err());
     /// ```
-    pub fn analyser(texte: &str, dossier: &Path) -> Result<Scenario, ErreurScenario> {
-        analyser_texte(texte, dossier)
+    pub fn parse(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
+        parse_text(text, folder)
     }
 
-    /// Contrôle **sémantique** d'un scénario structurellement valide, sans réseau ni
-    /// environnement.
+    /// **Semantic** check of a structurally valid scenario, without network or
+    /// environment.
     ///
-    /// Vérifie : noms d'étapes uniques ; `cible` présente et connue pour les actions
-    /// réseau ; sessions utilisées après leur `connecter` ; captures (`capture:...`)
-    /// utilisées après l'étape qui les écrit ; références `${NOM}` de
-    /// [`ValeurOuReference`] au bon motif ; fichiers référencés présents (hors
-    /// `capture:`) ; identifiants d'exigence bien formés ; mots de passe en `${...}` ;
-    /// programme `nos-*`. Un scénario sans problème donne une liste vide.
+    /// Verifies: unique step names; `target` present and known for network
+    /// actions; sessions used after their `connect`; captures (`capture:...`) used
+    /// after the step that writes them; `${NAME}` references of [`ValueOrReference`] with the
+    /// correct pattern; referenced files present (except `capture:`);
+    /// requirement identifiers well-formed; passwords in `${...}`; `nos-*`
+    /// program. A scenario with no problem gives an empty list.
     ///
     /// ```no_run
     /// # fn f(scenario: &nos_testkit::scenario::Scenario) {
-    /// for probleme in scenario.verifier() {
-    ///     println!("{}", probleme.message);
+    /// for problem in scenario.verify() {
+    ///     println!("{}", problem.message);
     /// }
     /// # }
     /// ```
-    pub fn verifier(&self) -> Vec<Probleme> {
-        self.verifier_interne()
+    pub fn verify(&self) -> Vec<Problem> {
+        self.verify_internal()
     }
 
-    /// Charge les fichiers `*.yaml` d'un dossier (non récursif), par ordre alphabétique.
+    /// Loads the `*.yaml` files of a folder (non-recursive), in alphabetical order.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// L'erreur du premier fichier invalide, ou [`ErreurScenario::Lecture`] pour le dossier.
+    /// The error of the first invalid file, or [`ScenarioError::Read`] for the folder.
     ///
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenarios = Scenario::charger_dossier(Path::new("tests/bout-en-bout/j0_exemple"));
+    /// let scenarios = Scenario::load_folder(Path::new("tests/bout-en-bout/j0_exemple"));
     /// assert!(scenarios.is_ok());
     /// ```
-    pub fn charger_dossier(dossier: &Path) -> Result<Vec<Scenario>, ErreurScenario> {
-        let lecture = |e: std::io::Error| ErreurScenario::Lecture {
-            chemin: dossier.to_path_buf(),
-            raison: e.to_string(),
+    pub fn load_folder(folder: &Path) -> Result<Vec<Scenario>, ScenarioError> {
+        let reading = |e: std::io::Error| ScenarioError::Read {
+            path: folder.to_path_buf(),
+            reason: e.to_string(),
         };
-        let mut fichiers: Vec<PathBuf> = Vec::new();
-        for entree in std::fs::read_dir(dossier).map_err(lecture)? {
-            let chemin = entree
-                .map_err(|e| ErreurScenario::Lecture {
-                    chemin: dossier.to_path_buf(),
-                    raison: e.to_string(),
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(folder).map_err(reading)? {
+            let path = entry
+                .map_err(|e| ScenarioError::Read {
+                    path: folder.to_path_buf(),
+                    reason: e.to_string(),
                 })?
                 .path();
-            if chemin.extension().is_some_and(|e| e == "yaml") && chemin.is_file() {
-                fichiers.push(chemin);
+            if path.extension().is_some_and(|e| e == "yaml") && path.is_file() {
+                files.push(path);
             }
         }
-        fichiers.sort();
-        fichiers.iter().map(|f| Scenario::charger(f)).collect()
+        files.sort();
+        files.iter().map(|f| Scenario::do_load(f)).collect()
     }
 
-    /// Exécute le scénario.
+    /// Runs the scenario.
     ///
-    /// Les étapes sont jouées dans l'ordre ; après le premier échec, les suivantes sont
-    /// `NonExecutee`. Sessions et simulateurs sont fermés dans tous les cas.
+    /// Steps are played in order; after the first failure, the following ones are
+    /// `NotExecuted`. Sessions and simulators are closed in all cases.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurScenario::VariableManquante`] (variable absente de `variables` et de
-    /// `options.environnement`), [`ErreurScenario::Execution`] (cible injoignable, valeur
-    /// résolue qui ne se convertit pas, par exemple un port « abc ») ou
-    /// [`ErreurScenario::Ecriture`] (capture impossible à écrire). Une attente non
-    /// satisfaite n'est pas une erreur : elle est dans le rapport.
+    /// [`ScenarioError::MissingVariable`] (variable absent from `variables` and `options.environment`), [`ScenarioError::Execution`]
+    /// (target unreachable, resolved value that does not
+    /// convert, for example a port "abc") or [`ScenarioError::Write`]
+    /// (capture impossible to write). An unmet
+    /// expectation is not an error: it is in the report.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::{OptionsExecution, Scenario};
     /// # async fn f(scenario: &Scenario) -> Result<(), Box<dyn std::error::Error>> {
-    /// let rapport = scenario.executer(&OptionsExecution::depuis_environnement()).await?;
-    /// assert!(rapport.reussi);
+    /// let report = scenario.execute(&OptionsExecution::from_environment()).await?;
+    /// assert!(report.succeeded);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn executer(
+    pub async fn execute(
         &self,
         options: &OptionsExecution,
-    ) -> Result<RapportScenario, ErreurScenario> {
-        let mut moteur = Moteur::nouveau(self, options);
-        let resultat = moteur.derouler().await;
-        moteur.nettoyer().await;
-        resultat
+    ) -> Result<ScenarioReport, ScenarioError> {
+        let mut engine = Engine::new(self, options);
+        let outcome = engine.step_through().await;
+        engine.clean().await;
+        outcome
     }
 }
 
-/// Options d'exécution d'un scénario.
+/// Execution options of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsExecution {
-    /// Dossier où écrire les captures.
-    pub dossier_captures: PathBuf,
-    /// Variables d'environnement visibles par `${NOM}`.
-    pub environnement: BTreeMap<String, String>,
-    /// Dossier des binaires `nos-*` ; `None` : celui du binaire courant.
-    pub dossier_binaires: Option<PathBuf>,
+    /// Folder where the captures are written.
+    pub folder_captures: PathBuf,
+    /// Environment variables visible to `${NAME}`.
+    pub environment: BTreeMap<String, String>,
+    /// Folder of the `nos-*` binaries; `None`: that of the current binary.
+    pub folder_binaries: Option<PathBuf>,
 }
 
 impl OptionsExecution {
-    /// Options construites depuis l'environnement du processus.
+    /// Options built from the process environment.
     ///
-    /// `environnement` reçoit toutes les variables du processus, `dossier_captures` vaut
-    /// `NOS_CAPTURES` ou, à défaut, `target/captures`, `dossier_binaires` vaut `None`.
+    /// `environment` receives all the process variables, `folder_captures` is
+    /// `NOS_CAPTURES` or, failing that, `target/captures`, `folder_binaries` is `None`.
     ///
     /// ```no_run
     /// use nos_testkit::scenario::OptionsExecution;
-    /// let options = OptionsExecution::depuis_environnement();
-    /// assert!(options.environnement.contains_key("PATH"));
+    /// let options = OptionsExecution::from_environment();
+    /// assert!(options.environment.contains_key("PATH"));
     /// ```
-    pub fn depuis_environnement() -> OptionsExecution {
-        let environnement: BTreeMap<String, String> = std::env::vars_os()
-            .filter_map(|(cle, valeur)| Some((cle.into_string().ok()?, valeur.into_string().ok()?)))
+    pub fn from_environment() -> OptionsExecution {
+        let environment: BTreeMap<String, String> = std::env::vars_os()
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
-        let dossier_captures = environnement
+        let folder_captures = environment
             .get("NOS_CAPTURES")
             .map_or_else(|| PathBuf::from("target/captures"), PathBuf::from);
         OptionsExecution {
-            dossier_captures,
-            environnement,
-            dossier_binaires: None,
+            folder_captures,
+            environment,
+            folder_binaries: None,
         }
     }
 }
 
-/// Statut d'une étape exécutée.
+/// Status of an executed step.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatutEtape {
-    /// L'étape a réussi.
-    Reussie,
-    /// L'étape a échoué ; le texte dit pourquoi.
-    Echouee(String),
-    /// L'étape n'a pas été jouée (échec d'une étape précédente).
-    NonExecutee,
+pub enum StepStatus {
+    /// The step succeeded.
+    Successful,
+    /// The step failed; the text says why.
+    Unsuccessful(String),
+    /// The step was not run (failure of a previous step).
+    NotExecuted,
 }
 
-/// Résultat d'une étape.
+/// Result of a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultatEtape {
-    /// Nom de l'étape.
-    pub nom: String,
-    /// Statut.
-    pub statut: StatutEtape,
-    /// Durée, en millisecondes.
-    pub duree_ms: u64,
+pub struct StepResult {
+    /// Step name.
+    pub name: String,
+    /// Status.
+    pub status: StepStatus,
+    /// Duration, in milliseconds.
+    pub duration_ms: u64,
 }
 
-/// Rapport d'un scénario exécuté.
+/// Report of an executed scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RapportScenario {
-    /// Nom du scénario.
-    pub nom: String,
-    /// `true` si toutes les étapes ont réussi.
-    pub reussi: bool,
-    /// Résultat de chaque étape, dans l'ordre.
-    pub etapes: Vec<ResultatEtape>,
+pub struct ScenarioReport {
+    /// Name of the scenario.
+    pub name: String,
+    /// `true` if all steps succeeded.
+    pub succeeded: bool,
+    /// Result of each step, in order.
+    pub steps: Vec<StepResult>,
 }
 
-impl RapportScenario {
-    /// Rapport en YAML. Clés fixées : `nom`, `reussi` (booléen) et `etapes`, liste de
-    /// `{nom, statut, duree_ms}` avec `statut` = `reussie` | `echouee` | `non_executee` ;
-    /// une étape `echouee` a en plus la clé `message` (le texte de l'échec).
+impl ScenarioReport {
+    /// YAML report. Fixed keys: `name`, `succeeded` (boolean) and `steps`, list of
+    /// `{name, status, duration_ms}` with `status` = `reussie` | `failed` | `non_executee`;
+    /// a step `failed` additionally has the key `message` (the failure text).
     ///
     /// ```no_run
-    /// # fn f(rapport: &nos_testkit::scenario::RapportScenario) {
-    /// let _yaml = rapport.vers_yaml();
+    /// # fn f(report: &nos_testkit::scenario::ScenarioReport) {
+    /// let _yaml = report.to_yaml();
     /// # }
     /// ```
-    pub fn vers_yaml(&self) -> String {
-        rapport_en_yaml(self)
+    pub fn to_yaml(&self) -> String {
+        report_in_yaml(self)
     }
 }
 
-/// Code de sortie de `nos-scenario` pour un ensemble de résultats.
+/// Exit code of `nos-scenario` for a set of results.
 ///
-/// Code de chaque résultat, le plus grand l'emporte :
+/// Exit code of each result, the largest wins:
 ///
-/// | Résultat | Code |
+/// | Result | Code |
 /// |---|---|
-/// | `Ok(rapport)` avec `reussi == true` | 0 |
-/// | `Ok(rapport)` avec `reussi == false` (attente non satisfaite) | 1 |
-/// | `Err(Lecture)`, `Err(Yaml)`, `Err(Invalide)` (fichier invalide) | 2 |
-/// | `Err(VariableManquante)`, `Err(Execution)`, `Err(Ecriture)` | 3 |
+/// | `Ok(report)` with `succeeded == true` | 0 |
+/// | `Ok(report)` with `succeeded == false` (unmet expectation) | 1 |
+/// | `Err(Read)`, `Err(Yaml)`, `Err(Invalid)` (invalid file) | 2 |
+/// | `Err(MissingVariable)`, `Err(Execution)`, `Err(Write)` | 3 |
 ///
-/// Une liste vide donne 0.
+/// An empty list gives 0.
 ///
 /// ```no_run
-/// use nos_testkit::scenario::code_sortie;
-/// assert_eq!(code_sortie(&[]), 0);
+/// use nos_testkit::scenario::exit_code;
+/// assert_eq!(exit_code(&[]), 0);
 /// ```
-pub fn code_sortie(resultats: &[Result<RapportScenario, ErreurScenario>]) -> i32 {
-    resultats.iter().map(code_de).max().unwrap_or(0)
+pub fn exit_code(results: &[Result<ScenarioReport, ScenarioError>]) -> i32 {
+    results.iter().map(code_of).max().unwrap_or(0)
 }
 
-/// Erreur de chargement ou d'exécution d'un scénario.
+/// Error loading or running a scenario.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurScenario {
-    /// Un fichier ou un dossier n'a pas pu être lu.
-    #[error("lecture de {chemin:?} impossible : {raison}")]
-    Lecture {
-        /// Le chemin concerné.
-        chemin: PathBuf,
+pub enum ScenarioError {
+    /// A file or a directory could not be read.
+    #[error("lecture de {path:?} impossible : {reason}")]
+    Read {
+        /// The affected path.
+        path: PathBuf,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Un fichier ou un dossier n'a pas pu être écrit (captures).
-    #[error("écriture de {chemin:?} impossible : {raison}")]
-    Ecriture {
-        /// Le chemin concerné.
-        chemin: PathBuf,
+    /// A file or a directory could not be written (captures).
+    #[error("écriture de {path:?} impossible : {reason}")]
+    Write {
+        /// The affected path.
+        path: PathBuf,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Le YAML est invalide.
-    #[error("YAML invalide (fichier {chemin:?}) : {message}")]
+    /// The YAML is invalid.
+    #[error("YAML invalide (fichier {path:?}) : {message}")]
     Yaml {
-        /// Le fichier concerné (`None` : texte sans fichier).
-        chemin: Option<PathBuf>,
-        /// Message de l'analyseur YAML.
+        /// The affected file (`None`: text without file).
+        path: Option<PathBuf>,
+        /// YAML parser message.
         message: String,
     },
-    /// Le scénario est lisible mais invalide.
-    #[error("scénario invalide (fichier {chemin:?}) : {} problème(s)", .problemes.len())]
-    Invalide {
-        /// Le fichier concerné (`None` : texte sans fichier).
-        chemin: Option<PathBuf>,
-        /// Les problèmes trouvés.
-        problemes: Vec<Probleme>,
+    /// The scenario is readable but invalid.
+    #[error("scénario invalide (fichier {path:?}) : {} problème(s)", .problems.len())]
+    Invalid {
+        /// The affected file (`None`: text without file).
+        path: Option<PathBuf>,
+        /// The problems found.
+        problems: Vec<Problem>,
     },
-    /// Une variable `${NOM}` n'est définie nulle part.
-    #[error("variable manquante : {nom}")]
-    VariableManquante {
-        /// Nom de la variable.
-        nom: String,
+    /// A variable `${NAME}` is not defined anywhere.
+    #[error("variable manquante : {name}")]
+    MissingVariable {
+        /// Variable name.
+        name: String,
     },
-    /// Erreur pendant l'exécution d'une étape.
-    #[error("exécution de l'étape {etape} : {raison}")]
+    /// Error while running a step.
+    #[error("exécution de l'étape {step} : {reason}")]
     Execution {
-        /// Nom de l'étape.
-        etape: String,
+        /// Step name.
+        step: String,
         /// Cause.
-        raison: String,
+        reason: String,
     },
 }
 
 // ---------------------------------------------------------------------------------------
-// Lecture et analyse structurelle du YAML
+// Reading and structural parsing of the YAML
 // ---------------------------------------------------------------------------------------
 
-/// Préfixe d'un chemin lu dans le dossier de captures.
-const PREFIXE_CAPTURE: &str = "capture:";
-/// Délai de connexion par défaut d'une cible, en secondes.
-const DELAI_DEFAUT_S: u64 = 30;
-const TAILLE_MAX_SCENARIO: u64 = 8 * 1024 * 1024;
-const TAILLE_MAX_FICHIER_SCENARIO: u64 = 4 * 1024 * 1024;
-/// Mots dont la présence dans un nom de variable en fait un secret (`***` dans les sorties).
-const MOTS_SECRETS: [&str; 5] = ["MOT_DE_PASSE", "PASSWORD", "SECRET", "TOKEN", "CLE"];
-/// Clés d'une étape qui ne sont pas des actions.
-const CLES_ETAPE: [&str; 7] = [
-    "nom",
-    "cible",
+/// Prefix of a path read from the captures directory.
+const CAPTURE_PREFIX: &str = "capture:";
+/// Default connection timeout of a target, in seconds.
+const DEFAULT_TIMEOUT_S: u64 = 30;
+const SCENARIO_SIZE_MAX: u64 = 8 * 1024 * 1024;
+const SCENARIO_FILE_SIZE_MAX: u64 = 4 * 1024 * 1024;
+/// Words whose presence in a variable name makes it a secret (`***` in the outputs).
+const SECRET_WORDS: [&str; 5] = ["MOT_DE_PASSE", "PASSWORD", "SECRET", "TOKEN", "CLE"];
+/// Keys of a step that are not actions.
+const STEP_KEYS: [&str; 7] = [
+    "name",
+    "target",
     "session",
-    "attendu",
+    "expected",
     "capturer_sous",
-    "delai_s",
+    "timeout_s",
     "retenir",
 ];
-/// Clés d'action connues.
-const CLES_ACTION: [&str; 23] = [
+/// Known action keys.
+const ACTION_KEYS: [&str; 23] = [
     "connecter",
     "rpc",
     "get-config",
@@ -934,7 +931,7 @@ const CLES_ACTION: [&str; 23] = [
     "kill-session",
     "capturer",
     "comparer",
-    "attendre",
+    "wait",
     "restconf",
     "jsonrpc",
     "cli_ssh",
@@ -944,396 +941,394 @@ const CLES_ACTION: [&str; 23] = [
     "kit",
 ];
 
-/// `true` si `nom` est un identifiant de variable (`[A-Za-z_][A-Za-z0-9_]*`).
-fn est_identifiant(nom: &str) -> bool {
-    let mut caracteres = nom.chars();
-    caracteres
+/// `true` if `name` is a variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn is_identifier(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && caracteres.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `true` si `texte` est exactement une référence `${NOM}`.
-fn est_reference(texte: &str) -> bool {
-    texte
-        .strip_prefix("${")
-        .and_then(|reste| reste.strip_suffix('}'))
-        .is_some_and(est_identifiant)
+/// `true` if `text` is exactly one `${NAME}` reference.
+fn is_reference(text: &str) -> bool {
+    text.strip_prefix("${")
+        .and_then(|remains| remains.strip_suffix('}'))
+        .is_some_and(is_identifier)
 }
 
-/// Texte d'un scalaire YAML (texte, nombre, booléen).
-fn texte_de(valeur: &Value) -> Option<String> {
-    if let Some(texte) = valeur.as_str() {
-        return Some(texte.to_string());
+/// Text of a YAML scalar (text, number, boolean).
+fn text_of(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return Some(text.to_string());
     }
-    if let Some(n) = valeur.as_u64() {
+    if let Some(n) = value.as_u64() {
         return Some(n.to_string());
     }
-    if let Some(n) = valeur.as_i64() {
+    if let Some(n) = value.as_i64() {
         return Some(n.to_string());
     }
-    if let Some(b) = valeur.as_bool() {
+    if let Some(b) = value.as_bool() {
         return Some(b.to_string());
     }
-    valeur.as_f64().map(|f| f.to_string())
+    value.as_f64().map(|f| f.to_string())
 }
 
-/// Un identifiant d'exigence est-il bien formé (CATALOGUE §1.8) ?
-fn exigence_valide(id: &str) -> bool {
-    let chiffres = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    let parties: Vec<&str> = id.split('-').collect();
-    match parties.as_slice() {
+/// Is a requirement identifier well formed (CATALOGUE §1.8)?
+fn requirement_valid(id: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let parts: Vec<&str> = id.split('-').collect();
+    match parts.as_slice() {
         // BRIEF-<THEME>-<n>
         ["BRIEF", theme, n] => {
-            !theme.is_empty() && theme.chars().all(|c| c.is_ascii_uppercase()) && chiffres(n)
+            !theme.is_empty() && theme.chars().all(|c| c.is_ascii_uppercase()) && digits(n)
         }
         // RFC<n>, RFC<n>-<section>, RFC<n>-<section>-<MUST|SHOULD>-<k>
-        [rfc, reste @ ..] if rfc.strip_prefix("RFC").is_some_and(chiffres) => match reste {
+        [rfc, remains @ ..] if rfc.strip_prefix("RFC").is_some_and(digits) => match remains {
             [] => true,
-            [section] => section_valide(section),
+            [section] => section_valid(section),
             [section, force, k] => {
-                section_valide(section) && (*force == "MUST" || *force == "SHOULD") && chiffres(k)
+                section_valid(section) && (*force == "MUST" || *force == "SHOULD") && digits(k)
             }
             _ => false,
         },
         // NSO-<DOMAINE>-<SUJET> ou NSO-<DOMAINE>-<SUJET>-<NN>
-        ["NSO", domaine, sujet] => domaine_nso(domaine) && sujet_valide(sujet),
-        ["NSO", domaine, sujet, nn] => domaine_nso(domaine) && sujet_valide(sujet) && chiffres(nn),
+        ["NSO", domain, subject] => domain_nso(domain) && valid_subject(subject),
+        ["NSO", domain, subject, nn] => domain_nso(domain) && valid_subject(subject) && digits(nn),
         // gNMI-spec, gNMI-spec-<section>, gNMI-spec-<section>-<MUST|SHOULD>-<k>
         ["gNMI", "spec"] => true,
-        ["gNMI", "spec", section] => section_valide(section),
+        ["gNMI", "spec", section] => section_valid(section),
         ["gNMI", "spec", section, force, k] => {
-            section_valide(section) && (*force == "MUST" || *force == "SHOULD") && chiffres(k)
+            section_valid(section) && (*force == "MUST" || *force == "SHOULD") && digits(k)
         }
         _ => false,
     }
 }
 
-fn section_valide(section: &str) -> bool {
+fn section_valid(section: &str) -> bool {
     !section.is_empty()
         && section.chars().all(|c| c.is_ascii_digit() || c == '.')
         && !section.starts_with('.')
         && !section.ends_with('.')
 }
 
-fn domaine_nso(domaine: &str) -> bool {
+fn domain_nso(domain: &str) -> bool {
     [
         "DEVICE", "TXN", "SERVICE", "TEMPLATE", "NB", "CLI", "PKG", "PYAPI", "OPS", "HA",
     ]
-    .contains(&domaine)
+    .contains(&domain)
 }
 
-fn sujet_valide(sujet: &str) -> bool {
-    !sujet.is_empty()
-        && sujet
+fn valid_subject(subject: &str) -> bool {
+    !subject.is_empty()
+        && subject
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Collecte des problèmes pendant la lecture.
-struct Lecture {
-    problemes: Vec<Probleme>,
-    /// Étape en cours de lecture.
-    etape: Option<String>,
+/// Collects the problems found during reading.
+struct Read {
+    problems: Vec<Problem>,
+    /// Step currently being read.
+    step: Option<String>,
 }
 
-impl Lecture {
-    fn nouvelle() -> Lecture {
-        Lecture {
-            problemes: Vec::new(),
-            etape: None,
+impl Read {
+    fn new_value() -> Read {
+        Read {
+            problems: Vec::new(),
+            step: None,
         }
     }
 
-    fn pb(&mut self, message: String) {
-        self.problemes.push(Probleme {
-            chemin: None,
-            etape: self.etape.clone(),
+    fn problem(&mut self, message: String) {
+        self.problems.push(Problem {
+            path: None,
+            step: self.step.clone(),
             message,
         });
     }
 
-    /// Signale chaque clé de `table` absente de `connues`.
-    fn cles_inconnues(&mut self, table: &Mapping, connues: &[&str], contexte: &str) {
-        for cle in table.keys() {
-            match cle.as_str() {
-                Some(nom) if connues.contains(&nom) => {}
-                Some(nom) => self.pb(format!("{contexte} : clé inconnue « {nom} »")),
-                None => self.pb(format!("{contexte} : clé qui n'est pas un texte")),
+    /// Reports each key of `table` missing from `known_entries`.
+    fn unknown_keys(&mut self, table: &Mapping, known_entries: &[&str], context: &str) {
+        for key in table.keys() {
+            match key.as_str() {
+                Some(name) if known_entries.contains(&name) => {}
+                Some(name) => self.problem(format!("{context} : clé inconnue « {name} »")),
+                None => self.problem(format!("{context} : clé qui n'est pas un texte")),
             }
         }
     }
 
-    /// Une table (ou `null`, pour une table vide) ; sinon un problème.
+    /// A table (or `null`, for an empty table); otherwise a problem.
     fn table<'a>(
         &mut self,
-        valeur: &'a Value,
-        vide: &'a Mapping,
-        contexte: &str,
+        value: &'a Value,
+        empty: &'a Mapping,
+        context: &str,
     ) -> Option<&'a Mapping> {
-        match valeur {
-            Value::Null => Some(vide),
+        match value {
+            Value::Null => Some(empty),
             Value::Mapping(table) => Some(table),
             _ => {
-                self.pb(format!("{contexte} : un dictionnaire est attendu"));
+                self.problem(format!("{context} : un dictionnaire est attendu"));
                 None
             }
         }
     }
 
-    fn texte(
+    fn text(
         &mut self,
         table: &Mapping,
-        cle: &str,
-        contexte: &str,
-        requis: bool,
+        key: &str,
+        context: &str,
+        required: bool,
     ) -> Option<String> {
-        match table.get(cle) {
+        match table.get(key) {
             None | Some(Value::Null) => {
-                if requis {
-                    self.pb(format!("{contexte} : « {cle} » est obligatoire"));
+                if required {
+                    self.problem(format!("{context} : « {key} » est obligatoire"));
                 }
                 None
             }
-            Some(valeur) => {
-                let texte = texte_de(valeur);
-                if texte.is_none() {
-                    self.pb(format!("{contexte} : « {cle} » doit être un texte"));
+            Some(value) => {
+                let text = text_of(value);
+                if text.is_none() {
+                    self.problem(format!("{context} : « {key} » doit être un texte"));
                 }
-                texte
+                text
             }
         }
     }
 
-    fn booleen(&mut self, table: &Mapping, cle: &str, contexte: &str) -> Option<bool> {
-        let valeur = table.get(cle)?;
-        let booleen = valeur.as_bool();
-        if booleen.is_none() {
-            self.pb(format!("{contexte} : « {cle} » doit être true ou false"));
+    fn boolean(&mut self, table: &Mapping, key: &str, context: &str) -> Option<bool> {
+        let value = table.get(key)?;
+        let boolean = value.as_bool();
+        if boolean.is_none() {
+            self.problem(format!("{context} : « {key} » doit être true ou false"));
         }
-        booleen
+        boolean
     }
 
-    fn datastore(&mut self, table: &Mapping, cle: &str, contexte: &str) -> Option<Datastore> {
-        let texte = self.texte(table, cle, contexte, true)?;
-        match texte.as_str() {
+    fn datastore(&mut self, table: &Mapping, key: &str, context: &str) -> Option<Datastore> {
+        let text = self.text(table, key, context, true)?;
+        match text.as_str() {
             "running" => Some(Datastore::Running),
             "candidate" => Some(Datastore::Candidate),
-            autre => {
-                self.pb(format!(
-                    "{contexte} : « {cle} » : datastore inconnu « {autre} » (running ou candidate)"
+            other => {
+                self.problem(format!(
+                    "{context} : « {key} » : datastore inconnu « {other} » (running ou candidate)"
                 ));
                 None
             }
         }
     }
 
-    fn source_xml(&mut self, valeur: &Value, contexte: &str) -> Option<SourceXml> {
-        match valeur.as_str() {
-            Some(texte) if texte.trim_start().starts_with('<') => {
-                Some(SourceXml::Xml(texte.to_string()))
+    fn source_xml(&mut self, value: &Value, context: &str) -> Option<SourceXml> {
+        match value.as_str() {
+            Some(text) if text.trim_start().starts_with('<') => {
+                Some(SourceXml::Xml(text.to_string()))
             }
-            Some(texte) if !texte.trim().is_empty() => {
-                Some(SourceXml::Fichier(texte.trim().to_string()))
-            }
+            Some(text) if !text.trim().is_empty() => Some(SourceXml::File(text.trim().to_string())),
             _ => {
-                self.pb(format!(
-                    "{contexte} : du XML (commençant par <) ou un chemin de fichier est attendu"
+                self.problem(format!(
+                    "{context} : du XML (commençant par <) ou un chemin de fichier est attendu"
                 ));
                 None
             }
         }
     }
 
-    fn source_xml_facultative(
+    fn source_xml_optional(
         &mut self,
         table: &Mapping,
-        cle: &str,
-        contexte: &str,
+        key: &str,
+        context: &str,
     ) -> Option<SourceXml> {
-        let valeur = table.get(cle)?;
-        self.source_xml(valeur, &format!("{contexte}, « {cle} »"))
+        let value = table.get(key)?;
+        self.source_xml(value, &format!("{context}, « {key} »"))
     }
 
-    fn source_xml_requise(
+    fn source_xml_required(
         &mut self,
         table: &Mapping,
-        cle: &str,
-        contexte: &str,
+        key: &str,
+        context: &str,
     ) -> Option<SourceXml> {
-        match table.get(cle) {
-            Some(valeur) => self.source_xml(valeur, &format!("{contexte}, « {cle} »")),
+        match table.get(key) {
+            Some(value) => self.source_xml(value, &format!("{context}, « {key} »")),
             None => {
-                self.pb(format!("{contexte} : « {cle} » est obligatoire"));
+                self.problem(format!("{context} : « {key} » est obligatoire"));
                 None
             }
         }
     }
 
-    /// Nombre entier ou référence `${VAR}`.
-    fn nombre<T: TryFrom<u64>>(
+    /// Integer or `${VAR}` reference.
+    fn count<T: TryFrom<u64>>(
         &mut self,
-        valeur: &Value,
-        contexte: &str,
-    ) -> Option<ValeurOuReference<T>> {
-        if let Some(n) = valeur.as_u64() {
+        value: &Value,
+        context: &str,
+    ) -> Option<ValueOrReference<T>> {
+        if let Some(n) = value.as_u64() {
             return match T::try_from(n) {
-                Ok(n) => Some(ValeurOuReference::Valeur(n)),
+                Ok(n) => Some(ValueOrReference::DataValue(n)),
                 Err(_) => {
-                    self.pb(format!("{contexte} : valeur {n} hors limites"));
+                    self.problem(format!("{context} : valeur {n} hors limites"));
                     None
                 }
             };
         }
-        if let Some(texte) = valeur.as_str() {
-            if texte.contains("${") {
-                return Some(ValeurOuReference::Reference(texte.to_string()));
+        if let Some(text) = value.as_str() {
+            if text.contains("${") {
+                return Some(ValueOrReference::Reference(text.to_string()));
             }
-            if let Ok(n) = texte.trim().parse::<u64>() {
+            if let Ok(n) = text.trim().parse::<u64>() {
                 return match T::try_from(n) {
-                    Ok(n) => Some(ValeurOuReference::Valeur(n)),
+                    Ok(n) => Some(ValueOrReference::DataValue(n)),
                     Err(_) => {
-                        self.pb(format!("{contexte} : valeur {n} hors limites"));
+                        self.problem(format!("{context} : valeur {n} hors limites"));
                         None
                     }
                 };
             }
         }
-        self.pb(format!(
-            "{contexte} : un entier positif ou une référence ${{NOM}} est attendu"
+        self.problem(format!(
+            "{context} : un entier positif ou une référence ${{NAME}} est attendu"
         ));
         None
     }
 
-    fn liste_textes(&mut self, valeur: &Value, contexte: &str) -> Vec<String> {
-        if let Some(texte) = valeur.as_str() {
-            return vec![texte.to_string()];
+    fn list_texts(&mut self, value: &Value, context: &str) -> Vec<String> {
+        if let Some(text) = value.as_str() {
+            return vec![text.to_string()];
         }
-        let Some(liste) = valeur.as_sequence() else {
-            self.pb(format!("{contexte} : une liste de textes est attendue"));
+        let Some(list) = value.as_sequence() else {
+            self.problem(format!("{context} : une liste de textes est attendue"));
             return Vec::new();
         };
-        let mut textes = Vec::new();
-        for element in liste {
-            match texte_de(element) {
-                Some(texte) => textes.push(texte),
-                None => self.pb(format!("{contexte} : un élément n'est pas un texte")),
+        let mut texts = Vec::new();
+        for element in list {
+            match text_of(element) {
+                Some(text) => texts.push(text),
+                None => self.problem(format!("{context} : un élément n'est pas un texte")),
             }
         }
-        textes
+        texts
     }
 }
 
-/// Analyse un texte de scénario (contrôles structurels).
-fn analyser_texte(texte: &str, dossier: &Path) -> Result<Scenario, ErreurScenario> {
-    if texte.len() as u64 > TAILLE_MAX_SCENARIO {
-        return Err(ErreurScenario::Yaml {
-            chemin: None,
+/// Parses a scenario text (structural checks).
+fn parse_text(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
+    if text.len() as u64 > SCENARIO_SIZE_MAX {
+        return Err(ScenarioError::Yaml {
+            path: None,
             message: "texte de scénario supérieur à 8 Mio".to_string(),
         });
     }
-    let valeur: Value = yaml_serde::from_str(texte).map_err(|e| ErreurScenario::Yaml {
-        chemin: None,
+    let value: Value = yaml_serde::from_str(text).map_err(|e| ScenarioError::Yaml {
+        path: None,
         message: e.to_string(),
     })?;
-    let mut lecture = Lecture::nouvelle();
-    let scenario = lire_scenario(&valeur, dossier, &mut lecture);
+    let mut reading = Read::new_value();
+    let scenario = read_scenario(&value, folder, &mut reading);
     match scenario {
-        Some(scenario) if lecture.problemes.is_empty() => Ok(scenario),
-        _ => Err(ErreurScenario::Invalide {
-            chemin: None,
-            problemes: lecture.problemes,
+        Some(scenario) if reading.problems.is_empty() => Ok(scenario),
+        _ => Err(ScenarioError::Invalid {
+            path: None,
+            problems: reading.problems,
         }),
     }
 }
 
-fn lire_scenario(valeur: &Value, dossier: &Path, lecture: &mut Lecture) -> Option<Scenario> {
-    let Some(racine) = valeur.as_mapping() else {
-        lecture.pb("le scénario doit être un dictionnaire YAML".to_string());
+fn read_scenario(value: &Value, folder: &Path, reading: &mut Read) -> Option<Scenario> {
+    let Some(root) = value.as_mapping() else {
+        reading.problem("le scénario doit être un dictionnaire YAML".to_string());
         return None;
     };
-    lecture.cles_inconnues(
-        racine,
+    reading.unknown_keys(
+        root,
         &[
             "version",
-            "nom",
+            "name",
             "description",
             "exigences",
             "banc",
             "variables",
             "cibles",
-            "etapes",
+            "steps",
         ],
         "scénario",
     );
-    let version = match racine.get("version").and_then(Value::as_u64) {
+    let version = match root.get("version").and_then(Value::as_u64) {
         Some(1) => 1,
-        Some(autre) => {
-            lecture.pb(format!("version : 1 attendu, {autre} trouvé"));
+        Some(other) => {
+            reading.problem(format!("version : 1 attendu, {other} trouvé"));
             0
         }
         None => {
-            lecture.pb("version : 1 attendu (entier)".to_string());
+            reading.problem("version : 1 attendu (entier)".to_string());
             0
         }
     };
-    let nom = lecture
-        .texte(racine, "nom", "scénario", true)
+    let name = reading
+        .text(root, "name", "scénario", true)
         .unwrap_or_default();
-    if !nom.is_empty()
-        && !nom
+    if !name.is_empty()
+        && !name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     {
-        lecture.pb(format!("nom « {nom} » : seuls a-z, 0-9 et _ sont permis"));
+        reading.problem(format!("name « {name} » : seuls a-z, 0-9 et _ sont permis"));
     }
-    let description = lecture
-        .texte(racine, "description", "scénario", false)
+    let description = reading
+        .text(root, "description", "scénario", false)
         .unwrap_or_default();
-    let exigences = match racine.get("exigences") {
-        Some(valeur) => lecture.liste_textes(valeur, "exigences"),
+    let requirements = match root.get("exigences") {
+        Some(value) => reading.list_texts(value, "exigences"),
         None => Vec::new(),
     };
-    if exigences.is_empty() {
-        lecture.pb("exigences : une liste non vide d'identifiants est obligatoire".to_string());
+    if requirements.is_empty() {
+        reading
+            .problem("exigences : une liste non vide d'identifiants est obligatoire".to_string());
     }
-    let banc = lecture.booleen(racine, "banc", "scénario").unwrap_or(false);
-    let variables = lire_variables(racine, lecture);
-    let cibles = lire_cibles(racine, lecture);
-    let etapes = lire_etapes(racine, lecture);
+    let bench = reading.boolean(root, "banc", "scénario").unwrap_or(false);
+    let variables = read_variables(root, reading);
+    let targets = read_targets(root, reading);
+    let steps = read_steps(root, reading);
     Some(Scenario {
         version,
-        nom,
+        name,
         description,
-        exigences,
-        banc,
+        requirements,
+        bench,
         variables,
-        cibles,
-        etapes,
-        dossier: dossier.to_path_buf(),
+        targets,
+        steps,
+        folder: folder.to_path_buf(),
     })
 }
 
-fn lire_variables(racine: &Mapping, lecture: &mut Lecture) -> BTreeMap<String, String> {
+fn read_variables(root: &Mapping, reading: &mut Read) -> BTreeMap<String, String> {
     let mut variables = BTreeMap::new();
-    let Some(valeur) = racine.get("variables") else {
+    let Some(value) = root.get("variables") else {
         return variables;
     };
-    let vide = Mapping::new();
-    let Some(table) = lecture.table(valeur, &vide, "variables") else {
+    let empty = Mapping::new();
+    let Some(table) = reading.table(value, &empty, "variables") else {
         return variables;
     };
-    for (cle, valeur) in table {
-        match (cle.as_str(), texte_de(valeur)) {
-            (Some(nom), Some(texte)) => {
-                if !est_identifiant(nom) {
-                    lecture.pb(format!(
-                        "variables : « {nom} » n'est pas un nom de variable valide"
+    for (key, value) in table {
+        match (key.as_str(), text_of(value)) {
+            (Some(name), Some(text)) => {
+                if !is_identifier(name) {
+                    reading.problem(format!(
+                        "variables : « {name} » n'est pas un nom de variable valide"
                     ));
                 }
-                variables.insert(nom.to_string(), texte);
+                variables.insert(name.to_string(), text);
             }
-            _ => lecture.pb(
+            _ => reading.problem(
                 "variables : chaque variable doit avoir un nom et une valeur texte".to_string(),
             ),
         }
@@ -1341,74 +1336,74 @@ fn lire_variables(racine: &Mapping, lecture: &mut Lecture) -> BTreeMap<String, S
     variables
 }
 
-fn lire_cibles(racine: &Mapping, lecture: &mut Lecture) -> BTreeMap<String, Cible> {
-    let mut cibles = BTreeMap::new();
-    let Some(valeur) = racine.get("cibles") else {
-        return cibles;
+fn read_targets(root: &Mapping, reading: &mut Read) -> BTreeMap<String, Target> {
+    let mut targets = BTreeMap::new();
+    let Some(value) = root.get("cibles") else {
+        return targets;
     };
-    let vide = Mapping::new();
-    let Some(table) = lecture.table(valeur, &vide, "cibles") else {
-        return cibles;
+    let empty = Mapping::new();
+    let Some(table) = reading.table(value, &empty, "cibles") else {
+        return targets;
     };
-    for (cle, valeur) in table {
-        let Some(nom) = cle.as_str() else {
-            lecture.pb("cibles : un nom de cible n'est pas un texte".to_string());
+    for (key, value) in table {
+        let Some(name) = key.as_str() else {
+            reading.problem("cibles : un nom de cible n'est pas un texte".to_string());
             continue;
         };
-        let contexte = format!("cible « {nom} »");
-        let Some(definition) = valeur.as_mapping() else {
-            lecture.pb(format!("{contexte} : un dictionnaire est attendu"));
+        let context = format!("cible « {name} »");
+        let Some(definition) = value.as_mapping() else {
+            reading.problem(format!("{context} : un dictionnaire est attendu"));
             continue;
         };
-        if let Some(cible) = lire_cible(definition, &contexte, lecture) {
-            cibles.insert(nom.to_string(), cible);
+        if let Some(target) = read_target(definition, &context, reading) {
+            targets.insert(name.to_string(), target);
         }
     }
-    cibles
+    targets
 }
 
-fn lire_cible(definition: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Cible> {
-    let type_cible = lecture.texte(definition, "type", contexte, true)?;
-    match type_cible.as_str() {
+fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Option<Target> {
+    let target_type = reading.text(definition, "type", context, true)?;
+    match target_type.as_str() {
         "netconf" => {
-            lecture.cles_inconnues(
+            reading.unknown_keys(
                 definition,
                 &[
                     "type",
                     "hote",
                     "port",
-                    "utilisateur",
+                    "user",
                     "mot_de_passe",
-                    "empreinte",
-                    "delai_s",
+                    "fingerprint",
+                    "timeout_s",
                 ],
-                contexte,
+                context,
             );
-            let hote = lecture.texte(definition, "hote", contexte, true);
-            let utilisateur = lecture.texte(definition, "utilisateur", contexte, true);
-            let mot_de_passe = lecture.texte(definition, "mot_de_passe", contexte, true);
-            let empreinte = lecture.texte(definition, "empreinte", contexte, false);
+            let host = reading.text(definition, "hote", context, true);
+            let user = reading.text(definition, "user", context, true);
+            let password = reading.text(definition, "mot_de_passe", context, true);
+            let fingerprint = reading.text(definition, "fingerprint", context, false);
             let port = match definition.get("port") {
-                Some(valeur) => lecture.nombre::<u16>(valeur, &format!("{contexte}, « port »"))?,
-                None => ValeurOuReference::Valeur(830),
+                Some(value) => reading.count::<u16>(value, &format!("{context}, « port »"))?,
+                None => ValueOrReference::DataValue(830),
             };
-            let delai_s = match definition.get("delai_s") {
-                Some(valeur) => {
-                    Some(lecture.nombre::<u64>(valeur, &format!("{contexte}, « delai_s »"))?)
+            let timeout_s = match definition.get("timeout_s") {
+                Some(value) => {
+                    Some(reading.count::<u64>(value, &format!("{context}, « delai_s »"))?)
                 }
                 None => None,
             };
-            Some(Cible::Netconf(CibleNetconf {
-                hote: hote?,
+            Some(Target::Netconf(NetconfTarget {
+                host: host?,
                 port,
-                utilisateur: utilisateur?,
-                mot_de_passe: mot_de_passe?,
-                empreinte,
-                delai_s,
+                user: user?,
+                password: password?,
+                fingerprint,
+                timeout_s,
             }))
         }
         "simulateur" => {
-            lecture.cles_inconnues(
+            reading.unknown_keys(
                 definition,
                 &[
                     "type",
@@ -1417,158 +1412,158 @@ fn lire_cible(definition: &Mapping, contexte: &str, lecture: &mut Lecture) -> Op
                     "capacites",
                     "comportements",
                 ],
-                contexte,
+                context,
             );
-            let capacites = match definition.get("capacites") {
-                Some(valeur) => lecture.liste_textes(valeur, &format!("{contexte}, « capacites »")),
+            let capabilities = match definition.get("capacites") {
+                Some(value) => reading.list_texts(value, &format!("{context}, « capacites »")),
                 None => Vec::new(),
             };
-            Some(Cible::Simulateur(CibleSimulateur {
-                config_initiale: lecture.texte(definition, "config_initiale", contexte, false),
-                schema: lecture.texte(definition, "schema", contexte, false),
-                capacites,
-                comportements: lecture.texte(definition, "comportements", contexte, false),
+            Some(Target::Simulator(SimulatorTarget {
+                config_initial: reading.text(definition, "config_initiale", context, false),
+                schema: reading.text(definition, "schema", context, false),
+                capabilities,
+                behaviors: reading.text(definition, "comportements", context, false),
             }))
         }
         "simulateur-gnmi" => {
-            lecture.cles_inconnues(
+            reading.unknown_keys(
                 definition,
                 &["type", "donnees_initiales", "mode_datastore"],
-                contexte,
+                context,
             );
-            let mode_datastore = lecture
-                .texte(definition, "mode_datastore", contexte, false)
+            let mode_datastore = reading
+                .text(definition, "mode_datastore", context, false)
                 .unwrap_or_else(|| "standard".to_string());
             if !matches!(
                 mode_datastore.as_str(),
                 "standard" | "etat-reflete" | "lecture-seule"
             ) {
-                lecture.pb(format!(
-                    "{contexte} : mode_datastore inconnu « {mode_datastore} »"
+                reading.problem(format!(
+                    "{context} : mode_datastore inconnu « {mode_datastore} »"
                 ));
             }
-            let mut donnees_initiales = BTreeMap::new();
-            if let Some(valeur) = definition.get("donnees_initiales") {
-                match valeur.as_mapping() {
+            let mut data_initial = BTreeMap::new();
+            if let Some(value) = definition.get("donnees_initiales") {
+                match value.as_mapping() {
                     Some(table) => {
-                        for (origine, arbre) in table {
-                            if let Some(origine) = origine.as_str() {
-                                match serde_json::to_value(arbre) {
-                                Ok(arbre) if arbre.is_object() => { donnees_initiales.insert(origine.to_string(), arbre); }
-                                _ => lecture.pb(format!("{contexte} : donnees_initiales[{origine}] doit être un objet JSON")),
+                        for (origin, tree) in table {
+                            if let Some(origin) = origin.as_str() {
+                                match serde_json::to_value(tree) {
+                                Ok(tree) if tree.is_object() => { data_initial.insert(origin.to_string(), tree); }
+                                _ => reading.problem(format!("{context} : donnees_initiales[{origin}] doit être un objet JSON")),
                             }
                             } else {
-                                lecture.pb(format!(
-                                    "{contexte} : origine de donnees_initiales non textuelle"
+                                reading.problem(format!(
+                                    "{context} : origine de donnees_initiales non textuelle"
                                 ));
                             }
                         }
                     }
-                    None => lecture.pb(format!(
-                        "{contexte} : donnees_initiales doit être un dictionnaire"
+                    None => reading.problem(format!(
+                        "{context} : donnees_initiales doit être un dictionnaire"
                     )),
                 }
             }
-            Some(Cible::SimulateurGnmi(CibleSimulateurGnmi {
-                donnees_initiales,
+            Some(Target::GnmiSimulator(GnmiSimulatorTarget {
+                data_initial,
                 mode_datastore,
             }))
         }
         "http" | "ssh" => {
-            let mut cles = vec![
+            let mut keys = vec![
                 "type",
                 "hote",
                 "port",
-                "utilisateur",
+                "user",
                 "mot_de_passe",
-                "empreinte",
+                "fingerprint",
             ];
-            if type_cible == "http" {
-                cles.push("autorite");
+            if target_type == "http" {
+                keys.push("authority");
             }
-            lecture.cles_inconnues(definition, &cles, contexte);
-            let hote = lecture.texte(definition, "hote", contexte, true)?;
-            let utilisateur = lecture.texte(definition, "utilisateur", contexte, true)?;
-            let mot_de_passe = lecture.texte(definition, "mot_de_passe", contexte, true)?;
-            let empreinte = lecture.texte(definition, "empreinte", contexte, false);
+            reading.unknown_keys(definition, &keys, context);
+            let host = reading.text(definition, "hote", context, true)?;
+            let user = reading.text(definition, "user", context, true)?;
+            let password = reading.text(definition, "mot_de_passe", context, true)?;
+            let fingerprint = reading.text(definition, "fingerprint", context, false);
             let port = match definition.get("port") {
-                Some(valeur) => lecture.nombre::<u16>(valeur, &format!("{contexte}, « port »"))?,
-                None => ValeurOuReference::Valeur(if type_cible == "http" { 443 } else { 22 }),
+                Some(value) => reading.count::<u16>(value, &format!("{context}, « port »"))?,
+                None => ValueOrReference::DataValue(if target_type == "http" { 443 } else { 22 }),
             };
-            if type_cible == "http" {
-                Some(Cible::Http(CibleHttp {
-                    hote,
+            if target_type == "http" {
+                Some(Target::Http(HttpTarget {
+                    host,
                     port,
-                    utilisateur,
-                    mot_de_passe,
-                    autorite: lecture.texte(definition, "autorite", contexte, false),
-                    empreinte,
+                    user,
+                    password,
+                    authority: reading.text(definition, "authority", context, false),
+                    fingerprint,
                 }))
             } else {
-                Some(Cible::Ssh(CibleSsh {
-                    hote,
+                Some(Target::Ssh(SshTarget {
+                    host,
                     port,
-                    utilisateur,
-                    mot_de_passe,
-                    empreinte,
+                    user,
+                    password,
+                    fingerprint,
                 }))
             }
         }
-        autre => {
-            lecture.pb(format!(
-                "{contexte} : type inconnu « {autre} » (netconf ou simulateur)"
+        other => {
+            reading.problem(format!(
+                "{context} : type inconnu « {other} » (netconf ou simulateur)"
             ));
             None
         }
     }
 }
 
-fn lire_etapes(racine: &Mapping, lecture: &mut Lecture) -> Vec<Etape> {
-    let mut etapes = Vec::new();
-    let Some(liste) = racine.get("etapes").and_then(Value::as_sequence) else {
-        lecture.pb("etapes : une liste d'étapes est obligatoire".to_string());
-        return etapes;
+fn read_steps(root: &Mapping, reading: &mut Read) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let Some(list) = root.get("steps").and_then(Value::as_sequence) else {
+        reading.problem("steps : une liste d'étapes est obligatoire".to_string());
+        return steps;
     };
-    if liste.is_empty() {
-        lecture.pb("etapes : au moins une étape est obligatoire".to_string());
+    if list.is_empty() {
+        reading.problem("steps : au moins une étape est obligatoire".to_string());
     }
-    for (rang, valeur) in liste.iter().enumerate() {
-        lecture.etape = None;
-        if let Some(etape) = lire_etape(rang + 1, valeur, lecture) {
-            etapes.push(etape);
+    for (rank, value) in list.iter().enumerate() {
+        reading.step = None;
+        if let Some(step) = read_step(rank + 1, value, reading) {
+            steps.push(step);
         }
     }
-    lecture.etape = None;
-    etapes
+    reading.step = None;
+    steps
 }
 
-fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etape> {
-    let Some(table) = valeur.as_mapping() else {
-        lecture.pb(format!("étape n° {rang} : un dictionnaire est attendu"));
+fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
+    let Some(table) = value.as_mapping() else {
+        reading.problem(format!("étape n° {rank} : un dictionnaire est attendu"));
         return None;
     };
-    let nom = match table.get("nom").and_then(texte_de) {
-        Some(nom) if !nom.is_empty() => nom,
+    let name = match table.get("name").and_then(text_of) {
+        Some(name) if !name.is_empty() => name,
         _ => {
-            lecture.pb(format!("étape n° {rang} : « nom » est obligatoire"));
+            reading.problem(format!("étape n° {rank} : « name » est obligatoire"));
             return None;
         }
     };
-    lecture.etape = Some(nom.clone());
-    let contexte = format!("étape « {nom} »");
-    // une seule clé d'action, connue
+    reading.step = Some(name.clone());
+    let context = format!("étape « {name} »");
+    // exactly one action key, known
     let mut actions: Vec<&str> = Vec::new();
-    for cle in table.keys() {
-        match cle.as_str() {
-            Some(c) if CLES_ETAPE.contains(&c) => {}
-            Some(c) if CLES_ACTION.contains(&c) => actions.push(c),
-            Some(c) => lecture.pb(format!("{contexte} : action inconnue « {c} »")),
-            None => lecture.pb(format!("{contexte} : clé qui n'est pas un texte")),
+    for key in table.keys() {
+        match key.as_str() {
+            Some(c) if STEP_KEYS.contains(&c) => {}
+            Some(c) if ACTION_KEYS.contains(&c) => actions.push(c),
+            Some(c) => reading.problem(format!("{context} : action inconnue « {c} »")),
+            None => reading.problem(format!("{context} : clé qui n'est pas un texte")),
         }
     }
     if actions.len() > 1 {
-        lecture.pb(format!(
-            "{contexte} : une seule action par étape, {} trouvées ({})",
+        reading.problem(format!(
+            "{context} : une seule action par étape, {} trouvées ({})",
             actions.len(),
             actions.join(", ")
         ));
@@ -1576,76 +1571,76 @@ fn lire_etape(rang: usize, valeur: &Value, lecture: &mut Lecture) -> Option<Etap
     if actions.is_empty()
         && table
             .keys()
-            .all(|c| c.as_str().is_some_and(|c| CLES_ETAPE.contains(&c)))
+            .all(|c| c.as_str().is_some_and(|c| STEP_KEYS.contains(&c)))
     {
-        lecture.pb(format!("{contexte} : aucune action"));
+        reading.problem(format!("{context} : aucune action"));
     }
-    let cible = lecture.texte(table, "cible", &contexte, false);
-    let session = lecture
-        .texte(table, "session", &contexte, false)
+    let target = reading.text(table, "target", &context, false);
+    let session = reading
+        .text(table, "session", &context, false)
         .unwrap_or_else(|| "principale".to_string());
-    let capturer_sous = lecture.texte(table, "capturer_sous", &contexte, false);
-    let delai_s = match table.get("delai_s") {
-        Some(valeur) => lecture.nombre::<u64>(valeur, &format!("{contexte}, « delai_s »")),
+    let capture_sub = reading.text(table, "capturer_sous", &context, false);
+    let timeout_s = match table.get("timeout_s") {
+        Some(value) => reading.count::<u64>(value, &format!("{context}, « delai_s »")),
         None => None,
     };
-    let retenir = table
+    let retain = table
         .get("retenir")
         .and_then(Value::as_mapping)
         .map(|m| {
             m.iter()
-                .filter_map(|(k, v)| Some((k.as_str()?.to_string(), texte_de(v)?)))
+                .filter_map(|(k, v)| Some((k.as_str()?.to_string(), text_of(v)?)))
                 .collect()
         })
         .unwrap_or_default();
-    let attendu = match table.get("attendu") {
-        Some(valeur) => lire_attendu(valeur, &contexte, lecture, actions.first().copied()),
+    let expected = match table.get("expected") {
+        Some(value) => read_expected(value, &context, reading, actions.first().copied()),
         None => None,
     };
     let action = if actions.len() == 1 {
-        let cle = actions[0];
-        let valeur = table.get(cle)?;
-        lire_action(cle, valeur, &contexte, lecture)
+        let key = actions[0];
+        let value = table.get(key)?;
+        read_action(key, value, &context, reading)
     } else {
         None
     };
-    Some(Etape {
-        nom,
-        cible,
+    Some(Step {
+        name,
+        target,
         session,
         action: action?,
-        attendu,
-        capturer_sous,
-        delai_s,
-        retenir,
+        expected,
+        capture_sub,
+        timeout_s,
+        retain,
     })
 }
 
-fn lire_attendu(
-    valeur: &Value,
-    contexte: &str,
-    lecture: &mut Lecture,
+fn read_expected(
+    value: &Value,
+    context: &str,
+    reading: &mut Read,
     action: Option<&str>,
-) -> Option<Attendu> {
-    let contexte = format!("{contexte}, « attendu »");
-    let vide = Mapping::new();
-    let table = lecture.table(valeur, &vide, &contexte)?;
-    let toutes = [
+) -> Option<Expected> {
+    let context = format!("{context}, « attendu »");
+    let empty = Mapping::new();
+    let table = reading.table(value, &empty, &context)?;
+    let all_of_them = [
         "ok",
         "erreur",
         "contient_xml",
-        "egal_xml",
+        "equal_xml",
         "capacites_contiennent",
         "echec_connexion",
         "identique",
         "code_sortie",
         "sortie_contient",
-        "statut",
+        "status",
         "statut_parmi",
         "en_tetes_contiennent",
         "corps_json_contient",
         "corps_json_egal",
-        "egal_xml",
+        "equal_xml",
         "corps_vide",
         "resultat_contient",
         "erreur_type",
@@ -1654,20 +1649,20 @@ fn lire_attendu(
         "invite_finale",
         "duree_max_ms",
     ];
-    let mut cles = Vec::new();
+    let mut keys = Vec::new();
     match action {
-        Some("restconf") => cles.extend([
-            "statut",
+        Some("restconf") => keys.extend([
+            "status",
             "statut_parmi",
             "en_tetes_contiennent",
             "corps_json_contient",
             "corps_json_egal",
-            "egal_xml",
+            "equal_xml",
             "corps_vide",
             "duree_max_ms",
         ]),
-        Some("jsonrpc") => cles.extend([
-            "statut",
+        Some("jsonrpc") => keys.extend([
+            "status",
             "statut_parmi",
             "resultat_contient",
             "erreur_type",
@@ -1675,17 +1670,17 @@ fn lire_attendu(
             "cookie_securise",
             "duree_max_ms",
         ]),
-        Some("cli_ssh") => cles.extend(["sortie_contient", "invite_finale", "duree_max_ms"]),
-        Some("parallele") | Some("attendre") => cles.push("duree_max_ms"),
-        Some("programme") => cles.extend(["code_sortie", "sortie_contient", "duree_max_ms"]),
-        Some("comparer") => cles.extend(["ok", "identique", "duree_max_ms"]),
-        Some("connecter") => cles.extend([
+        Some("cli_ssh") => keys.extend(["sortie_contient", "invite_finale", "duree_max_ms"]),
+        Some("parallele") | Some("wait") => keys.push("duree_max_ms"),
+        Some("programme") => keys.extend(["code_sortie", "sortie_contient", "duree_max_ms"]),
+        Some("comparer") => keys.extend(["ok", "identique", "duree_max_ms"]),
+        Some("connecter") => keys.extend([
             "ok",
             "echec_connexion",
             "capacites_contiennent",
             "duree_max_ms",
         ]),
-        Some("gnmi") => cles.extend([
+        Some("gnmi") => keys.extend([
             "ok",
             "valeurs",
             "code_grpc",
@@ -1694,9 +1689,9 @@ fn lire_attendu(
             "encodages_contiennent",
             "duree_max_ms",
         ]),
-        Some("kit") => cles.extend(["verdicts_kit", "niveau_atteint", "duree_max_ms"]),
+        Some("kit") => keys.extend(["verdicts_kit", "niveau_atteint", "duree_max_ms"]),
         Some("rpc") | Some("get-config") | Some("get") => {
-            cles.extend(["ok", "erreur", "contient_xml", "egal_xml", "duree_max_ms"])
+            keys.extend(["ok", "erreur", "contient_xml", "equal_xml", "duree_max_ms"])
         }
         Some("edit-config")
         | Some("copy-config")
@@ -1706,45 +1701,45 @@ fn lire_attendu(
         | Some("commit")
         | Some("discard-changes")
         | Some("close-session")
-        | Some("kill-session") => cles.extend(["ok", "erreur", "duree_max_ms"]),
-        Some("capturer") => cles.push("duree_max_ms"),
-        _ => cles.extend(toutes),
+        | Some("kill-session") => keys.extend(["ok", "erreur", "duree_max_ms"]),
+        Some("capturer") => keys.push("duree_max_ms"),
+        _ => keys.extend(all_of_them),
     }
-    lecture.cles_inconnues(table, &cles, &contexte);
-    let mut attendu = Attendu {
-        ok: lecture.booleen(table, "ok", &contexte).unwrap_or(false),
-        ok_explicite: action == Some("gnmi") && table.contains_key("ok"),
-        echec_connexion: lecture
-            .booleen(table, "echec_connexion", &contexte)
+    reading.unknown_keys(table, &keys, &context);
+    let mut expected = Expected {
+        ok: reading.boolean(table, "ok", &context).unwrap_or(false),
+        ok_explicit: action == Some("gnmi") && table.contains_key("ok"),
+        connection_failure: reading
+            .boolean(table, "echec_connexion", &context)
             .unwrap_or(false),
-        identique: lecture.booleen(table, "identique", &contexte),
-        ..Attendu::default()
+        identical: reading.boolean(table, "identique", &context),
+        ..Expected::default()
     };
-    attendu.contient_xml = lecture.source_xml_facultative(table, "contient_xml", &contexte);
-    attendu.egal_xml = lecture.source_xml_facultative(table, "egal_xml", &contexte);
-    if let Some(valeur) = table.get("capacites_contiennent") {
-        attendu.capacites_contiennent = lecture.liste_textes(valeur, &contexte);
+    expected.contains_xml = reading.source_xml_optional(table, "contient_xml", &context);
+    expected.equal_xml = reading.source_xml_optional(table, "equal_xml", &context);
+    if let Some(value) = table.get("capacites_contiennent") {
+        expected.capabilities_contain = reading.list_texts(value, &context);
     }
-    if let Some(valeur) = table.get("sortie_contient") {
-        attendu.sortie_contient = lecture.liste_textes(valeur, &contexte);
+    if let Some(value) = table.get("sortie_contient") {
+        expected.output_contains = reading.list_texts(value, &context);
     }
-    if let Some(valeur) = table.get("code_sortie") {
-        match valeur.as_i64().and_then(|n| i32::try_from(n).ok()) {
-            Some(code) => attendu.code_sortie = Some(code),
-            None => lecture.pb(format!("{contexte} : « code_sortie » doit être un entier")),
+    if let Some(value) = table.get("code_sortie") {
+        match value.as_i64().and_then(|n| i32::try_from(n).ok()) {
+            Some(code) => expected.exit_code = Some(code),
+            None => reading.problem(format!("{context} : « code_sortie » doit être un entier")),
         }
     }
-    if let Some(valeur) = table.get("erreur") {
-        attendu.erreur = lire_erreur_attendue(valeur, &contexte, lecture);
+    if let Some(value) = table.get("erreur") {
+        expected.error = read_expected_error(value, &context, reading);
     }
     if let Some(v) = table.get("valeurs") {
         match serde_json::to_value(v) {
-            Ok(serde_json::Value::Array(values)) => attendu.valeurs = Some(values),
-            _ => lecture.pb(format!("{contexte} : « valeurs » doit être une liste JSON")),
+            Ok(serde_json::Value::Array(values)) => expected.values = Some(values),
+            _ => reading.problem(format!("{context} : « valeurs » doit être une liste JSON")),
         }
     }
-    attendu.code_grpc = lecture.texte(table, "code_grpc", &contexte, false);
-    if let Some(code) = &attendu.code_grpc
+    expected.code_grpc = reading.text(table, "code_grpc", &context, false);
+    if let Some(code) = &expected.code_grpc
         && !matches!(
             code.as_str(),
             "OK" | "CANCELLED"
@@ -1765,39 +1760,41 @@ fn lire_attendu(
                 | "UNAUTHENTICATED"
         )
     {
-        lecture.pb(format!("{contexte} : code gRPC inconnu « {code} »"));
+        reading.problem(format!("{context} : code gRPC inconnu « {code} »"));
     }
     if let Some(v) = table.get("message_grpc_contient") {
-        attendu.message_grpc_contient = lecture.liste_textes(v, &contexte);
+        expected.grpc_contains_message = reading.list_texts(v, &context);
     }
-    attendu.version_gnmi = lecture.texte(table, "version_gnmi", &contexte, false);
+    expected.version_gnmi = reading.text(table, "version_gnmi", &context, false);
     if let Some(v) = table.get("encodages_contiennent") {
-        attendu.encodages_contiennent = lecture.liste_textes(v, &contexte);
+        expected.encodings_contain = reading.list_texts(v, &context);
     }
-    attendu.niveau_atteint = lecture.texte(table, "niveau_atteint", &contexte, false);
+    expected.level_reached = reading.text(table, "niveau_atteint", &context, false);
     if let Some(v) = table.get("verdicts_kit") {
         if let Some(m) = v.as_mapping() {
             for (k, v) in m {
                 match (k.as_str(), v.as_str()) {
-                    (Some(k), Some(v)) if matches!(v, "reussi" | "echoue" | "non-applicable") => {
-                        attendu.verdicts_kit.insert(k.into(), v.into());
+                    (Some(k), Some(v))
+                        if matches!(v, "succeeded" | "echoue" | "non-applicable") =>
+                    {
+                        expected.verdicts_kit.insert(k.into(), v.into());
                     }
-                    _ => lecture.pb(format!("{contexte} : verdict de kit invalide")),
+                    _ => reading.problem(format!("{context} : verdict de kit invalide")),
                 }
             }
         } else {
-            lecture.pb(format!(
-                "{contexte} : « verdicts_kit » doit être un dictionnaire"
+            reading.problem(format!(
+                "{context} : « verdicts_kit » doit être un dictionnaire"
             ));
         }
     }
-    attendu.statut = table
-        .get("statut")
+    expected.status = table
+        .get("status")
         .and_then(Value::as_u64)
         .and_then(|n| u16::try_from(n).ok());
     if let Some(v) = table.get("statut_parmi") {
-        attendu.statut_parmi = lecture
-            .liste_textes(v, &contexte)
+        expected.status_among = reading
+            .list_texts(v, &context)
             .iter()
             .filter_map(|s| s.parse().ok())
             .collect();
@@ -1807,184 +1804,180 @@ fn lire_attendu(
         .and_then(Value::as_mapping)
     {
         for (k, v) in v {
-            if let (Some(k), Some(v)) = (k.as_str(), texte_de(v)) {
-                attendu
-                    .en_tetes_contiennent
+            if let (Some(k), Some(v)) = (k.as_str(), text_of(v)) {
+                expected
+                    .in_headers_contain
                     .insert(k.to_ascii_lowercase(), v);
             }
         }
     }
-    attendu.corps_json_contient = table
+    expected.json_body_contains = table
         .get("corps_json_contient")
         .and_then(|v| serde_json::to_value(v).ok());
-    attendu.corps_json_egal = table.get("corps_json_egal").and_then(texte_de);
-    attendu.corps_egal_xml = table.get("egal_xml").and_then(texte_de);
-    attendu.corps_vide = lecture
-        .booleen(table, "corps_vide", &contexte)
+    expected.json_body_equal = table.get("corps_json_egal").and_then(text_of);
+    expected.xml_body_equal = table.get("equal_xml").and_then(text_of);
+    expected.empty_body = reading
+        .boolean(table, "corps_vide", &context)
         .unwrap_or(false);
-    attendu.resultat_contient = table
+    expected.result_contains = table
         .get("resultat_contient")
         .and_then(|v| serde_json::to_value(v).ok());
-    attendu.erreur_type = table.get("erreur_type").and_then(texte_de);
-    attendu.cookie_pose = lecture
-        .booleen(table, "cookie_pose", &contexte)
+    expected.error_type = table.get("erreur_type").and_then(text_of);
+    expected.cookie_set = reading
+        .boolean(table, "cookie_pose", &context)
         .unwrap_or(false);
-    attendu.cookie_securise = lecture
-        .booleen(table, "cookie_securise", &contexte)
+    expected.cookie_secured = reading
+        .boolean(table, "cookie_securise", &context)
         .unwrap_or(false);
-    attendu.invite_finale = table.get("invite_finale").and_then(texte_de);
-    attendu.duree_max_ms = table.get("duree_max_ms").and_then(Value::as_u64);
-    Some(attendu)
+    expected.prompt_final = table.get("invite_finale").and_then(text_of);
+    expected.max_duration_ms = table.get("duree_max_ms").and_then(Value::as_u64);
+    Some(expected)
 }
 
-fn lire_erreur_attendue(
-    valeur: &Value,
-    contexte: &str,
-    lecture: &mut Lecture,
-) -> Option<ErreurAttendue> {
-    let contexte = format!("{contexte}, « erreur »");
-    let table = valeur.as_mapping().or_else(|| {
-        lecture.pb(format!(
-            "{contexte} : un dictionnaire {{type, tag}} est attendu"
+fn read_expected_error(value: &Value, context: &str, reading: &mut Read) -> Option<ExpectedError> {
+    let context = format!("{context}, « erreur »");
+    let table = value.as_mapping().or_else(|| {
+        reading.problem(format!(
+            "{context} : un dictionnaire {{type, tag}} est attendu"
         ));
         None
     })?;
-    lecture.cles_inconnues(table, &["type", "tag"], &contexte);
-    let type_texte = lecture.texte(table, "type", &contexte, true)?;
-    let tag_texte = lecture.texte(table, "tag", &contexte, true)?;
-    let type_erreur = match type_texte.as_str() {
-        "transport" => Some(TypeErreur::Transport),
-        "rpc" => Some(TypeErreur::Rpc),
-        "protocol" => Some(TypeErreur::Protocol),
-        "application" => Some(TypeErreur::Application),
-        autre => {
-            lecture.pb(format!("{contexte} : type inconnu « {autre} »"));
+    reading.unknown_keys(table, &["type", "tag"], &context);
+    let text_type = reading.text(table, "type", &context, true)?;
+    let text_tag = reading.text(table, "tag", &context, true)?;
+    let error_type = match text_type.as_str() {
+        "transport" => Some(ErrorType::Transport),
+        "rpc" => Some(ErrorType::Rpc),
+        "protocol" => Some(ErrorType::Protocol),
+        "application" => Some(ErrorType::Application),
+        other => {
+            reading.problem(format!("{context} : type inconnu « {other} »"));
             None
         }
     };
-    let tag = TagErreur::depuis_texte(&tag_texte);
+    let tag = TagError::from_text(&text_tag);
     if tag.is_none() {
-        lecture.pb(format!("{contexte} : tag inconnu « {tag_texte} »"));
+        reading.problem(format!("{context} : tag inconnu « {text_tag} »"));
     }
-    Some(ErreurAttendue {
-        type_erreur: type_erreur?,
+    Some(ExpectedError {
+        error_type: error_type?,
         tag: tag?,
     })
 }
 
-fn lire_action(cle: &str, valeur: &Value, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    let contexte = format!("{contexte}, action « {cle} »");
-    let vide = Mapping::new();
-    let table = lecture.table(valeur, &vide, &contexte)?;
-    match cle {
-        "connecter" => sans_argument(table, &contexte, lecture, Action::Connecter),
-        "commit" => sans_argument(table, &contexte, lecture, Action::Commit),
-        "discard-changes" => sans_argument(table, &contexte, lecture, Action::DiscardChanges),
-        "close-session" => sans_argument(table, &contexte, lecture, Action::CloseSession),
+fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> Option<Action> {
+    let context = format!("{context}, action « {key} »");
+    let empty = Mapping::new();
+    let table = reading.table(value, &empty, &context)?;
+    match key {
+        "connecter" => without_argument(table, &context, reading, Action::Connect),
+        "commit" => without_argument(table, &context, reading, Action::Commit),
+        "discard-changes" => without_argument(table, &context, reading, Action::DiscardChanges),
+        "close-session" => without_argument(table, &context, reading, Action::CloseSession),
         "rpc" => {
-            lecture.cles_inconnues(table, &["xml", "fichier"], &contexte);
+            reading.unknown_keys(table, &["xml", "fichier"], &context);
             match (table.get("xml"), table.get("fichier")) {
                 (Some(xml), None) => match xml.as_str() {
                     Some(xml) => Some(Action::Rpc {
-                        contenu: SourceXml::Xml(xml.to_string()),
+                        content: SourceXml::Xml(xml.to_string()),
                     }),
                     None => {
-                        lecture.pb(format!("{contexte} : « xml » doit être un texte"));
+                        reading.problem(format!("{context} : « xml » doit être un texte"));
                         None
                     }
                 },
-                (None, Some(fichier)) => match fichier.as_str() {
-                    Some(fichier) => Some(Action::Rpc {
-                        contenu: SourceXml::Fichier(fichier.trim().to_string()),
+                (None, Some(file)) => match file.as_str() {
+                    Some(file) => Some(Action::Rpc {
+                        content: SourceXml::File(file.trim().to_string()),
                     }),
                     None => {
-                        lecture.pb(format!("{contexte} : « fichier » doit être un texte"));
+                        reading.problem(format!("{context} : « fichier » doit être un texte"));
                         None
                     }
                 },
                 _ => {
-                    lecture.pb(format!(
-                        "{contexte} : exactement un de « xml » et « fichier »"
+                    reading.problem(format!(
+                        "{context} : exactement un de « xml » et « fichier »"
                     ));
                     None
                 }
             }
         }
         "get-config" => {
-            lecture.cles_inconnues(table, &["source", "filtre"], &contexte);
-            let source = lecture.datastore(table, "source", &contexte);
-            let filtre = lecture.source_xml_facultative(table, "filtre", &contexte);
+            reading.unknown_keys(table, &["source", "filtre"], &context);
+            let source = reading.datastore(table, "source", &context);
+            let filter = reading.source_xml_optional(table, "filtre", &context);
             Some(Action::GetConfig {
                 source: source?,
-                filtre,
+                filter,
             })
         }
         "edit-config" => {
-            lecture.cles_inconnues(
+            reading.unknown_keys(
                 table,
-                &["cible", "config", "operation_defaut", "option_erreur"],
-                &contexte,
+                &["target", "config", "operation_defaut", "option_erreur"],
+                &context,
             );
-            let cible = lecture.datastore(table, "cible", &contexte);
-            let config = lecture.source_xml_requise(table, "config", &contexte);
-            let operation_defaut = lire_operation_defaut(table, &contexte, lecture);
-            let option_erreur = lire_option_erreur(table, &contexte, lecture);
+            let target = reading.datastore(table, "target", &context);
+            let config = reading.source_xml_required(table, "config", &context);
+            let default_operation = read_default_operation(table, &context, reading);
+            let option_error = read_option_error(table, &context, reading);
             Some(Action::EditConfig {
-                cible: cible?,
+                target: target?,
                 config: config?,
-                operation_defaut: operation_defaut?,
-                option_erreur: option_erreur?,
+                default_operation: default_operation?,
+                option_error: option_error?,
             })
         }
         "copy-config" => {
-            lecture.cles_inconnues(table, &["cible", "source"], &contexte);
-            let cible = lecture.datastore(table, "cible", &contexte);
-            let source = lecture.source_xml_requise(table, "source", &contexte);
+            reading.unknown_keys(table, &["target", "source"], &context);
+            let target = reading.datastore(table, "target", &context);
+            let source = reading.source_xml_required(table, "source", &context);
             Some(Action::CopyConfig {
-                cible: cible?,
+                target: target?,
                 source: source?,
             })
         }
         "delete-config" | "lock" | "unlock" => {
-            lecture.cles_inconnues(table, &["datastore"], &contexte);
-            let datastore = lecture.datastore(table, "datastore", &contexte)?;
-            Some(match cle {
+            reading.unknown_keys(table, &["datastore"], &context);
+            let datastore = reading.datastore(table, "datastore", &context)?;
+            Some(match key {
                 "delete-config" => Action::DeleteConfig { datastore },
                 "lock" => Action::Lock { datastore },
                 _ => Action::Unlock { datastore },
             })
         }
         "get" => {
-            lecture.cles_inconnues(table, &["filtre"], &contexte);
+            reading.unknown_keys(table, &["filtre"], &context);
             Some(Action::Get {
-                filtre: lecture.source_xml_facultative(table, "filtre", &contexte),
+                filter: reading.source_xml_optional(table, "filtre", &context),
             })
         }
         "gnmi" => {
-            let commande = serde_json::to_value(table).unwrap_or(serde_json::Value::Null);
+            let command = serde_json::to_value(table).unwrap_or(serde_json::Value::Null);
             Some(Action::Gnmi {
-                commande: CommandeGnmi(commande),
+                command: GnmiCommand(command),
             })
         }
         "kit" => {
-            lecture.cles_inconnues(table, &["profil", "controles"], &contexte);
-            let profil = lecture.texte(table, "profil", &contexte, true)?;
-            if !chemin_relatif_sur(&profil) {
-                lecture.pb(format!(
-                    "{contexte} : profil « {profil} » hors du dossier du scénario"
+            reading.unknown_keys(table, &["profile", "controles"], &context);
+            let profile = reading.text(table, "profile", &context, true)?;
+            if !relative_path_on(&profile) {
+                reading.problem(format!(
+                    "{context} : profil « {profile} » hors du dossier du scénario"
                 ));
             }
-            let controles = match table.get("controles") {
-                Some(v) => lecture.liste_textes(v, &contexte),
+            let checks = match table.get("controles") {
+                Some(v) => reading.list_texts(v, &context),
                 None => {
-                    lecture.pb(format!("{contexte} : « controles » est obligatoire"));
+                    reading.problem(format!("{context} : « controles » est obligatoire"));
                     Vec::new()
                 }
             };
-            if controles.is_empty() {
-                lecture.pb(format!("{contexte} : au moins un contrôle est requis"));
+            if checks.is_empty() {
+                reading.problem(format!("{context} : au moins un contrôle est requis"));
             }
-            for code in &controles {
+            for code in &checks {
                 if !matches!(
                     code.as_str(),
                     "KIT-01"
@@ -2002,366 +1995,355 @@ fn lire_action(cle: &str, valeur: &Value, contexte: &str, lecture: &mut Lecture)
                         | "KIT-13"
                         | "KIT-14"
                 ) {
-                    lecture.pb(format!("{contexte} : contrôle inconnu « {code} »"));
+                    reading.problem(format!("{context} : contrôle inconnu « {code} »"));
                 }
             }
-            Some(Action::Kit { profil, controles })
+            Some(Action::Kit { profile, checks })
         }
-        "restconf" => lire_restconf(table, &contexte, lecture),
-        "jsonrpc" => lire_jsonrpc(table, &contexte, lecture),
-        "cli_ssh" => lire_cli_ssh(table, &contexte, lecture),
-        "parallele" => lire_parallele(table, &contexte, lecture),
+        "restconf" => read_restconf(table, &context, reading),
+        "jsonrpc" => read_jsonrpc(table, &context, reading),
+        "cli_ssh" => read_cli_ssh(table, &context, reading),
+        "parallele" => read_parallel(table, &context, reading),
         "kill-session" => {
-            lecture.cles_inconnues(table, &["session_de"], &contexte);
+            reading.unknown_keys(table, &["session_de"], &context);
             Some(Action::KillSession {
-                session_de: lecture.texte(table, "session_de", &contexte, true)?,
+                session_of: reading.text(table, "session_de", &context, true)?,
             })
         }
-        "capturer" => lire_capturer(table, &contexte, lecture),
-        "comparer" => lire_comparer(table, &contexte, lecture),
-        "attendre" => {
-            lecture.cles_inconnues(table, &["secondes"], &contexte);
+        "capturer" => read_capture(table, &context, reading),
+        "comparer" => read_compare(table, &context, reading),
+        "wait" => {
+            reading.unknown_keys(table, &["secondes"], &context);
             match table.get("secondes") {
-                Some(valeur) => Some(Action::Attendre {
-                    secondes: lecture
-                        .nombre::<u64>(valeur, &format!("{contexte}, « secondes »"))?,
+                Some(value) => Some(Action::Wait {
+                    seconds: reading.count::<u64>(value, &format!("{context}, « secondes »"))?,
                 }),
                 None => {
-                    lecture.pb(format!("{contexte} : « secondes » est obligatoire"));
+                    reading.problem(format!("{context} : « secondes » est obligatoire"));
                     None
                 }
             }
         }
         _ => {
-            lecture.cles_inconnues(table, &["nom", "arguments"], &contexte);
-            let nom = lecture.texte(table, "nom", &contexte, true);
+            reading.unknown_keys(table, &["name", "arguments"], &context);
+            let name = reading.text(table, "name", &context, true);
             let arguments = match table.get("arguments") {
-                Some(valeur) => lecture.liste_textes(valeur, &format!("{contexte}, « arguments »")),
+                Some(value) => reading.list_texts(value, &format!("{context}, « arguments »")),
                 None => Vec::new(),
             };
-            Some(Action::Programme {
-                nom: nom?,
+            Some(Action::Program {
+                name: name?,
                 arguments,
             })
         }
     }
 }
 
-fn lire_restconf(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(
+fn read_restconf(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(
         table,
-        &["methode", "chemin", "parametres", "en_tetes", "corps"],
-        contexte,
+        &["methode", "path", "parametres", "en_tetes", "corps"],
+        context,
     );
-    let methode = lecture.texte(table, "methode", contexte, true)?;
-    let chemin = lecture.texte(table, "chemin", contexte, true)?;
-    let lire_map = |key: &str| -> BTreeMap<String, String> {
+    let method = reading.text(table, "methode", context, true)?;
+    let path = reading.text(table, "path", context, true)?;
+    let read_map = |key: &str| -> BTreeMap<String, String> {
         table
             .get(key)
             .and_then(Value::as_mapping)
             .map(|m| {
                 m.iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), texte_de(v)?)))
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), text_of(v)?)))
                     .collect()
             })
             .unwrap_or_default()
     };
-    let mut corps = None;
+    let mut body = None;
     if let Some(v) = table.get("corps") {
         if let Some(m) = v.as_mapping() {
             if let Some(j) = m.get("json") {
-                corps = serde_json::to_value(j).ok().map(CorpsHttp::Json);
-            } else if let Some(x) = m.get("xml").and_then(texte_de) {
-                corps = Some(CorpsHttp::Xml(x));
-            } else if let Some(x) = m.get("fichier").and_then(texte_de) {
-                corps = Some(CorpsHttp::Fichier(x));
+                body = serde_json::to_value(j).ok().map(HttpBody::Json);
+            } else if let Some(x) = m.get("xml").and_then(text_of) {
+                body = Some(HttpBody::Xml(x));
+            } else if let Some(x) = m.get("fichier").and_then(text_of) {
+                body = Some(HttpBody::File(x));
             }
-        } else if let Some(s) = texte_de(v) {
-            corps = Some(CorpsHttp::Fichier(s));
+        } else if let Some(s) = text_of(v) {
+            body = Some(HttpBody::File(s));
         }
     }
     Some(Action::Restconf {
-        methode,
-        chemin,
-        parametres: lire_map("parametres"),
-        en_tetes: lire_map("en_tetes"),
-        corps,
+        method,
+        path,
+        parameters: read_map("parametres"),
+        in_headers: read_map("en_tetes"),
+        body,
     })
 }
 
-fn lire_jsonrpc(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(table, &["methode", "parametres"], contexte);
-    let methode = lecture.texte(table, "methode", contexte, true)?;
-    let parametres = table
+fn read_jsonrpc(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(table, &["methode", "parametres"], context);
+    let method = reading.text(table, "methode", context, true)?;
+    let parameters = table
         .get("parametres")
         .and_then(|v| serde_json::to_value(v).ok())
         .unwrap_or(JsonValue::Null);
-    Some(Action::Jsonrpc {
-        methode,
-        parametres,
-    })
+    Some(Action::Jsonrpc { method, parameters })
 }
 
-fn lire_cli_ssh(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(table, &["lignes", "delai_s"], contexte);
-    let lignes = table
+fn read_cli_ssh(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(table, &["lignes", "timeout_s"], context);
+    let lines = table
         .get("lignes")
-        .map(|v| lecture.liste_textes(v, contexte))
+        .map(|v| reading.list_texts(v, context))
         .unwrap_or_else(|| {
-            lecture.pb(format!("{contexte} : « lignes » est obligatoire"));
+            reading.problem(format!("{context} : « lignes » est obligatoire"));
             Vec::new()
         });
-    let delai_s = table.get("delai_s").and_then(Value::as_u64);
-    Some(Action::CliSsh { lignes, delai_s })
+    let timeout_s = table.get("timeout_s").and_then(Value::as_u64);
+    Some(Action::CliSsh { lines, timeout_s })
 }
 
-fn lire_parallele(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(table, &["repetitions", "branches"], contexte);
+fn read_parallel(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(table, &["repetitions", "branches"], context);
     let repetitions = table
         .get("repetitions")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0);
     let mut branches = Vec::new();
-    if let Some(liste) = table.get("branches").and_then(Value::as_sequence) {
-        for (i, valeur) in liste.iter().enumerate() {
-            let Some(m) = valeur.as_mapping() else {
-                lecture.pb(format!("{contexte} : branche {} invalide", i + 1));
+    if let Some(list) = table.get("branches").and_then(Value::as_sequence) {
+        for (i, value) in list.iter().enumerate() {
+            let Some(m) = value.as_mapping() else {
+                reading.problem(format!("{context} : branche {} invalide", i + 1));
                 continue;
             };
-            let cible = m.get("cible").and_then(texte_de).unwrap_or_default();
+            let target = m.get("target").and_then(text_of).unwrap_or_default();
             let session = m
                 .get("session")
-                .and_then(texte_de)
+                .and_then(text_of)
                 .unwrap_or_else(|| "principale".into());
-            let attendu = m.get("attendu").and_then(|v| {
+            let expected = m.get("expected").and_then(|v| {
                 let action = ["restconf", "jsonrpc", "cli_ssh"]
                     .into_iter()
                     .find(|key| m.contains_key(*key));
-                lire_attendu(v, contexte, lecture, action)
+                read_expected(v, context, reading, action)
             });
             let mut action = None;
             for key in ["restconf", "jsonrpc", "cli_ssh"] {
                 if let Some(v) = m.get(key) {
-                    action = lire_action(key, v, contexte, lecture).map(Box::new);
+                    action = read_action(key, v, context, reading).map(Box::new);
                 }
             }
             if let Some(action) = action {
-                branches.push(Branche {
-                    cible,
+                branches.push(Branch {
+                    target,
                     session,
                     action,
-                    attendu,
+                    expected,
                 });
             } else {
-                lecture.pb(format!(
-                    "{contexte} : action manquante dans la branche {}",
+                reading.problem(format!(
+                    "{context} : action manquante dans la branche {}",
                     i + 1
                 ));
             }
         }
     } else {
-        lecture.pb(format!("{contexte} : « branches » doit être une liste"));
+        reading.problem(format!("{context} : « branches » doit être une liste"));
     }
-    Some(Action::Parallele {
+    Some(Action::Parallel {
         repetitions,
         branches,
     })
 }
 
-fn sans_argument(
+fn without_argument(
     table: &Mapping,
-    contexte: &str,
-    lecture: &mut Lecture,
+    context: &str,
+    reading: &mut Read,
     action: Action,
 ) -> Option<Action> {
-    lecture.cles_inconnues(table, &[], contexte);
+    reading.unknown_keys(table, &[], context);
     Some(action)
 }
 
-fn lire_operation_defaut(
+fn read_default_operation(
     table: &Mapping,
-    contexte: &str,
-    lecture: &mut Lecture,
-) -> Option<OperationDefaut> {
-    let Some(texte) = lecture.texte(table, "operation_defaut", contexte, false) else {
+    context: &str,
+    reading: &mut Read,
+) -> Option<OperationDefault> {
+    let Some(text) = reading.text(table, "operation_defaut", context, false) else {
         return if table.contains_key("operation_defaut") {
             None
         } else {
-            Some(OperationDefaut::Merge)
+            Some(OperationDefault::Merge)
         };
     };
-    match texte.as_str() {
-        "merge" => Some(OperationDefaut::Merge),
-        "replace" => Some(OperationDefaut::Replace),
-        "none" => Some(OperationDefaut::Aucune),
-        autre => {
-            lecture.pb(format!(
-                "{contexte} : operation_defaut inconnue « {autre} » (merge, replace ou none)"
+    match text.as_str() {
+        "merge" => Some(OperationDefault::Merge),
+        "replace" => Some(OperationDefault::Replace),
+        "none" => Some(OperationDefault::NoneEntry),
+        other => {
+            reading.problem(format!(
+                "{context} : operation_defaut inconnue « {other} » (merge, replace ou none)"
             ));
             None
         }
     }
 }
 
-fn lire_option_erreur(
-    table: &Mapping,
-    contexte: &str,
-    lecture: &mut Lecture,
-) -> Option<OptionErreur> {
-    let Some(texte) = lecture.texte(table, "option_erreur", contexte, false) else {
+fn read_option_error(table: &Mapping, context: &str, reading: &mut Read) -> Option<ErrorOption> {
+    let Some(text) = reading.text(table, "option_erreur", context, false) else {
         return if table.contains_key("option_erreur") {
             None
         } else {
-            Some(OptionErreur::StopOnError)
+            Some(ErrorOption::StopOnError)
         };
     };
-    match texte.as_str() {
-        "stop-on-error" => Some(OptionErreur::StopOnError),
-        "continue-on-error" => Some(OptionErreur::ContinueOnError),
-        "rollback-on-error" => Some(OptionErreur::RollbackOnError),
-        autre => {
-            lecture.pb(format!(
-                "{contexte} : option_erreur inconnue « {autre} » (stop-on-error, continue-on-error ou rollback-on-error)"
+    match text.as_str() {
+        "stop-on-error" => Some(ErrorOption::StopOnError),
+        "continue-on-error" => Some(ErrorOption::ContinueOnError),
+        "rollback-on-error" => Some(ErrorOption::RollbackOnError),
+        other => {
+            reading.problem(format!(
+                "{context} : option_erreur inconnue « {other} » (stop-on-error, continue-on-error ou rollback-on-error)"
             ));
             None
         }
     }
 }
 
-fn lire_capturer(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(table, &["config", "reponse", "journal", "vers"], contexte);
-    let vers = lecture.texte(table, "vers", contexte, true);
-    let presentes: Vec<&str> = ["config", "reponse", "journal"]
+fn read_capture(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(table, &["config", "reponse", "log", "to"], context);
+    let to = reading.text(table, "to", context, true);
+    let present_entries: Vec<&str> = ["config", "reponse", "log"]
         .into_iter()
         .filter(|c| table.contains_key(*c))
         .collect();
-    if presentes.len() != 1 {
-        lecture.pb(format!(
-            "{contexte} : exactement un de « config », « reponse » et « journal »"
+    if present_entries.len() != 1 {
+        reading.problem(format!(
+            "{context} : exactement un de « config », « reponse » et « log »"
         ));
         return None;
     }
-    let vide = Mapping::new();
-    let valeur = table.get(presentes[0])?;
-    let contexte_contenu = format!("{contexte}, « {} »", presentes[0]);
-    let contenu = match presentes[0] {
+    let empty = Mapping::new();
+    let value = table.get(present_entries[0])?;
+    let content_context = format!("{context}, « {} »", present_entries[0]);
+    let content = match present_entries[0] {
         "config" => {
-            let interne = lecture.table(valeur, &vide, &contexte_contenu)?;
-            lecture.cles_inconnues(interne, &["datastore", "filtre"], &contexte_contenu);
-            let datastore = lecture.datastore(interne, "datastore", &contexte_contenu);
-            let filtre = lecture.source_xml_facultative(interne, "filtre", &contexte_contenu);
-            CaptureDemandee::Config {
+            let internal = reading.table(value, &empty, &content_context)?;
+            reading.unknown_keys(internal, &["datastore", "filtre"], &content_context);
+            let datastore = reading.datastore(internal, "datastore", &content_context);
+            let filter = reading.source_xml_optional(internal, "filtre", &content_context);
+            RequestedCapture::Config {
                 datastore: datastore?,
-                filtre,
+                filter,
             }
         }
         "reponse" => {
-            let interne = lecture.table(valeur, &vide, &contexte_contenu)?;
-            lecture.cles_inconnues(
-                interne,
+            let internal = reading.table(value, &empty, &content_context)?;
+            reading.unknown_keys(
+                internal,
                 &["etape", "selecteur", "texte_xml"],
-                &contexte_contenu,
+                &content_context,
             );
-            let etape = lecture.texte(interne, "etape", &contexte_contenu, true);
-            let selecteur = lecture.texte(interne, "selecteur", &contexte_contenu, false);
-            let texte_xml = lecture
-                .booleen(interne, "texte_xml", &contexte_contenu)
+            let step = reading.text(internal, "etape", &content_context, true);
+            let selector = reading.text(internal, "selecteur", &content_context, false);
+            let xml_text = reading
+                .boolean(internal, "texte_xml", &content_context)
                 .unwrap_or(false);
-            CaptureDemandee::Reponse {
-                etape: etape?,
-                selecteur,
-                texte_xml,
+            RequestedCapture::Response {
+                step: step?,
+                selector,
+                xml_text,
             }
         }
         _ => {
-            let interne = lecture.table(valeur, &vide, &contexte_contenu)?;
-            lecture.cles_inconnues(interne, &[], &contexte_contenu);
-            CaptureDemandee::Journal
+            let internal = reading.table(value, &empty, &content_context)?;
+            reading.unknown_keys(internal, &[], &content_context);
+            RequestedCapture::Log
         }
     };
-    Some(Action::Capturer {
-        contenu,
-        vers: vers?,
-    })
+    Some(Action::Capture { content, to: to? })
 }
 
-fn lire_comparer(table: &Mapping, contexte: &str, lecture: &mut Lecture) -> Option<Action> {
-    lecture.cles_inconnues(table, &["a", "b", "aspects", "regles"], contexte);
-    let a = lecture.texte(table, "a", contexte, true);
-    let b = lecture.texte(table, "b", contexte, true);
-    let regles = lecture.texte(table, "regles", contexte, false);
+fn read_compare(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
+    reading.unknown_keys(table, &["a", "b", "aspects", "rules"], context);
+    let a = reading.text(table, "a", context, true);
+    let b = reading.text(table, "b", context, true);
+    let rules = reading.text(table, "rules", context, false);
     let aspects = match table.get("aspects") {
-        None => vec![Aspect::Config, Aspect::Echanges, Aspect::Plan],
-        Some(valeur) => {
+        None => vec![Aspect::Config, Aspect::Exchanges, Aspect::Plan],
+        Some(value) => {
             let mut aspects = Vec::new();
-            for texte in lecture.liste_textes(valeur, &format!("{contexte}, « aspects »")) {
-                match texte.as_str() {
+            for text in reading.list_texts(value, &format!("{context}, « aspects »")) {
+                match text.as_str() {
                     "config" => aspects.push(Aspect::Config),
-                    "echanges" => aspects.push(Aspect::Echanges),
+                    "echanges" => aspects.push(Aspect::Exchanges),
                     "plan" => aspects.push(Aspect::Plan),
-                    autre => lecture.pb(format!(
-                        "{contexte} : aspect inconnu « {autre} » (config, echanges ou plan)"
+                    other => reading.problem(format!(
+                        "{context} : aspect inconnu « {other} » (config, echanges ou plan)"
                     )),
                 }
             }
             if aspects.is_empty() {
-                lecture.pb(format!("{contexte} : au moins un aspect est obligatoire"));
+                reading.problem(format!("{context} : au moins un aspect est obligatoire"));
             }
             aspects
         }
     };
-    Some(Action::Comparer {
+    Some(Action::Compare {
         a: a?,
         b: b?,
         aspects,
-        regles,
+        rules,
     })
 }
 
 // ---------------------------------------------------------------------------------------
-// Contrôle sémantique
+// Semantic check
 // ---------------------------------------------------------------------------------------
 
-/// Suivi des captures écrites par les étapes déjà passées.
+/// Tracks the captures written by steps already run.
 #[derive(Default)]
 struct Captures {
-    ecrites: Vec<String>,
-    /// Une capture porte un nom calculé (`${...}`) : le contrôle ne peut plus conclure.
-    dynamiques: bool,
+    written_items: Vec<String>,
+    /// A capture has a computed name (`${...}`): the check can no longer conclude.
+    dynamic_items: bool,
 }
 
 impl Captures {
-    fn noter(&mut self, chemin: &str) {
-        if chemin.contains("${") {
-            self.dynamiques = true;
+    fn note(&mut self, path: &str) {
+        if path.contains("${") {
+            self.dynamic_items = true;
         } else {
-            self.ecrites.push(retirer_prefixe(chemin).to_string());
+            self.written_items.push(remove_prefix(path).to_string());
         }
     }
 
-    fn fichier_ecrit(&self, chemin: &str) -> bool {
-        self.dynamiques || self.ecrites.iter().any(|e| e == retirer_prefixe(chemin))
+    fn written_file(&self, path: &str) -> bool {
+        self.dynamic_items || self.written_items.iter().any(|e| e == remove_prefix(path))
     }
 
-    fn dossier_ecrit(&self, dossier: &str) -> bool {
-        let dossier = retirer_prefixe(dossier).trim_end_matches('/');
-        self.dynamiques
+    fn folder_written(&self, folder: &str) -> bool {
+        let folder = remove_prefix(folder).trim_end_matches('/');
+        self.dynamic_items
             || self
-                .ecrites
+                .written_items
                 .iter()
-                .any(|e| e == dossier || e.starts_with(&format!("{dossier}/")))
+                .any(|e| e == folder || e.starts_with(&format!("{folder}/")))
     }
 }
 
-fn retirer_prefixe(chemin: &str) -> &str {
-    chemin.strip_prefix(PREFIXE_CAPTURE).unwrap_or(chemin)
+fn remove_prefix(path: &str) -> &str {
+    path.strip_prefix(CAPTURE_PREFIX).unwrap_or(path)
 }
 
-/// Un chemin de capture reste-t-il dans le dossier de captures ?
-fn chemin_relatif_sur(chemin: &str) -> bool {
-    let p = Path::new(chemin);
-    !chemin.is_empty()
+/// Does a capture path stay within the captures directory?
+fn relative_path_on(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty()
         && p.components().all(|c| {
             matches!(
                 c,
@@ -2371,396 +2353,396 @@ fn chemin_relatif_sur(chemin: &str) -> bool {
 }
 
 impl Scenario {
-    fn verifier_interne(&self) -> Vec<Probleme> {
-        let mut problemes: Vec<Probleme> = Vec::new();
-        let mut pb = |etape: Option<&str>, message: String| {
-            problemes.push(Probleme {
-                chemin: None,
-                etape: etape.map(str::to_string),
+    fn verify_internal(&self) -> Vec<Problem> {
+        let mut problems: Vec<Problem> = Vec::new();
+        let mut problem = |step: Option<&str>, message: String| {
+            problems.push(Problem {
+                path: None,
+                step: step.map(str::to_string),
                 message,
             });
         };
-        for (nom, valeur) in &self.variables {
-            if nom_secret(nom) && !est_reference(valeur) {
-                pb(
+        for (name, value) in &self.variables {
+            if secret_name(name) && !is_reference(value) {
+                problem(
                     None,
                     format!(
-                        "variables : « {nom} » est un secret, sa valeur doit être une référence ${{NOM}} (jamais un littéral)"
+                        "variables : « {name} » est un secret, sa valeur doit être une référence ${{NAME}} (jamais un littéral)"
                     ),
                 );
             }
         }
-        for id in &self.exigences {
-            if !exigence_valide(id) || (id.starts_with("RFC") && !id.contains('-')) {
-                pb(None, format!("exigences : identifiant « {id} » mal formé"));
+        for id in &self.requirements {
+            if !requirement_valid(id) || (id.starts_with("RFC") && !id.contains('-')) {
+                problem(None, format!("exigences : identifiant « {id} » mal formé"));
             }
         }
-        for (nom, cible) in &self.cibles {
-            match cible {
-                Cible::Netconf(c) => {
-                    if !est_reference(&c.mot_de_passe) {
-                        pb(
+        for (name, target) in &self.targets {
+            match target {
+                Target::Netconf(c) => {
+                    if !is_reference(&c.password) {
+                        problem(
                             None,
                             format!(
-                                "cible « {nom} » : mot_de_passe doit être une référence ${{NOM}} (jamais un littéral)"
+                                "cible « {name} » : mot_de_passe doit être une référence ${{NAME}} (jamais un littéral)"
                             ),
                         );
                     }
-                    if let ValeurOuReference::Reference(r) = &c.port
-                        && !est_reference(r)
+                    if let ValueOrReference::Reference(r) = &c.port
+                        && !is_reference(r)
                     {
-                        pb(
+                        problem(
                             None,
-                            format!("cible « {nom} » : référence « {r} » mal formée (port)"),
+                            format!("cible « {name} » : référence « {r} » mal formée (port)"),
                         );
                     }
-                    if let Some(ValeurOuReference::Reference(r)) = &c.delai_s
-                        && !est_reference(r)
+                    if let Some(ValueOrReference::Reference(r)) = &c.timeout_s
+                        && !is_reference(r)
                     {
-                        pb(
+                        problem(
                             None,
-                            format!("cible « {nom} » : référence « {r} » mal formée (delai_s)"),
+                            format!("cible « {name} » : référence « {r} » mal formée (delai_s)"),
                         );
                     }
                 }
-                Cible::Simulateur(c) => {
-                    for (champ, chemin) in [
-                        ("config_initiale", &c.config_initiale),
+                Target::Simulator(c) => {
+                    for (field, path) in [
+                        ("config_initiale", &c.config_initial),
                         ("schema", &c.schema),
-                        ("comportements", &c.comportements),
+                        ("comportements", &c.behaviors),
                     ] {
-                        if let Some(chemin) = chemin
-                            && !chemin.contains("${")
-                            && !self.dossier.join(chemin).is_file()
+                        if let Some(path) = path
+                            && !path.contains("${")
+                            && !self.folder.join(path).is_file()
                         {
-                            pb(
+                            problem(
                                 None,
                                 format!(
-                                    "cible « {nom} » : {champ} : fichier « {chemin} » introuvable"
+                                    "cible « {name} » : {field} : fichier « {path} » introuvable"
                                 ),
                             );
                         }
                     }
                 }
-                Cible::SimulateurGnmi(_) => {}
-                Cible::Http(c) => {
-                    if !est_reference(&c.mot_de_passe) {
-                        pb(
+                Target::GnmiSimulator(_) => {}
+                Target::Http(c) => {
+                    if !is_reference(&c.password) {
+                        problem(
                             None,
                             format!(
-                                "cible « {nom} » : mot_de_passe doit être une référence ${{NOM}}"
+                                "cible « {name} » : mot_de_passe doit être une référence ${{NAME}}"
                             ),
                         );
                     }
-                    if c.autorite.is_none() && c.empreinte.is_none() {
-                        pb(
+                    if c.authority.is_none() && c.fingerprint.is_none() {
+                        problem(
                             None,
-                            format!("cible « {nom} » : TLS exige « autorite » ou « empreinte »"),
+                            format!("cible « {name} » : TLS exige « autorite » ou « empreinte »"),
                         );
                     }
-                    if let ValeurOuReference::Reference(r) = &c.port
-                        && !est_reference(r)
+                    if let ValueOrReference::Reference(r) = &c.port
+                        && !is_reference(r)
                     {
-                        pb(
+                        problem(
                             None,
-                            format!("cible « {nom} » : référence de port « {r} » mal formée"),
+                            format!("cible « {name} » : référence de port « {r} » mal formée"),
                         );
                     }
                 }
-                Cible::Ssh(c) => {
-                    if !est_reference(&c.mot_de_passe) {
-                        pb(
+                Target::Ssh(c) => {
+                    if !is_reference(&c.password) {
+                        problem(
                             None,
                             format!(
-                                "cible « {nom} » : mot_de_passe doit être une référence ${{NOM}}"
+                                "cible « {name} » : mot_de_passe doit être une référence ${{NAME}}"
                             ),
                         );
                     }
-                    if c.empreinte.is_none() {
-                        pb(
+                    if c.fingerprint.is_none() {
+                        problem(
                             None,
-                            format!("cible « {nom} » : empreinte de clé SSH obligatoire"),
+                            format!("cible « {name} » : empreinte de clé SSH obligatoire"),
                         );
                     }
-                    if let ValeurOuReference::Reference(r) = &c.port
-                        && !est_reference(r)
+                    if let ValueOrReference::Reference(r) = &c.port
+                        && !is_reference(r)
                     {
-                        pb(
+                        problem(
                             None,
-                            format!("cible « {nom} » : référence de port « {r} » mal formée"),
+                            format!("cible « {name} » : référence de port « {r} » mal formée"),
                         );
                     }
                 }
             }
         }
 
-        let mut vus: BTreeSet<&str> = BTreeSet::new();
+        let mut seen_items: BTreeSet<&str> = BTreeSet::new();
         let mut sessions: BTreeMap<(String, String), bool> = BTreeMap::new();
         let mut captures = Captures::default();
-        let toutes_retenues: BTreeSet<String> = self
-            .etapes
+        let all_retained: BTreeSet<String> = self
+            .steps
             .iter()
-            .flat_map(|e| e.retenir.keys().cloned())
+            .flat_map(|e| e.retain.keys().cloned())
             .collect();
-        let mut retenues: BTreeSet<String> = BTreeSet::new();
-        for etape in &self.etapes {
-            let nom = Some(etape.nom.as_str());
-            if let Action::Restconf { en_tetes, .. } = &etape.action {
-                let autorisations = en_tetes
+        let mut retained_items: BTreeSet<String> = BTreeSet::new();
+        for step in &self.steps {
+            let name = Some(step.name.as_str());
+            if let Action::Restconf { in_headers, .. } = &step.action {
+                let authorizations = in_headers
                     .keys()
                     .filter(|k| k.eq_ignore_ascii_case("authorization"))
                     .count();
-                if autorisations > 1 {
-                    pb(
-                        nom,
+                if authorizations > 1 {
+                    problem(
+                        name,
                         "plusieurs en-têtes Authorization dans une étape RESTCONF".to_string(),
                     );
                 }
             }
-            if !vus.insert(etape.nom.as_str()) {
-                pb(
-                    nom,
+            if !seen_items.insert(step.name.as_str()) {
+                problem(
+                    name,
                     format!(
                         "le nom d'étape « {} » est utilisé plusieurs fois",
-                        etape.nom
+                        step.name
                     ),
                 );
             }
-            self.verifier_references(etape, &mut pb);
-            let texte_action = format!("{:?}", etape.action);
-            let mut reste = texte_action.as_str();
-            while let Some(debut) = reste.find("${") {
-                let apres = &reste[debut + 2..];
-                if let Some(fin) = apres.find('}') {
-                    let variable = &apres[..fin];
-                    if toutes_retenues.contains(variable) && !retenues.contains(variable) {
-                        pb(
-                            nom,
+            self.verify_references(step, &mut problem);
+            let action_text = format!("{:?}", step.action);
+            let mut remains = action_text.as_str();
+            while let Some(start) = remains.find("${") {
+                let after = &remains[start + 2..];
+                if let Some(end) = after.find('}') {
+                    let variable = &after[..end];
+                    if all_retained.contains(variable) && !retained_items.contains(variable) {
+                        problem(
+                            name,
                             format!("variable « {variable} » utilisée avant d'être retenue"),
                         );
                     }
-                    reste = &apres[fin + 1..];
+                    remains = &after[end + 1..];
                 } else {
                     break;
                 }
             }
-            self.verifier_cible_et_session(etape, &mut sessions, &mut pb);
-            self.verifier_fichiers(etape, &mut captures, &vus, &mut pb);
-            retenues.extend(etape.retenir.keys().cloned());
+            self.verify_target_and_session(step, &mut sessions, &mut problem);
+            self.verify_files(step, &mut captures, &seen_items, &mut problem);
+            retained_items.extend(step.retain.keys().cloned());
         }
-        problemes
+        problems
     }
 
-    fn verifier_references(&self, etape: &Etape, pb: &mut impl FnMut(Option<&str>, String)) {
-        let nom = Some(etape.nom.as_str());
-        let mut controler = |champ: &str, valeur: &ValeurOuReference<u64>| {
-            if let ValeurOuReference::Reference(r) = valeur
-                && !est_reference(r)
+    fn verify_references(&self, step: &Step, problem: &mut impl FnMut(Option<&str>, String)) {
+        let name = Some(step.name.as_str());
+        let mut check = |field: &str, value: &ValueOrReference<u64>| {
+            if let ValueOrReference::Reference(r) = value
+                && !is_reference(r)
             {
-                pb(nom, format!("référence « {r} » mal formée ({champ})"));
+                problem(name, format!("référence « {r} » mal formée ({field})"));
             }
         };
-        if let Some(delai) = &etape.delai_s {
-            controler("delai_s", delai);
+        if let Some(timeout) = &step.timeout_s {
+            check("timeout_s", timeout);
         }
-        if let Action::Attendre { secondes } = &etape.action {
-            controler("secondes", secondes);
+        if let Action::Wait { seconds } = &step.action {
+            check("secondes", seconds);
         }
     }
 
-    fn verifier_cible_et_session(
+    fn verify_target_and_session(
         &self,
-        etape: &Etape,
+        step: &Step,
         sessions: &mut BTreeMap<(String, String), bool>,
-        pb: &mut impl FnMut(Option<&str>, String),
+        problem: &mut impl FnMut(Option<&str>, String),
     ) {
-        let nom = Some(etape.nom.as_str());
-        if let Action::Programme { nom: programme, .. } = &etape.action
-            && !programme_autorise(programme)
+        let name = Some(step.name.as_str());
+        if let Action::Program { name: program, .. } = &step.action
+            && !program_authorized(program)
         {
-            pb(
-                nom,
-                format!("programme « {programme} » : seuls les binaires nos-* sont permis"),
+            problem(
+                name,
+                format!("programme « {program} » : seuls les binaires nos-* sont permis"),
             );
         }
-        if let Action::Parallele {
+        if let Action::Parallel {
             repetitions,
             branches,
-        } = &etape.action
+        } = &step.action
         {
             if *repetitions == 0 || *repetitions > 1000 {
-                pb(
-                    nom,
+                problem(
+                    name,
                     "parallele : repetitions doit être entre 1 et 1000".to_string(),
                 );
             }
             if branches.is_empty() || branches.len() > 16 {
-                pb(
-                    nom,
+                problem(
+                    name,
                     "parallele : il faut entre 1 et 16 branches".to_string(),
                 );
             }
-            for (i, branche) in branches.iter().enumerate() {
-                let ok = branche_parallele_valide(
-                    self.cibles.get(&branche.cible),
-                    branche.action.as_ref(),
-                );
+            for (i, branch) in branches.iter().enumerate() {
+                let ok =
+                    parallel_branch_valid(self.targets.get(&branch.target), branch.action.as_ref());
                 if !ok {
-                    pb(
-                        nom,
+                    problem(
+                        name,
                         format!(
                             "branche {} : cible « {} » incompatible avec son action",
                             i + 1,
-                            branche.cible
+                            branch.target
                         ),
                     );
                 }
             }
             return;
         }
-        let reseau = match &etape.action {
+        let network = match &step.action {
             Action::Gnmi { .. } | Action::Kit { .. } => false,
-            Action::Capturer { contenu, .. } => !matches!(contenu, CaptureDemandee::Reponse { .. }),
-            Action::Comparer { .. } | Action::Attendre { .. } | Action::Programme { .. } => false,
+            Action::Capture { content, .. } => {
+                !matches!(content, RequestedCapture::Response { .. })
+            }
+            Action::Compare { .. } | Action::Wait { .. } | Action::Program { .. } => false,
             _ => true,
         };
-        if !reseau {
-            if matches!(etape.action, Action::Gnmi { .. } | Action::Kit { .. }) {
-                match etape.cible.as_deref().and_then(|c| self.cibles.get(c)) {
-                    None => pb(
-                        nom,
+        if !network {
+            if matches!(step.action, Action::Gnmi { .. } | Action::Kit { .. }) {
+                match step.target.as_deref().and_then(|c| self.targets.get(c)) {
+                    None => problem(
+                        name,
                         "la cible de l'étape est obligatoire et doit exister".to_string(),
                     ),
-                    Some(Cible::SimulateurGnmi(_)) => {}
-                    Some(_) => pb(
-                        nom,
+                    Some(Target::GnmiSimulator(_)) => {}
+                    Some(_) => problem(
+                        name,
                         "les étapes gnmi et kit exigent une cible simulateur-gnmi".to_string(),
                     ),
                 }
             }
             return;
         }
-        let Some(cible) = &etape.cible else {
-            pb(
-                nom,
-                "la cible de l'étape est obligatoire pour cette action".to_string(),
+        let Some(target) = &step.target else {
+            problem(
+                name,
+                "target : la cible de l'étape est obligatoire pour cette action".to_string(),
             );
             return;
         };
-        if !self.cibles.contains_key(cible) {
-            pb(nom, format!("cible « {cible} » inconnue"));
+        if !self.targets.contains_key(target) {
+            problem(name, format!("cible « {target} » inconnue"));
             return;
         }
-        let type_ok = match (&self.cibles[cible], &etape.action) {
-            (Cible::Http(_), Action::Restconf { .. } | Action::Jsonrpc { .. }) => true,
-            (Cible::Ssh(_), Action::CliSsh { .. }) => true,
+        let type_ok = match (&self.targets[target], &step.action) {
+            (Target::Http(_), Action::Restconf { .. } | Action::Jsonrpc { .. }) => true,
+            (Target::Ssh(_), Action::CliSsh { .. }) => true,
             (
-                Cible::Netconf(_) | Cible::Simulateur(_),
+                Target::Netconf(_) | Target::Simulator(_),
                 Action::Restconf { .. } | Action::Jsonrpc { .. } | Action::CliSsh { .. },
             ) => false,
-            (_, Action::Parallele { .. }) => true,
-            (Cible::Http(_) | Cible::Ssh(_), _) => false,
+            (_, Action::Parallel { .. }) => true,
+            (Target::Http(_) | Target::Ssh(_), _) => false,
             _ => true,
         };
         if !type_ok {
-            pb(
-                nom,
-                format!("cible « {cible} » incompatible avec l'action de l'étape"),
+            problem(
+                name,
+                format!("cible « {target} » incompatible avec l'action de l'étape"),
             );
             return;
         }
         if matches!(
-            etape.action,
+            step.action,
             Action::Restconf { .. } | Action::Jsonrpc { .. } | Action::CliSsh { .. }
         ) {
             return;
         }
-        let cle = (cible.clone(), etape.session.clone());
-        match &etape.action {
-            Action::Connecter => {
-                sessions.insert(cle, true);
+        let key = (target.clone(), step.session.clone());
+        match &step.action {
+            Action::Connect => {
+                sessions.insert(key, true);
             }
-            Action::Capturer {
-                contenu: CaptureDemandee::Journal,
+            Action::Capture {
+                content: RequestedCapture::Log,
                 ..
             } => {
-                if !sessions.contains_key(&cle) {
-                    pb(
-                        nom,
+                if !sessions.contains_key(&key) {
+                    problem(
+                        name,
                         format!(
                             "session « {} » utilisée avant son « connecter »",
-                            etape.session
+                            step.session
                         ),
                     );
                 }
             }
             action => {
-                if sessions.get(&cle) != Some(&true) {
-                    pb(
-                        nom,
+                if sessions.get(&key) != Some(&true) {
+                    problem(
+                        name,
                         format!(
-                            "session « {} » de la cible « {cible} » non ouverte à cette étape",
-                            etape.session
+                            "session « {} » de la cible « {target} » non ouverte à cette étape",
+                            step.session
                         ),
                     );
                 }
-                if let Action::KillSession { session_de } = action
-                    && sessions.get(&(cible.clone(), session_de.clone())) != Some(&true)
+                if let Action::KillSession { session_of } = action
+                    && sessions.get(&(target.clone(), session_of.clone())) != Some(&true)
                 {
-                    pb(nom, format!("session « {session_de} » à tuer non ouverte"));
+                    problem(name, format!("session « {session_of} » à tuer non ouverte"));
                 }
                 if matches!(action, Action::CloseSession) {
-                    sessions.insert(cle, false);
+                    sessions.insert(key, false);
                 }
             }
         }
     }
 
-    fn verifier_source(
+    fn verify_source(
         &self,
-        nom: Option<&str>,
-        champ: &str,
+        name: Option<&str>,
+        field: &str,
         source: &SourceXml,
         xml_unique: bool,
         captures: &Captures,
-        pb: &mut impl FnMut(Option<&str>, String),
+        problem: &mut impl FnMut(Option<&str>, String),
     ) {
         match source {
-            SourceXml::Fichier(chemin) => {
-                if chemin.starts_with(PREFIXE_CAPTURE) {
-                    if !captures.fichier_ecrit(chemin) {
-                        pb(
-                            nom,
-                            format!("{champ} : « {chemin} » lue avant d'être écrite par une étape"),
+            SourceXml::File(path) => {
+                if path.starts_with(CAPTURE_PREFIX) {
+                    if !captures.written_file(path) {
+                        problem(
+                            name,
+                            format!("{field} : « {path} » lue avant d'être écrite par une étape"),
                         );
                     }
-                } else if !chemin.contains("${") && !self.dossier.join(chemin).is_file() {
-                    pb(nom, format!("{champ} : fichier « {chemin} » introuvable"));
+                } else if !path.contains("${") && !self.folder.join(path).is_file() {
+                    problem(name, format!("{field} : fichier « {path} » introuvable"));
                 }
             }
             SourceXml::Xml(xml) => {
                 if xml_unique
                     && !xml.contains("${")
-                    && let Err(e) = NoeudXml::analyser(xml)
+                    && let Err(e) = NodeXml::parse(xml)
                 {
-                    pb(nom, format!("{champ} : XML invalide ({e})"));
+                    problem(name, format!("{field} : XML invalide ({e})"));
                 }
             }
         }
     }
 
-    fn verifier_fichiers(
+    fn verify_files(
         &self,
-        etape: &Etape,
+        step: &Step,
         captures: &mut Captures,
-        etapes_precedentes: &BTreeSet<&str>,
-        pb: &mut impl FnMut(Option<&str>, String),
+        previous_steps: &BTreeSet<&str>,
+        problem: &mut impl FnMut(Option<&str>, String),
     ) {
-        let nom = Some(etape.nom.as_str());
-        match &etape.action {
-            Action::Gnmi { commande } => {
-                if let Some(attendu) = &etape.attendu {
-                    for code in attendu.verdicts_kit.keys() {
+        let name = Some(step.name.as_str());
+        match &step.action {
+            Action::Gnmi { command } => {
+                if let Some(expected) = &step.expected {
+                    for code in expected.verdicts_kit.keys() {
                         if !matches!(
                             code.as_str(),
                             "KIT-01"
@@ -2778,23 +2760,23 @@ impl Scenario {
                                 | "KIT-13"
                                 | "KIT-14"
                         ) {
-                            pb(nom, format!("verdict_kit : contrôle inconnu « {code} »"));
+                            problem(name, format!("verdict_kit : contrôle inconnu « {code} »"));
                         }
                     }
                 }
-                for erreur in gnmi::verifier(commande.valeur(), etape.attendu.as_ref()) {
-                    pb(nom, erreur);
+                for error in gnmi::verify(command.value(), step.expected.as_ref()) {
+                    problem(name, error);
                 }
             }
-            Action::Kit { profil, controles } => {
-                if !self.dossier.join(profil).is_dir() {
-                    pb(nom, format!("profil « {profil} » introuvable"));
+            Action::Kit { profile, checks } => {
+                if !self.folder.join(profile).is_dir() {
+                    problem(name, format!("profil « {profile} » introuvable"));
                 }
-                if let Some(attendu) = &etape.attendu {
-                    for code in attendu.verdicts_kit.keys() {
-                        if !controles.contains(code) {
-                            pb(
-                                nom,
+                if let Some(expected) = &step.expected {
+                    for code in expected.verdicts_kit.keys() {
+                        if !checks.contains(code) {
+                            problem(
+                                name,
                                 format!(
                                     "attendu.verdicts_kit : contrôle {code} absent de controles"
                                 ),
@@ -2804,141 +2786,141 @@ impl Scenario {
                 }
             }
             Action::Restconf {
-                corps: Some(CorpsHttp::Fichier(chemin)),
+                body: Some(HttpBody::File(path)),
                 ..
             } => {
-                self.verifier_source(
-                    nom,
+                self.verify_source(
+                    name,
                     "corps",
-                    &SourceXml::Fichier(chemin.clone()),
+                    &SourceXml::File(path.clone()),
                     false,
                     captures,
-                    pb,
+                    problem,
                 );
             }
             Action::Restconf { .. }
             | Action::Jsonrpc { .. }
             | Action::CliSsh { .. }
-            | Action::Parallele { .. } => {}
-            Action::Rpc { contenu } => {
-                self.verifier_source(nom, "rpc", contenu, false, captures, pb)
+            | Action::Parallel { .. } => {}
+            Action::Rpc { content } => {
+                self.verify_source(name, "rpc", content, false, captures, problem)
             }
             Action::GetConfig {
-                filtre: Some(filtre),
+                filter: Some(filter),
                 ..
             }
             | Action::Get {
-                filtre: Some(filtre),
-            } => self.verifier_source(nom, "filtre", filtre, false, captures, pb),
+                filter: Some(filter),
+            } => self.verify_source(name, "filtre", filter, false, captures, problem),
             Action::EditConfig { config, .. } => {
-                self.verifier_source(nom, "config", config, false, captures, pb);
+                self.verify_source(name, "config", config, false, captures, problem);
             }
             Action::CopyConfig { source, .. } => {
-                self.verifier_source(nom, "source", source, false, captures, pb);
+                self.verify_source(name, "source", source, false, captures, problem);
             }
             _ => {}
         }
-        if let Some(attendu) = &etape.attendu {
-            if let Some(source) = &attendu.contient_xml {
-                self.verifier_source(nom, "contient_xml", source, true, captures, pb);
+        if let Some(expected) = &step.expected {
+            if let Some(source) = &expected.contains_xml {
+                self.verify_source(name, "contient_xml", source, true, captures, problem);
             }
-            if let Some(source) = &attendu.egal_xml {
-                self.verifier_source(nom, "egal_xml", source, true, captures, pb);
+            if let Some(source) = &expected.equal_xml {
+                self.verify_source(name, "equal_xml", source, true, captures, problem);
             }
         }
-        match &etape.action {
-            Action::Capturer { contenu, vers } => {
-                if !vers.contains("${") && !chemin_relatif_sur(vers) {
-                    pb(
-                        nom,
-                        format!("vers : chemin « {vers} » hors du dossier de captures"),
+        match &step.action {
+            Action::Capture { content, to } => {
+                if !to.contains("${") && !relative_path_on(to) {
+                    problem(
+                        name,
+                        format!("vers : chemin « {to} » hors du dossier de captures"),
                     );
                 }
-                match contenu {
-                    CaptureDemandee::Config {
-                        filtre: Some(filtre),
+                match content {
+                    RequestedCapture::Config {
+                        filter: Some(filter),
                         ..
-                    } => self.verifier_source(nom, "filtre", filtre, false, captures, pb),
-                    CaptureDemandee::Reponse {
-                        etape: ciblee,
-                        selecteur,
+                    } => self.verify_source(name, "filtre", filter, false, captures, problem),
+                    RequestedCapture::Response {
+                        step: targeted,
+                        selector,
                         ..
                     } => {
-                        if !etapes_precedentes.contains(ciblee.as_str()) || ciblee == &etape.nom {
-                            pb(
-                                nom,
+                        if !previous_steps.contains(targeted.as_str()) || targeted == &step.name {
+                            problem(
+                                name,
                                 format!(
-                                    "reponse : l'étape « {ciblee} » n'existe pas avant celle-ci"
+                                    "reponse : l'étape « {targeted} » n'existe pas avant celle-ci"
                                 ),
                             );
                         }
-                        if let Some(selecteur) = selecteur
-                            && !selecteur.contains("${")
-                            && let Err(e) = Selecteur::analyser(selecteur)
+                        if let Some(selector) = selector
+                            && !selector.contains("${")
+                            && let Err(e) = Selector::parse(selector)
                         {
-                            pb(nom, format!("selecteur « {selecteur} » invalide ({e})"));
+                            problem(name, format!("selecteur « {selector} » invalide ({e})"));
                         }
                     }
                     _ => {}
                 }
-                captures.noter(vers);
+                captures.note(to);
             }
-            Action::Comparer { a, b, regles, .. } => {
-                for (champ, dossier) in [("a", a), ("b", b)] {
-                    if !dossier.contains("${") && !captures.dossier_ecrit(dossier) {
-                        pb(
-                            nom,
+            Action::Compare { a, b, rules, .. } => {
+                for (field, folder) in [("a", a), ("b", b)] {
+                    if !folder.contains("${") && !captures.folder_written(folder) {
+                        problem(
+                            name,
                             format!(
-                                "comparer : le dossier « {dossier} » ({champ}) n'est écrit par aucune étape précédente"
+                                "comparer : le dossier « {folder} » ({field}) n'est écrit par aucune étape précédente"
                             ),
                         );
                     }
                 }
-                if let Some(regles) = regles {
-                    let source = SourceXml::Fichier(regles.clone());
-                    self.verifier_source(nom, "regles", &source, false, captures, pb);
+                if let Some(rules) = rules {
+                    let source = SourceXml::File(rules.clone());
+                    self.verify_source(name, "rules", &source, false, captures, problem);
                 }
             }
             _ => {}
         }
-        if let Some(sous) = &etape.capturer_sous {
-            captures.noter(sous);
+        if let Some(sub) = &step.capture_sub {
+            captures.note(sub);
         }
     }
 }
 
-/// Environnement transmis à un programme lancé par `programme` : `PATH`, `HOME` et `LANG` (pris
-/// dans `options`, puis dans le processus ; `PATH` et `HOME` ont une valeur par défaut), plus les
-/// variables que le scénario nomme explicitement. Rien d'autre : les secrets de l'environnement
-/// du processus n'atteignent pas l'enfant.
-fn environnement_programme(
+/// Environment passed to a program launched by `program`: `PATH`, `HOME` and `LANG` (taken
+/// from `options`, then from the process; `PATH` and `HOME` have a default value), plus the
+/// variables that the scenario explicitly names. Nothing else: the secrets of the process
+/// environment do not reach the child.
+fn program_environment(
     options: &BTreeMap<String, String>,
-    nommees: &BTreeMap<String, String>,
+    named_items: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut environnement = BTreeMap::new();
-    for (cle, defaut) in [
+    let mut environment = BTreeMap::new();
+    for (key, default_value) in [
         ("PATH", Some("/usr/bin:/bin")),
         ("HOME", Some("/tmp")),
         ("LANG", None),
     ] {
-        let valeur = options
-            .get(cle)
+        let value = options
+            .get(key)
             .cloned()
-            .or_else(|| std::env::var(cle).ok())
-            .or_else(|| defaut.map(str::to_string));
-        if let Some(valeur) = valeur {
-            environnement.insert(cle.to_string(), valeur);
+            .or_else(|| std::env::var(key).ok())
+            .or_else(|| default_value.map(str::to_string));
+        if let Some(value) = value {
+            environment.insert(key.to_string(), value);
         }
     }
-    environnement.extend(nommees.clone());
-    environnement
+    environment.extend(named_items.clone());
+    environment
 }
 
-/// Un programme est autorisé s'il s'appelle `nos-...` et ne contient aucun séparateur.
-fn programme_autorise(nom: &str) -> bool {
-    nom.starts_with("nos-")
-        && nom.len() > 4
-        && nom
+/// A program is allowed if it is named `nos-...` and contains no separator.
+fn program_authorized(name: &str) -> bool {
+    name.starts_with("nos-")
+        && name.len() > 4
+        && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
@@ -2947,311 +2929,315 @@ fn programme_autorise(nom: &str) -> bool {
 // Variables ${NOM}
 // ---------------------------------------------------------------------------------------
 
-/// Erreur de remplacement d'une référence `${NOM}`.
+/// Error substituting a `${NAME}` reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ErreurSubstitution {
-    /// La variable n'est définie nulle part.
-    Manquante(String),
-    /// La référence est mal formée (imbriquée, non fermée, nom invalide).
-    Syntaxe(String),
+enum SubstitutionError {
+    /// The variable is not defined anywhere.
+    Missing(String),
+    /// The reference is malformed (nested, unclosed, invalid name).
+    Syntax(String),
 }
 
-/// Remplace chaque `${NOM}` de `texte` par la valeur que donne `valeur_de`.
-fn substituer(
-    texte: &str,
-    valeur_de: &dyn Fn(&str) -> Option<String>,
-) -> Result<String, ErreurSubstitution> {
-    let mut sortie = String::with_capacity(texte.len());
-    let mut reste = texte;
-    while let Some(debut) = reste.find("${") {
-        sortie.push_str(&reste[..debut]);
-        let apres = &reste[debut + 2..];
-        let Some(fin) = apres.find('}') else {
-            return Err(ErreurSubstitution::Syntaxe(format!(
+/// Replaces each `${NAME}` in `text` with the value given by `value_of`.
+fn substitute(
+    text: &str,
+    value_of: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, SubstitutionError> {
+    let mut output = String::with_capacity(text.len());
+    let mut remains = text;
+    while let Some(start) = remains.find("${") {
+        output.push_str(&remains[..start]);
+        let after = &remains[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(SubstitutionError::Syntax(format!(
                 "référence « ${{ » non fermée dans « {} »",
-                extrait(&reste[debut..])
+                extracted(&remains[start..])
             )));
         };
-        let nom = &apres[..fin];
-        if nom.contains("${") {
-            return Err(ErreurSubstitution::Syntaxe(format!(
+        let name = &after[..end];
+        if name.contains("${") {
+            return Err(SubstitutionError::Syntax(format!(
                 "références imbriquées dans « {} »",
-                extrait(&reste[debut..])
+                extracted(&remains[start..])
             )));
         }
-        if !est_identifiant(nom) {
-            return Err(ErreurSubstitution::Syntaxe(format!(
-                "nom de variable invalide dans « ${{{nom}}} »"
+        if !is_identifier(name) {
+            return Err(SubstitutionError::Syntax(format!(
+                "nom de variable invalide dans « ${{{name}}} »"
             )));
         }
-        match valeur_de(nom) {
-            Some(valeur) => sortie.push_str(&valeur),
-            None => return Err(ErreurSubstitution::Manquante(nom.to_string())),
+        match value_of(name) {
+            Some(value) => output.push_str(&value),
+            None => return Err(SubstitutionError::Missing(name.to_string())),
         }
-        reste = &apres[fin + 1..];
+        remains = &after[end + 1..];
     }
-    sortie.push_str(reste);
-    Ok(sortie)
+    output.push_str(remains);
+    Ok(output)
 }
 
-/// Début d'un texte, pour les messages.
-fn extrait(texte: &str) -> String {
-    let court: String = texte.chars().take(40).collect();
-    if court.len() < texte.len() {
-        format!("{court}...")
+/// Start of a text, for messages.
+fn extracted(text: &str) -> String {
+    let short: String = text.chars().take(40).collect();
+    if short.len() < text.len() {
+        format!("{short}...")
     } else {
-        court
+        short
     }
 }
 
-/// Remplace chaque valeur secrète de `secrets` par `***`.
-fn masquer_secrets(texte: &str, secrets: &[String]) -> String {
-    secrets.iter().fold(texte.to_string(), |t, secret| {
+/// Replaces each secret value of `secrets` with `***`.
+fn mask_secrets(text: &str, secrets: &[String]) -> String {
+    secrets.iter().fold(text.to_string(), |t, secret| {
         t.replace(secret.as_str(), "***")
     })
 }
 
-/// Remplace chaque occurrence exacte (en octets) d'un secret par `***`, sans toucher au reste.
-fn masquer_secrets_octets(contenu: &[u8], secrets: &[String]) -> Vec<u8> {
-    let mut sortie = contenu.to_vec();
+/// Replaces each exact occurrence (in bytes) of a secret with `***`, leaving the rest untouched.
+fn mask_secrets_bytes(content: &[u8], secrets: &[String]) -> Vec<u8> {
+    let mut output = content.to_vec();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        let motif = secret.as_bytes();
-        let mut suite = Vec::with_capacity(sortie.len());
+        let pattern = secret.as_bytes();
+        let mut sequence = Vec::with_capacity(output.len());
         let mut i = 0;
-        while i < sortie.len() {
-            if sortie[i..].starts_with(motif) {
-                suite.extend_from_slice(b"***");
-                i += motif.len();
+        while i < output.len() {
+            if output[i..].starts_with(pattern) {
+                sequence.extend_from_slice(b"***");
+                i += pattern.len();
             } else {
-                suite.push(sortie[i]);
+                sequence.push(output[i]);
                 i += 1;
             }
         }
-        sortie = suite;
+        output = sequence;
     }
-    sortie
+    output
 }
 
-/// Le nom d'une variable désigne-t-il un secret ?
-fn nom_secret(nom: &str) -> bool {
-    let majuscules = nom.to_uppercase();
-    MOTS_SECRETS.iter().any(|mot| majuscules.contains(mot))
+/// Does the name of a variable designate a secret?
+fn secret_name(name: &str) -> bool {
+    let uppercase_chars = name.to_uppercase();
+    SECRET_WORDS
+        .iter()
+        .any(|word| uppercase_chars.contains(word))
 }
 
-/// Tronque un texte long pour un message.
-fn tronquer(texte: &str) -> String {
+/// Truncates a long text for a message.
+fn truncate(text: &str) -> String {
     const MAX: usize = 1500;
-    if texte.chars().count() > MAX {
-        let debut: String = texte.chars().take(MAX).collect();
-        format!("{debut}...")
+    if text.chars().count() > MAX {
+        let start: String = text.chars().take(MAX).collect();
+        format!("{start}...")
     } else {
-        texte.to_string()
+        text.to_string()
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Comparaison de XML pour `contient_xml` et `egal_xml`
+// XML comparison for `contains_xml` and `equal_xml`
 // ---------------------------------------------------------------------------------------
 
-/// Forme canonique : texte rogné (vide = absent), attributs `message-id` retirés puis triés,
-/// enfants canoniques triés par leur sérialisation.
-fn canonique(noeud: &NoeudXml) -> NoeudXml {
-    let texte = noeud
-        .texte
+/// Canonical form: text trimmed (empty = absent), attributes `message-id` removed then sorted,
+/// canonical children sorted by their serialization.
+fn canonical_form(node: &NodeXml) -> NodeXml {
+    let text = node
+        .text
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string);
-    let mut attributs: Vec<_> = noeud
-        .attributs
+    let mut attributes: Vec<_> = node
+        .attributes
         .iter()
-        .filter(|a| a.nom != "message-id")
+        .filter(|a| a.name != "message-id")
         .cloned()
         .collect();
-    attributs.sort_by(|a, b| (&a.espace_noms, &a.nom).cmp(&(&b.espace_noms, &b.nom)));
-    let mut enfants: Vec<NoeudXml> = noeud.enfants.iter().map(canonique).collect();
-    enfants.sort_by_key(NoeudXml::serialiser);
-    NoeudXml {
-        espace_noms: noeud.espace_noms.clone(),
-        nom: noeud.nom.clone(),
-        attributs,
-        enfants,
-        texte,
+    attributes.sort_by(|a, b| (&a.namespace_names, &a.name).cmp(&(&b.namespace_names, &b.name)));
+    let mut children: Vec<NodeXml> = node.children.iter().map(canonical_form).collect();
+    children.sort_by_key(NodeXml::serialize);
+    NodeXml {
+        namespace_names: node.namespace_names.clone(),
+        name: node.name.clone(),
+        attributes,
+        children,
+        text,
     }
 }
 
-/// `attendu` est-il inclus comme sous-arbre dans `observe` ? (arbres canoniques)
-fn inclus(observe: &NoeudXml, attendu: &NoeudXml) -> bool {
-    observe.espace_noms == attendu.espace_noms
-        && observe.nom == attendu.nom
-        && attendu
-            .attributs
+/// Is `expected` included as a subtree in `observe`? (canonical trees)
+fn included(observe: &NodeXml, expected: &NodeXml) -> bool {
+    observe.namespace_names == expected.namespace_names
+        && observe.name == expected.name
+        && expected
+            .attributes
             .iter()
-            .all(|a| observe.attributs.contains(a))
-        && (attendu.texte.is_none() || attendu.texte == observe.texte)
-        && attendu
-            .enfants
+            .all(|a| observe.attributes.contains(a))
+        && (expected.text.is_none() || expected.text == observe.text)
+        && expected
+            .children
             .iter()
-            .all(|e| observe.enfants.iter().any(|o| inclus(o, e)))
+            .all(|e| observe.children.iter().any(|o| included(o, e)))
 }
 
-/// Enveloppe les nœuds observés dans un `<data>` de même espace de noms que l'attendu.
-fn envelopper(observes: &[NoeudXml], attendu: &NoeudXml) -> NoeudXml {
-    NoeudXml {
-        espace_noms: attendu.espace_noms.clone(),
-        nom: "data".to_string(),
-        attributs: Vec::new(),
-        enfants: observes.to_vec(),
-        texte: None,
+/// Wraps the observed nodes in a `<data>` in the same namespace as the expected one.
+fn wrap(observed_items: &[NodeXml], expected: &NodeXml) -> NodeXml {
+    NodeXml {
+        namespace_names: expected.namespace_names.clone(),
+        name: "data".to_string(),
+        attributes: Vec::new(),
+        children: observed_items.to_vec(),
+        text: None,
     }
 }
 
-fn contient_xml(observes: &[NoeudXml], attendu: &NoeudXml) -> bool {
-    let attendu = canonique(attendu);
-    if attendu.nom == "data" {
-        inclus(&canonique(&envelopper(observes, &attendu)), &attendu)
+fn contains_xml(observed_items: &[NodeXml], expected: &NodeXml) -> bool {
+    let expected = canonical_form(expected);
+    if expected.name == "data" {
+        included(&canonical_form(&wrap(observed_items, &expected)), &expected)
     } else {
-        observes.iter().any(|o| inclus(&canonique(o), &attendu))
+        observed_items
+            .iter()
+            .any(|o| included(&canonical_form(o), &expected))
     }
 }
 
-fn egal_xml(observes: &[NoeudXml], attendu: &NoeudXml) -> bool {
-    let attendu = canonique(attendu);
-    if attendu.nom == "data" {
-        canonique(&envelopper(observes, &attendu)) == attendu
+fn equal_xml(observed_items: &[NodeXml], expected: &NodeXml) -> bool {
+    let expected = canonical_form(expected);
+    if expected.name == "data" {
+        canonical_form(&wrap(observed_items, &expected)) == expected
     } else {
-        observes.len() == 1 && canonique(&observes[0]) == attendu
+        observed_items.len() == 1 && canonical_form(&observed_items[0]) == expected
     }
 }
 
-fn serialiser_noeuds(noeuds: &[NoeudXml]) -> String {
-    noeuds.iter().map(NoeudXml::serialiser).collect::<String>()
+fn serialize_nodes(nodes: &[NodeXml]) -> String {
+    nodes.iter().map(NodeXml::serialize).collect::<String>()
 }
 
-/// Retire la déclaration `<?xml ...?>` d'un document.
-fn sans_declaration_xml(texte: &str) -> &str {
-    let texte = texte.trim_start_matches('\u{feff}').trim();
-    if texte.starts_with("<?xml")
-        && let Some(fin) = texte.find("?>")
+/// Removes the `<?xml ...?>` declaration from a document.
+fn without_xml_declaration(text: &str) -> &str {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.starts_with("<?xml")
+        && let Some(end) = text.find("?>")
     {
-        return texte[fin + 2..].trim();
+        return text[end + 2..].trim();
     }
-    texte
+    text
 }
 
-/// Contenu d'un `<config>` : si le texte est un document `<data>` ou `<config>` de l'espace de
-/// noms NETCONF, ce sont ses enfants ; sinon le texte lui-même.
-fn contenu_de_config(texte: &str) -> String {
-    match NoeudXml::analyser(texte) {
-        Ok(racine)
-            if (racine.nom == "data" || racine.nom == "config")
-                && racine
-                    .espace_noms
+/// Content of a `<config>`: if the text is a `<data>` or `<config>` document in the
+/// NETCONF namespace, these are its children; otherwise the text itself.
+fn content_of_config(text: &str) -> String {
+    match NodeXml::parse(text) {
+        Ok(root)
+            if (root.name == "data" || root.name == "config")
+                && root
+                    .namespace_names
                     .as_deref()
                     .is_none_or(|ns| ns == NS_NETCONF_BASE) =>
         {
-            serialiser_noeuds(&racine.enfants)
+            serialize_nodes(&root.children)
         }
-        _ => texte.to_string(),
+        _ => text.to_string(),
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution
+// Execution
 // ---------------------------------------------------------------------------------------
 
-/// Issue d'une étape qui n'a pas réussi.
-enum Echec {
-    /// Une attente n'est pas satisfaite : l'étape est `Echouee`.
-    Attente(String),
-    /// L'exécution ne peut pas continuer.
-    Fatale(ErreurScenario),
+/// Outcome of a step that did not succeed.
+enum Failure {
+    /// An expectation is not met: the step is `Unsuccessful`.
+    Waiting(String),
+    /// Execution cannot continue.
+    Fatal(ScenarioError),
 }
 
-impl From<ErreurScenario> for Echec {
-    fn from(e: ErreurScenario) -> Echec {
-        Echec::Fatale(e)
+impl From<ScenarioError> for Failure {
+    fn from(e: ScenarioError) -> Failure {
+        Failure::Fatal(e)
     }
 }
 
-fn execution(etape: &Etape, raison: impl Into<String>) -> Echec {
-    Echec::Fatale(ErreurScenario::Execution {
-        etape: etape.nom.clone(),
-        raison: raison.into(),
+fn execution(step: &Step, reason: impl Into<String>) -> Failure {
+    Failure::Fatal(ScenarioError::Execution {
+        step: step.name.clone(),
+        reason: reason.into(),
     })
 }
 
-fn attente(raison: impl Into<String>) -> Echec {
-    Echec::Attente(raison.into())
+fn waiting(reason: impl Into<String>) -> Failure {
+    Failure::Waiting(reason.into())
 }
 
-/// Ce que l'on observe dans une réponse.
+/// What is observed in a response.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Observe {
-    /// Le contenu de `<data>`.
-    Donnees,
-    /// Le contenu de `<rpc-reply>`.
-    Reponse,
+enum Observed {
+    /// The content of `<data>`.
+    Data,
+    /// The content of `<rpc-reply>`.
+    Response,
 }
 
-/// Un simulateur lancé par le moteur.
-struct SimulateurLance {
-    poignee: PoigneeSimulateur,
-    utilisateur: String,
-    mot_de_passe: String,
+/// A simulator launched by the engine.
+struct SimulatorLaunched {
+    handle: SimulatorHandle,
+    user: String,
+    password: String,
 }
 
-struct SimulateurGnmiLance {
-    poignee: Arc<crate::sim_gnmi::PoigneeSimulateurGnmi>,
+struct GnmiSimulatorLaunched {
+    handle: Arc<crate::sim_gnmi::GnmiSimulatorHandle>,
 }
 
-/// État d'une exécution.
-struct Moteur<'a> {
+/// State of an execution.
+struct Engine<'a> {
     scenario: &'a Scenario,
     options: &'a OptionsExecution,
-    /// Variables visibles : l'environnement, puis `variables` du scénario par-dessus.
+    /// Visible variables: the environment, then the scenario's `variables` on top.
     variables: BTreeMap<String, String>,
     secrets: Vec<String>,
-    simulateurs: BTreeMap<String, SimulateurLance>,
-    simulateurs_gnmi: BTreeMap<String, SimulateurGnmiLance>,
+    simulators: BTreeMap<String, SimulatorLaunched>,
+    simulators_gnmi: BTreeMap<String, GnmiSimulatorLaunched>,
     sessions: BTreeMap<(String, String), SessionNetconf>,
-    journaux_clos: BTreeMap<(String, String), Vec<MessageJournal>>,
-    reponses: BTreeMap<String, ReponseRpc>,
+    logs_closed: BTreeMap<(String, String), Vec<LogMessage>>,
+    responses: BTreeMap<String, RpcResponse>,
     cookies_http: BTreeMap<(String, String), String>,
     sessions_ssh: BTreeMap<(String, String), cli_ssh::SessionCli>,
 }
 
-/// Chaîne hexadécimale imprévisible de `n` blocs de 16 chiffres (identifiants des simulateurs
-/// internes ; l'état aléatoire de la bibliothèque standard est initialisé par le système).
-fn aleatoire_hex(prefixe: &str, blocs: usize) -> String {
+/// Unpredictable hexadecimal string of `n` blocks of 16 digits (identifiers of the
+/// internal simulators; the standard library's random state is seeded by the system).
+fn random_hex_value(path_prefix: &str, blocks: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
-    let heure = std::time::SystemTime::now()
+    let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let mut sortie = String::from(prefixe);
-    for i in 0..blocs {
+    let mut output = String::from(path_prefix);
+    for i in 0..blocks {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_usize(i);
-        h.write_u128(heure);
+        h.write_u128(time);
         h.write_u32(std::process::id());
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
-impl<'a> Moteur<'a> {
-    fn nouveau(scenario: &'a Scenario, options: &'a OptionsExecution) -> Moteur<'a> {
-        let mut variables = options.environnement.clone();
+impl<'a> Engine<'a> {
+    fn new(scenario: &'a Scenario, options: &'a OptionsExecution) -> Engine<'a> {
+        let mut variables = options.environment.clone();
         variables.extend(scenario.variables.clone());
         let mut secrets: Vec<String> = variables
             .iter()
-            .filter(|(nom, valeur)| nom_secret(nom) && !valeur.is_empty())
-            .map(|(_, valeur)| valeur.clone())
+            .filter(|(name, value)| secret_name(name) && !value.is_empty())
+            .map(|(_, value)| value.clone())
             .collect();
-        // une variable de scénario au nom secret citant `${NOM}` : sa valeur résolue est masquée
-        for (nom, valeur) in &scenario.variables {
-            if nom_secret(nom)
-                && let Ok(resolue) = substituer(valeur, &|n| variables.get(n).cloned())
+        // a scenario variable with a secret name citing `${NAME}`: its resolved value is masked
+        for (name, value) in &scenario.variables {
+            if secret_name(name)
+                && let Ok(resolue) = substitute(value, &|n| variables.get(n).cloned())
                 && !resolue.is_empty()
             {
                 secrets.push(resolue);
@@ -3259,356 +3245,356 @@ impl<'a> Moteur<'a> {
         }
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         secrets.dedup();
-        Moteur {
+        Engine {
             scenario,
             options,
             variables,
             secrets,
-            simulateurs: BTreeMap::new(),
-            simulateurs_gnmi: BTreeMap::new(),
+            simulators: BTreeMap::new(),
+            simulators_gnmi: BTreeMap::new(),
             sessions: BTreeMap::new(),
-            journaux_clos: BTreeMap::new(),
-            reponses: BTreeMap::new(),
+            logs_closed: BTreeMap::new(),
+            responses: BTreeMap::new(),
             cookies_http: BTreeMap::new(),
             sessions_ssh: BTreeMap::new(),
         }
     }
 
-    fn masquer(&self, texte: &str) -> String {
-        masquer_secrets(texte, &self.secrets)
+    fn mask(&self, text: &str) -> String {
+        mask_secrets(text, &self.secrets)
     }
 
-    fn masquer_erreur(&self, erreur: ErreurScenario) -> ErreurScenario {
-        match erreur {
-            ErreurScenario::Execution { etape, raison } => ErreurScenario::Execution {
-                etape,
-                raison: self.masquer(&raison),
+    fn mask_error(&self, error: ScenarioError) -> ScenarioError {
+        match error {
+            ScenarioError::Execution { step, reason } => ScenarioError::Execution {
+                step,
+                reason: self.mask(&reason),
             },
-            ErreurScenario::Ecriture { chemin, raison } => ErreurScenario::Ecriture {
-                chemin,
-                raison: self.masquer(&raison),
+            ScenarioError::Write { path, reason } => ScenarioError::Write {
+                path,
+                reason: self.mask(&reason),
             },
-            autre => autre,
+            other => other,
         }
     }
 
-    /// Remplace les `${NOM}` d'un texte.
-    fn resoudre(&self, texte: &str, etape: &Etape) -> Result<String, Echec> {
-        substituer(texte, &|nom| self.variables.get(nom).cloned()).map_err(|e| match e {
-            ErreurSubstitution::Manquante(nom) => {
-                Echec::Fatale(ErreurScenario::VariableManquante { nom })
+    /// Replaces the `${NAME}` in a text.
+    fn resolve(&self, text: &str, step: &Step) -> Result<String, Failure> {
+        substitute(text, &|name| self.variables.get(name).cloned()).map_err(|e| match e {
+            SubstitutionError::Missing(name) => {
+                Failure::Fatal(ScenarioError::MissingVariable { name })
             }
-            ErreurSubstitution::Syntaxe(raison) => execution(etape, raison),
+            SubstitutionError::Syntax(reason) => execution(step, reason),
         })
     }
 
-    fn nombre_u64(&self, valeur: &ValeurOuReference<u64>, etape: &Etape) -> Result<u64, Echec> {
-        match valeur {
-            ValeurOuReference::Valeur(n) => Ok(*n),
-            ValeurOuReference::Reference(r) => {
-                let texte = self.resoudre(r, etape)?;
-                texte.trim().parse::<u64>().map_err(|_| {
+    fn count_u64(&self, value: &ValueOrReference<u64>, step: &Step) -> Result<u64, Failure> {
+        match value {
+            ValueOrReference::DataValue(n) => Ok(*n),
+            ValueOrReference::Reference(r) => {
+                let text = self.resolve(r, step)?;
+                text.trim().parse::<u64>().map_err(|_| {
                     execution(
-                        etape,
-                        format!("valeur « {texte} » non convertible en nombre de secondes"),
+                        step,
+                        format!("valeur « {text} » non convertible en nombre de secondes"),
                     )
                 })
             }
         }
     }
 
-    fn nombre_u16(&self, valeur: &ValeurOuReference<u16>, etape: &Etape) -> Result<u16, Echec> {
-        match valeur {
-            ValeurOuReference::Valeur(n) => Ok(*n),
-            ValeurOuReference::Reference(r) => {
-                let texte = self.resoudre(r, etape)?;
-                texte.trim().parse::<u16>().map_err(|_| {
+    fn count_u16(&self, value: &ValueOrReference<u16>, step: &Step) -> Result<u16, Failure> {
+        match value {
+            ValueOrReference::DataValue(n) => Ok(*n),
+            ValueOrReference::Reference(r) => {
+                let text = self.resolve(r, step)?;
+                text.trim().parse::<u16>().map_err(|_| {
                     execution(
-                        etape,
-                        format!("valeur « {texte} » non convertible en numéro de port"),
+                        step,
+                        format!("valeur « {text} » non convertible en numéro de port"),
                     )
                 })
             }
         }
     }
 
-    /// Joue le scénario.
-    async fn derouler(&mut self) -> Result<RapportScenario, ErreurScenario> {
-        let mut resultats: Vec<ResultatEtape> = Vec::new();
-        let mut echec = false;
-        for etape in &self.scenario.etapes {
-            if echec {
-                resultats.push(ResultatEtape {
-                    nom: etape.nom.clone(),
-                    statut: StatutEtape::NonExecutee,
-                    duree_ms: 0,
+    /// Runs the scenario.
+    async fn step_through(&mut self) -> Result<ScenarioReport, ScenarioError> {
+        let mut results: Vec<StepResult> = Vec::new();
+        let mut failure = false;
+        for step in &self.scenario.steps {
+            if failure {
+                results.push(StepResult {
+                    name: step.name.clone(),
+                    status: StepStatus::NotExecuted,
+                    duration_ms: 0,
                 });
                 continue;
             }
-            let debut = Instant::now();
-            let mut issue = self.jouer_etape(etape).await;
-            let duree_ms = u64::try_from(debut.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if let Some(maximum) = etape.attendu.as_ref().and_then(|a| a.duree_max_ms)
-                && duree_ms > maximum
+            let start = Instant::now();
+            let mut issue = self.play_step(step).await;
+            let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if let Some(maximum) = step.expected.as_ref().and_then(|a| a.max_duration_ms)
+                && duration_ms > maximum
                 && issue.is_ok()
             {
-                issue = Err(attente(format!(
-                    "durée {duree_ms} ms supérieure au maximum de {maximum} ms"
+                issue = Err(waiting(format!(
+                    "durée {duration_ms} ms supérieure au maximum de {maximum} ms"
                 )));
             }
-            let statut = match issue {
-                Ok(()) => StatutEtape::Reussie,
-                Err(Echec::Attente(raison)) => {
-                    echec = true;
-                    StatutEtape::Echouee(self.masquer(&raison))
+            let status = match issue {
+                Ok(()) => StepStatus::Successful,
+                Err(Failure::Waiting(reason)) => {
+                    failure = true;
+                    StepStatus::Unsuccessful(self.mask(&reason))
                 }
-                Err(Echec::Fatale(erreur)) => return Err(self.masquer_erreur(erreur)),
+                Err(Failure::Fatal(error)) => return Err(self.mask_error(error)),
             };
-            resultats.push(ResultatEtape {
-                nom: etape.nom.clone(),
-                statut,
-                duree_ms,
+            results.push(StepResult {
+                name: step.name.clone(),
+                status,
+                duration_ms,
             });
         }
-        Ok(RapportScenario {
-            nom: self.scenario.nom.clone(),
-            reussi: !echec,
-            etapes: resultats,
+        Ok(ScenarioReport {
+            name: self.scenario.name.clone(),
+            succeeded: !failure,
+            steps: results,
         })
     }
 
-    /// Ferme les sessions puis arrête les simulateurs, quoi qu'il se soit passé.
-    async fn nettoyer(&mut self) {
+    /// Closes the sessions then stops the simulators, whatever happened.
+    async fn clean(&mut self) {
         for (_, session) in std::mem::take(&mut self.sessions_ssh) {
-            let _ = fermer_ssh_borne(session.fermer()).await;
+            let _ = close_ssh_bound(session.close()).await;
         }
         for (_, session) in std::mem::take(&mut self.sessions) {
             let _ = tokio::time::timeout(Duration::from_secs(5), session.close_session()).await;
         }
-        for (_, simulateur) in std::mem::take(&mut self.simulateurs) {
-            simulateur.poignee.arreter().await;
+        for (_, simulator) in std::mem::take(&mut self.simulators) {
+            simulator.handle.stop().await;
         }
-        for (_, simulateur) in std::mem::take(&mut self.simulateurs_gnmi) {
-            if let Ok(poignee) = Arc::try_unwrap(simulateur.poignee) {
-                poignee.arreter().await;
+        for (_, simulator) in std::mem::take(&mut self.simulators_gnmi) {
+            if let Ok(handle) = Arc::try_unwrap(simulator.handle) {
+                handle.stop().await;
             }
         }
     }
 
-    async fn jouer_etape(&mut self, etape: &'a Etape) -> Result<(), Echec> {
-        let Some(delai) = &etape.delai_s else {
-            return self.action(etape).await;
+    async fn play_step(&mut self, step: &'a Step) -> Result<(), Failure> {
+        let Some(timeout) = &step.timeout_s else {
+            return self.action(step).await;
         };
-        let secondes = self.nombre_u64(delai, etape)?;
-        match tokio::time::timeout(Duration::from_secs(secondes), self.action(etape)).await {
+        let seconds = self.count_u64(timeout, step)?;
+        match tokio::time::timeout(Duration::from_secs(seconds), self.action(step)).await {
             Ok(issue) => issue,
-            Err(_) => Err(execution(etape, format!("délai de {secondes} s dépassé"))),
+            Err(_) => Err(execution(step, format!("délai de {seconds} s dépassé"))),
         }
     }
 
-    fn nom_cible<'e>(&self, etape: &'e Etape) -> Result<&'e str, Echec> {
-        etape
-            .cible
+    fn target_name<'e>(&self, step: &'e Step) -> Result<&'e str, Failure> {
+        step.target
             .as_deref()
-            .ok_or_else(|| execution(etape, "l'étape n'a pas de cible"))
+            .ok_or_else(|| execution(step, "l'étape n'a pas de cible"))
     }
 
-    fn session_mut(&mut self, etape: &Etape) -> Result<&mut SessionNetconf, Echec> {
-        let cle = (self.nom_cible(etape)?.to_string(), etape.session.clone());
-        self.sessions.get_mut(&cle).ok_or_else(|| {
+    fn session_mut(&mut self, step: &Step) -> Result<&mut SessionNetconf, Failure> {
+        let key = (self.target_name(step)?.to_string(), step.session.clone());
+        self.sessions.get_mut(&key).ok_or_else(|| {
             execution(
-                etape,
-                format!("la session « {} » n'est pas ouverte", etape.session),
+                step,
+                format!("la session « {} » n'est pas ouverte", step.session),
             )
         })
     }
 
-    async fn action(&mut self, etape: &Etape) -> Result<(), Echec> {
-        match &etape.action {
-            Action::Connecter => self.connecter(etape).await,
-            Action::Rpc { contenu } => {
-                let xml = self.contenu_xml(contenu, etape)?;
-                let reponse = self.session_mut(etape)?.rpc(&xml).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+    async fn action(&mut self, step: &Step) -> Result<(), Failure> {
+        match &step.action {
+            Action::Connect => self.connect(step).await,
+            Action::Rpc { content } => {
+                let xml = self.xml_content(content, step)?;
+                let response = self.session_mut(step)?.rpc(&xml).await;
+                self.after_response(step, response, Observed::Response)
             }
-            Action::GetConfig { source, filtre } => {
-                let filtre = self.filtre(filtre.as_ref(), etape)?;
-                let reponse = self
-                    .session_mut(etape)?
-                    .get_config(*source, filtre.as_deref())
+            Action::GetConfig { source, filter } => {
+                let filter = self.filter(filter.as_ref(), step)?;
+                let response = self
+                    .session_mut(step)?
+                    .get_config(*source, filter.as_deref())
                     .await;
-                self.apres_reponse(etape, reponse, Observe::Donnees)
+                self.after_response(step, response, Observed::Data)
             }
             Action::EditConfig {
-                cible,
+                target,
                 config,
-                operation_defaut,
-                option_erreur,
+                default_operation,
+                option_error,
             } => {
-                let texte = self.contenu_config(config, etape)?;
+                let text = self.config_content(config, step)?;
                 let options = OptionsEdition {
-                    operation_defaut: *operation_defaut,
-                    option_erreur: *option_erreur,
+                    default_operation: *default_operation,
+                    option_error: *option_error,
                 };
-                let reponse = self
-                    .session_mut(etape)?
-                    .edit_config(*cible, &texte, options)
+                let response = self
+                    .session_mut(step)?
+                    .edit_config(*target, &text, options)
                     .await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                self.after_response(step, response, Observed::Response)
             }
-            Action::CopyConfig { cible, source } => {
-                let texte = self.source_copie(source, etape)?;
-                let reponse = self.session_mut(etape)?.copy_config(*cible, &texte).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+            Action::CopyConfig { target, source } => {
+                let text = self.source_copy(source, step)?;
+                let response = self.session_mut(step)?.copy_config(*target, &text).await;
+                self.after_response(step, response, Observed::Response)
             }
             Action::DeleteConfig { datastore } => {
-                let reponse = self.session_mut(etape)?.delete_config(*datastore).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.delete_config(*datastore).await;
+                self.after_response(step, response, Observed::Response)
             }
             Action::Lock { datastore } => {
-                let reponse = self.session_mut(etape)?.lock(*datastore).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.lock(*datastore).await;
+                self.after_response(step, response, Observed::Response)
             }
             Action::Unlock { datastore } => {
-                let reponse = self.session_mut(etape)?.unlock(*datastore).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.unlock(*datastore).await;
+                self.after_response(step, response, Observed::Response)
             }
-            Action::Get { filtre } => {
-                let filtre = self.filtre(filtre.as_ref(), etape)?;
-                let reponse = self.session_mut(etape)?.get(filtre.as_deref()).await;
-                self.apres_reponse(etape, reponse, Observe::Donnees)
+            Action::Get { filter } => {
+                let filter = self.filter(filter.as_ref(), step)?;
+                let response = self.session_mut(step)?.get(filter.as_deref()).await;
+                self.after_response(step, response, Observed::Data)
             }
             Action::Commit => {
-                let reponse = self.session_mut(etape)?.commit().await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.commit().await;
+                self.after_response(step, response, Observed::Response)
             }
             Action::DiscardChanges => {
-                let reponse = self.session_mut(etape)?.discard_changes().await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.discard_changes().await;
+                self.after_response(step, response, Observed::Response)
             }
-            Action::KillSession { session_de } => {
-                let cle = (self.nom_cible(etape)?.to_string(), session_de.clone());
+            Action::KillSession { session_of } => {
+                let key = (self.target_name(step)?.to_string(), session_of.clone());
                 let id = self
                     .sessions
-                    .get(&cle)
+                    .get(&key)
                     .map(SessionNetconf::id_session)
                     .ok_or_else(|| {
                         execution(
-                            etape,
-                            format!("la session « {session_de} » n'est pas ouverte"),
+                            step,
+                            format!("la session « {session_of} » n'est pas ouverte"),
                         )
                     })?;
-                let reponse = self.session_mut(etape)?.kill_session(id).await;
-                self.apres_reponse(etape, reponse, Observe::Reponse)
+                let response = self.session_mut(step)?.kill_session(id).await;
+                self.after_response(step, response, Observed::Response)
             }
-            Action::CloseSession => self.fermer_session(etape).await,
-            Action::Capturer { contenu, vers } => self.capturer(etape, contenu, vers).await,
-            Action::Comparer {
+            Action::CloseSession => self.close_session(step).await,
+            Action::Capture { content, to } => self.capture(step, content, to).await,
+            Action::Compare {
                 a,
                 b,
                 aspects,
-                regles,
-            } => self.comparer(etape, a, b, aspects, regles.as_deref()),
-            Action::Attendre { secondes } => {
-                let secondes = self.nombre_u64(secondes, etape)?;
-                tokio::time::sleep(Duration::from_secs(secondes)).await;
+                rules,
+            } => self.compare(step, a, b, aspects, rules.as_deref()),
+            Action::Wait { seconds } => {
+                let seconds = self.count_u64(seconds, step)?;
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
                 Ok(())
             }
-            Action::Programme { nom, arguments } => self.programme(etape, nom, arguments).await,
-            Action::Gnmi { commande } => self.executer_gnmi(etape, commande.valeur()).await,
-            Action::Kit { profil, controles } => self.executer_kit(etape, profil, controles).await,
-            Action::Restconf { .. } => restconf::executer(self, etape).await,
-            Action::Jsonrpc { .. } => jsonrpc::executer(self, etape).await,
-            Action::CliSsh { .. } => cli_ssh::executer(self, etape).await,
-            Action::Parallele {
+            Action::Program { name, arguments } => self.program(step, name, arguments).await,
+            Action::Gnmi { command } => self.execute_gnmi(step, command.value()).await,
+            Action::Kit { profile, checks } => self.execute_kit(step, profile, checks).await,
+            Action::Restconf { .. } => restconf::execute(self, step).await,
+            Action::Jsonrpc { .. } => jsonrpc::execute(self, step).await,
+            Action::CliSsh { .. } => cli_ssh::execute(self, step).await,
+            Action::Parallel {
                 repetitions,
                 branches,
-            } => restconf::executer_parallele(self, etape, *repetitions, branches).await,
+            } => restconf::execute_parallel(self, step, *repetitions, branches).await,
         }
     }
 
-    async fn assurer_simulateur_gnmi(&mut self, cible: &str, etape: &Etape) -> Result<(), Echec> {
-        if self.simulateurs_gnmi.contains_key(cible) {
+    async fn ensure_simulator_gnmi(&mut self, target: &str, step: &Step) -> Result<(), Failure> {
+        if self.simulators_gnmi.contains_key(target) {
             return Ok(());
         }
-        let definition = match self.scenario.cibles.get(cible) {
-            Some(Cible::SimulateurGnmi(c)) => c.clone(),
-            _ => return Err(execution(etape, "la cible n'est pas un simulateur gNMI")),
+        let definition = match self.scenario.targets.get(target) {
+            Some(Target::GnmiSimulator(c)) => c.clone(),
+            _ => return Err(execution(step, "la cible n'est pas un simulateur gNMI")),
         };
-        let tls =
-            crate::sim_gnmi::FixtureTls::generer(&crate::sim_gnmi::OptionsFixtureTls::par_defaut())
-                .map_err(|e| {
-                    execution(
-                        etape,
-                        format!("génération TLS du simulateur gNMI impossible : {e}"),
-                    )
-                })?;
+        let tls = crate::sim_gnmi::FixtureTls::generate(
+            &crate::sim_gnmi::OptionsFixtureTls::by_default(),
+        )
+        .map_err(|e| {
+            execution(
+                step,
+                format!("génération TLS du simulateur gNMI impossible : {e}"),
+            )
+        })?;
         let config = gnmi::config(
-            cible,
-            &definition.donnees_initiales,
+            target,
+            &definition.data_initial,
             &definition.mode_datastore,
             &tls,
         )
-        .map_err(|e| execution(etape, e))?;
-        let poignee = crate::sim_gnmi::SimulateurGnmi::demarrer(config)
+        .map_err(|e| execution(step, e))?;
+        let handle = crate::sim_gnmi::GnmiSimulator::start(config)
             .await
             .map_err(|e| {
                 execution(
-                    etape,
+                    step,
                     format!("démarrage du simulateur gNMI impossible : {e}"),
                 )
             })?;
-        self.simulateurs_gnmi.insert(
-            cible.to_string(),
-            SimulateurGnmiLance {
-                poignee: Arc::new(poignee),
+        self.simulators_gnmi.insert(
+            target.to_string(),
+            GnmiSimulatorLaunched {
+                handle: Arc::new(handle),
             },
         );
         Ok(())
     }
 
-    async fn executer_gnmi(
+    async fn execute_gnmi(
         &mut self,
-        etape: &Etape,
-        commande: &serde_json::Value,
-    ) -> Result<(), Echec> {
-        let cible = self.nom_cible(etape)?.to_string();
-        self.assurer_simulateur_gnmi(&cible, etape).await?;
-        let lance = self
-            .simulateurs_gnmi
-            .get(&cible)
-            .ok_or_else(|| execution(etape, "simulateur gNMI non lancé"))?;
-        gnmi::executer(commande, etape.attendu.as_ref(), &lance.poignee)
+        step: &Step,
+        command: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let target = self.target_name(step)?.to_string();
+        self.ensure_simulator_gnmi(&target, step).await?;
+        let launched = self
+            .simulators_gnmi
+            .get(&target)
+            .ok_or_else(|| execution(step, "simulateur gNMI non lancé"))?;
+        gnmi::execute(command, step.expected.as_ref(), &launched.handle)
             .await
-            .map_err(attente)
+            .map_err(waiting)
     }
 
-    async fn executer_kit(
+    async fn execute_kit(
         &mut self,
-        etape: &Etape,
-        profil: &str,
-        controles: &[String],
-    ) -> Result<(), Echec> {
-        let cible = self.nom_cible(etape)?.to_string();
-        self.assurer_simulateur_gnmi(&cible, etape).await?;
-        if !chemin_relatif_sur(profil) {
+        step: &Step,
+        profile: &str,
+        checks: &[String],
+    ) -> Result<(), Failure> {
+        let target = self.target_name(step)?.to_string();
+        self.ensure_simulator_gnmi(&target, step).await?;
+        if !relative_path_on(profile) {
             return Err(execution(
-                etape,
+                step,
                 "chemin de profil hors du dossier du scénario",
             ));
         }
-        let lance = self
-            .simulateurs_gnmi
-            .get(&cible)
-            .ok_or_else(|| execution(etape, "simulateur gNMI non lancé"))?;
-        let chemin = self.scenario.dossier.join(profil);
-        let (verdicts, niveau) = kit::executer(&chemin, controles, lance.poignee.clone())
+        let launched = self
+            .simulators_gnmi
+            .get(&target)
+            .ok_or_else(|| execution(step, "simulateur gNMI non lancé"))?;
+        let path = self.scenario.folder.join(profile);
+        let (verdicts, level) = kit::execute(&path, checks, launched.handle.clone())
             .await
-            .map_err(attente)?;
-        if let Some(attendu) = &etape.attendu {
-            for (code, verdict) in &attendu.verdicts_kit {
+            .map_err(waiting)?;
+        if let Some(expected) = &step.expected {
+            for (code, verdict) in &expected.verdicts_kit {
                 if verdicts.iter().find(|(c, _)| c == code).map(|(_, v)| v) != Some(verdict) {
-                    return Err(attente(format!(
+                    return Err(waiting(format!(
                         "{code} : verdict attendu {verdict}, obtenu {}",
                         verdicts
                             .iter()
@@ -3617,412 +3603,405 @@ impl<'a> Moteur<'a> {
                     )));
                 }
             }
-            if attendu
-                .niveau_atteint
+            if expected
+                .level_reached
                 .as_deref()
-                .is_some_and(|v| v != niveau)
+                .is_some_and(|v| v != level)
             {
-                return Err(attente(format!(
-                    "niveau atteint attendu {}, obtenu {niveau}",
-                    attendu.niveau_atteint.as_deref().unwrap_or_default()
+                return Err(waiting(format!(
+                    "niveau atteint attendu {}, obtenu {level}",
+                    expected.level_reached.as_deref().unwrap_or_default()
                 )));
             }
         }
         for (code, verdict) in &verdicts {
-            let echec_attendu = etape
-                .attendu
+            let expected_failure = step
+                .expected
                 .as_ref()
-                .and_then(|attendu| attendu.verdicts_kit.get(code))
-                .is_some_and(|attendu| attendu == "echoue");
-            if verdict == "echoue" && !echec_attendu {
-                return Err(attente(format!("contrôle {code} en échec")));
+                .and_then(|expected| expected.verdicts_kit.get(code))
+                .is_some_and(|expected| expected == "echoue");
+            if verdict == "echoue" && !expected_failure {
+                return Err(waiting(format!("contrôle {code} en échec")));
             }
         }
         Ok(())
     }
 
-    // --- entrées XML --------------------------------------------------------------------
+    // --- XML inputs --------------------------------------------------------------------
 
-    /// Lit un fichier du scénario ou de la capture.
-    fn lire_fichier(&self, chemin: &str, etape: &Etape) -> Result<(String, bool), Echec> {
-        let chemin = self.resoudre(chemin, etape)?;
-        let (complet, capture) = match chemin.strip_prefix(PREFIXE_CAPTURE) {
-            Some(reste) => {
-                if !chemin_relatif_sur(reste) {
+    /// Reads a file of the scenario or of the capture.
+    fn read_file(&self, path: &str, step: &Step) -> Result<(String, bool), Failure> {
+        let path = self.resolve(path, step)?;
+        let (complete, capture) = match path.strip_prefix(CAPTURE_PREFIX) {
+            Some(remains) => {
+                if !relative_path_on(remains) {
                     return Err(execution(
-                        etape,
-                        format!("chemin de capture « {reste} » refusé"),
+                        step,
+                        format!("chemin de capture « {remains} » refusé"),
                     ));
                 }
-                (self.options.dossier_captures.join(reste), true)
+                (self.options.folder_captures.join(remains), true)
             }
-            None => (self.scenario.dossier.join(&chemin), false),
+            None => (self.scenario.folder.join(&path), false),
         };
-        let taille = std::fs::metadata(&complet)
+        let size = std::fs::metadata(&complete)
             .map_err(|e| {
                 execution(
-                    etape,
-                    format!("lecture de {} impossible : {e}", complet.display()),
+                    step,
+                    format!("lecture de {} impossible : {e}", complete.display()),
                 )
             })?
             .len();
-        if taille > TAILLE_MAX_FICHIER_SCENARIO {
-            return Err(execution(etape, "fichier d'étape supérieur à 4 Mio"));
+        if size > SCENARIO_FILE_SIZE_MAX {
+            return Err(execution(step, "fichier d'étape supérieur à 4 Mio"));
         }
-        let texte = std::fs::read_to_string(&complet).map_err(|e| {
+        let text = std::fs::read_to_string(&complete).map_err(|e| {
             execution(
-                etape,
-                format!("lecture de {} impossible : {e}", complet.display()),
+                step,
+                format!("lecture de {} impossible : {e}", complete.display()),
             )
         })?;
-        Ok((texte, capture))
+        Ok((text, capture))
     }
 
-    /// Texte XML d'une source ; `(texte, vient_d_un_fichier)`.
-    fn charger_xml(&self, source: &SourceXml, etape: &Etape) -> Result<(String, bool), Echec> {
+    /// XML text of a source; `(text, vient_d_un_fichier)`.
+    fn load_xml(&self, source: &SourceXml, step: &Step) -> Result<(String, bool), Failure> {
         match source {
-            SourceXml::Xml(xml) => Ok((self.resoudre(xml, etape)?, false)),
-            SourceXml::Fichier(chemin) => {
-                let (texte, capture) = self.lire_fichier(chemin, etape)?;
-                // une capture est lue telle quelle ; un fichier du scénario peut avoir des variables
-                let texte = if capture {
-                    texte
+            SourceXml::Xml(xml) => Ok((self.resolve(xml, step)?, false)),
+            SourceXml::File(path) => {
+                let (text, capture) = self.read_file(path, step)?;
+                // a capture is read as is; a scenario file may contain variables
+                let text = if capture {
+                    text
                 } else {
-                    self.resoudre(&texte, etape)?
+                    self.resolve(&text, step)?
                 };
-                Ok((sans_declaration_xml(&texte).to_string(), true))
+                Ok((without_xml_declaration(&text).to_string(), true))
             }
         }
     }
 
-    fn contenu_xml(&self, source: &SourceXml, etape: &Etape) -> Result<String, Echec> {
-        Ok(self.charger_xml(source, etape)?.0)
+    fn xml_content(&self, source: &SourceXml, step: &Step) -> Result<String, Failure> {
+        Ok(self.load_xml(source, step)?.0)
     }
 
-    fn filtre(&self, filtre: Option<&SourceXml>, etape: &Etape) -> Result<Option<String>, Echec> {
-        filtre.map(|f| self.contenu_xml(f, etape)).transpose()
+    fn filter(&self, filter: Option<&SourceXml>, step: &Step) -> Result<Option<String>, Failure> {
+        filter.map(|f| self.xml_content(f, step)).transpose()
     }
 
-    /// Contenu de `<config>` d'un `edit-config`.
-    fn contenu_config(&self, source: &SourceXml, etape: &Etape) -> Result<String, Echec> {
-        let (texte, fichier) = self.charger_xml(source, etape)?;
-        Ok(if fichier {
-            contenu_de_config(&texte)
-        } else {
-            texte
-        })
+    /// Content of `<config>` of a `edit-config`.
+    fn config_content(&self, source: &SourceXml, step: &Step) -> Result<String, Failure> {
+        let (text, file) = self.load_xml(source, step)?;
+        Ok(if file { content_of_config(&text) } else { text })
     }
 
-    /// Contenu de `<source>` d'un `copy-config`.
-    fn source_copie(&self, source: &SourceXml, etape: &Etape) -> Result<String, Echec> {
-        let (texte, fichier) = self.charger_xml(source, etape)?;
-        if !fichier {
-            return Ok(texte);
+    /// Content of `<source>` of a `copy-config`.
+    fn source_copy(&self, source: &SourceXml, step: &Step) -> Result<String, Failure> {
+        let (text, file) = self.load_xml(source, step)?;
+        if !file {
+            return Ok(text);
         }
-        Ok(match NoeudXml::analyser(&texte) {
-            Ok(racine)
-                if (racine.nom == "data" || racine.nom == "config")
-                    && racine
-                        .espace_noms
+        Ok(match NodeXml::parse(&text) {
+            Ok(root)
+                if (root.name == "data" || root.name == "config")
+                    && root
+                        .namespace_names
                         .as_deref()
                         .is_none_or(|ns| ns == NS_NETCONF_BASE) =>
             {
-                format!("<config>{}</config>", serialiser_noeuds(&racine.enfants))
+                format!("<config>{}</config>", serialize_nodes(&root.children))
             }
-            _ => texte,
+            _ => text,
         })
     }
 
-    fn xml_attendu(
+    fn xml_expected(
         &self,
         source: &SourceXml,
-        champ: &str,
-        etape: &Etape,
-    ) -> Result<NoeudXml, Echec> {
-        let (texte, _) = self.charger_xml(source, etape)?;
-        NoeudXml::analyser(&texte)
-            .map_err(|e| execution(etape, format!("{champ} : XML attendu invalide ({e})")))
+        field: &str,
+        step: &Step,
+    ) -> Result<NodeXml, Failure> {
+        let (text, _) = self.load_xml(source, step)?;
+        NodeXml::parse(&text)
+            .map_err(|e| execution(step, format!("{field} : XML attendu invalide ({e})")))
     }
 
-    // --- connexion ----------------------------------------------------------------------
+    // --- connection ----------------------------------------------------------------------
 
-    async fn connecter(&mut self, etape: &Etape) -> Result<(), Echec> {
-        let nom_cible = self.nom_cible(etape)?.to_string();
-        let cible = self
+    async fn connect(&mut self, step: &Step) -> Result<(), Failure> {
+        let target_name = self.target_name(step)?.to_string();
+        let target = self
             .scenario
-            .cibles
-            .get(&nom_cible)
-            .ok_or_else(|| execution(etape, format!("cible « {nom_cible} » inconnue")))?;
-        let parametres = match cible {
-            Cible::Netconf(c) => self.parametres_netconf(c, etape)?,
-            Cible::Simulateur(c) => {
-                self.assurer_simulateur(&nom_cible, c, etape).await?;
-                self.parametres_simulateur(&nom_cible, etape)?
+            .targets
+            .get(&target_name)
+            .ok_or_else(|| execution(step, format!("cible « {target_name} » inconnue")))?;
+        let parameters = match target {
+            Target::Netconf(c) => self.parameters_netconf(c, step)?,
+            Target::Simulator(c) => {
+                self.ensure_simulator(&target_name, c, step).await?;
+                self.parameters_simulator(&target_name, step)?
             }
-            Cible::SimulateurGnmi(_) => {
+            Target::GnmiSimulator(_) => {
                 return Err(execution(
-                    etape,
+                    step,
                     "une cible gNMI ne peut pas ouvrir de session NETCONF",
                 ));
             }
-            Cible::Http(_) | Cible::Ssh(_) => {
+            Target::Http(_) | Target::Ssh(_) => {
                 return Err(execution(
-                    etape,
+                    step,
                     "connecter NETCONF ne peut pas viser une cible HTTP ou SSH",
                 ));
             }
         };
-        let echec_attendu = etape.attendu.as_ref().is_some_and(|a| a.echec_connexion);
-        match ClientNetconf::connecter(parametres).await {
+        let expected_failure = step.expected.as_ref().is_some_and(|a| a.connection_failure);
+        match ClientNetconf::connect(parameters).await {
             Ok(session) => {
-                if echec_attendu {
+                if expected_failure {
                     let _ = session.close_session().await;
-                    return Err(attente(
+                    return Err(waiting(
                         "la connexion a réussi alors qu'un échec était attendu (echec_connexion)",
                     ));
                 }
-                let cle = (nom_cible, etape.session.clone());
-                if let Some(ancienne) = self.sessions.insert(cle, session) {
-                    let _ = ancienne.close_session().await;
+                let key = (target_name, step.session.clone());
+                if let Some(former) = self.sessions.insert(key, session) {
+                    let _ = former.close_session().await;
                 }
-                self.verifier_capacites(etape)
+                self.verify_capabilities(step)
             }
-            Err(_) if echec_attendu => Ok(()),
-            Err(e) => Err(execution(etape, e.to_string())),
+            Err(_) if expected_failure => Ok(()),
+            Err(e) => Err(execution(step, e.to_string())),
         }
     }
 
-    fn parametres_netconf(
+    fn parameters_netconf(
         &self,
-        c: &CibleNetconf,
-        etape: &Etape,
-    ) -> Result<ParametresConnexion, Echec> {
-        let delai_s = match &c.delai_s {
-            Some(d) => self.nombre_u64(d, etape)?,
-            None => DELAI_DEFAUT_S,
+        c: &NetconfTarget,
+        step: &Step,
+    ) -> Result<ConnectionParameters, Failure> {
+        let timeout_s = match &c.timeout_s {
+            Some(d) => self.count_u64(d, step)?,
+            None => DEFAULT_TIMEOUT_S,
         };
-        let cle_hote = match &c.empreinte {
-            Some(e) => PolitiqueCleHote::Empreinte(self.resoudre(e, etape)?),
-            None => PolitiqueCleHote::AccepterTout,
+        let host_key = match &c.fingerprint {
+            Some(e) => HostKeyPolicy::Fingerprint(self.resolve(e, step)?),
+            None => HostKeyPolicy::AcceptEverything,
         };
-        Ok(ParametresConnexion {
-            hote: self.resoudre(&c.hote, etape)?,
-            port: self.nombre_u16(&c.port, etape)?,
-            utilisateur: self.resoudre(&c.utilisateur, etape)?,
-            secret: Secret::MotDePasse(self.resoudre(&c.mot_de_passe, etape)?),
-            cle_hote,
-            delai: Duration::from_secs(delai_s),
+        Ok(ConnectionParameters {
+            host: self.resolve(&c.host, step)?,
+            port: self.count_u16(&c.port, step)?,
+            user: self.resolve(&c.user, step)?,
+            secret: Secret::Password(self.resolve(&c.password, step)?),
+            host_key,
+            timeout: Duration::from_secs(timeout_s),
             versions: vec![VersionBase::V1_0, VersionBase::V1_1],
         })
     }
 
-    fn parametres_simulateur(
+    fn parameters_simulator(
         &self,
-        nom: &str,
-        etape: &Etape,
-    ) -> Result<ParametresConnexion, Echec> {
+        name: &str,
+        step: &Step,
+    ) -> Result<ConnectionParameters, Failure> {
         let sim = self
-            .simulateurs
-            .get(nom)
-            .ok_or_else(|| execution(etape, format!("simulateur « {nom} » non lancé")))?;
-        Ok(ParametresConnexion {
-            hote: "127.0.0.1".to_string(),
-            port: sim.poignee.adresse().port(),
-            utilisateur: sim.utilisateur.clone(),
-            secret: Secret::MotDePasse(sim.mot_de_passe.clone()),
-            cle_hote: PolitiqueCleHote::Empreinte(sim.poignee.empreinte_cle_hote()),
-            delai: Duration::from_secs(DELAI_DEFAUT_S),
+            .simulators
+            .get(name)
+            .ok_or_else(|| execution(step, format!("simulateur « {name} » non lancé")))?;
+        Ok(ConnectionParameters {
+            host: "127.0.0.1".to_string(),
+            port: sim.handle.address().port(),
+            user: sim.user.clone(),
+            secret: Secret::Password(sim.password.clone()),
+            host_key: HostKeyPolicy::Fingerprint(sim.handle.fingerprint_host_key()),
+            timeout: Duration::from_secs(DEFAULT_TIMEOUT_S),
             versions: vec![VersionBase::V1_0, VersionBase::V1_1],
         })
     }
 
-    /// Lance le simulateur d'une cible `simulateur` s'il ne l'est pas déjà.
-    async fn assurer_simulateur(
+    /// Starts the simulator of a target `simulator` if it is not already running.
+    async fn ensure_simulator(
         &mut self,
-        nom: &str,
-        cible: &CibleSimulateur,
-        etape: &Etape,
-    ) -> Result<(), Echec> {
-        if self.simulateurs.contains_key(nom) {
+        name: &str,
+        target: &SimulatorTarget,
+        step: &Step,
+    ) -> Result<(), Failure> {
+        if self.simulators.contains_key(name) {
             return Ok(());
         }
-        let utilisateur = aleatoire_hex("u", 2);
-        let mot_de_passe = aleatoire_hex("m", 3);
-        let mut config = ConfigSimulateur::nouvelle(
-            nom,
-            Authentification::MotDePasse {
-                utilisateur: utilisateur.clone(),
-                mot_de_passe: mot_de_passe.clone(),
+        let user = random_hex_value("u", 2);
+        let password = random_hex_value("m", 3);
+        let mut config = ConfigSimulator::new_value(
+            name,
+            Authentication::Password {
+                user: user.clone(),
+                password: password.clone(),
             },
         );
-        config.capacites_supplementaires = cible.capacites.clone();
-        if let Some(chemin) = &cible.config_initiale {
-            let texte = self.lire_du_scenario(chemin, etape)?;
-            let racine = NoeudXml::analyser(&texte).map_err(|e| {
-                execution(
-                    etape,
-                    format!("config_initiale « {chemin} » invalide : {e}"),
-                )
+        config.capabilities_additional = target.capabilities.clone();
+        if let Some(path) = &target.config_initial {
+            let text = self.read_from_scenario(path, step)?;
+            let root = NodeXml::parse(&text).map_err(|e| {
+                execution(step, format!("config_initiale « {path} » invalide : {e}"))
             })?;
-            config.config_initiale = Some(Arc::new(racine));
+            config.config_initial = Some(Arc::new(root));
         }
-        if let Some(chemin) = &cible.schema {
-            let texte = self.lire_du_scenario(chemin, etape)?;
-            config.schema = SchemaLeger::depuis_yaml(&texte)
-                .map_err(|e| execution(etape, format!("schema « {chemin} » invalide : {e}")))?;
+        if let Some(path) = &target.schema {
+            let text = self.read_from_scenario(path, step)?;
+            config.schema = LightSchema::from_yaml(&text)
+                .map_err(|e| execution(step, format!("schema « {path} » invalide : {e}")))?;
         }
-        if let Some(chemin) = &cible.comportements {
-            let texte = self.lire_du_scenario(chemin, etape)?;
-            config.comportements = Comportements::depuis_yaml(&texte).map_err(|e| {
-                execution(etape, format!("comportements « {chemin} » invalides : {e}"))
+        if let Some(path) = &target.behaviors {
+            let text = self.read_from_scenario(path, step)?;
+            config.behaviors = Behaviors::from_yaml(&text).map_err(|e| {
+                execution(step, format!("comportements « {path} » invalides : {e}"))
             })?;
         }
-        let poignee = Simulateur::demarrer(config)
+        let handle = Simulator::start(config)
             .await
-            .map_err(|e| execution(etape, format!("démarrage du simulateur « {nom} » : {e}")))?;
-        self.simulateurs.insert(
-            nom.to_string(),
-            SimulateurLance {
-                poignee,
-                utilisateur,
-                mot_de_passe,
+            .map_err(|e| execution(step, format!("démarrage du simulateur « {name} » : {e}")))?;
+        self.simulators.insert(
+            name.to_string(),
+            SimulatorLaunched {
+                handle,
+                user,
+                password,
             },
         );
         Ok(())
     }
 
-    fn lire_du_scenario(&self, chemin: &str, etape: &Etape) -> Result<String, Echec> {
-        let chemin = self.resoudre(chemin, etape)?;
-        let complet = self.scenario.dossier.join(&chemin);
-        let taille = std::fs::metadata(&complet)
+    fn read_from_scenario(&self, path: &str, step: &Step) -> Result<String, Failure> {
+        let path = self.resolve(path, step)?;
+        let complete = self.scenario.folder.join(&path);
+        let size = std::fs::metadata(&complete)
             .map_err(|e| {
                 execution(
-                    etape,
-                    format!("lecture de {} impossible : {e}", complet.display()),
+                    step,
+                    format!("lecture de {} impossible : {e}", complete.display()),
                 )
             })?
             .len();
-        if taille > TAILLE_MAX_FICHIER_SCENARIO {
-            return Err(execution(etape, "fichier du scénario supérieur à 4 Mio"));
+        if size > SCENARIO_FILE_SIZE_MAX {
+            return Err(execution(step, "fichier du scénario supérieur à 4 Mio"));
         }
-        std::fs::read_to_string(&complet).map_err(|e| {
+        std::fs::read_to_string(&complete).map_err(|e| {
             execution(
-                etape,
-                format!("lecture de {} impossible : {e}", complet.display()),
+                step,
+                format!("lecture de {} impossible : {e}", complete.display()),
             )
         })
     }
 
-    fn verifier_capacites(&self, etape: &Etape) -> Result<(), Echec> {
-        let Some(attendu) = &etape.attendu else {
+    fn verify_capabilities(&self, step: &Step) -> Result<(), Failure> {
+        let Some(expected) = &step.expected else {
             return Ok(());
         };
-        if attendu.capacites_contiennent.is_empty() {
+        if expected.capabilities_contain.is_empty() {
             return Ok(());
         }
-        let cle = (self.nom_cible(etape)?.to_string(), etape.session.clone());
-        let session = self.sessions.get(&cle).ok_or_else(|| {
+        let key = (self.target_name(step)?.to_string(), step.session.clone());
+        let session = self.sessions.get(&key).ok_or_else(|| {
             execution(
-                etape,
-                format!("la session « {} » n'est pas ouverte", etape.session),
+                step,
+                format!("la session « {} » n'est pas ouverte", step.session),
             )
         })?;
-        for capacite in &attendu.capacites_contiennent {
-            let capacite = self.resoudre(capacite, etape)?;
-            if !session.capacites_serveur().contains(&capacite) {
-                return Err(attente(format!(
-                    "capacité « {capacite} » absente des capacités du serveur"
+        for capability in &expected.capabilities_contain {
+            let capability = self.resolve(capability, step)?;
+            if !session.capabilities_server().contains(&capability) {
+                return Err(waiting(format!(
+                    "capacité « {capability} » absente des capacités du serveur"
                 )));
             }
         }
         Ok(())
     }
 
-    // --- réponses -----------------------------------------------------------------------
+    // --- responses -----------------------------------------------------------------------
 
-    /// Range la réponse d'un RPC, écrit la capture automatique et contrôle les attentes.
-    fn apres_reponse(
+    /// Stores the response of an RPC, writes the automatic capture and checks the expectations.
+    fn after_response(
         &mut self,
-        etape: &Etape,
-        reponse: Result<ReponseRpc, ErreurClient>,
-        observe: Observe,
-    ) -> Result<(), Echec> {
-        let reponse = reponse.map_err(|e| execution(etape, e.to_string()))?;
-        self.reponses.insert(etape.nom.clone(), reponse.clone());
-        if let Some(chemin) = &etape.capturer_sous {
-            let contenu = match &reponse.donnees {
-                Some(donnees) => donnees.serialiser_indente(),
-                None => match NoeudXml::analyser(&reponse.brut) {
-                    Ok(racine) => racine.serialiser_indente(),
-                    Err(_) => reponse.brut.clone(),
+        step: &Step,
+        response: Result<RpcResponse, ClientError>,
+        observe: Observed,
+    ) -> Result<(), Failure> {
+        let response = response.map_err(|e| execution(step, e.to_string()))?;
+        self.responses.insert(step.name.clone(), response.clone());
+        if let Some(path) = &step.capture_sub {
+            let content = match &response.data {
+                Some(data) => data.serialize_indented(),
+                None => match NodeXml::parse(&response.raw) {
+                    Ok(root) => root.serialize_indented(),
+                    Err(_) => response.raw.clone(),
                 },
             };
-            self.ecrire_capture(etape, chemin, &contenu)?;
+            self.write_capture(step, path, &content)?;
         }
-        self.verifier_reponse(etape, &reponse, observe)?;
-        self.verifier_capacites(etape)
+        self.verify_response(step, &response, observe)?;
+        self.verify_capabilities(step)
     }
 
-    fn verifier_reponse(
+    fn verify_response(
         &self,
-        etape: &Etape,
-        reponse: &ReponseRpc,
-        observe: Observe,
-    ) -> Result<(), Echec> {
-        let attendu = etape.attendu.as_ref();
-        let sans_attente_d_erreur = attendu.is_none_or(|a| !a.ok && a.erreur.is_none());
-        if sans_attente_d_erreur && !reponse.ok {
-            return Err(attente(format!(
+        step: &Step,
+        response: &RpcResponse,
+        observe: Observed,
+    ) -> Result<(), Failure> {
+        let expected = step.expected.as_ref();
+        let without_error_wait = expected.is_none_or(|a| !a.ok && a.error.is_none());
+        if without_error_wait && !response.ok {
+            return Err(waiting(format!(
                 "réponse en erreur non attendue : {}",
-                resume_erreurs(&reponse.erreurs)
+                error_summary(&response.errors)
             )));
         }
-        let Some(attendu) = attendu else {
+        let Some(expected) = expected else {
             return Ok(());
         };
-        if attendu.ok && !reponse.ok {
-            return Err(attente(format!(
+        if expected.ok && !response.ok {
+            return Err(waiting(format!(
                 "attendu ok, mais le serveur répond par une erreur : {}",
-                resume_erreurs(&reponse.erreurs)
+                error_summary(&response.errors)
             )));
         }
-        if let Some(erreur) = &attendu.erreur {
-            let trouvee = reponse
-                .erreurs
+        if let Some(error) = &expected.error {
+            let found_entry = response
+                .errors
                 .iter()
-                .any(|e| e.type_erreur == erreur.type_erreur && e.tag == erreur.tag);
-            if !trouvee {
-                return Err(attente(format!(
+                .any(|e| e.error_type == error.error_type && e.tag == error.tag);
+            if !found_entry {
+                return Err(waiting(format!(
                     "attendu erreur {:?}/{}, obtenu : {}",
-                    erreur.type_erreur,
-                    erreur.tag.comme_texte(),
-                    if reponse.erreurs.is_empty() {
+                    error.error_type,
+                    error.tag.as_text(),
+                    if response.errors.is_empty() {
                         "aucune erreur".to_string()
                     } else {
-                        resume_erreurs(&reponse.erreurs)
+                        error_summary(&response.errors)
                     }
                 )));
             }
         }
-        if attendu.contient_xml.is_some() || attendu.egal_xml.is_some() {
-            let observes = observer(reponse, observe);
-            if let Some(source) = &attendu.contient_xml {
-                let attendu_xml = self.xml_attendu(source, "contient_xml", etape)?;
-                if !contient_xml(&observes, &attendu_xml) {
-                    return Err(attente(format!(
+        if expected.contains_xml.is_some() || expected.equal_xml.is_some() {
+            let observed_items = observer(response, observe);
+            if let Some(source) = &expected.contains_xml {
+                let expected_xml = self.xml_expected(source, "contient_xml", step)?;
+                if !contains_xml(&observed_items, &expected_xml) {
+                    return Err(waiting(format!(
                         "contient_xml non satisfait : attendu {} ; observé {}",
-                        tronquer(&attendu_xml.serialiser()),
-                        tronquer(&serialiser_noeuds(&observes))
+                        truncate(&expected_xml.serialize()),
+                        truncate(&serialize_nodes(&observed_items))
                     )));
                 }
             }
-            if let Some(source) = &attendu.egal_xml {
-                let attendu_xml = self.xml_attendu(source, "egal_xml", etape)?;
-                if !egal_xml(&observes, &attendu_xml) {
-                    return Err(attente(format!(
-                        "egal_xml non satisfait : attendu {} ; observé {}",
-                        tronquer(&attendu_xml.serialiser()),
-                        tronquer(&serialiser_noeuds(&observes))
+            if let Some(source) = &expected.equal_xml {
+                let expected_xml = self.xml_expected(source, "equal_xml", step)?;
+                if !equal_xml(&observed_items, &expected_xml) {
+                    return Err(waiting(format!(
+                        "equal_xml non satisfait : attendu {} ; observé {}",
+                        truncate(&expected_xml.serialize()),
+                        truncate(&serialize_nodes(&observed_items))
                     )));
                 }
             }
@@ -4030,184 +4009,178 @@ impl<'a> Moteur<'a> {
         Ok(())
     }
 
-    async fn fermer_session(&mut self, etape: &Etape) -> Result<(), Echec> {
-        let cle = (self.nom_cible(etape)?.to_string(), etape.session.clone());
-        let session = self.sessions.remove(&cle).ok_or_else(|| {
+    async fn close_session(&mut self, step: &Step) -> Result<(), Failure> {
+        let key = (self.target_name(step)?.to_string(), step.session.clone());
+        let session = self.sessions.remove(&key).ok_or_else(|| {
             execution(
-                etape,
-                format!("la session « {} » n'est pas ouverte", etape.session),
+                step,
+                format!("la session « {} » n'est pas ouverte", step.session),
             )
         })?;
-        self.journaux_clos.insert(cle, session.journal());
-        let reponse = session.close_session().await;
-        self.apres_reponse(etape, reponse, Observe::Reponse)
+        self.logs_closed.insert(key, session.log());
+        let response = session.close_session().await;
+        self.after_response(step, response, Observed::Response)
     }
 
     // --- captures -----------------------------------------------------------------------
 
-    fn ecrire_capture(&self, etape: &Etape, vers: &str, contenu: &str) -> Result<(), Echec> {
-        self.ecrire_capture_octets(etape, vers, contenu.as_bytes())
+    fn write_capture(&self, step: &Step, to: &str, content: &str) -> Result<(), Failure> {
+        self.write_capture_bytes(step, to, content.as_bytes())
     }
 
-    fn ecrire_capture_octets(
-        &self,
-        etape: &Etape,
-        vers: &str,
-        contenu: &[u8],
-    ) -> Result<(), Echec> {
-        let vers = self.resoudre(vers, etape)?;
-        if !chemin_relatif_sur(&vers) {
+    fn write_capture_bytes(&self, step: &Step, to: &str, content: &[u8]) -> Result<(), Failure> {
+        let to = self.resolve(to, step)?;
+        if !relative_path_on(&to) {
             return Err(execution(
-                etape,
-                format!("chemin de capture « {vers} » hors du dossier de captures"),
+                step,
+                format!("chemin de capture « {to} » hors du dossier de captures"),
             ));
         }
-        let complet = self.options.dossier_captures.join(&vers);
-        if let Some(parent) = complet.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| ErreurScenario::Ecriture {
-                chemin: parent.to_path_buf(),
-                raison: e.to_string(),
+        let complete = self.options.folder_captures.join(&to);
+        if let Some(parent) = complete.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| ScenarioError::Write {
+                path: parent.to_path_buf(),
+                reason: e.to_string(),
             })?;
         }
-        ecrire_capture_securisee(&complet, contenu).map_err(|e| ErreurScenario::Ecriture {
-            chemin: complet.clone(),
-            raison: e.to_string(),
+        write_capture_secured(&complete, content).map_err(|e| ScenarioError::Write {
+            path: complete.clone(),
+            reason: e.to_string(),
         })?;
         Ok(())
     }
 
-    async fn capturer(
+    async fn capture(
         &mut self,
-        etape: &Etape,
-        contenu: &CaptureDemandee,
-        vers: &str,
-    ) -> Result<(), Echec> {
-        let ecrit = match contenu {
-            CaptureDemandee::Config { datastore, filtre } => {
-                let filtre = self.filtre(filtre.as_ref(), etape)?;
-                let reponse = self
-                    .session_mut(etape)?
-                    .get_config(*datastore, filtre.as_deref())
+        step: &Step,
+        content: &RequestedCapture,
+        to: &str,
+    ) -> Result<(), Failure> {
+        let written = match content {
+            RequestedCapture::Config { datastore, filter } => {
+                let filter = self.filter(filter.as_ref(), step)?;
+                let response = self
+                    .session_mut(step)?
+                    .get_config(*datastore, filter.as_deref())
                     .await
-                    .map_err(|e| execution(etape, e.to_string()))?;
-                match reponse.donnees {
-                    Some(donnees) if reponse.ok => donnees.serialiser_indente(),
+                    .map_err(|e| execution(step, e.to_string()))?;
+                match response.data {
+                    Some(data) if response.ok => data.serialize_indented(),
                     _ => {
-                        return Err(attente(format!(
+                        return Err(waiting(format!(
                             "capture de la configuration impossible : {}",
-                            resume_erreurs(&reponse.erreurs)
+                            error_summary(&response.errors)
                         )));
                     }
                 }
             }
-            CaptureDemandee::Reponse {
-                etape: ciblee,
-                selecteur,
-                texte_xml,
+            RequestedCapture::Response {
+                step: targeted,
+                selector,
+                xml_text,
             } => {
-                let reponse = self.reponses.get(ciblee).ok_or_else(|| {
-                    attente(format!(
-                        "aucune réponse enregistrée pour l'étape « {ciblee} »"
+                let response = self.responses.get(targeted).ok_or_else(|| {
+                    waiting(format!(
+                        "aucune réponse enregistrée pour l'étape « {targeted} »"
                     ))
                 })?;
-                let racine = NoeudXml::analyser(&reponse.brut)
-                    .map_err(|e| execution(etape, format!("réponse illisible : {e}")))?;
-                self.extraire_reponse(etape, &racine, selecteur.as_deref(), *texte_xml)?
+                let root = NodeXml::parse(&response.raw)
+                    .map_err(|e| execution(step, format!("réponse illisible : {e}")))?;
+                self.extract_response(step, &root, selector.as_deref(), *xml_text)?
             }
-            CaptureDemandee::Journal => {
-                let cle = (self.nom_cible(etape)?.to_string(), etape.session.clone());
-                let journal = match self.sessions.get(&cle) {
-                    Some(session) => session.journal(),
-                    None => self.journaux_clos.get(&cle).cloned().ok_or_else(|| {
+            RequestedCapture::Log => {
+                let key = (self.target_name(step)?.to_string(), step.session.clone());
+                let log = match self.sessions.get(&key) {
+                    Some(session) => session.log(),
+                    None => self.logs_closed.get(&key).cloned().ok_or_else(|| {
                         execution(
-                            etape,
-                            format!("la session « {} » n'a jamais été ouverte", etape.session),
+                            step,
+                            format!("la session « {} » n'a jamais été ouverte", step.session),
                         )
                     })?,
                 };
-                journal_vers_yaml(&vue_equipement(journal))
+                log_to_yaml(&device_view(log))
             }
         };
-        self.ecrire_capture(etape, vers, &ecrit)?;
+        self.write_capture(step, to, &written)?;
         Ok(())
     }
 
-    fn extraire_reponse(
+    fn extract_response(
         &self,
-        etape: &Etape,
-        racine: &NoeudXml,
-        selecteur: Option<&str>,
-        texte_xml: bool,
-    ) -> Result<String, Echec> {
-        let Some(selecteur) = selecteur else {
-            return Ok(racine.serialiser_indente());
+        step: &Step,
+        root: &NodeXml,
+        selector: Option<&str>,
+        xml_text: bool,
+    ) -> Result<String, Failure> {
+        let Some(selector) = selector else {
+            return Ok(root.serialize_indented());
         };
-        let selecteur = self.resoudre(selecteur, etape)?;
-        let analyse = Selecteur::analyser(&selecteur)
-            .map_err(|e| execution(etape, format!("selecteur « {selecteur} » invalide : {e}")))?;
-        let choisis = analyse.selectionner(racine);
-        if choisis.is_empty() {
-            return Err(attente(format!(
-                "le sélecteur « {selecteur} » ne désigne rien"
+        let selector = self.resolve(selector, step)?;
+        let analysis = Selector::parse(&selector)
+            .map_err(|e| execution(step, format!("selecteur « {selector} » invalide : {e}")))?;
+        let chosen_items = analysis.select(root);
+        if chosen_items.is_empty() {
+            return Err(waiting(format!(
+                "le sélecteur « {selector} » ne désigne rien"
             )));
         }
-        if texte_xml {
-            let texte = choisis[0].texte.as_deref().unwrap_or_default();
-            let noeud = NoeudXml::analyser(texte).map_err(|e| {
-                attente(format!(
-                    "le texte du nœud « {selecteur} » n'est pas du XML : {e}"
+        if xml_text {
+            let text = chosen_items[0].text.as_deref().unwrap_or_default();
+            let node = NodeXml::parse(text).map_err(|e| {
+                waiting(format!(
+                    "le texte du nœud « {selector} » n'est pas du XML : {e}"
                 ))
             })?;
-            return Ok(noeud.serialiser_indente());
+            return Ok(node.serialize_indented());
         }
-        Ok(choisis
+        Ok(chosen_items
             .iter()
-            .map(|n| n.texte.clone().unwrap_or_else(|| n.serialiser_indente()))
+            .map(|n| n.text.clone().unwrap_or_else(|| n.serialize_indented()))
             .collect::<Vec<String>>()
             .join("\n"))
     }
 
-    fn comparer(
+    fn compare(
         &self,
-        etape: &Etape,
+        step: &Step,
         a: &str,
         b: &str,
         aspects: &[Aspect],
-        regles: Option<&str>,
-    ) -> Result<(), Echec> {
-        let charger = |dossier: &str| -> Result<Capture, Echec> {
-            let dossier = self.resoudre(dossier, etape)?;
-            let relatif = dossier.strip_prefix(PREFIXE_CAPTURE).unwrap_or(&dossier);
-            if !chemin_relatif_sur(relatif) {
+        rules: Option<&str>,
+    ) -> Result<(), Failure> {
+        let do_load = |folder: &str| -> Result<Capture, Failure> {
+            let folder = self.resolve(folder, step)?;
+            let relative = folder.strip_prefix(CAPTURE_PREFIX).unwrap_or(&folder);
+            if !relative_path_on(relative) {
                 return Err(execution(
-                    etape,
-                    format!("dossier de capture « {relatif} » refusé"),
+                    step,
+                    format!("dossier de capture « {relative} » refusé"),
                 ));
             }
-            Capture::charger(&self.options.dossier_captures.join(relatif))
-                .map_err(|e| execution(etape, e.to_string()))
+            Capture::do_load(&self.options.folder_captures.join(relative))
+                .map_err(|e| execution(step, e.to_string()))
         };
-        let capture_a = charger(a)?;
-        let capture_b = charger(b)?;
-        let regles = match regles {
-            Some(chemin) => {
-                let (texte, _) = self.lire_fichier(chemin, etape)?;
-                ReglesComparaison::depuis_yaml(&texte)
-                    .map_err(|e| execution(etape, e.to_string()))?
+        let capture_a = do_load(a)?;
+        let capture_b = do_load(b)?;
+        let rules = match rules {
+            Some(path) => {
+                let (text, _) = self.read_file(path, step)?;
+                ComparisonRules::from_yaml(&text).map_err(|e| execution(step, e.to_string()))?
             }
-            None => ReglesComparaison::default(),
+            None => ComparisonRules::default(),
         };
-        let rapport = comparer_captures(&capture_a, &capture_b, &regles, aspects);
-        let identique_attendu = etape
-            .attendu
+        let report = compare_captures(&capture_a, &capture_b, &rules, aspects);
+        let identical_expected = step
+            .expected
             .as_ref()
-            .and_then(|attendu| attendu.identique)
+            .and_then(|expected| expected.identical)
             .unwrap_or(true);
-        if rapport.est_identique() == identique_attendu {
+        if report.is_identical() == identical_expected {
             return Ok(());
         }
-        Err(attente(if identique_attendu {
-            format!("captures différentes : {}", tronquer(&rapport.texte()))
+        Err(waiting(if identical_expected {
+            format!("captures différentes : {}", truncate(&report.text()))
         } else {
             "captures identiques alors que des différences étaient attendues (identique: false)"
                 .to_string()
@@ -4216,94 +4189,94 @@ impl<'a> Moteur<'a> {
 
     // --- programmes ---------------------------------------------------------------------
 
-    async fn programme(
+    async fn program(
         &mut self,
-        etape: &Etape,
-        nom: &str,
+        step: &Step,
+        name: &str,
         arguments: &[String],
-    ) -> Result<(), Echec> {
-        let nom = self.resoudre(nom, etape)?;
-        if !programme_autorise(&nom) {
+    ) -> Result<(), Failure> {
+        let name = self.resolve(name, step)?;
+        if !program_authorized(&name) {
             return Err(execution(
-                etape,
-                format!("programme « {nom} » refusé : seuls les binaires nos-* sont permis"),
+                step,
+                format!("programme « {name} » refusé : seuls les binaires nos-* sont permis"),
             ));
         }
-        let dossier = match &self.options.dossier_binaires {
-            Some(dossier) => dossier.clone(),
+        let folder = match &self.options.folder_binaries {
+            Some(folder) => folder.clone(),
             None => std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
-                .ok_or_else(|| execution(etape, "dossier des binaires introuvable"))?,
+                .ok_or_else(|| execution(step, "dossier des binaires introuvable"))?,
         };
-        let chemin = [dossier.join(&nom), dossier.join(format!("{nom}.exe"))]
+        let path = [folder.join(&name), folder.join(format!("{name}.exe"))]
             .into_iter()
             .find(|c| c.is_file())
             .ok_or_else(|| {
                 execution(
-                    etape,
-                    format!("binaire « {nom} » introuvable dans {}", dossier.display()),
+                    step,
+                    format!("binaire « {name} » introuvable dans {}", folder.display()),
                 )
             })?;
-        let mut arguments_resolus = Vec::new();
+        let mut arguments_resolved = Vec::new();
         for argument in arguments {
-            arguments_resolus.push(self.resoudre(argument, etape)?);
+            arguments_resolved.push(self.resolve(argument, step)?);
         }
-        // environnement minimal : PATH, HOME, LANG, puis les variables nommées par le scénario
-        let mut nommees = BTreeMap::new();
-        for (cle, valeur) in &self.scenario.variables {
-            nommees.insert(cle.clone(), self.resoudre(valeur, etape)?);
+        // minimal environment: PATH, HOME, LANG, then the variables named by the scenario
+        let mut named_items = BTreeMap::new();
+        for (key, value) in &self.scenario.variables {
+            named_items.insert(key.clone(), self.resolve(value, step)?);
         }
-        let environnement = environnement_programme(&self.options.environnement, &nommees);
-        // le dossier courant change : le binaire doit être désigné par un chemin absolu
-        let chemin = std::path::absolute(&chemin).unwrap_or(chemin);
-        // un scénario donné par un nom de fichier seul a un dossier vide : c'est le dossier courant
-        let dossier_courant = if self.scenario.dossier.as_os_str().is_empty() {
+        let environment = program_environment(&self.options.environment, &named_items);
+        // the current directory changes: the binary must be designated by an absolute path
+        let path = std::path::absolute(&path).unwrap_or(path);
+        // a scenario given by a bare file name has an empty directory: it is the current directory
+        let folder_current = if self.scenario.folder.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
-            self.scenario.dossier.clone()
+            self.scenario.folder.clone()
         };
-        let mut commande = tokio::process::Command::new(&chemin);
-        commande
-            .args(&arguments_resolus)
-            .current_dir(&dossier_courant)
+        let mut command = tokio::process::Command::new(&path);
+        command
+            .args(&arguments_resolved)
+            .current_dir(&folder_current)
             .env_clear()
-            .envs(&environnement)
+            .envs(&environment)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
-        let sortie = tokio::time::timeout(Duration::from_secs(300), commande.output())
+        let output = tokio::time::timeout(Duration::from_secs(300), command.output())
             .await
             .map_err(|_| {
                 execution(
-                    etape,
-                    format!("le programme « {nom} » n'a pas fini en 300 s"),
+                    step,
+                    format!("le programme « {name} » n'a pas fini en 300 s"),
                 )
             })?
-            .map_err(|e| execution(etape, format!("lancement de « {nom} » impossible : {e}")))?;
-        // §17.2 : la sortie standard complète est capturée telle quelle, même en cas d'échec
-        if let Some(vers) = &etape.capturer_sous {
-            // §17.3 : un secret n'est jamais écrit dans une capture ; le reste est inchangé
-            let masque = masquer_secrets_octets(&sortie.stdout, &self.secrets);
-            self.ecrire_capture_octets(etape, vers, &masque)?;
+            .map_err(|e| execution(step, format!("lancement de « {name} » impossible : {e}")))?;
+        // §17.2: the full standard output is captured as is, even on failure
+        if let Some(to) = &step.capture_sub {
+            // §17.3: a secret is never written to a capture; the rest is unchanged
+            let masked = mask_secrets_bytes(&output.stdout, &self.secrets);
+            self.write_capture_bytes(step, to, &masked)?;
         }
-        let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
-        texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
-        let code = sortie.status.code().unwrap_or(-1);
-        let attendu = etape.attendu.as_ref();
-        let code_attendu = attendu.and_then(|a| a.code_sortie).unwrap_or(0);
-        if code != code_attendu {
-            return Err(attente(format!(
-                "code de sortie {code} au lieu de {code_attendu} pour « {nom} » : {}",
-                tronquer(&texte)
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        let code = output.status.code().unwrap_or(-1);
+        let expected = step.expected.as_ref();
+        let code_expected = expected.and_then(|a| a.exit_code).unwrap_or(0);
+        if code != code_expected {
+            return Err(waiting(format!(
+                "code de sortie {code} au lieu de {code_expected} pour « {name} » : {}",
+                truncate(&text)
             )));
         }
-        if let Some(attendu) = attendu {
-            for fragment in &attendu.sortie_contient {
-                let fragment = self.resoudre(fragment, etape)?;
-                if !texte.contains(&fragment) {
-                    return Err(attente(format!(
-                        "sortie_contient : « {fragment} » absent de la sortie de « {nom} » : {}",
-                        tronquer(&texte)
+        if let Some(expected) = expected {
+            for fragment in &expected.output_contains {
+                let fragment = self.resolve(fragment, step)?;
+                if !text.contains(&fragment) {
+                    return Err(waiting(format!(
+                        "sortie_contient : « {fragment} » absent de la sortie de « {name} » : {}",
+                        truncate(&text)
                     )));
                 }
             }
@@ -4312,37 +4285,37 @@ impl<'a> Moteur<'a> {
     }
 }
 
-async fn fermer_ssh_borne<F: std::future::Future>(
-    fermeture: F,
+async fn close_ssh_bound<F: std::future::Future>(
+    closing: F,
 ) -> Result<F::Output, tokio::time::error::Elapsed> {
-    tokio::time::timeout(Duration::from_secs(2), fermeture).await
+    tokio::time::timeout(Duration::from_secs(2), closing).await
 }
 
-/// Le contenu observé dans une réponse (voir [`Attendu`]).
-fn observer(reponse: &ReponseRpc, observe: Observe) -> Vec<NoeudXml> {
+/// The content observed in a response (see [`Expected`]).
+fn observer(response: &RpcResponse, observe: Observed) -> Vec<NodeXml> {
     match observe {
-        Observe::Donnees => reponse
-            .donnees
+        Observed::Data => response
+            .data
             .as_ref()
-            .map(|d| d.enfants.clone())
+            .map(|d| d.children.clone())
             .unwrap_or_default(),
-        Observe::Reponse => NoeudXml::analyser(&reponse.brut)
-            .map(|r| r.enfants)
+        Observed::Response => NodeXml::parse(&response.raw)
+            .map(|r| r.children)
             .unwrap_or_default(),
     }
 }
 
-fn resume_erreurs(erreurs: &[ErreurRpc]) -> String {
-    if erreurs.is_empty() {
+fn error_summary(errors: &[RpcError]) -> String {
+    if errors.is_empty() {
         return "aucune rpc-error".to_string();
     }
-    erreurs
+    errors
         .iter()
         .map(|e| {
             format!(
                 "{:?}/{}{}",
-                e.type_erreur,
-                e.tag.comme_texte(),
+                e.error_type,
+                e.tag.as_text(),
                 e.message
                     .as_deref()
                     .map(|m| format!(" ({m})"))
@@ -4353,22 +4326,21 @@ fn resume_erreurs(erreurs: &[ErreurRpc]) -> String {
         .join(", ")
 }
 
-/// Le journal du client est en vue client ; le format de capture est en vue équipement.
-fn vue_equipement(journal: Vec<MessageJournal>) -> Vec<MessageJournal> {
-    journal
-        .into_iter()
+/// The client log is in client view; the capture format is in device view.
+fn device_view(log: Vec<LogMessage>) -> Vec<LogMessage> {
+    log.into_iter()
         .map(|mut message| {
-            message.sens = match message.sens {
-                Sens::Recu => Sens::Envoye,
-                Sens::Envoye => Sens::Recu,
+            message.direction = match message.direction {
+                Direction::Received => Direction::Sent,
+                Direction::Sent => Direction::Received,
             };
             message
         })
         .collect()
 }
 
-fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(chemin).is_ok_and(|m| m.file_type().is_symlink()) {
+fn write_capture_secured(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "lien symbolique interdit",
@@ -4437,72 +4409,72 @@ fn ecrire_capture_securisee(chemin: &Path, contenu: &[u8]) -> std::io::Result<()
         ));
     }
     use std::io::Write;
-    options.open(chemin)?.write_all(contenu)
+    options.open(path)?.write_all(content)
 }
 
-fn apparier_multiensemble(
+fn matched_multiset(
     observe: &[serde_json::Value],
-    attendu: &[serde_json::Value],
-    correspond: impl Fn(&serde_json::Value, &serde_json::Value) -> bool,
+    expected: &[serde_json::Value],
+    corresponds: impl Fn(&serde_json::Value, &serde_json::Value) -> bool,
 ) -> bool {
-    let cle = |valeur: &serde_json::Value| valeur.to_string();
+    let key = |value: &serde_json::Value| value.to_string();
     let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
-    for (i, valeur) in observe.iter().enumerate() {
-        index.entry(cle(valeur)).or_default().push(i);
+    for (i, value) in observe.iter().enumerate() {
+        index.entry(key(value)).or_default().push(i);
     }
-    let mut utilise = vec![false; observe.len()];
-    let mut restants = Vec::new();
-    for valeur in attendu {
-        if let Some(i) = index.get_mut(&cle(valeur)).and_then(Vec::pop) {
-            utilise[i] = true;
+    let mut used = vec![false; observe.len()];
+    let mut remaining_entries = Vec::new();
+    for value in expected {
+        if let Some(i) = index.get_mut(&key(value)).and_then(Vec::pop) {
+            used[i] = true;
         } else {
-            restants.push(valeur);
+            remaining_entries.push(value);
         }
     }
-    if restants.is_empty() {
+    if remaining_entries.is_empty() {
         return true;
     }
-    let observe_restant: Vec<_> = observe
+    let observed_remaining: Vec<_> = observe
         .iter()
         .enumerate()
-        .filter_map(|(i, v)| (!utilise[i]).then_some(v))
+        .filter_map(|(i, v)| (!used[i]).then_some(v))
         .collect();
-    let mut associe_observe: Vec<Option<usize>> = vec![None; observe_restant.len()];
-    let mut associe_attendu: Vec<Option<usize>> = vec![None; restants.len()];
-    for depart in 0..restants.len() {
-        let mut file = std::collections::VecDeque::from([depart]);
-        let mut visites = vec![false; restants.len()];
-        visites[depart] = true;
-        let mut parent: Vec<Option<usize>> = vec![None; observe_restant.len()];
-        let mut libre = None;
-        'recherche: while let Some(i) = file.pop_front() {
-            for (j, item) in observe_restant.iter().enumerate() {
-                if parent[j].is_none() && correspond(item, restants[i]) {
+    let mut associated_observed: Vec<Option<usize>> = vec![None; observed_remaining.len()];
+    let mut associated_expected: Vec<Option<usize>> = vec![None; remaining_entries.len()];
+    for departure in 0..remaining_entries.len() {
+        let mut file = std::collections::VecDeque::from([departure]);
+        let mut visits = vec![false; remaining_entries.len()];
+        visits[departure] = true;
+        let mut parent: Vec<Option<usize>> = vec![None; observed_remaining.len()];
+        let mut free = None;
+        'search: while let Some(i) = file.pop_front() {
+            for (j, item) in observed_remaining.iter().enumerate() {
+                if parent[j].is_none() && corresponds(item, remaining_entries[i]) {
                     parent[j] = Some(i);
-                    if let Some(ancien) = associe_observe[j] {
-                        if !visites[ancien] {
-                            visites[ancien] = true;
-                            file.push_back(ancien);
+                    if let Some(old) = associated_observed[j] {
+                        if !visits[old] {
+                            visits[old] = true;
+                            file.push_back(old);
                         }
                     } else {
-                        libre = Some(j);
-                        break 'recherche;
+                        free = Some(j);
+                        break 'search;
                     }
                 }
             }
         }
-        let Some(mut j) = libre else {
+        let Some(mut j) = free else {
             return false;
         };
         loop {
             let Some(i) = parent[j] else {
                 return false;
             };
-            let ancien = associe_attendu[i];
-            associe_attendu[i] = Some(j);
-            associe_observe[j] = Some(i);
-            if let Some(ancien) = ancien {
-                j = ancien;
+            let old = associated_expected[i];
+            associated_expected[i] = Some(j);
+            associated_observed[j] = Some(i);
+            if let Some(old) = old {
+                j = old;
             } else {
                 break;
             }
@@ -4517,13 +4489,13 @@ mod wp426_tests {
 
     // exigence: BRIEF-TEST-4
     #[test]
-    fn comparaison_multiensemble_partagee_respecte_les_doublons() {
-        assert!(!apparier_multiensemble(
+    fn comparison_multiset_shared_respects_duplicates() {
+        assert!(!matched_multiset(
             &[serde_json::json!(1)],
             &[serde_json::json!(1), serde_json::json!(1)],
             |o, a| o == a,
         ));
-        assert!(apparier_multiensemble(
+        assert!(matched_multiset(
             &[serde_json::json!({"x":1,"y":2}), serde_json::json!({"x":1})],
             &[serde_json::json!({"x":1}), serde_json::json!({"x":1,"y":2})],
             |o, a| o == a,
@@ -4532,99 +4504,97 @@ mod wp426_tests {
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn attendu_d_un_autre_type_d_action_est_refuse() {
-        let scenario = "version: 1\nnom: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\netapes:\n  - nom: a\n    attendre: {secondes: 1}\n    attendu: {statut: 200}\n";
-        assert!(Scenario::analyser(scenario, Path::new(".")).is_err());
+    fn expected_other_action_type_refused() {
+        let scenario = "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps:\n  - name: a\n    wait: {secondes: 1}\n    expected: {status: 200}\n";
+        assert!(Scenario::parse(scenario, Path::new(".")).is_err());
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Rapport
+// Report
 // ---------------------------------------------------------------------------------------
 
 #[derive(Serialize)]
-struct RapportSerie<'a> {
-    nom: &'a str,
-    reussi: bool,
-    etapes: Vec<EtapeSerie<'a>>,
+struct SeriesReport<'a> {
+    name: &'a str,
+    succeeded: bool,
+    steps: Vec<SeriesStep<'a>>,
 }
 
 #[derive(Serialize)]
-struct EtapeSerie<'a> {
-    nom: &'a str,
-    statut: &'static str,
-    duree_ms: u64,
+struct SeriesStep<'a> {
+    name: &'a str,
+    status: &'static str,
+    duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'a str>,
 }
 
-fn rapport_en_yaml(rapport: &RapportScenario) -> String {
-    let etapes = rapport
-        .etapes
+fn report_in_yaml(report: &ScenarioReport) -> String {
+    let steps = report
+        .steps
         .iter()
         .map(|e| {
-            let (statut, message) = match &e.statut {
-                StatutEtape::Reussie => ("reussie", None),
-                StatutEtape::Echouee(m) => ("echouee", Some(m.as_str())),
-                StatutEtape::NonExecutee => ("non_executee", None),
+            let (status, message) = match &e.status {
+                StepStatus::Successful => ("reussie", None),
+                StepStatus::Unsuccessful(m) => ("echouee", Some(m.as_str())),
+                StepStatus::NotExecuted => ("non_executee", None),
             };
-            EtapeSerie {
-                nom: &e.nom,
-                statut,
-                duree_ms: e.duree_ms,
+            SeriesStep {
+                name: &e.name,
+                status,
+                duration_ms: e.duration_ms,
                 message,
             }
         })
         .collect();
-    let serie = RapportSerie {
-        nom: &rapport.nom,
-        reussi: rapport.reussi,
-        etapes,
+    let series = SeriesReport {
+        name: &report.name,
+        succeeded: report.succeeded,
+        steps,
     };
-    yaml_serde::to_string(&serie).unwrap_or_default()
+    yaml_serde::to_string(&series).unwrap_or_default()
 }
 
-fn code_de(resultat: &Result<RapportScenario, ErreurScenario>) -> i32 {
-    match resultat {
-        Ok(rapport) if rapport.reussi => 0,
+fn code_of(outcome: &Result<ScenarioReport, ScenarioError>) -> i32 {
+    match outcome {
+        Ok(report) if report.succeeded => 0,
         Ok(_) => 1,
         Err(
-            ErreurScenario::Lecture { .. }
-            | ErreurScenario::Yaml { .. }
-            | ErreurScenario::Invalide { .. },
+            ScenarioError::Read { .. } | ScenarioError::Yaml { .. } | ScenarioError::Invalid { .. },
         ) => 2,
         Err(
-            ErreurScenario::VariableManquante { .. }
-            | ErreurScenario::Execution { .. }
-            | ErreurScenario::Ecriture { .. },
+            ScenarioError::MissingVariable { .. }
+            | ScenarioError::Execution { .. }
+            | ScenarioError::Write { .. },
         ) => 3,
     }
 }
 
-/// Ajoute le chemin du fichier à une erreur d'analyse.
-fn avec_chemin(erreur: ErreurScenario, fichier: &Path) -> ErreurScenario {
-    match erreur {
-        ErreurScenario::Yaml {
-            chemin: None,
+/// Adds the file path to a parse error.
+fn with_path(error: ScenarioError, file: &Path) -> ScenarioError {
+    match error {
+        ScenarioError::Yaml {
+            path: None,
             message,
-        } => ErreurScenario::Yaml {
-            chemin: Some(fichier.to_path_buf()),
+        } => ScenarioError::Yaml {
+            path: Some(file.to_path_buf()),
             message,
         },
-        ErreurScenario::Invalide {
-            chemin: None,
-            problemes,
-        } => ErreurScenario::Invalide {
-            chemin: Some(fichier.to_path_buf()),
-            problemes: problemes
+        ScenarioError::Invalid {
+            path: None,
+            problems,
+        } => ScenarioError::Invalid {
+            path: Some(file.to_path_buf()),
+            problems: problems
                 .into_iter()
-                .map(|p| Probleme {
-                    chemin: Some(fichier.to_path_buf()),
+                .map(|p| Problem {
+                    path: Some(file.to_path_buf()),
                     ..p
                 })
                 .collect(),
         },
-        autre => autre,
+        other => other,
     }
 }
 
@@ -4632,8 +4602,8 @@ fn avec_chemin(erreur: ErreurScenario, fichier: &Path) -> ErreurScenario {
 mod tests {
     use super::*;
 
-    fn valeur_de(nom: &str) -> Option<String> {
-        match nom {
+    fn value_of(name: &str) -> Option<String> {
+        match name {
             "A" => Some("1".to_string()),
             "B_2" => Some("deux".to_string()),
             _ => None,
@@ -4642,34 +4612,34 @@ mod tests {
 
     #[test]
     fn substitution() {
-        assert_eq!(substituer("sans", &valeur_de).unwrap(), "sans");
+        assert_eq!(substitute("sans", &value_of).unwrap(), "sans");
         assert_eq!(
-            substituer("x${A}y${B_2}z$", &valeur_de).unwrap(),
+            substitute("x${A}y${B_2}z$", &value_of).unwrap(),
             "x1ydeuxz$"
         );
-        assert_eq!(substituer("${A}${A}", &valeur_de).unwrap(), "11");
+        assert_eq!(substitute("${A}${A}", &value_of).unwrap(), "11");
         assert_eq!(
-            substituer("a${C}", &valeur_de),
-            Err(ErreurSubstitution::Manquante("C".to_string()))
+            substitute("a${C}", &value_of),
+            Err(SubstitutionError::Missing("C".to_string()))
         );
     }
 
     #[test]
-    fn substitution_mal_formee() {
-        for texte in ["${A", "a ${A${B_2}}", "${}", "${1a}", "${a-b}", "${A} ${"] {
+    fn malformed_substitution() {
+        for text in ["${A", "a ${A${B_2}}", "${}", "${1a}", "${a-b}", "${A} ${"] {
             assert!(
                 matches!(
-                    substituer(texte, &valeur_de),
-                    Err(ErreurSubstitution::Syntaxe(_))
+                    substitute(text, &value_of),
+                    Err(SubstitutionError::Syntax(_))
                 ),
-                "{texte}"
+                "{text}"
             );
         }
-        let Err(ErreurSubstitution::Syntaxe(m)) = substituer("x ${A${B_2}}", &valeur_de) else {
+        let Err(SubstitutionError::Syntax(m)) = substitute("x ${A${B_2}}", &value_of) else {
             panic!("erreur attendue");
         };
         assert!(m.contains("imbriqu"));
-        let Err(ErreurSubstitution::Syntaxe(m)) = substituer("x ${A", &valeur_de) else {
+        let Err(SubstitutionError::Syntax(m)) = substitute("x ${A", &value_of) else {
             panic!("erreur attendue");
         };
         assert!(m.contains("non fermée"));
@@ -4677,35 +4647,35 @@ mod tests {
 
     #[test]
     fn secrets() {
-        assert!(nom_secret("NOS_MOT_DE_PASSE"));
-        assert!(nom_secret("api_token"));
-        assert!(nom_secret("MA_CLE"));
-        assert!(nom_secret("x_Secret_y"));
-        assert!(nom_secret("PASSWORD"));
-        assert!(!nom_secret("PATH"));
+        assert!(secret_name("NOS_MOT_DE_PASSE"));
+        assert!(secret_name("api_token"));
+        assert!(secret_name("MA_CLE"));
+        assert!(secret_name("x_Secret_y"));
+        assert!(secret_name("PASSWORD"));
+        assert!(!secret_name("PATH"));
         let s = vec!["abcdef".to_string(), "bc".to_string()];
-        assert_eq!(masquer_secrets("x abcdef y bc", &s), "x *** y ***");
-        assert_eq!(masquer_secrets("rien", &s), "rien");
-        assert_eq!(masquer_secrets("abc", &[]), "abc");
+        assert_eq!(mask_secrets("x abcdef y bc", &s), "x *** y ***");
+        assert_eq!(mask_secrets("rien", &s), "rien");
+        assert_eq!(mask_secrets("abc", &[]), "abc");
     }
 
     #[test]
-    fn identifiants_et_references() {
-        assert!(est_identifiant("A_1"));
-        assert!(est_identifiant("_x"));
-        assert!(!est_identifiant(""));
-        assert!(!est_identifiant("1a"));
-        assert!(!est_identifiant("a-b"));
-        assert!(est_reference("${NOM}"));
-        assert!(!est_reference("${NOM"));
-        assert!(!est_reference("NOM}"));
-        assert!(!est_reference("${}"));
-        assert!(!est_reference("a${NOM}"));
-        assert!(!est_reference("${NOM}a"));
+    fn identifiers_and_references() {
+        assert!(is_identifier("A_1"));
+        assert!(is_identifier("_x"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("1a"));
+        assert!(!is_identifier("a-b"));
+        assert!(is_reference("${NAME}"));
+        assert!(!is_reference("${NOM"));
+        assert!(!is_reference("NOM}"));
+        assert!(!is_reference("${}"));
+        assert!(!is_reference("a${NAME}"));
+        assert!(!is_reference("${NAME}a"));
     }
 
     #[test]
-    fn exigences() {
+    fn requirements() {
         for ok in [
             "BRIEF-TEST-4",
             "RFC6241",
@@ -4718,7 +4688,7 @@ mod tests {
             "gNMI-spec-3.2",
             "gNMI-spec-3.2-MUST-1",
         ] {
-            assert!(exigence_valide(ok), "{ok}");
+            assert!(requirement_valid(ok), "{ok}");
         }
         for ko in [
             "",
@@ -4743,20 +4713,20 @@ mod tests {
             "gNMI-spec-1-MAY-1",
             "autre",
         ] {
-            assert!(!exigence_valide(ko), "{ko}");
+            assert!(!requirement_valid(ko), "{ko}");
         }
     }
 
-    fn noeud(texte: &str) -> NoeudXml {
-        NoeudXml::analyser(texte).unwrap()
+    fn node(text: &str) -> NodeXml {
+        NodeXml::parse(text).unwrap()
     }
 
     #[test]
-    fn inclusion_et_egalite() {
-        let obs = vec![noeud(
+    fn inclusion_and_equality() {
+        let observation = vec![node(
             "<i xmlns=\"u\" a=\"1\"><n>e1</n><m> 5 </m><n>e2</n></i>",
         )];
-        let c = |t: &str| contient_xml(&obs, &noeud(t));
+        let c = |t: &str| contains_xml(&observation, &node(t));
         assert!(c("<i xmlns=\"u\"><n>e2</n></i>"));
         assert!(c("<i xmlns=\"u\" a=\"1\"><m>5</m><n>e1</n></i>"));
         assert!(c("<i xmlns=\"u\"/>"));
@@ -4767,97 +4737,97 @@ mod tests {
         assert!(!c("<i xmlns=\"u\"><z/></i>"));
         assert!(c("<data xmlns=\"x\"><i xmlns=\"u\"><n>e1</n></i></data>"));
         assert!(!c("<data xmlns=\"x\"><k xmlns=\"u\"/></data>"));
-        let e = |t: &str| egal_xml(&obs, &noeud(t));
+        let e = |t: &str| equal_xml(&observation, &node(t));
         assert!(e("<i xmlns=\"u\" a=\"1\"><n>e2</n><n>e1</n><m>5</m></i>"));
         assert!(!e("<i xmlns=\"u\" a=\"1\"><n>e2</n><m>5</m></i>"));
         assert!(!e("<i xmlns=\"u\"><n>e2</n><n>e1</n><m>5</m></i>"));
-        let deux = vec![noeud("<a/>"), noeud("<b/>")];
-        assert!(!egal_xml(&deux, &noeud("<a/>")));
-        assert!(egal_xml(&deux, &noeud("<data><b/><a/></data>")));
-        assert!(!egal_xml(&deux, &noeud("<data><a/></data>")));
-        assert!(!egal_xml(&[], &noeud("<a/>")));
-        assert!(egal_xml(&[], &noeud("<data/>")));
-        assert!(!contient_xml(&[], &noeud("<a/>")));
+        let two = vec![node("<a/>"), node("<b/>")];
+        assert!(!equal_xml(&two, &node("<a/>")));
+        assert!(equal_xml(&two, &node("<data><b/><a/></data>")));
+        assert!(!equal_xml(&two, &node("<data><a/></data>")));
+        assert!(!equal_xml(&[], &node("<a/>")));
+        assert!(equal_xml(&[], &node("<data/>")));
+        assert!(!contains_xml(&[], &node("<a/>")));
     }
 
     #[test]
-    fn canonique_retire_et_trie() {
-        let c = canonique(&noeud(
+    fn canonical_removed_and_sorted() {
+        let c = canonical_form(&node(
             "<a z=\"1\" message-id=\"9\" b=\"2\"> <y/><x> t </x></a>",
         ));
-        assert_eq!(c.attributs.len(), 2);
-        assert_eq!(c.attributs[0].nom, "b");
-        assert_eq!(c.enfants[0].nom, "x");
-        assert_eq!(c.enfants[0].texte.as_deref(), Some("t"));
-        assert_eq!(c.texte, None);
+        assert_eq!(c.attributes.len(), 2);
+        assert_eq!(c.attributes[0].name, "b");
+        assert_eq!(c.children[0].name, "x");
+        assert_eq!(c.children[0].text.as_deref(), Some("t"));
+        assert_eq!(c.text, None);
     }
 
     #[test]
-    fn contenu_de_config_enfants() {
+    fn content_of_config_children() {
         let data = format!("<data xmlns=\"{NS_NETCONF_BASE}\"><a/><b/></data>");
-        let c = contenu_de_config(&data);
+        let c = content_of_config(&data);
         assert!(
             c.starts_with("<a ") && c.contains("<b ") && !c.contains("data"),
             "{c}"
         );
-        assert_eq!(contenu_de_config("<config><a/></config>"), "<a/>");
+        assert_eq!(content_of_config("<config><a/></config>"), "<a/>");
         assert_eq!(
-            contenu_de_config("<data xmlns=\"urn:autre\"><a/></data>"),
+            content_of_config("<data xmlns=\"urn:autre\"><a/></data>"),
             "<data xmlns=\"urn:autre\"><a/></data>"
         );
-        assert_eq!(contenu_de_config("<a/>"), "<a/>");
-        assert_eq!(contenu_de_config("pas du xml"), "pas du xml");
+        assert_eq!(content_of_config("<a/>"), "<a/>");
+        assert_eq!(content_of_config("pas du xml"), "pas du xml");
         assert_eq!(
-            sans_declaration_xml("\u{feff} <?xml version=\"1.0\"?>\n<a/> "),
+            without_xml_declaration("\u{feff} <?xml version=\"1.0\"?>\n<a/> "),
             "<a/>"
         );
-        assert_eq!(sans_declaration_xml("<a/>"), "<a/>");
+        assert_eq!(without_xml_declaration("<a/>"), "<a/>");
     }
 
     #[test]
-    fn chemins_surs() {
-        assert!(chemin_relatif_sur("a/b.xml"));
-        assert!(chemin_relatif_sur("./a"));
-        assert!(!chemin_relatif_sur(""));
-        assert!(!chemin_relatif_sur("../a"));
-        assert!(!chemin_relatif_sur("a/../../b"));
-        assert!(!chemin_relatif_sur("/etc/passwd"));
-        assert!(programme_autorise("nos-sim"));
-        assert!(!programme_autorise("nos-"));
-        assert!(!programme_autorise("ls"));
-        assert!(!programme_autorise("nos-a/b"));
-        assert!(!programme_autorise("nos-a b"));
-        assert!(!programme_autorise("../nos-sim"));
+    fn safe_paths() {
+        assert!(relative_path_on("a/b.xml"));
+        assert!(relative_path_on("./a"));
+        assert!(!relative_path_on(""));
+        assert!(!relative_path_on("../a"));
+        assert!(!relative_path_on("a/../../b"));
+        assert!(!relative_path_on("/etc/passwd"));
+        assert!(program_authorized("nos-sim"));
+        assert!(!program_authorized("nos-"));
+        assert!(!program_authorized("ls"));
+        assert!(!program_authorized("nos-a/b"));
+        assert!(!program_authorized("nos-a b"));
+        assert!(!program_authorized("../nos-sim"));
     }
 
     #[test]
-    fn tronque_et_extrait() {
-        assert_eq!(tronquer("court"), "court");
+    fn truncated_and_extracted() {
+        assert_eq!(truncate("court"), "court");
         let long = "x".repeat(2000);
-        assert_eq!(tronquer(&long).chars().count(), 1503);
-        assert_eq!(extrait("abc"), "abc");
-        assert!(extrait(&"y".repeat(50)).ends_with("..."));
+        assert_eq!(truncate(&long).chars().count(), 1503);
+        assert_eq!(extracted("abc"), "abc");
+        assert!(extracted(&"y".repeat(50)).ends_with("..."));
     }
 
-    fn scenario(texte: &str) -> Result<Scenario, ErreurScenario> {
-        Scenario::analyser(texte, Path::new("."))
+    fn scenario(text: &str) -> Result<Scenario, ScenarioError> {
+        Scenario::parse(text, Path::new("."))
     }
 
-    fn avec(etapes: &str) -> String {
+    fn with(steps: &str) -> String {
         format!(
-            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\ncibles:\n  sim:\n    type: simulateur\netapes:\n{etapes}"
+            "version: 1\nname: t\nexigences: [BRIEF-TEST-4]\ncibles:\n  sim:\n    type: simulateur\nsteps:\n{steps}"
         )
     }
 
-    fn problemes_de(texte: &str) -> Vec<Probleme> {
-        match scenario(texte) {
-            Err(ErreurScenario::Invalide { problemes, .. }) => problemes,
-            Ok(s) => s.verifier(),
+    fn problems_of(text: &str) -> Vec<Problem> {
+        match scenario(text) {
+            Err(ScenarioError::Invalid { problems, .. }) => problems,
+            Ok(s) => s.verify(),
             Err(e) => panic!("{e}"),
         }
     }
 
-    fn messages(p: &[Probleme]) -> String {
+    fn messages(p: &[Problem]) -> String {
         p.iter()
             .map(|p| p.message.clone())
             .collect::<Vec<_>>()
@@ -4865,340 +4835,343 @@ mod tests {
     }
 
     #[test]
-    fn analyse_champs_invalides() {
-        let cas = [
+    fn parse_invalid_fields() {
+        let case = [
             ("- 3", "dictionnaire"),
-            ("- cible: sim\n    connecter: {}", "nom"),
+            ("- target: sim\n    connecter: {}", "name"),
             (
-                "- nom: a\n    cible: sim\n    connecter: {x: 1}",
+                "- name: a\n    target: sim\n    connecter: {x: 1}",
                 "clé inconnue",
             ),
-            ("- nom: a\n    get-config: {}", "source"),
-            ("- nom: a\n    get-config: {source: foo}", "datastore"),
-            ("- nom: a\n    rpc: {}", "exactement"),
-            ("- nom: a\n    rpc: {xml: 3}", "texte"),
-            ("- nom: a\n    rpc: {xml: '<a/>', fichier: f}", "exactement"),
-            ("- nom: a\n    rpc: {fichier: 3}", "texte"),
-            ("- nom: a\n    edit-config: {cible: running}", "config"),
+            ("- name: a\n    get-config: {}", "source"),
+            ("- name: a\n    get-config: {source: foo}", "datastore"),
+            ("- name: a\n    rpc: {}", "exactement"),
+            ("- name: a\n    rpc: {xml: 3}", "texte"),
             (
-                "- nom: a\n    edit-config: {cible: running, config: '<a/>', operation_defaut: zz}",
+                "- name: a\n    rpc: {xml: '<a/>', fichier: f}",
+                "exactement",
+            ),
+            ("- name: a\n    rpc: {fichier: 3}", "texte"),
+            ("- name: a\n    edit-config: {target: running}", "config"),
+            (
+                "- name: a\n    edit-config: {target: running, config: '<a/>', operation_defaut: zz}",
                 "operation_defaut",
             ),
             (
-                "- nom: a\n    edit-config: {cible: running, config: '<a/>', option_erreur: zz}",
+                "- name: a\n    edit-config: {target: running, config: '<a/>', option_erreur: zz}",
                 "option_erreur",
             ),
-            ("- nom: a\n    copy-config: {cible: running}", "source"),
-            ("- nom: a\n    lock: {}", "datastore"),
-            ("- nom: a\n    kill-session: {}", "session_de"),
-            ("- nom: a\n    capturer: {vers: x}", "exactement"),
+            ("- name: a\n    copy-config: {target: running}", "source"),
+            ("- name: a\n    lock: {}", "datastore"),
+            ("- name: a\n    kill-session: {}", "session_de"),
+            ("- name: a\n    capturer: {to: x}", "exactement"),
             (
-                "- nom: a\n    capturer: {config: {datastore: running}}",
-                "vers",
+                "- name: a\n    capturer: {config: {datastore: running}}",
+                "to",
             ),
-            ("- nom: a\n    capturer: {config: {}, vers: x}", "datastore"),
-            ("- nom: a\n    capturer: {reponse: {}, vers: x}", "etape"),
-            ("- nom: a\n    comparer: {a: x}", "« b »"),
+            ("- name: a\n    capturer: {config: {}, to: x}", "datastore"),
+            ("- name: a\n    capturer: {reponse: {}, to: x}", "etape"),
+            ("- name: a\n    comparer: {a: x}", "« b »"),
             (
-                "- nom: a\n    comparer: {a: x, b: y, aspects: [zz]}",
+                "- name: a\n    comparer: {a: x, b: y, aspects: [zz]}",
                 "aspect",
             ),
             (
-                "- nom: a\n    comparer: {a: x, b: y, aspects: []}",
+                "- name: a\n    comparer: {a: x, b: y, aspects: []}",
                 "aspect",
             ),
-            ("- nom: a\n    attendre: {}", "secondes"),
-            ("- nom: a\n    attendre: {secondes: abc}", "entier"),
-            ("- nom: a\n    programme: {arguments: []}", "nom"),
-            ("- nom: a\n    commit: {}\n    attendu: 3", "dictionnaire"),
+            ("- name: a\n    wait: {}", "secondes"),
+            ("- name: a\n    wait: {secondes: abc}", "entier"),
+            ("- name: a\n    programme: {arguments: []}", "name"),
+            ("- name: a\n    commit: {}\n    expected: 3", "dictionnaire"),
             (
-                "- nom: a\n    commit: {}\n    attendu: {zz: 1}",
+                "- name: a\n    commit: {}\n    expected: {zz: 1}",
                 "clé inconnue",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {ok: 3}",
+                "- name: a\n    commit: {}\n    expected: {ok: 3}",
                 "true ou false",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {code_sortie: x}",
+                "- name: a\n    commit: {}\n    expected: {code_sortie: x}",
                 "code_sortie",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {erreur: 3}",
+                "- name: a\n    commit: {}\n    expected: {erreur: 3}",
                 "type, tag",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {erreur: {type: zz, tag: in-use}}",
+                "- name: a\n    commit: {}\n    expected: {erreur: {type: zz, tag: in-use}}",
                 "type inconnu",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {erreur: {type: rpc, tag: zz}}",
+                "- name: a\n    commit: {}\n    expected: {erreur: {type: rpc, tag: zz}}",
                 "tag inconnu",
             ),
             (
-                "- nom: a\n    commit: {}\n    attendu: {egal_xml: 3}",
+                "- name: a\n    commit: {}\n    expected: {equal_xml: 3}",
                 "XML",
             ),
-            ("- nom: a\n    commit: {}\n    delai_s: abc", "entier"),
+            ("- name: a\n    commit: {}\n    timeout_s: abc", "entier"),
         ];
-        for (etape, fragment) in cas {
-            let texte = avec(&format!("  {etape}\n"));
-            let p = problemes_de(&texte);
+        for (step, fragment) in case {
+            let text = with(&format!("  {step}\n"));
+            let p = problems_of(&text);
             assert!(
                 p.iter().any(|p| p.message.contains(fragment)),
-                "{etape} -> {fragment} : {}",
+                "{step} -> {fragment} : {}",
                 messages(&p)
             );
         }
     }
 
     #[test]
-    fn analyse_racine_invalide() {
-        let cas = [
+    fn parse_invalid_root() {
+        let case = [
             ("", "dictionnaire"),
             ("- 1", "dictionnaire"),
             (
-                "version: 1\nnom: Mauvais\nexigences: [BRIEF-TEST-4]\netapes: []\n",
-                "nom",
+                "version: 1\nname: Mauvais\nexigences: [BRIEF-TEST-4]\nsteps: []\n",
+                "name",
             ),
-            ("version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\n", "etapes"),
+            ("version: 1\nname: t\nexigences: [BRIEF-TEST-4]\n", "steps"),
             (
-                "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\netapes: []\n",
+                "version: 1\nname: t\nexigences: [BRIEF-TEST-4]\nsteps: []\n",
                 "au moins",
             ),
             (
-                "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\netapes: 3\n",
-                "etapes",
+                "version: 1\nname: t\nexigences: [BRIEF-TEST-4]\nsteps: 3\n",
+                "steps",
             ),
             (
-                "version: x\nnom: t\nexigences: [a]\netapes: []\n",
+                "version: x\nname: t\nexigences: [a]\nsteps: []\n",
                 "version",
             ),
-            ("nom: t\nexigences: [a]\netapes: []\n", "version"),
-            ("version: 1\nexigences: [a]\netapes: []\n", "nom"),
+            ("name: t\nexigences: [a]\nsteps: []\n", "version"),
+            ("version: 1\nexigences: [a]\nsteps: []\n", "name"),
             (
-                "version: 1\nnom: t\nexigences: [a]\nzut: 1\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\nzut: 1\nsteps: []\n",
                 "clé inconnue",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\nbanc: 3\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\nbanc: 3\nsteps: []\n",
                 "true ou false",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\nvariables: 3\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\nvariables: 3\nsteps: []\n",
                 "dictionnaire",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\nvariables: {1a: x}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\nvariables: {1a: x}\nsteps: []\n",
                 "variable",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: 3\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: 3\nsteps: []\n",
                 "dictionnaire",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: 3}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: 3}\nsteps: []\n",
                 "dictionnaire",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {}}\nsteps: []\n",
                 "type",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: zz}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {type: zz}}\nsteps: []\n",
                 "inconnu",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {type: netconf}}\nsteps: []\n",
                 "obligatoire",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m, port: abc}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, user: u, mot_de_passe: m, port: abc}}\nsteps: []\n",
                 "entier",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m, port: 70000}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {type: netconf, hote: h, user: u, mot_de_passe: m, port: 70000}}\nsteps: []\n",
                 "hors limites",
             ),
             (
-                "version: 1\nnom: t\nexigences: [a]\ncibles: {x: {type: simulateur, zz: 1}}\netapes: []\n",
+                "version: 1\nname: t\nexigences: [a]\ncibles: {x: {type: simulateur, zz: 1}}\nsteps: []\n",
                 "clé inconnue",
             ),
         ];
-        for (texte, fragment) in cas {
-            let p = problemes_de(texte);
+        for (text, fragment) in case {
+            let p = problems_of(text);
             assert!(
                 p.iter().any(|p| p.message.contains(fragment)),
-                "{texte:?} -> {fragment} : {}",
+                "{text:?} -> {fragment} : {}",
                 messages(&p)
             );
         }
     }
 
     #[test]
-    fn analyse_valeurs_et_defauts() {
+    fn parse_values_and_defaults() {
         let s = scenario(
-            "version: 1\nnom: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: ${P}\n    port: '830'\n    delai_s: 7\netapes:\n  - nom: a\n    cible: e\n    session: s2\n    connecter: null\n    delai_s: 3\n    capturer_sous: x/y.xml\n",
+            "version: 1\nname: t\nexigences: [BRIEF-TEST-4]\nvariables: {N: 5, B: true, F: 1.5}\ncibles:\n  e:\n    type: netconf\n    hote: h\n    user: u\n    mot_de_passe: ${P}\n    port: '830'\n    timeout_s: 7\nsteps:\n  - name: a\n    target: e\n    session: s2\n    connecter: null\n    timeout_s: 3\n    capturer_sous: x/y.xml\n",
         )
         .unwrap();
         assert_eq!(s.variables["N"], "5");
         assert_eq!(s.variables["B"], "true");
         assert_eq!(s.variables["F"], "1.5");
-        let Cible::Netconf(c) = &s.cibles["e"] else {
+        let Target::Netconf(c) = &s.targets["e"] else {
             panic!("netconf attendu");
         };
-        assert_eq!(c.port, ValeurOuReference::Valeur(830));
-        assert_eq!(c.delai_s, Some(ValeurOuReference::Valeur(7)));
-        assert_eq!(s.etapes[0].session, "s2");
-        assert_eq!(s.etapes[0].delai_s, Some(ValeurOuReference::Valeur(3)));
-        assert_eq!(s.etapes[0].capturer_sous.as_deref(), Some("x/y.xml"));
-        let yaml_attendu: Value = yaml_serde::from_str(
+        assert_eq!(c.port, ValueOrReference::DataValue(830));
+        assert_eq!(c.timeout_s, Some(ValueOrReference::DataValue(7)));
+        assert_eq!(s.steps[0].session, "s2");
+        assert_eq!(s.steps[0].timeout_s, Some(ValueOrReference::DataValue(3)));
+        assert_eq!(s.steps[0].capture_sub.as_deref(), Some("x/y.xml"));
+        let yaml_expected: Value = yaml_serde::from_str(
             "{sortie_contient: un, code_sortie: -1, identique: false, echec_connexion: true}",
         )
         .unwrap();
-        let mut lecture = Lecture::nouvelle();
-        let a = lire_attendu(&yaml_attendu, "attendu générique", &mut lecture, None).unwrap();
+        let mut reading = Read::new_value();
+        let a = read_expected(&yaml_expected, "attendu générique", &mut reading, None).unwrap();
         assert!(
-            lecture.problemes.is_empty(),
+            reading.problems.is_empty(),
             "{}",
-            messages(&lecture.problemes)
+            messages(&reading.problems)
         );
-        assert_eq!(a.sortie_contient, vec!["un".to_string()]);
-        assert_eq!(a.code_sortie, Some(-1));
-        assert_eq!(a.identique, Some(false));
-        assert!(a.echec_connexion);
-        let defaut = scenario(
-            "version: 1\nnom: t\nexigences: [a]\ncibles: {e: {type: netconf, hote: h, utilisateur: u, mot_de_passe: m}}\netapes:\n  - nom: a\n    comparer: {a: x, b: y}\n    attendu:\n",
+        assert_eq!(a.output_contains, vec!["un".to_string()]);
+        assert_eq!(a.exit_code, Some(-1));
+        assert_eq!(a.identical, Some(false));
+        assert!(a.connection_failure);
+        let default_value = scenario(
+            "version: 1\nname: t\nexigences: [a]\ncibles: {e: {type: netconf, hote: h, user: u, mot_de_passe: m}}\nsteps:\n  - name: a\n    comparer: {a: x, b: y}\n    expected:\n",
         )
         .unwrap();
-        let Cible::Netconf(c) = &defaut.cibles["e"] else {
+        let Target::Netconf(c) = &default_value.targets["e"] else {
             panic!("netconf attendu");
         };
-        assert_eq!(c.port, ValeurOuReference::Valeur(830));
-        assert_eq!(defaut.etapes[0].attendu, Some(Attendu::default()));
+        assert_eq!(c.port, ValueOrReference::DataValue(830));
+        assert_eq!(default_value.steps[0].expected, Some(Expected::default()));
         assert!(matches!(
-            &defaut.etapes[0].action,
-            Action::Comparer { aspects, regles: None, .. } if aspects.len() == 3
+            &default_value.steps[0].action,
+            Action::Compare { aspects, rules: None, .. } if aspects.len() == 3
         ));
     }
 
     #[test]
-    fn analyse_toutes_les_actions() {
-        let s = scenario(&avec(
-            "  - {nom: a1, cible: sim, copy-config: {cible: candidate, source: '<running/>'}}\n  - {nom: a2, cible: sim, delete-config: {datastore: candidate}}\n  - {nom: a3, cible: sim, unlock: {datastore: running}}\n  - {nom: a4, cible: sim, get: {filtre: f.xml}}\n  - {nom: a5, cible: sim, kill-session: {session_de: s2}}\n  - {nom: a6, cible: sim, capturer: {journal: {}, vers: j.yaml}}\n  - {nom: a7, capturer: {reponse: {etape: a1, selecteur: /d, texte_xml: true}, vers: r.xml}}\n  - {nom: a8, programme: {nom: nos-sim, arguments: [x, 3]}}\n  - {nom: a9, cible: sim, discard-changes: {}}\n  - {nom: a10, cible: sim, edit-config: {cible: running, config: '<a/>', operation_defaut: none, option_erreur: rollback-on-error}}\n  - {nom: a11, comparer: {a: x, b: y, aspects: [plan, echanges], regles: r.yaml}}\n",
+    fn parse_all_actions() {
+        let s = scenario(&with(
+            "  - {name: a1, target: sim, copy-config: {target: candidate, source: '<running/>'}}\n  - {name: a2, target: sim, delete-config: {datastore: candidate}}\n  - {name: a3, target: sim, unlock: {datastore: running}}\n  - {name: a4, target: sim, get: {filtre: f.xml}}\n  - {name: a5, target: sim, kill-session: {session_de: s2}}\n  - {name: a6, target: sim, capturer: {log: {}, to: j.yaml}}\n  - {name: a7, capturer: {reponse: {etape: a1, selecteur: /d, texte_xml: true}, to: r.xml}}\n  - {name: a8, programme: {name: nos-sim, arguments: [x, 3]}}\n  - {name: a9, target: sim, discard-changes: {}}\n  - {name: a10, target: sim, edit-config: {target: running, config: '<a/>', operation_defaut: none, option_erreur: rollback-on-error}}\n  - {name: a11, comparer: {a: x, b: y, aspects: [plan, echanges], rules: r.yaml}}\n",
         ))
         .unwrap();
-        assert_eq!(s.etapes.len(), 11);
+        assert_eq!(s.steps.len(), 11);
         assert!(matches!(
-            &s.etapes[7].action,
-            Action::Programme { arguments, .. } if arguments == &["x".to_string(), "3".to_string()]
+            &s.steps[7].action,
+            Action::Program { arguments, .. } if arguments == &["x".to_string(), "3".to_string()]
         ));
         assert!(matches!(
-            &s.etapes[9].action,
+            &s.steps[9].action,
             Action::EditConfig {
-                operation_defaut: OperationDefaut::Aucune,
-                option_erreur: OptionErreur::RollbackOnError,
+                default_operation: OperationDefault::NoneEntry,
+                option_error: ErrorOption::RollbackOnError,
                 ..
             }
         ));
         assert!(matches!(
-            &s.etapes[6].action,
-            Action::Capturer {
-                contenu: CaptureDemandee::Reponse {
-                    texte_xml: true,
-                    selecteur: Some(_),
+            &s.steps[6].action,
+            Action::Capture {
+                content: RequestedCapture::Response {
+                    xml_text: true,
+                    selector: Some(_),
                     ..
                 },
                 ..
             }
         ));
         assert!(matches!(
-            &s.etapes[10].action,
-            Action::Comparer { aspects, regles: Some(_), .. } if aspects == &[Aspect::Plan, Aspect::Echanges]
+            &s.steps[10].action,
+            Action::Compare { aspects, rules: Some(_), .. } if aspects == &[Aspect::Plan, Aspect::Exchanges]
         ));
     }
 
     #[test]
-    fn verification_semantique() {
-        let cas = [
-            ("  - {nom: a, commit: {}}", "cible"),
-            ("  - {nom: a, cible: zz, connecter: {}}", "inconnue"),
-            ("  - {nom: a, cible: sim, commit: {}}", "non ouverte"),
+    fn verification_semantic() {
+        let case = [
+            ("  - {name: a, commit: {}}", "target"),
+            ("  - {name: a, target: zz, connecter: {}}", "inconnue"),
+            ("  - {name: a, target: sim, commit: {}}", "non ouverte"),
             (
-                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, session: s2, commit: {}}",
+                "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, session: s2, commit: {}}",
                 "non ouverte",
             ),
             (
-                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, close-session: {}}\n  - {nom: c, cible: sim, commit: {}}",
+                "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, close-session: {}}\n  - {name: c, target: sim, commit: {}}",
                 "non ouverte",
             ),
             (
-                "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, kill-session: {session_de: zz}}",
+                "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, kill-session: {session_de: zz}}",
                 "à tuer",
             ),
             (
-                "  - {nom: a, cible: sim, capturer: {journal: {}, vers: j}}",
+                "  - {name: a, target: sim, capturer: {log: {}, to: j}}",
                 "avant son",
             ),
-            ("  - {nom: a, programme: {nom: ls}}", "nos-"),
-            ("  - {nom: a, attendre: {secondes: '${A'}}", "mal formée"),
+            ("  - {name: a, programme: {name: ls}}", "nos-"),
+            ("  - {name: a, wait: {secondes: '${A'}}", "mal formée"),
             (
-                "  - {nom: a, attendre: {secondes: 1}, delai_s: '${A'}",
+                "  - {name: a, wait: {secondes: 1}, timeout_s: '${A'}",
                 "mal formée",
             ),
             (
-                "  - {nom: a, capturer: {reponse: {etape: zz}, vers: x}}",
+                "  - {name: a, capturer: {reponse: {etape: zz}, to: x}}",
                 "n'existe pas",
             ),
             (
-                "  - {nom: a, capturer: {reponse: {etape: a}, vers: x}}",
+                "  - {name: a, capturer: {reponse: {etape: a}, to: x}}",
                 "n'existe pas",
             ),
             (
-                "  - {nom: x, attendre: {secondes: 1}}\n  - {nom: a, capturer: {reponse: {etape: x, selecteur: zz}, vers: x}}",
-                "invalide",
+                "  - {name: x, wait: {secondes: 1}}\n  - {name: a, capturer: {reponse: {etape: x, selecteur: zz}, to: x}}",
+                "invalid",
             ),
             (
-                "  - {nom: a, capturer: {reponse: {etape: a}, vers: ../x}}",
+                "  - {name: a, capturer: {reponse: {etape: a}, to: ../x}}",
                 "hors du dossier",
             ),
-            ("  - {nom: a, comparer: {a: x, b: y}}", "aucune étape"),
+            ("  - {name: a, comparer: {a: x, b: y}}", "aucune étape"),
             (
-                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {egal_xml: '<a'}}",
+                "  - {name: a, rpc: {xml: '<get/>'}, expected: {equal_xml: '<a'}}",
                 "XML invalide",
             ),
             (
-                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'absent.xml'}}",
+                "  - {name: a, rpc: {xml: '<get/>'}, expected: {contient_xml: 'absent.xml'}}",
                 "introuvable",
             ),
             (
-                "  - {nom: a, rpc: {xml: '<get/>'}, attendu: {contient_xml: 'capture:z.xml'}}",
+                "  - {name: a, rpc: {xml: '<get/>'}, expected: {contient_xml: 'capture:z.xml'}}",
                 "avant d'être écrite",
             ),
-            ("  - {nom: a, rpc: {fichier: absent.xml}}", "introuvable"),
+            ("  - {name: a, rpc: {fichier: absent.xml}}", "introuvable"),
         ];
-        for (etapes, fragment) in cas {
-            let p = problemes_de(&avec(&format!("{etapes}\n")));
+        for (steps, fragment) in case {
+            let p = problems_of(&with(&format!("{steps}\n")));
             assert!(
                 p.iter().any(|p| p.message.contains(fragment)),
-                "{etapes} -> {fragment} : {}",
+                "{steps} -> {fragment} : {}",
                 messages(&p)
             );
         }
     }
 
     #[test]
-    fn verification_acceptee() {
-        let etapes = "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, session: s2, connecter: {}}\n  - {nom: c, cible: sim, session: s2, kill-session: {session_de: principale}}\n  - {nom: d, cible: sim, capturer: {config: {datastore: running}, vers: 'x/c.xml'}}\n  - {nom: e, cible: sim, capturer: {journal: {}, vers: x/j.yaml}}\n  - {nom: f, cible: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {nom: g, comparer: {a: 'capture:x', b: x/}}\n  - {nom: h, cible: sim, close-session: {}}\n  - {nom: i, cible: sim, capturer: {journal: {}, vers: j2}}\n  - {nom: k, cible: sim, session: s2, edit-config: {cible: running, config: 'capture:x/c.xml'}}\n  - {nom: l, capturer: {reponse: {etape: f, selecteur: '/data'}, vers: 'y/${Z}'}}\n  - {nom: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
-        let p = problemes_de(&avec(&format!("{etapes}\n")));
-        // h ferme la session principale, mais « i » ne lit que son journal ; k utilise s2
+    fn verification_accepted() {
+        let steps = "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, session: s2, connecter: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_de: principale}}\n  - {name: d, target: sim, capturer: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capturer: {log: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {name: g, comparer: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capturer: {log: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capturer: {reponse: {etape: f, selecteur: '/data'}, to: 'y/${Z}'}}\n  - {name: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
+        let p = problems_of(&with(&format!("{steps}\n")));
+        // h closes the main session, but 'i' only reads its log; k uses s2
         assert!(p.is_empty(), "{}", messages(&p));
     }
 
     #[test]
-    fn verification_cibles_et_exigences() {
-        let texte = "version: 1\nnom: t\nexigences: [BRIEF-TEST-4, nimporte]\ncibles:\n  e:\n    type: netconf\n    hote: h\n    utilisateur: u\n    mot_de_passe: litteral\n    port: '${P'\n    delai_s: '${D'\n  s:\n    type: simulateur\n    schema: absent.yaml\n    config_initiale: absent.xml\n    comportements: absent.yaml\netapes:\n  - {nom: a, attendre: {secondes: 1}}\n  - {nom: a, attendre: {secondes: 1}}\n";
-        let p = problemes_de(texte);
+    fn verification_targets_and_requirements() {
+        let text = "version: 1\nname: t\nexigences: [BRIEF-TEST-4, nimporte]\ncibles:\n  e:\n    type: netconf\n    hote: h\n    user: u\n    mot_de_passe: litteral\n    port: '${P'\n    timeout_s: '${D'\n  s:\n    type: simulateur\n    schema: absent.yaml\n    config_initiale: absent.xml\n    comportements: absent.yaml\nsteps:\n  - {name: a, wait: {secondes: 1}}\n  - {name: a, wait: {secondes: 1}}\n";
+        let p = problems_of(text);
         let m = messages(&p);
         for fragment in [
             "nimporte",
@@ -5216,111 +5189,105 @@ mod tests {
     }
 
     #[test]
-    fn captures_suivies() {
+    fn captures_tracked() {
         let mut c = Captures::default();
-        assert!(!c.fichier_ecrit("capture:a/b.xml"));
-        c.noter("a/b.xml");
-        assert!(c.fichier_ecrit("capture:a/b.xml"));
-        assert!(c.fichier_ecrit("a/b.xml"));
-        assert!(!c.fichier_ecrit("a/c.xml"));
-        assert!(c.dossier_ecrit("a"));
-        assert!(c.dossier_ecrit("capture:a/"));
-        assert!(c.dossier_ecrit("a/b.xml"));
-        assert!(!c.dossier_ecrit("ab"));
-        assert!(!c.dossier_ecrit("b"));
-        c.noter("z/${X}");
-        assert!(c.fichier_ecrit("n'importe quoi"));
-        assert!(c.dossier_ecrit("autre"));
+        assert!(!c.written_file("capture:a/b.xml"));
+        c.note("a/b.xml");
+        assert!(c.written_file("capture:a/b.xml"));
+        assert!(c.written_file("a/b.xml"));
+        assert!(!c.written_file("a/c.xml"));
+        assert!(c.folder_written("a"));
+        assert!(c.folder_written("capture:a/"));
+        assert!(c.folder_written("a/b.xml"));
+        assert!(!c.folder_written("ab"));
+        assert!(!c.folder_written("b"));
+        c.note("z/${X}");
+        assert!(c.written_file("n'importe quoi"));
+        assert!(c.folder_written("autre"));
     }
 
     #[test]
-    fn codes_et_chemins() {
-        let ok = Ok(RapportScenario {
-            nom: "a".into(),
-            reussi: true,
-            etapes: vec![],
+    fn codes_and_paths() {
+        let ok = Ok(ScenarioReport {
+            name: "a".into(),
+            succeeded: true,
+            steps: vec![],
         });
-        assert_eq!(code_de(&ok), 0);
+        assert_eq!(code_of(&ok), 0);
         let f = std::path::PathBuf::from("f.yaml");
-        let e = avec_chemin(
-            ErreurScenario::Invalide {
-                chemin: None,
-                problemes: vec![Probleme {
-                    chemin: None,
-                    etape: None,
+        let e = with_path(
+            ScenarioError::Invalid {
+                path: None,
+                problems: vec![Problem {
+                    path: None,
+                    step: None,
                     message: "m".into(),
                 }],
             },
             &f,
         );
         match e {
-            ErreurScenario::Invalide { chemin, problemes } => {
-                assert_eq!(chemin, Some(f.clone()));
-                assert_eq!(problemes[0].chemin, Some(f.clone()));
-                assert_eq!(problemes[0].message, "m");
+            ScenarioError::Invalid { path, problems } => {
+                assert_eq!(path, Some(f.clone()));
+                assert_eq!(problems[0].path, Some(f.clone()));
+                assert_eq!(problems[0].message, "m");
             }
             _ => panic!("Invalide attendue"),
         }
-        let y = avec_chemin(
-            ErreurScenario::Yaml {
-                chemin: None,
+        let y = with_path(
+            ScenarioError::Yaml {
+                path: None,
                 message: "x".into(),
             },
             &f,
         );
-        assert!(matches!(
-            y,
-            ErreurScenario::Yaml {
-                chemin: Some(_),
-                ..
-            }
-        ));
-        let autre = ErreurScenario::VariableManquante { nom: "N".into() };
-        assert_eq!(avec_chemin(autre.clone(), &f), autre);
+        assert!(matches!(y, ScenarioError::Yaml { path: Some(_), .. }));
+        let other = ScenarioError::MissingVariable { name: "N".into() };
+        assert_eq!(with_path(other.clone(), &f), other);
     }
 
     #[test]
-    fn vue_equipement_inverse() {
-        let m = |sens| MessageJournal {
+    fn inverse_device_view() {
+        let m = |direction| LogMessage {
             session_id: 1,
-            sens,
+            direction,
             instant_ms: 0,
             xml: String::new(),
-            octets: vec![],
+            bytes: vec![],
         };
-        let v = vue_equipement(vec![m(Sens::Recu), m(Sens::Envoye)]);
-        assert_eq!(v[0].sens, Sens::Envoye);
-        assert_eq!(v[1].sens, Sens::Recu);
+        let v = device_view(vec![m(Direction::Received), m(Direction::Sent)]);
+        assert_eq!(v[0].direction, Direction::Sent);
+        assert_eq!(v[1].direction, Direction::Received);
     }
 
     #[test]
-    fn rapport_et_resume() {
-        assert_eq!(resume_erreurs(&[]), "aucune rpc-error");
-        let e = ErreurRpc {
-            type_erreur: TypeErreur::Protocol,
-            tag: TagErreur::InUse,
-            severite: crate::sim_store::Severite::Error,
+    fn report_and_summary() {
+        assert_eq!(error_summary(&[]), "aucune rpc-error");
+        let e = RpcError {
+            error_type: ErrorType::Protocol,
+            tag: TagError::InUse,
+            severity: crate::sim_store::Severity::Error,
             app_tag: None,
-            chemin: None,
+            path: None,
             message: Some("pris".into()),
             info: vec![],
         };
-        let r = resume_erreurs(&[e.clone(), ErreurRpc { message: None, ..e }]);
+        let r = error_summary(&[e.clone(), RpcError { message: None, ..e }]);
         assert!(r.contains("in-use (pris)") && r.contains(", "));
-        let o = OptionsExecution::depuis_environnement();
-        assert!(o.environnement.contains_key("PATH"));
-        assert!(!o.dossier_captures.as_os_str().is_empty());
-        assert!(o.dossier_binaires.is_none());
+        let o = OptionsExecution::from_environment();
+        assert!(o.environment.contains_key("PATH"));
+        assert!(!o.folder_captures.as_os_str().is_empty());
+        assert!(o.folder_binaries.is_none());
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn programme_environnement_sans_secret() {
+    fn program_environment_without_secret() {
         let mut options = BTreeMap::new();
         options.insert("PATH".to_string(), "/chemin/test".to_string());
         options.insert("SECRET_TOKEN".to_string(), "valeur-secrete".to_string());
         options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "autre".to_string());
-        let env = environnement_programme(&options, &BTreeMap::new());
+        let env = program_environment(&options, &BTreeMap::new());
         assert!(!env.contains_key("SECRET_TOKEN"));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(env.values().all(|v| v != "valeur-secrete" && v != "autre"));
@@ -5328,12 +5295,12 @@ mod tests {
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn programme_environnement_variable_nommee_et_path() {
+    fn program_environment_variable_named_and_path() {
         let mut options = BTreeMap::new();
         options.insert("PATH".to_string(), "/chemin/test".to_string());
-        let mut nommees = BTreeMap::new();
-        nommees.insert("NOS_SIM_MOT_DE_PASSE".to_string(), "x".to_string());
-        let env = environnement_programme(&options, &nommees);
+        let mut named_items = BTreeMap::new();
+        named_items.insert("NOS_SIM_MOT_DE_PASSE".to_string(), "x".to_string());
+        let env = program_environment(&options, &named_items);
         assert_eq!(env.get("PATH").map(String::as_str), Some("/chemin/test"));
         assert_eq!(
             env.get("NOS_SIM_MOT_DE_PASSE").map(String::as_str),
@@ -5349,11 +5316,11 @@ mod tests {
     // exigence: BRIEF-SEC-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_enfant_ne_voit_pas_les_secrets() {
+    async fn program_child_does_not_see_secrets() {
         use std::os::unix::fs::PermissionsExt;
-        let dossier = std::env::temp_dir().join(aleatoire_hex("wp027-", 1));
-        std::fs::create_dir_all(&dossier).unwrap();
-        let script = dossier.join("nos-env");
+        let folder = std::env::temp_dir().join(random_hex_value("wp027-", 1));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = folder.join("nos-env");
         std::fs::write(
             &script,
             "#!/bin/sh
@@ -5364,106 +5331,106 @@ test -n \"$PATH\" || exit 5
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut environnement = BTreeMap::new();
-        environnement.insert("SECRET_WP027".to_string(), "s".to_string());
-        environnement.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+        let mut environment = BTreeMap::new();
+        environment.insert("SECRET_WP027".to_string(), "s".to_string());
+        environment.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
         let o = OptionsExecution {
-            dossier_captures: dossier.clone(),
-            environnement,
-            dossier_binaires: Some(dossier.clone()),
+            folder_captures: folder.clone(),
+            environment,
+            folder_binaries: Some(folder.clone()),
         };
-        let texte = format!(
+        let text = format!(
             "{}variables: {{NOMMEE: ok}}
 ",
-            avec(
-                "  - {nom: a, programme: {nom: nos-env}}
+            with(
+                "  - {name: a, programme: {name: nos-env}}
 "
             )
         );
-        let s = scenario(&texte).unwrap();
-        let r = s.executer(&o).await;
-        let _ = std::fs::remove_dir_all(&dossier);
+        let s = scenario(&text).unwrap();
+        let r = s.execute(&o).await;
+        let _ = std::fs::remove_dir_all(&folder);
         assert!(r.is_ok(), "{r:?}");
     }
 
-    /// Dossier temporaire avec un script `nos-t` ; renvoie `(dossier, options)`.
+    /// Temporary directory with a script `nos-t`; returns `(folder, options)`.
     #[cfg(unix)]
-    fn banc_programme(
+    fn bench_program(
         script: &str,
-        environnement: BTreeMap<String, String>,
+        environment: BTreeMap<String, String>,
     ) -> (PathBuf, OptionsExecution) {
         use std::os::unix::fs::PermissionsExt;
-        let dossier = std::env::temp_dir().join(aleatoire_hex("wp029-", 1));
-        std::fs::create_dir_all(dossier.join("bin")).unwrap();
-        std::fs::create_dir_all(dossier.join("captures")).unwrap();
-        let chemin = dossier.join("bin").join("nos-t");
-        std::fs::write(&chemin, script).unwrap();
-        std::fs::set_permissions(&chemin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = std::env::temp_dir().join(random_hex_value("wp029-", 1));
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        std::fs::create_dir_all(folder.join("captures")).unwrap();
+        let path = folder.join("bin").join("nos-t");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let options = OptionsExecution {
-            dossier_captures: dossier.join("captures"),
-            environnement,
-            dossier_binaires: Some(dossier.join("bin")),
+            folder_captures: folder.join("captures"),
+            environment,
+            folder_binaries: Some(folder.join("bin")),
         };
-        (dossier, options)
+        (folder, options)
     }
 
     // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_dossier_courant_est_celui_du_scenario() {
-        let (dossier, options) = banc_programme("#!/bin/sh\ncat \"$1\"\n", BTreeMap::new());
-        let scen = dossier.join("scen");
-        std::fs::create_dir_all(&scen).unwrap();
-        std::fs::write(scen.join("donnee.txt"), "contenu-relatif").unwrap();
-        let texte = avec(
-            "  - {nom: a, programme: {nom: nos-t, arguments: [donnee.txt]}, attendu: {sortie_contient: [contenu-relatif]}}\n",
+    async fn program_current_folder_is_scenario_folder() {
+        let (folder, options) = bench_program("#!/bin/sh\ncat \"$1\"\n", BTreeMap::new());
+        let scenario = folder.join("scen");
+        std::fs::create_dir_all(&scenario).unwrap();
+        std::fs::write(scenario.join("donnee.txt"), "contenu-relatif").unwrap();
+        let text = with(
+            "  - {name: a, programme: {name: nos-t, arguments: [donnee.txt]}, expected: {sortie_contient: [contenu-relatif]}}\n",
         );
-        let s = Scenario::analyser(&texte, &scen).unwrap();
-        let r = s.executer(&options).await;
-        let _ = std::fs::remove_dir_all(&dossier);
-        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        let s = Scenario::parse(&text, &scenario).unwrap();
+        let r = s.execute(&options).await;
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
     }
 
     // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_capture_la_sortie_standard_meme_en_echec() {
-        let (dossier, options) = banc_programme(
+    async fn program_capture_stdout_even_on_failure() {
+        let (folder, options) = bench_program(
             "#!/bin/sh\nprintf 'ligne1\\n\\000fin'\necho erreur >&2\nexit 3\n",
             BTreeMap::new(),
         );
-        let texte = avec(
-            "  - {nom: a, programme: {nom: nos-t}, capturer_sous: sous/p.txt, attendu: {code_sortie: 3}}\n",
+        let text = with(
+            "  - {name: a, programme: {name: nos-t}, capturer_sous: sous/p.txt, expected: {code_sortie: 3}}\n",
         );
-        let s = Scenario::analyser(&texte, &dossier).unwrap();
-        let r = s.executer(&options).await;
-        let capture = std::fs::read(options.dossier_captures.join("sous/p.txt"));
-        let _ = std::fs::remove_dir_all(&dossier);
-        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        let s = Scenario::parse(&text, &folder).unwrap();
+        let r = s.execute(&options).await;
+        let capture = std::fs::read(options.folder_captures.join("sous/p.txt"));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
         assert_eq!(capture.unwrap(), b"ligne1\n\0fin".to_vec());
     }
 
     // exigence: BRIEF-SEC-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_capture_hors_dossier_refusee() {
-        let (dossier, options) = banc_programme("#!/bin/sh\necho x\n", BTreeMap::new());
-        let mut refus = Vec::new();
-        for vers in ["../evade.txt", "/tmp/evade-wp029.txt"] {
-            let texte = avec(&format!(
-                "  - {{nom: a, programme: {{nom: nos-t}}, capturer_sous: '{vers}'}}\n"
+    async fn program_capture_out_of_folder_refused() {
+        let (folder, options) = bench_program("#!/bin/sh\necho x\n", BTreeMap::new());
+        let mut denial = Vec::new();
+        for to in ["../evade.txt", "/tmp/evade-wp029.txt"] {
+            let text = with(&format!(
+                "  - {{name: a, programme: {{name: nos-t}}, capturer_sous: '{to}'}}\n"
             ));
-            let s = Scenario::analyser(&texte, &dossier).unwrap();
-            refus.push((vers, s.executer(&options).await));
+            let s = Scenario::parse(&text, &folder).unwrap();
+            denial.push((to, s.execute(&options).await));
         }
-        let evade =
-            dossier.join("evade.txt").exists() || Path::new("/tmp/evade-wp029.txt").exists();
-        let _ = std::fs::remove_dir_all(&dossier);
-        assert!(!evade);
-        for (vers, r) in refus {
+        let escape =
+            folder.join("evade.txt").exists() || Path::new("/tmp/evade-wp029.txt").exists();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(!escape);
+        for (to, r) in denial {
             assert!(
-                matches!(r, Err(ErreurScenario::Execution { ref raison, .. }) if raison.contains("hors du dossier")),
-                "{vers} : {r:?}"
+                matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("hors du dossier")),
+                "{to} : {r:?}"
             );
         }
     }
@@ -5471,26 +5438,26 @@ test -n \"$PATH\" || exit 5
     // exigence: BRIEF-SEC-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_variable_citee_transmise_et_masquee() {
+    async fn program_variable_cited_transmitted_and_masked() {
         let mut env = BTreeMap::new();
         env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
-        let (dossier, options) = banc_programme(
+        let (folder, options) = bench_program(
             "#!/bin/sh\ntest \"$MOT_DE_PASSE\" = valeur-wp029-secrete || exit 4\necho \"recu:$MOT_DE_PASSE\" >&2\nexit 9\n",
             env,
         );
-        let texte = format!(
+        let text = format!(
             "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
-            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+            with("  - {name: a, programme: {name: nos-t}, capturer_sous: p.txt}\n")
         );
-        let s = Scenario::analyser(&texte, &dossier).unwrap();
-        let r = s.executer(&options).await;
-        let capture = std::fs::read_to_string(options.dossier_captures.join("p.txt"));
-        let _ = std::fs::remove_dir_all(&dossier);
-        let rapport = r.unwrap();
-        // le programme a bien reçu la valeur (code 9 et non 4), qui n'apparaît nulle part
-        let message = match &rapport.etapes[0].statut {
-            StatutEtape::Echouee(m) => m.clone(),
-            autre => format!("statut inattendu : {autre:?}"),
+        let s = Scenario::parse(&text, &folder).unwrap();
+        let r = s.execute(&options).await;
+        let capture = std::fs::read_to_string(options.folder_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&folder);
+        let report = r.unwrap();
+        // the program did receive the value (code 9, not 4), which appears nowhere
+        let message = match &report.steps[0].status {
+            StepStatus::Unsuccessful(m) => m.clone(),
+            other => format!("statut inattendu : {other:?}"),
         };
         assert!(message.contains("code de sortie 9"), "{message}");
         assert!(message.contains("recu:***"), "{message}");
@@ -5501,51 +5468,51 @@ test -n \"$PATH\" || exit 5
     // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_dossier_de_scenario_vide() {
-        let (dossier, options) = banc_programme(
+    async fn program_scenario_folder_empty() {
+        let (folder, options) = bench_program(
             "#!/bin/sh
 echo ok
 ",
             BTreeMap::new(),
         );
-        let texte = avec(
-            "  - {nom: a, programme: {nom: nos-t}, attendu: {sortie_contient: [ok]}}
+        let text = with(
+            "  - {name: a, programme: {name: nos-t}, expected: {sortie_contient: [ok]}}
 ",
         );
-        let s = Scenario::analyser(&texte, Path::new("")).unwrap();
-        let r = s.executer(&options).await;
-        let _ = std::fs::remove_dir_all(&dossier);
-        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        let s = Scenario::parse(&text, Path::new("")).unwrap();
+        let r = s.execute(&options).await;
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
     }
 
     // exigence: BRIEF-SEC-5
     #[cfg(unix)]
     #[tokio::test]
-    async fn programme_secret_masque_dans_la_capture() {
+    async fn program_secret_masked_in_capture() {
         let mut env = BTreeMap::new();
         env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
-        let (dossier, options) =
-            banc_programme("#!/bin/sh\nprintf 'a:%s:b\\n' \"$MOT_DE_PASSE\"\n", env);
-        let texte = format!(
+        let (folder, options) =
+            bench_program("#!/bin/sh\nprintf 'a:%s:b\\n' \"$MOT_DE_PASSE\"\n", env);
+        let text = format!(
             "{}variables: {{MOT_DE_PASSE: '${{BANC_ZZ}}'}}\n",
-            avec("  - {nom: a, programme: {nom: nos-t}, capturer_sous: p.txt}\n")
+            with("  - {name: a, programme: {name: nos-t}, capturer_sous: p.txt}\n")
         );
-        let s = Scenario::analyser(&texte, &dossier).unwrap();
-        let r = s.executer(&options).await;
-        let capture = std::fs::read(options.dossier_captures.join("p.txt"));
-        let _ = std::fs::remove_dir_all(&dossier);
-        assert!(matches!(r, Ok(ref rap) if rap.reussi), "{r:?}");
+        let s = Scenario::parse(&text, &folder).unwrap();
+        let r = s.execute(&options).await;
+        let capture = std::fs::read(options.folder_captures.join("p.txt"));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
         assert_eq!(capture.unwrap(), b"a:***:b\n".to_vec());
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn variable_secrete_litterale_refusee() {
-        let texte = format!(
+    fn variable_secret_literal_denied() {
+        let text = format!(
             "{}variables: {{MOT_DE_PASSE: en-clair, JETON: '${{OK}}'}}\n",
-            avec("  - {nom: a, attendre: {secondes: 0}}\n")
+            with("  - {name: a, wait: {secondes: 0}}\n")
         );
-        let p = messages(&problemes_de(&texte));
+        let p = messages(&problems_of(&text));
         assert!(
             p.contains("MOT_DE_PASSE") && p.contains("jamais un littéral"),
             "{p}"
@@ -5554,76 +5521,79 @@ echo ok
     }
 
     #[tokio::test]
-    async fn programme_refuse_et_introuvable() {
-        let s = scenario(&avec("  - {nom: a, programme: {nom: nos-zz-inexistant}}\n")).unwrap();
+    async fn program_refused_and_missing() {
+        let s = scenario(&with(
+            "  - {name: a, programme: {name: nos-zz-inexistant}}\n",
+        ))
+        .unwrap();
         let o = OptionsExecution {
-            dossier_captures: std::env::temp_dir(),
-            environnement: BTreeMap::new(),
-            dossier_binaires: Some(std::env::temp_dir()),
+            folder_captures: std::env::temp_dir(),
+            environment: BTreeMap::new(),
+            folder_binaries: Some(std::env::temp_dir()),
         };
-        let r = s.executer(&o).await;
+        let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ErreurScenario::Execution { ref etape, ref raison }) if etape == "a" && raison.contains("introuvable")),
+            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "a" && reason.contains("introuvable")),
             "{r:?}"
         );
-        let s = scenario(&avec("  - {nom: a, programme: {nom: ls}}\n")).unwrap();
-        let r = s.executer(&o).await;
-        assert!(matches!(r, Err(ErreurScenario::Execution { .. })), "{r:?}");
+        let s = scenario(&with("  - {name: a, programme: {name: ls}}\n")).unwrap();
+        let r = s.execute(&o).await;
+        assert!(matches!(r, Err(ScenarioError::Execution { .. })), "{r:?}");
     }
 
     #[tokio::test]
-    async fn erreurs_d_execution() {
+    async fn execution_errors() {
         let o = OptionsExecution {
-            dossier_captures: std::env::temp_dir(),
-            environnement: BTreeMap::new(),
-            dossier_binaires: None,
+            folder_captures: std::env::temp_dir(),
+            environment: BTreeMap::new(),
+            folder_binaries: None,
         };
-        // formes mal fermées dans une valeur : erreur claire rattachée à l'étape
-        let s = scenario(&avec(
-            "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, rpc: {xml: '<a>${X</a>'}}\n",
+        // malformed closing forms in a value: clear error attached to the step
+        let s = scenario(&with(
+            "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, rpc: {xml: '<a>${X</a>'}}\n",
         ))
         .unwrap();
-        let r = s.executer(&o).await;
+        let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ErreurScenario::Execution { ref etape, ref raison }) if etape == "b" && raison.contains("non fermée")),
+            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "b" && reason.contains("non fermée")),
             "{r:?}"
         );
-        // étape qui dépasse son délai
-        let s = scenario(&avec("  - {nom: a, attendre: {secondes: 5}, delai_s: 0}\n")).unwrap();
-        let r = s.executer(&o).await;
+        // step that exceeds its timeout
+        let s = scenario(&with("  - {name: a, wait: {secondes: 5}, timeout_s: 0}\n")).unwrap();
+        let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ErreurScenario::Execution { ref raison, .. }) if raison.contains("délai")),
+            matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("délai")),
             "{r:?}"
         );
-        // chemin de capture hors du dossier
-        let s = scenario(&avec(
-            "  - {nom: a, cible: sim, connecter: {}}\n  - {nom: b, cible: sim, capturer: {journal: {}, vers: '../x'}}\n",
+        // capture path outside the directory
+        let s = scenario(&with(
+            "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, capturer: {log: {}, to: '../x'}}\n",
         ))
         .unwrap();
         assert!(
-            s.verifier()
+            s.verify()
                 .iter()
                 .any(|p| p.message.contains("hors du dossier"))
         );
-        let r = s.executer(&o).await;
-        assert!(matches!(r, Err(ErreurScenario::Execution { .. })), "{r:?}");
+        let r = s.execute(&o).await;
+        assert!(matches!(r, Err(ScenarioError::Execution { .. })), "{r:?}");
     }
 
     #[test]
-    fn rapport_multiple_yaml() {
-        let r = RapportScenario {
-            nom: "n".into(),
-            reussi: true,
-            etapes: vec![ResultatEtape {
-                nom: "e".into(),
-                statut: StatutEtape::Echouee("a\nb: c".into()),
-                duree_ms: 3,
+    fn report_multiple_yaml() {
+        let r = ScenarioReport {
+            name: "n".into(),
+            succeeded: true,
+            steps: vec![StepResult {
+                name: "e".into(),
+                status: StepStatus::Unsuccessful("a\nb: c".into()),
+                duration_ms: 3,
             }],
         };
-        let y = r.vers_yaml();
+        let y = r.to_yaml();
         let v: Value = yaml_serde::from_str(&y).unwrap();
         assert_eq!(
-            v.get("etapes").unwrap().as_sequence().unwrap()[0]
+            v.get("steps").unwrap().as_sequence().unwrap()[0]
                 .get("message")
                 .unwrap()
                 .as_str(),
@@ -5633,87 +5603,87 @@ echo ok
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn validation_parallele_accepte_restconf_et_ssh_mais_refuse_jsonrpc() {
-        let cible = Cible::Http(CibleHttp {
-            hote: "localhost".into(),
-            port: ValeurOuReference::Valeur(443),
-            utilisateur: "u".into(),
-            mot_de_passe: "p".into(),
-            autorite: None,
-            empreinte: None,
+    fn validation_parallel_accepts_restconf_and_ssh_but_refuses_jsonrpc() {
+        let target = Target::Http(HttpTarget {
+            host: "localhost".into(),
+            port: ValueOrReference::DataValue(443),
+            user: "u".into(),
+            password: "p".into(),
+            authority: None,
+            fingerprint: None,
         });
         let action = Action::Restconf {
-            methode: "GET".into(),
-            chemin: "/x".into(),
-            parametres: BTreeMap::new(),
-            en_tetes: BTreeMap::new(),
-            corps: None,
+            method: "GET".into(),
+            path: "/x".into(),
+            parameters: BTreeMap::new(),
+            in_headers: BTreeMap::new(),
+            body: None,
         };
         let jsonrpc = Action::Jsonrpc {
-            methode: "get".into(),
-            parametres: JsonValue::Null,
+            method: "get".into(),
+            parameters: JsonValue::Null,
         };
         let cli = Action::CliSsh {
-            lignes: vec![],
-            delai_s: None,
+            lines: vec![],
+            timeout_s: None,
         };
-        let cible_ssh = Cible::Ssh(CibleSsh {
-            hote: "localhost".into(),
-            port: ValeurOuReference::Valeur(22),
-            utilisateur: "u".into(),
-            mot_de_passe: "p".into(),
-            empreinte: Some("SHA256:pin".into()),
+        let ssh_target = Target::Ssh(SshTarget {
+            host: "localhost".into(),
+            port: ValueOrReference::DataValue(22),
+            user: "u".into(),
+            password: "p".into(),
+            fingerprint: Some("SHA256:pin".into()),
         });
-        assert!(branche_parallele_valide(Some(&cible), &action));
-        assert!(!branche_parallele_valide(Some(&cible), &jsonrpc));
-        assert!(branche_parallele_valide(Some(&cible_ssh), &cli));
+        assert!(parallel_branch_valid(Some(&target), &action));
+        assert!(!parallel_branch_valid(Some(&target), &jsonrpc));
+        assert!(parallel_branch_valid(Some(&ssh_target), &cli));
     }
 
     // exigence: BRIEF-SEC-1
     #[test]
-    fn validation_refuse_deux_authorization_dans_une_etape_restconf() {
-        let mut en_tetes = BTreeMap::new();
-        en_tetes.insert("Authorization".into(), "Bearer aaaa".into());
-        en_tetes.insert("authorization".into(), "Bearer bbbb".into());
+    fn validation_refuses_two_authorization_in_restconf_step() {
+        let mut in_headers = BTreeMap::new();
+        in_headers.insert("Authorization".into(), "Bearer aaaa".into());
+        in_headers.insert("authorization".into(), "Bearer bbbb".into());
         let scenario = Scenario {
             version: 1,
-            nom: "t".into(),
+            name: "t".into(),
             description: String::new(),
-            exigences: vec!["BRIEF-TEST-4".into()],
-            banc: false,
+            requirements: vec!["BRIEF-TEST-4".into()],
+            bench: false,
             variables: BTreeMap::from([("PASS".into(), "secret".into())]),
-            cibles: BTreeMap::from([(
+            targets: BTreeMap::from([(
                 "http".into(),
-                Cible::Http(CibleHttp {
-                    hote: "localhost".into(),
-                    port: ValeurOuReference::Valeur(443),
-                    utilisateur: "u".into(),
-                    mot_de_passe: "${PASS}".into(),
-                    autorite: None,
-                    empreinte: Some("SHA256:abc".into()),
+                Target::Http(HttpTarget {
+                    host: "localhost".into(),
+                    port: ValueOrReference::DataValue(443),
+                    user: "u".into(),
+                    password: "${PASS}".into(),
+                    authority: None,
+                    fingerprint: Some("SHA256:abc".into()),
                 }),
             )]),
-            etapes: vec![Etape {
-                nom: "appel".into(),
-                cible: Some("http".into()),
+            steps: vec![Step {
+                name: "appel".into(),
+                target: Some("http".into()),
                 session: "principale".into(),
                 action: Action::Restconf {
-                    methode: "GET".into(),
-                    chemin: "/".into(),
-                    parametres: BTreeMap::new(),
-                    en_tetes,
-                    corps: None,
+                    method: "GET".into(),
+                    path: "/".into(),
+                    parameters: BTreeMap::new(),
+                    in_headers,
+                    body: None,
                 },
-                attendu: None,
-                capturer_sous: None,
-                delai_s: None,
-                retenir: BTreeMap::new(),
+                expected: None,
+                capture_sub: None,
+                timeout_s: None,
+                retain: BTreeMap::new(),
             }],
-            dossier: PathBuf::from("."),
+            folder: PathBuf::from("."),
         };
         assert!(
             scenario
-                .verifier()
+                .verify()
                 .iter()
                 .any(|p| p.message.contains("plusieurs en-têtes Authorization"))
         );
@@ -5722,95 +5692,98 @@ echo ok
     // exigence: BRIEF-SEC-5
     #[cfg(unix)]
     #[test]
-    fn capture_refuse_un_lien_symbolique() {
+    fn capture_refuses_a_symbolic_link() {
         use std::os::unix::fs::symlink;
-        let dossier = std::env::temp_dir().join(aleatoire_hex("wp426-capture-", 1));
-        std::fs::create_dir_all(&dossier).expect("dossier temporaire");
-        let cible = dossier.join("cible.txt");
-        let lien = dossier.join("capture.txt");
-        std::fs::write(&cible, b"original").expect("fichier cible");
-        symlink(&cible, &lien).expect("lien symbolique");
-        assert!(ecrire_capture_securisee(&lien, b"secret").is_err());
-        assert_eq!(std::fs::read(&cible).expect("lecture cible"), b"original");
-        std::fs::remove_dir_all(dossier).expect("nettoyage dossier temporaire");
+        let folder = std::env::temp_dir().join(random_hex_value("wp426-capture-", 1));
+        std::fs::create_dir_all(&folder).expect("dossier temporaire");
+        let target = folder.join("cible.txt");
+        let link = folder.join("capture.txt");
+        std::fs::write(&target, b"original").expect("fichier cible");
+        symlink(&target, &link).expect("lien symbolique");
+        assert!(write_capture_secured(&link, b"secret").is_err());
+        assert_eq!(std::fs::read(&target).expect("lecture cible"), b"original");
+        std::fs::remove_dir_all(folder).expect("nettoyage dossier temporaire");
     }
 
     // exigence: BRIEF-TEST-6
     #[tokio::test]
-    async fn fermeture_ssh_est_bornee_a_deux_secondes() {
-        let fermeture = tokio::spawn(fermer_ssh_borne(std::future::pending::<()>()));
-        assert!(matches!(fermeture.await, Ok(Err(_))));
+    async fn closing_ssh_is_bounded_to_two_seconds() {
+        let closing = tokio::spawn(close_ssh_bound(std::future::pending::<()>()));
+        assert!(matches!(closing.await, Ok(Err(_))));
     }
 
     // exigence: BRIEF-PROD-4
     #[tokio::test]
-    async fn kit_echoue_meme_avec_attendu_limite_a_la_duree() {
-        let dossier = std::env::temp_dir().join(aleatoire_hex("wp521-kit-attendu-", 1));
-        let profil = dossier.join("profils/avec_yang");
-        std::fs::create_dir_all(&profil).unwrap();
-        let profil_nominal = Path::new(env!("CARGO_MANIFEST_DIR"))
+    async fn kit_fails_even_with_expected_limited_to_duration() {
+        let folder = std::env::temp_dir().join(random_hex_value("wp521-kit-attendu-", 1));
+        let profile = folder.join("profils/avec_yang");
+        std::fs::create_dir_all(&profile).unwrap();
+        let profile_nominal = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/scenario_multi/valides/profils/nominal/profil.yaml");
-        let contenu = std::fs::read_to_string(profil_nominal).unwrap();
+        let content = std::fs::read_to_string(profile_nominal).unwrap();
         std::fs::write(
-            profil.join("profil.yaml"),
-            contenu.replace("\nnom: nominal\n", "\nnom: avec_yang\n"),
+            profile.join("profil.yaml"),
+            content.replace("\nname: nominal\n", "\nname: avec_yang\n"),
         )
         .unwrap();
         std::fs::write(
-            profil.join("modele.yang"),
+            profile.join("modele.yang"),
             "module demo { namespace 'urn:demo'; prefix d; }",
         )
         .unwrap();
-        let texte = "version: 1\nnom: test_kit_echoue\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: audit\n    cible: eq\n    kit: {profil: profils/avec_yang, controles: [KIT-01, KIT-02]}\n    attendu: {duree_max_ms: 60000}\n";
-        let scenario = Scenario::analyser(texte, &dossier).unwrap();
-        assert!(scenario.verifier().is_empty());
+        let text = "version: 1\nname: test_kit_echoue\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\nsteps:\n  - name: audit\n    target: eq\n    kit: {profile: profils/avec_yang, controles: [KIT-01, KIT-02]}\n    expected: {duree_max_ms: 60000}\n";
+        let scenario = Scenario::parse(text, &folder).unwrap();
+        assert!(scenario.verify().is_empty());
         let options = OptionsExecution {
-            dossier_captures: dossier.join("captures"),
-            environnement: BTreeMap::new(),
-            dossier_binaires: None,
+            folder_captures: folder.join("captures"),
+            environment: BTreeMap::new(),
+            folder_binaries: None,
         };
-        let rapport = scenario.executer(&options).await.unwrap();
-        assert!(!rapport.reussi, "{:?}", rapport.etapes);
-        assert!(matches!(rapport.etapes[0].statut, StatutEtape::Echouee(_)));
-        std::fs::remove_dir_all(dossier).unwrap();
+        let report = scenario.execute(&options).await.unwrap();
+        assert!(!report.succeeded, "{:?}", report.steps);
+        assert!(matches!(
+            report.steps[0].status,
+            StepStatus::Unsuccessful(_)
+        ));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn gnmi_supprimer_objet_est_refuse_par_le_verificateur() {
-        let texte = "version: 1\nnom: test_gnmi_supprimer\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\netapes:\n  - nom: suppression\n    cible: eq\n    gnmi:\n      set:\n        supprimer: [{chemin: /a}]\n";
-        let scenario = Scenario::analyser(texte, Path::new(".")).unwrap();
+    fn gnmi_delete_object_refused_by_verifier() {
+        let text = "version: 1\nname: test_gnmi_supprimer\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {type: simulateur-gnmi}\nsteps:\n  - name: suppression\n    target: eq\n    gnmi:\n      set:\n        delete: [{path: /a}]\n";
+        let scenario = Scenario::parse(text, Path::new(".")).unwrap();
         assert!(
             scenario
-                .verifier()
+                .verify()
                 .iter()
-                .any(|p| p.message.contains("supprimer")),
-            "le vérificateur doit refuser un objet dans supprimer"
+                .any(|p| p.message.contains("delete")),
+            "le vérificateur doit refuser un objet dans delete"
         );
     }
 
     #[test]
-    fn gnmi_set_vide_arguments_inconnus_et_ok_false_sont_refuses() {
-        let cas = [
+    fn gnmi_set_empty_unknown_arguments_and_ok_false_refused() {
+        let case = [
             ("set: {}", "opération"),
             ("get: {chemins: [/a], surprise: true}", "inconnu"),
             ("capabilities: {}", "ok: false"),
         ];
-        for (commande, attendu) in cas {
-            let extra = if attendu == "ok: false" {
-                "    attendu: {ok: false}\n"
+        for (command, expected) in case {
+            let extra = if expected == "ok: false" {
+                "    expected: {ok: false}\n"
             } else {
                 ""
             };
-            let texte = format!(
-                "version: 1\nnom: test_gnmi_validation\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {{type: simulateur-gnmi}}\netapes:\n  - nom: action\n    cible: eq\n    gnmi: {{{commande}}}\n{extra}"
+            let text = format!(
+                "version: 1\nname: test_gnmi_validation\nexigences: [BRIEF-TEST-4]\ncibles:\n  eq: {{type: simulateur-gnmi}}\nsteps:\n  - name: action\n    target: eq\n    gnmi: {{{command}}}\n{extra}"
             );
-            let scenario = Scenario::analyser(&texte, Path::new(".")).unwrap();
+            let scenario = Scenario::parse(&text, Path::new(".")).unwrap();
             assert!(
                 scenario
-                    .verifier()
+                    .verify()
                     .iter()
-                    .any(|p| p.message.contains(attendu)),
-                "validation attendue pour {commande}: {attendu}"
+                    .any(|p| p.message.contains(expected)),
+                "validation attendue pour {command}: {expected}"
             );
         }
     }

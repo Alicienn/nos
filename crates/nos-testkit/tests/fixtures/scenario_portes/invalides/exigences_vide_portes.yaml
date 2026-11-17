@@ -1,5 +1,5 @@
 version: 1
-nom: exigences_vide_portes
+name: exigences_vide_portes
 description: Liste d'exigences vide
 exigences: []
 cibles:
@@ -7,17 +7,17 @@ cibles:
     type: http
     hote: 127.0.0.1
     port: 8888
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
     hote: 127.0.0.1
     port: 2024
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-etapes:
-  - nom: lire
-    cible: nos
-    restconf: {methode: GET, chemin: /restconf/data/ex:top}
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+steps:
+  - name: lire
+    target: nos
+    restconf: {methode: GET, path: /restconf/data/ex:top}

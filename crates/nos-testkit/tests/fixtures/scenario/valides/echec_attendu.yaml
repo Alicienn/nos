@@ -1,20 +1,20 @@
 version: 1
-nom: echec_attendu
+name: echec_attendu
 description: Valide pour le contrôle statique mais en échec à l'exécution (attente fausse)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running
-    attendu:
+    expected:
       contient_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
-  - nom: fermer
-    cible: sim
+  - name: fermer
+    target: sim
     close-session: {}

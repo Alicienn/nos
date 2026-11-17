@@ -1,37 +1,37 @@
-//! Tests d'acceptation verrouillés (WP412T) : RESTCONF, ressources de données (`GET`, `HEAD`,
-//! `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`) de `nos-north`, J4.
+//! Locked acceptance tests (WP412T): RESTCONF, data
+//! resources (`GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`) of `nos-north`, J4.
 //!
-//! Écrits contre le CONTRAT WP402 (§3 RESTCONF, §8 erreurs, §10 choix) et la spec WP412T, sans lire
-//! d'implémentation. Les requêtes vont **directement** à `donnees::traiter` (et à
-//! `donnees::reponse_erreur`), sans routeur ni TLS : l'identité est fournie dans la requête.
+//! Written against the WP402 CONTRACT (§3 RESTCONF, §8 errors, §10 choices) and the
+//! WP412T spec, without reading any implementation. The requests go **directly** to `data::process`
+//! (and to `data::error_response`), without router or TLS: the identity is supplied in the request.
 //!
-//! # Banc
+//! # Bench
 //!
-//! - Le cœur des tests (`CoeurTest`) implémente `Coeur` en mémoire : arbre `running` et arbre d'état
-//!   (`config false`) du serveur, instantanés par commit (pour `lire_config` à une version), historique,
-//!   verrous, commit confirmé, deux équipements (`sim1` synchronisé, `sim2` jamais synchronisé).
-//!   Le plan est celui de `nos_txn::plan::calculer_plan` (le même calcul que M4) ; `appliquer_plan`
-//!   écrit dans `running` (ou dans la copie de l'équipement) et enregistre un commit
-//!   `<message> [transaction <id>]` dont l'auteur est l'identité. Pour `sim1`, `appliquer_plan` envoie
-//!   en plus la charge du plan au simulateur de `nos-testkit` (D-104, `BRIEF-SIG-1`).
-//! - `candidate` n'est jamais touché par une écriture RESTCONF : le cœur de test compte les appels
-//!   (`appels`) et le test D-100 vérifie qu'aucun appel `candidate` n'a lieu.
-//! - Le cœur de test ne se sert d'aucun codec JSON : seul l'implémenté sous test (WP412, WP414) lit et
-//!   écrit les corps. Les tests lisent les réponses avec `serde_json` et inspectent les arbres du cœur
-//!   par `ArbreDonnees::obtenir`.
+//! - The core of the tests (`TestCore`) implements `Core` in memory: `running` tree and
+//!   state tree (`config false`) of the server, snapshots per commit (for `read_config` at a
+//!   version), history, locks, confirmed commit, two devices (`sim1` synchronized,
+//!   `sim2` never synchronized). The plan is that of `nos_txn::plan::compute_plan` (the same computation as
+//!   M4); `apply_plan` writes into `running` (or into the copy of the device) and records a
+//!   commit `<message> [transaction <id>]` whose author is the identity. For `sim1`, `apply_plan` also sends the
+//!   payload of the plan to the simulator of `nos-testkit` (D-104, `BRIEF-SIG-1`).
+//! - `candidate` is never touched by a RESTCONF write: the core of the tests counts
+//!   the calls (`calls`) and test D-100 checks that no `candidate` call takes place.
+//! - The core of the tests uses no JSON codec: only the one under test
+//!   (WP412, WP414) reads and writes the bodies. The tests read the
+//!   responses with `serde_json` and inspect the trees of the core via `DataTree::obtain`.
 //!
-//! # Choix d'interprétation (détail dans `agentwork/reports/wp412t.md`)
+//! # Interpretation choices (detail in `agentwork/reports/wp412t.md`)
 //!
-//! - Le modèle `ncs` des tests est écrit par le projet (module `ncs`, `devices/device/config`) : les
-//!   vrais modèles viennent d'un dossier extérieur et ne sont pas dans le dépôt.
-//! - D-32 (deux instances dans un `POST`) exige `malformed-message`, comme la spec WP412T ; le codec
-//!   JSON, lui, range ce cas sous `bad-element` : la porte doit convertir.
-//! - D-105 (équipement jamais synchronisé) exige `409` avec `operation-failed`, comme la spec.
-//! - D-101 et D-102 posent le verrou et le commit confirmé **directement dans le cœur de test**
-//!   (contrat M4), pas par un serveur NETCONF qui n'existe pas encore.
-//! - Les cas D-95 (horodatage d'une ressource) ne comparent à la date du datastore que quand la
-//!   spec l'impose (descendant modifié, rien de changé) : un horodatage propre à la ressource ou celui
-//!   du datastore sont tous deux permis pour une ressource intacte.
+//! - The `ncs` test model is written by the project (module `ncs`, `devices/device/config`): the
+//!   operator-supplied models are loaded from a configured external folder.
+//! - D-32 (two instances in a `POST`) requires `malformed-message`, like the WP412T spec; the JSON
+//!   codec, for its part, files this case under `bad-element`: the gate must convert.
+//! - D-105 (device never synchronized) requires `409` with `operation-failed`, like the spec.
+//! - D-101 and D-102 set the lock and the confirmed commit **directly in the core of
+//!   the tests** (contract M4), not through a NETCONF server that does not exist yet.
+//! - The D-95 cases (timestamp of a resource) compare with the date of the datastore only
+//!   when the spec requires it (modified descendant, nothing changed): a timestamp specific to
+//!   the resource or that of the datastore are both allowed for an intact resource.
 
 #[cfg(test)]
 mod tests {
@@ -41,42 +41,43 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::time::Duration;
 
-    use nos_connect::profil::ReglagesEffectifs;
-    use nos_data::arbre::{ArbreDonnees, IdDatastore};
-    use nos_data::chemin::{CheminDonnees, Predicat};
-    use nos_data::defauts::ModeDefauts;
-    use nos_data::fusion::{OperationParDefaut, Suppression, appliquer_edition};
-    use nos_north::erreurs::{ErreurNord, EtiquetteErreur, SituationHttp, TypeErreur};
-    use nos_north::restconf::donnees::{FormatCorps, ReponseRestconf, RequeteRestconf};
-    use nos_north::restconf::donnees::{reponse_erreur, traiter};
-    use nos_north::restconf::requete::MethodeHttp;
+    use nos_connect::profile::EffectiveSettings;
+    use nos_data::defaults::DefaultMode;
+    use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError, SituationHttp};
+    use nos_north::restconf::data::{BodyFormat, RestconfRequest, RestconfResponse};
+    use nos_north::restconf::data::{error_response, process};
+    use nos_north::restconf::request::HttpMethod;
     use nos_north::tls::{
-        ActionAcces, Authentificateur, CibleNord, Coeur, ConfirmeNord, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::{ConfigStockee, Horodatage, IdEquipement, NumeroCommit};
+    use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Timestamp};
+    use nos_store::history_log::CommitSummary;
     use nos_testkit::client_netconf::{
-        ClientNetconf, OptionsEdition, ParametresConnexion, PolitiqueCleHote, Secret,
+        ClientNetconf, ConnectionParameters, HostKeyPolicy, OptionsEdition, Secret,
     };
     use nos_testkit::sim_netconf::{
-        Authentification as AuthentificationSim, ConfigSimulateur, MessageJournal,
-        PoigneeSimulateur, Sens, Simulateur, VersionBase,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, LogMessage, Simulator,
+        SimulatorHandle, VersionBase,
     };
-    use nos_testkit::sim_store::{Datastore as DatastoreSim, SchemaLeger};
-    use nos_txn::erreurs::ErreurTxn;
-    use nos_txn::plan::{EmpreintePlan, Plan, calculer_plan};
-    use nos_txn::suivi::IdTransaction;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_testkit::sim_store::{Datastore as DatastoreSim, LightSchema};
+    use nos_txn::errors::TxnError;
+    use nos_txn::plan::{Plan, PlanFingerprint, compute_plan};
+    use nos_txn::tracked::IdTransaction;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert, prop_oneof, proptest};
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple
+    // ------------------------------------------------------------------ example YANG models
 
-    /// Module `ex` : container, list à clé composée, list à clé simple, leaf-list `ordered-by user`,
-    /// leaf à `default` et à plage, nœud `config false`, choix, RPC. Écrit par le projet.
-    const EX_YANG: &str = r#"module ex {
+    /// Module `example`: container, list with composite key, list with simple key, leaf-list `ordered-by user`,
+    /// leaf of `default` and of range, node `config false`, choice, RPC. Written by the project.
+    const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex412";
   prefix ex;
@@ -122,8 +123,8 @@ mod tests {
 }
 "#;
 
-    /// Module qui enrichit `ex:top` par `augment` (feuille d'un autre module).
-    const EX_AUG_YANG: &str = r#"module ex-aug {
+    /// Module that augments `example:top` with `augment` (a leaf of another module).
+    const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
   namespace "urn:nos:ex412-aug";
   prefix exa;
@@ -135,7 +136,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : équipements montés sous `devices/device/config` (point n° 1 de WP402).
+    /// Mini `ncs` model: devices mounted under `devices/device/config` (point no. 1 of WP402).
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs412";
@@ -151,261 +152,258 @@ mod tests {
 }
 "#;
 
-    const SCHEMA_LEGER_SIM: &str = "listes:\n  - chemin: /{urn:nos:ex412}top/{urn:nos:ex412}item\n    cles: [k1, k2]\n  - chemin: /{urn:nos:ex412}top/{urn:nos:ex412}simple\n    cles: [id]\n";
+    const LIGHT_SCHEMA_SIM: &str = "lists:\n  - path: /{urn:nos:ex412}top/{urn:nos:ex412}item\n    keys: [k1, k2]\n  - path: /{urn:nos:ex412}top/{urn:nos:ex412}simple\n    keys: [id]\n";
 
     const JSON: &str = "application/yang-data+json";
     const XML: &str = "application/yang-data+xml";
 
-    const UTILISATEUR_SIM: &str = "admin";
-    const MOT_DE_PASSE_SIM: &str = "mdp-test-wp412t";
+    const USER_SIM: &str = "admin";
+    const PASSWORD_SIM: &str = "mdp-test-wp412t";
 
-    /// Instant du premier commit : 2027-01-15 08:00:00 UTC (millisecondes) ; un commit par heure.
+    /// Instant of the first commit: 2027-01-15 08:00:00 UTC (milliseconds); one commit per hour.
     const BASE_MS: u64 = 1_800_000_000_000;
-    const PAS_MS: u64 = 3_600_000;
+    const STEP_MS: u64 = 3_600_000;
 
     struct Schemas {
-        serveur: Arc<ContexteYang>,
-        equipement: Arc<ContexteYang>,
+        server: Arc<YangContext>,
+        device: Arc<YangContext>,
     }
 
     fn schemas() -> &'static Schemas {
         static SCHEMAS: OnceLock<Schemas> = OnceLock::new();
         SCHEMAS.get_or_init(|| {
-            let serveur = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(EX_YANG, FormatSource::Yang)
-                .and_then(|c| c.ajouter_module_texte(EX_AUG_YANG, FormatSource::Yang))
-                .and_then(|c| c.ajouter_module_texte(NCS_YANG, FormatSource::Yang))
-                .and_then(ConstructeurContexte::compiler)
+            let server = ContextBuilder::new()
+                .add_module_text(EXAMPLE_YANG, FormatSource::Yang)
+                .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
+                .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
+                .and_then(ContextBuilder::compile)
                 .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
-            let texte_equipement = EX_YANG.replace(
+            let device_text = EXAMPLE_YANG.replace(
                 "leaf nom { type string; }",
                 "leaf nom { type string; }\n    leaf materiel { type string; }",
             );
-            let equipement = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(&texte_equipement, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            let device = ContextBuilder::new()
+                .add_module_text(&device_text, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
-                serveur: Arc::new(serveur),
-                equipement: Arc::new(equipement),
+                server: Arc::new(server),
+                device: Arc::new(device),
             }
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
-    fn ch(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).unwrap_or_else(|e| panic!("chemin « {texte} » : {e:?}"))
+    fn cur_path(text: &str) -> DataPath {
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
-    fn poser(arbre: &mut ArbreDonnees, chemin: &str, valeur: &str) {
-        arbre
-            .definir_texte(&ch(chemin), valeur)
-            .unwrap_or_else(|e| panic!("poser {chemin} = {valeur} : {e:?}"));
+    fn set(tree: &mut DataTree, path: &str, value: &str) {
+        tree.define_text(&cur_path(path), value)
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
-    fn creer_noeud(arbre: &mut ArbreDonnees, chemin: &str) {
-        arbre
-            .creer(&ch(chemin))
-            .unwrap_or_else(|e| panic!("créer {chemin} : {e:?}"));
+    fn create_node(tree: &mut DataTree, path: &str) {
+        tree.create(&cur_path(path))
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
-    fn texte_de(arbre: &ArbreDonnees, chemin: &str) -> Option<String> {
-        arbre
-            .obtenir(&ch(chemin))
-            .and_then(|v| v.valeur().map(|x| x.canonique()))
+    fn text_of(tree: &DataTree, path: &str) -> Option<String> {
+        tree.obtain(&cur_path(path))
+            .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    fn existe(arbre: &ArbreDonnees, chemin: &str) -> bool {
-        arbre.obtenir(&ch(chemin)).is_some()
+    fn exists(tree: &DataTree, path: &str) -> bool {
+        tree.obtain(&cur_path(path)).is_some()
     }
 
-    /// Contenu initial de `running` du serveur : cinq entrées `simple`, deux `item`, deux `tags`.
-    fn peupler_serveur(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/nom", "coeur");
-        poser(a, "/ex:top/item[k1='a'][k2='b']/val", "ab");
-        poser(a, "/ex:top/item[k1='b'][k2='a']/val", "ba");
-        poser(a, "/ex:top/simple[id='a']/valeur", "va");
-        poser(a, "/ex:top/simple[id='a']/note", "na");
-        poser(a, "/ex:top/simple[id='b']/valeur", "vb");
-        poser(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
-        poser(a, "/ex:top/simple[id='a/b']/valeur", "barre");
-        poser(a, "/ex:top/simple[id='x%41']/valeur", "pct");
-        creer_noeud(a, "/ex:top/tags[.='rouge']");
-        creer_noeud(a, "/ex:top/tags[.='a/b']");
-        poser(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
+    /// Initial content of the server `running`: five `simple` entries, two `item`, two `tags`.
+    fn populate_server(a: &mut DataTree) {
+        set(a, "/ex:top/nom", "coeur");
+        set(a, "/ex:top/item[k1='a'][k2='b']/val", "ab");
+        set(a, "/ex:top/item[k1='b'][k2='a']/val", "ba");
+        set(a, "/ex:top/simple[id='a']/valeur", "va");
+        set(a, "/ex:top/simple[id='a']/note", "na");
+        set(a, "/ex:top/simple[id='b']/valeur", "vb");
+        set(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
+        set(a, "/ex:top/simple[id='a/b']/valeur", "barre");
+        set(a, "/ex:top/simple[id='x%41']/valeur", "pct");
+        create_node(a, "/ex:top/tags[.='rouge']");
+        create_node(a, "/ex:top/tags[.='a/b']");
+        set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
     }
 
-    /// Nombre d'entrées `simple` de `peupler_serveur`.
-    const ENTREES_SIMPLE: usize = 5;
+    /// Number of `simple` entries of `populate_server`.
+    const SIMPLE_ENTRIES: usize = 5;
 
-    fn peupler_etat(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/etat/compteur", "1");
+    fn populate_state(a: &mut DataTree) {
+        set(a, "/ex:top/etat/compteur", "1");
     }
 
-    fn peupler_equipement(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/nom", "sim1");
-        poser(a, "/ex:top/materiel", "routeur");
-        poser(a, "/ex:top/simple[id='a']/valeur", "copie-sim1");
+    fn populate_device(a: &mut DataTree) {
+        set(a, "/ex:top/nom", "sim1");
+        set(a, "/ex:top/materiel", "routeur");
+        set(a, "/ex:top/simple[id='a']/valeur", "copie-sim1");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
-    type Res<T> = Result<T, ErreurNord>;
+    type Res<T> = Result<T, NorthError>;
 
     fn usage<T>(message: &str) -> Res<T> {
-        Err(ErreurNord::Usage {
+        Err(NorthError::Usage {
             message: message.to_owned(),
         })
     }
 
-    fn id_equipement(nom: &str) -> IdEquipement {
-        IdEquipement::nouveau(nom).unwrap_or_else(|e| panic!("équipement {nom} : {e:?}"))
+    fn device_id(name: &str) -> DeviceId {
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
-    fn reglages_test() -> ReglagesEffectifs {
-        ReglagesEffectifs {
-            cible: IdDatastore::Running,
-            verrouiller: false,
-            valider: false,
-            suppression: Suppression::Delete,
-            operation_par_defaut: OperationParDefaut::Fusion,
-            mode_defauts: ModeDefauts::Explicite,
-            filtres_lecture: Vec::new(),
+    fn test_settings() -> EffectiveSettings {
+        EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: Vec::new(),
         }
     }
 
-    struct Instantane {
-        horodatage: u64,
-        arbre: ArbreDonnees,
+    struct Snapshot {
+        timestamp: u64,
+        tree: DataTree,
     }
 
-    struct EquipementTest {
-        schema: Arc<ContexteYang>,
-        copie: Option<ArbreDonnees>,
+    struct TestDevice {
+        schema: Arc<YangContext>,
+        copy: Option<DataTree>,
         version: u64,
         port_sim: Option<u16>,
     }
 
     struct PlanPrepare {
-        empreinte: EmpreintePlan,
-        cible: Option<IdEquipement>,
-        voulue: ArbreDonnees,
+        fingerprint: PlanFingerprint,
+        target: Option<DeviceId>,
+        desired: DataTree,
     }
 
-    /// Un commit appliqué par la porte (ce que `appliquer_plan` a reçu).
+    /// One commit applied by the listener (what `apply_plan` received).
     #[derive(Clone)]
-    struct Applique {
-        identite: Identite,
+    struct Applied {
+        identity: Identity,
         message: String,
         transaction: IdTransaction,
-        equipements: Vec<IdEquipement>,
-        charge: Vec<u8>,
-        empreinte: EmpreintePlan,
+        devices: Vec<DeviceId>,
+        load: Vec<u8>,
+        fingerprint: PlanFingerprint,
     }
 
-    struct EtatCoeur {
-        running: ArbreDonnees,
-        etat: ArbreDonnees,
-        /// Instantané après chaque commit ; l'indice `n - 1` est le commit `n`.
-        instantanes: Vec<Instantane>,
-        historique: Vec<ResumeCommit>,
-        verrous: BTreeMap<&'static str, VerrouNord>,
-        confirmation: Option<EtatConfirmationNord>,
-        equipements: BTreeMap<IdEquipement, EquipementTest>,
-        dernier_plan: Option<PlanPrepare>,
-        appels: Vec<String>,
-        appliques: Vec<Applique>,
+    struct CoreState {
+        running: DataTree,
+        state: DataTree,
+        /// Snapshot after each commit; index `n - 1` is commit `n`.
+        snapshots: Vec<Snapshot>,
+        history_log: Vec<CommitSummary>,
+        locks: BTreeMap<&'static str, NorthboundLock>,
+        confirmation: Option<NorthConfirmationState>,
+        devices: BTreeMap<DeviceId, TestDevice>,
+        last_plan: Option<PlanPrepare>,
+        calls: Vec<String>,
+        applied_list: Vec<Applied>,
     }
 
-    struct CoeurTest {
-        schema_serveur: Arc<ContexteYang>,
-        etat: Mutex<EtatCoeur>,
+    struct TestCore {
+        schema_server: Arc<YangContext>,
+        state: Mutex<CoreState>,
     }
 
-    fn enregistrer_commit(
-        etat: &mut EtatCoeur,
-        auteur: &str,
+    fn record_commit(
+        state: &mut CoreState,
+        author: &str,
         message: String,
-        equipements: Vec<IdEquipement>,
-    ) -> NumeroCommit {
-        let numero = etat.historique.len() as u64 + 1;
-        let horodatage = BASE_MS + numero * PAS_MS;
-        etat.instantanes.push(Instantane {
-            horodatage,
-            arbre: etat.running.clone(),
+        devices: Vec<DeviceId>,
+    ) -> CommitNumber {
+        let number_value = state.history_log.len() as u64 + 1;
+        let timestamp = BASE_MS + number_value * STEP_MS;
+        state.snapshots.push(Snapshot {
+            timestamp,
+            tree: state.running.clone(),
         });
-        etat.historique.push(ResumeCommit {
-            numero: NumeroCommit(numero),
-            auteur: auteur.to_owned(),
-            horodatage: Horodatage(horodatage),
+        state.history_log.push(CommitSummary {
+            number_value: CommitNumber(number_value),
+            author: author.to_owned(),
+            timestamp: Timestamp(timestamp),
             message,
-            equipements,
+            devices,
         });
-        NumeroCommit(numero)
+        CommitNumber(number_value)
     }
 
-    /// Extrait du `chemin` de `arbre` (ancêtres compris). Une liste ou liste de feuilles désignée sans
-    /// clé rend l'extrait du parent si elle a au moins une entrée. `None` : le nœud n'existe pas.
-    fn extraire_chemin(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<ArbreDonnees> {
-        if chemin.est_racine() {
-            return Some(arbre.clone());
+    /// Extract of the `path` of `tree` (ancestors included). A list or leaf-list designated without
+    /// key returns the extract of the parent if it has at least one entry. `None`: the node does not exist.
+    fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
+        if path.is_root() {
+            return Some(tree.clone());
         }
-        let direct = arbre.extraire(std::slice::from_ref(chemin));
-        if !direct.est_vide() {
+        let direct = tree.extract(std::slice::from_ref(path));
+        if !direct.is_empty() {
             return Some(direct);
         }
-        let dernier = chemin.derniere_etape()?;
-        if dernier.predicat != Predicat::Aucun {
+        let last = path.last_step()?;
+        if last.predicate != Predicate::NoneValue {
             return None;
         }
-        let parent = chemin.parent()?;
-        let extrait = if parent.est_racine() {
-            arbre.clone()
+        let parent = path.parent()?;
+        let extracted = if parent.is_root() {
+            tree.clone()
         } else {
-            arbre.extraire(std::slice::from_ref(&parent))
+            tree.extract(std::slice::from_ref(&parent))
         };
-        let a_des_entrees = if parent.est_racine() {
-            extrait.racines().iter().any(|v| v.nom() == dernier.nom)
+        let has_entries = if parent.is_root() {
+            extracted.roots().iter().any(|v| v.name() == last.name)
         } else {
-            extrait
-                .obtenir(&parent)
-                .is_some_and(|v| v.enfants().iter().any(|e| e.nom() == dernier.nom))
+            extracted
+                .obtain(&parent)
+                .is_some_and(|v| v.children().iter().any(|e| e.name() == last.name))
         };
-        a_des_entrees.then_some(extrait)
+        has_entries.then_some(extracted)
     }
 
     fn protocole(
-        type_erreur: TypeErreur,
-        etiquette: EtiquetteErreur,
+        error_type: ErrorType,
+        label: ErrorLabel,
         message: &str,
         info: Vec<(String, String)>,
-    ) -> ErreurNord {
-        ErreurNord::Protocole {
-            type_erreur,
-            etiquette,
-            chemin: None,
+    ) -> NorthError {
+        NorthError::Protocol {
+            error_type,
+            label,
+            path: None,
             message: message.to_owned(),
             app_tag: None,
             info,
         }
     }
 
-    fn refuser_si_occupe(etat: &EtatCoeur, identite: &Identite) -> Res<()> {
-        if let Some(verrou) = etat.verrous.get("running")
-            && identite.session != Some(verrou.session)
+    fn refuse_if_busy(state: &CoreState, identity: &Identity) -> Res<()> {
+        if let Some(lock) = state.locks.get("running")
+            && identity.session != Some(lock.session)
         {
             return Err(protocole(
-                TypeErreur::Protocol,
-                EtiquetteErreur::LockDenied,
+                ErrorType::Protocol,
+                ErrorLabel::LockDenied,
                 "le datastore est verrouillé par une autre session",
-                vec![("session-id".to_owned(), verrou.session.to_string())],
+                vec![("session-id".to_owned(), lock.session.to_string())],
             ));
         }
-        if etat.confirmation.is_some() {
+        if state.confirmation.is_some() {
             return Err(protocole(
-                TypeErreur::Application,
-                EtiquetteErreur::InUse,
+                ErrorType::Application,
+                ErrorLabel::InUse,
                 "un commit confirmé est en attente de confirmation",
                 Vec::new(),
             ));
@@ -413,30 +411,27 @@ mod tests {
         Ok(())
     }
 
-    async fn envoyer_au_simulateur(port: u16, charge: &str) -> Res<()> {
-        let parametres = ParametresConnexion {
-            hote: "127.0.0.1".to_owned(),
+    async fn send_to_simulator(port: u16, load: &str) -> Res<()> {
+        let parameters = ConnectionParameters {
+            host: "127.0.0.1".to_owned(),
             port,
-            utilisateur: UTILISATEUR_SIM.to_owned(),
-            secret: Secret::MotDePasse(MOT_DE_PASSE_SIM.to_owned()),
-            cle_hote: PolitiqueCleHote::AccepterTout,
-            delai: Duration::from_secs(10),
+            user: USER_SIM.to_owned(),
+            secret: Secret::Password(PASSWORD_SIM.to_owned()),
+            host_key: HostKeyPolicy::AcceptEverything,
+            timeout: Duration::from_secs(10),
             versions: vec![VersionBase::V1_0, VersionBase::V1_1],
         };
-        let mut session = match ClientNetconf::connecter(parametres).await {
+        let mut session = match ClientNetconf::connect(parameters).await {
             Ok(s) => s,
             Err(e) => return usage(&format!("connexion au simulateur : {e:?}")),
         };
-        let reponse = session
-            .edit_config(DatastoreSim::Running, charge, OptionsEdition::default())
+        let response = session
+            .edit_config(DatastoreSim::Running, load, OptionsEdition::default())
             .await;
-        match reponse {
+        match response {
             Ok(r) if r.ok => {}
             Ok(r) => {
-                return usage(&format!(
-                    "edit-config refusé par le simulateur : {}",
-                    r.brut
-                ));
+                return usage(&format!("edit-config refusé par le simulateur : {}", r.raw));
             }
             Err(e) => return usage(&format!("edit-config : {e:?}")),
         }
@@ -444,750 +439,743 @@ mod tests {
         Ok(())
     }
 
-    impl CoeurTest {
-        fn nouveau() -> CoeurTest {
+    impl TestCore {
+        fn new() -> TestCore {
             let s = schemas();
-            let mut running = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_serveur(&mut running);
-            let mut etat_donnees = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_etat(&mut etat_donnees);
-            let mut copie = ArbreDonnees::nouveau(Arc::clone(&s.equipement));
-            peupler_equipement(&mut copie);
-            let mut equipements = BTreeMap::new();
-            equipements.insert(
-                id_equipement("sim1"),
-                EquipementTest {
-                    schema: Arc::clone(&s.equipement),
-                    copie: Some(copie),
+            let mut running = DataTree::new(Arc::clone(&s.server));
+            populate_server(&mut running);
+            let mut data_state = DataTree::new(Arc::clone(&s.server));
+            populate_state(&mut data_state);
+            let mut copy = DataTree::new(Arc::clone(&s.device));
+            populate_device(&mut copy);
+            let mut devices = BTreeMap::new();
+            devices.insert(
+                device_id("sim1"),
+                TestDevice {
+                    schema: Arc::clone(&s.device),
+                    copy: Some(copy),
                     version: 1,
                     port_sim: None,
                 },
             );
-            equipements.insert(
-                id_equipement("sim2"),
-                EquipementTest {
-                    schema: Arc::clone(&s.equipement),
-                    copie: None,
+            devices.insert(
+                device_id("sim2"),
+                TestDevice {
+                    schema: Arc::clone(&s.device),
+                    copy: None,
                     version: 0,
                     port_sim: None,
                 },
             );
-            let mut etat = EtatCoeur {
+            let mut state = CoreState {
                 running,
-                etat: etat_donnees,
-                instantanes: Vec::new(),
-                historique: Vec::new(),
-                verrous: BTreeMap::new(),
+                state: data_state,
+                snapshots: Vec::new(),
+                history_log: Vec::new(),
+                locks: BTreeMap::new(),
                 confirmation: None,
-                equipements,
-                dernier_plan: None,
-                appels: Vec::new(),
-                appliques: Vec::new(),
+                devices,
+                last_plan: None,
+                calls: Vec::new(),
+                applied_list: Vec::new(),
             };
-            enregistrer_commit(
-                &mut etat,
+            record_commit(
+                &mut state,
                 "systeme",
                 "configuration initiale".to_owned(),
                 Vec::new(),
             );
-            CoeurTest {
-                schema_serveur: Arc::clone(&s.serveur),
-                etat: Mutex::new(etat),
+            TestCore {
+                schema_server: Arc::clone(&s.server),
+                state: Mutex::new(state),
             }
         }
 
-        fn verrouiller(&self) -> MutexGuard<'_, EtatCoeur> {
-            self.etat.lock().unwrap_or_else(|e| e.into_inner())
+        fn acquire_lock(&self) -> MutexGuard<'_, CoreState> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
-        fn running(&self) -> ArbreDonnees {
-            self.verrouiller().running.clone()
+        fn running(&self) -> DataTree {
+            self.acquire_lock().running.clone()
         }
 
-        fn copie_equipement(&self, nom: &str) -> ArbreDonnees {
-            let etat = self.verrouiller();
-            etat.equipements
-                .get(&id_equipement(nom))
-                .and_then(|e| e.copie.clone())
-                .unwrap_or_else(|| panic!("équipement {nom} sans copie"))
+        fn copy_device(&self, name: &str) -> DataTree {
+            let state = self.acquire_lock();
+            state
+                .devices
+                .get(&device_id(name))
+                .and_then(|e| e.copy.clone())
+                .unwrap_or_else(|| panic!("équipement {name} sans copie"))
         }
 
-        fn version_equipement(&self, nom: &str) -> u64 {
-            self.verrouiller()
-                .equipements
-                .get(&id_equipement(nom))
+        fn device_version(&self, name: &str) -> u64 {
+            self.acquire_lock()
+                .devices
+                .get(&device_id(name))
                 .map_or(0, |e| e.version)
         }
 
-        fn nombre_commits(&self) -> usize {
-            self.verrouiller().historique.len()
+        fn commit_count(&self) -> usize {
+            self.acquire_lock().history_log.len()
         }
 
-        fn appels(&self) -> Vec<String> {
-            self.verrouiller().appels.clone()
+        fn calls(&self) -> Vec<String> {
+            self.acquire_lock().calls.clone()
         }
 
-        fn nombre_appels(&self, nom: &str) -> usize {
-            self.verrouiller()
-                .appels
+        fn call_count(&self, name: &str) -> usize {
+            self.acquire_lock()
+                .calls
                 .iter()
-                .filter(|a| a.as_str() == nom)
+                .filter(|a| a.as_str() == name)
                 .count()
         }
 
-        fn appliques(&self) -> Vec<Applique> {
-            self.verrouiller().appliques.clone()
+        fn applied_list(&self) -> Vec<Applied> {
+            self.acquire_lock().applied_list.clone()
         }
 
-        fn historique_recent(&self, n: usize) -> Vec<ResumeCommit> {
-            let etat = self.verrouiller();
-            etat.historique.iter().rev().take(n).cloned().collect()
+        fn history_recent(&self, n: usize) -> Vec<CommitSummary> {
+            let state = self.acquire_lock();
+            state.history_log.iter().rev().take(n).cloned().collect()
         }
 
-        /// Un autre client modifie la configuration : un commit de plus (auteur `autre`).
-        fn ecrire_direct(&self, modifier: impl FnOnce(&mut ArbreDonnees)) {
-            let mut etat = self.verrouiller();
-            modifier(&mut etat.running);
-            enregistrer_commit(
-                &mut etat,
+        /// Another client modifies the configuration: one more commit (author `other`).
+        fn write_direct(&self, modify: impl FnOnce(&mut DataTree)) {
+            let mut state = self.acquire_lock();
+            modify(&mut state.running);
+            record_commit(
+                &mut state,
                 "autre",
                 "écriture directe".to_owned(),
                 Vec::new(),
             );
         }
 
-        /// Les données d'état changent : aucun commit, aucune configuration modifiée.
-        fn modifier_etat(&self, modifier: impl FnOnce(&mut ArbreDonnees)) {
-            let mut etat = self.verrouiller();
-            modifier(&mut etat.etat);
+        /// The state data changes: no commit, no configuration modified.
+        fn modify_state(&self, modify: impl FnOnce(&mut DataTree)) {
+            let mut state = self.acquire_lock();
+            modify(&mut state.state);
         }
 
-        fn poser_verrou_direct(&self, session: u32) {
-            self.verrouiller().verrous.insert(
+        fn set_lock_direct(&self, session: u32) {
+            self.acquire_lock().locks.insert(
                 "running",
-                VerrouNord {
+                NorthboundLock {
                     datastore: Datastore::Running,
                     session,
-                    utilisateur: "netconf".to_owned(),
+                    user: "netconf".to_owned(),
                 },
             );
         }
 
-        fn fixer_confirmation(&self, confirmation: Option<EtatConfirmationNord>) {
-            self.verrouiller().confirmation = confirmation;
+        fn fix_confirmation(&self, confirmation: Option<NorthConfirmationState>) {
+            self.acquire_lock().confirmation = confirmation;
         }
 
-        fn brancher_simulateur(&self, nom: &str, port: u16) {
-            if let Some(e) = self.verrouiller().equipements.get_mut(&id_equipement(nom)) {
+        fn attach_simulator(&self, name: &str, port: u16) {
+            if let Some(e) = self.acquire_lock().devices.get_mut(&device_id(name)) {
                 e.port_sim = Some(port);
             }
         }
 
-        // ---- lecture
+        // ---- read
 
-        fn lire(&self, cible: &CibleNord, version: VersionLue) -> Res<Option<ArbreDonnees>> {
-            let etat = self.verrouiller();
-            match cible {
-                CibleNord::Serveur(chemin) => {
-                    let arbre = match version {
-                        VersionLue::Courante => &etat.running,
-                        VersionLue::Commit(n) => {
-                            let Some(i) = etat.instantanes.get((n.0 as usize).wrapping_sub(1))
+        fn read(&self, target: &NorthboundTarget, version: ReadVersion) -> Res<Option<DataTree>> {
+            let state = self.acquire_lock();
+            match target {
+                NorthboundTarget::Server(path) => {
+                    let tree = match version {
+                        ReadVersion::Current => &state.running,
+                        ReadVersion::Commit(n) => {
+                            let Some(i) = state.snapshots.get((n.0 as usize).wrapping_sub(1))
                             else {
                                 return Ok(None);
                             };
-                            &i.arbre
+                            &i.tree
                         }
-                        VersionLue::Instant(t) => {
-                            let Some(i) =
-                                etat.instantanes.iter().rev().find(|i| i.horodatage <= t.0)
+                        ReadVersion::Instant(t) => {
+                            let Some(i) = state.snapshots.iter().rev().find(|i| i.timestamp <= t.0)
                             else {
                                 return Ok(None);
                             };
-                            &i.arbre
+                            &i.tree
                         }
                     };
-                    Ok(extraire_chemin(arbre, chemin))
+                    Ok(extract_path(tree, path))
                 }
-                CibleNord::Equipement { id, chemin } => {
-                    let Some(equipement) = etat.equipements.get(id) else {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementInconnu {
-                                equipement: id.clone(),
-                            },
+                NorthboundTarget::Device { id, path } => {
+                    let Some(device) = state.devices.get(id) else {
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
+                    };
+                    let Some(copy) = device.copy.as_ref() else {
+                        return Err(NorthError::Transaction(Box::new(
+                            TxnError::DeviceNotSynchronized { device: id.clone() },
                         )));
                     };
-                    let Some(copie) = equipement.copie.as_ref() else {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementNonSynchronise {
-                                equipement: id.clone(),
-                            },
-                        )));
-                    };
-                    Ok(extraire_chemin(copie, chemin))
+                    Ok(extract_path(copy, path))
                 }
             }
         }
 
-        // ---- écriture
+        // ---- write
 
-        fn preparer(
+        fn prepare(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> Res<PlanNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("preparer_plan".to_owned());
-            refuser_si_occupe(&etat, identite)?;
-            let Some(premiere) = modifications.first() else {
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> Res<NorthPlan> {
+            let mut state = self.acquire_lock();
+            state.calls.push("prepare_plan".to_owned());
+            refuse_if_busy(&state, identity)?;
+            let Some(first_one) = modifications.first() else {
                 return usage("aucune modification");
             };
-            let cible = premiere.equipement.clone();
-            if modifications.iter().any(|m| m.equipement != cible) {
+            let target = first_one.device.clone();
+            if modifications.iter().any(|m| m.device != target) {
                 return usage("modifications de plusieurs cibles dans un seul plan");
             }
-            let (base, version) = match &cible {
+            let (base, version) = match &target {
                 None => {
-                    let version = etat.historique.len() as u64;
-                    (etat.running.clone(), version)
+                    let version = state.history_log.len() as u64;
+                    (state.running.clone(), version)
                 }
                 Some(id) => {
-                    let Some(equipement) = etat.equipements.get(id) else {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementInconnu {
-                                equipement: id.clone(),
-                            },
+                    let Some(device) = state.devices.get(id) else {
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
+                    };
+                    let Some(copy) = device.copy.clone() else {
+                        return Err(NorthError::Transaction(Box::new(
+                            TxnError::DeviceNotSynchronized { device: id.clone() },
                         )));
                     };
-                    let Some(copie) = equipement.copie.clone() else {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementNonSynchronise {
-                                equipement: id.clone(),
-                            },
-                        )));
-                    };
-                    (copie, equipement.version)
+                    (copy, device.version)
                 }
             };
-            let mut voulue = base.clone();
+            let mut desired = base.clone();
             for m in modifications {
-                match m.cible {
-                    nos_txn::plan::CibleModification::Voulue(arbre) => voulue = arbre,
-                    nos_txn::plan::CibleModification::Edition(edition) => {
-                        appliquer_edition(&mut voulue, &edition, OperationParDefaut::Fusion)
-                            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+                match m.target {
+                    nos_txn::plan::ModificationTarget::Wanted(tree) => desired = tree,
+                    nos_txn::plan::ModificationTarget::Edition(edition) => {
+                        apply_edition(&mut desired, &edition, DefaultOperation::Merge)
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
                     }
                 }
             }
-            let stockee = ConfigStockee {
-                empreinte_schema: base.empreinte_schema(),
-                arbre: base,
-                version: NumeroCommit(version),
+            let stored = ConfigStored {
+                fingerprint_schema: base.fingerprint_schema(),
+                tree: base,
+                version: CommitNumber(version),
             };
-            let id_plan = cible.clone().unwrap_or_else(|| id_equipement("serveur"));
-            let plan = calculer_plan(&id_plan, &stockee, &voulue, &reglages_test())
-                .map_err(|e| ErreurNord::Transaction(Box::new(e)))?;
-            let empreinte = plan.empreinte;
-            let vide = plan.est_vide();
-            etat.dernier_plan = Some(PlanPrepare {
-                empreinte,
-                cible: cible.clone(),
-                voulue,
+            let id_plan = target.clone().unwrap_or_else(|| device_id("serveur"));
+            let plan = compute_plan(&id_plan, &stored, &desired, &test_settings())
+                .map_err(|e| NorthError::Transaction(Box::new(e)))?;
+            let fingerprint = plan.fingerprint;
+            let empty = plan.is_empty();
+            state.last_plan = Some(PlanPrepare {
+                fingerprint,
+                target: target.clone(),
+                desired,
             });
-            Ok(PlanNord {
+            Ok(NorthPlan {
                 plan,
-                empreinte,
-                equipements: cible.into_iter().collect(),
-                vide,
+                fingerprint,
+                devices: target.into_iter().collect(),
+                empty,
             })
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
-    impl Coeur for CoeurTest {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
-            Arc::clone(&self.schema_serveur)
+    impl Core for TestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
+            Arc::clone(&self.schema_server)
         }
 
-        fn schema_equipement(&self, id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            let resultat = match self.verrouiller().equipements.get(id) {
+        fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            let outcome = match self.acquire_lock().devices.get(id) {
                 Some(e) => Ok(Arc::clone(&e.schema)),
-                None => Err(ErreurNord::Transaction(Box::new(
-                    ErreurTxn::EquipementInconnu {
-                        equipement: id.clone(),
-                    },
-                ))),
+                None => Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                    device: id.clone(),
+                }))),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
-            let ids = self.verrouiller().equipements.keys().cloned().collect();
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+            let ids = self.acquire_lock().devices.keys().cloned().collect();
             Box::pin(ready(Ok(ids)))
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _datastore: Datastore,
-            cible: &CibleNord,
-            version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            Box::pin(ready(self.lire(cible, version)))
+            target: &NorthboundTarget,
+            version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            Box::pin(ready(self.read(target, version)))
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let resultat = match cible {
-                CibleNord::Serveur(chemin) => Ok(extraire_chemin(&self.verrouiller().etat, chemin)),
-                CibleNord::Equipement { .. } => Ok(None),
+            _identity: &Identity,
+            target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let outcome = match target {
+                NorthboundTarget::Server(path) => {
+                    Ok(extract_path(&self.acquire_lock().state, path))
+                }
+                NorthboundTarget::Device { .. } => Ok(None),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(ready(self.preparer(identite, modifications)))
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            Box::pin(ready(self.prepare(identity, modifications)))
         }
 
-        fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-            self.verrouiller()
-                .appels
+        fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+            self.acquire_lock()
+                .calls
                 .push("preparer_plan_candidate".to_owned());
             Box::pin(ready(usage("candidate ne doit pas être touché")))
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            identite: &Identite,
-            plan: &PlanNord,
-            options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            let identite = identite.clone();
+            identity: &Identity,
+            plan: &NorthPlan,
+            options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            let identity = identity.clone();
             let plan = plan.clone();
             let options = options.clone();
             Box::pin(async move {
-                let (cible, port) = {
-                    let mut etat = self.verrouiller();
-                    etat.appels.push("appliquer_plan".to_owned());
-                    refuser_si_occupe(&etat, &identite)?;
-                    let Some(prepare) = etat.dernier_plan.as_ref() else {
+                let (target, port) = {
+                    let mut state = self.acquire_lock();
+                    state.calls.push("apply_plan".to_owned());
+                    refuse_if_busy(&state, &identity)?;
+                    let Some(prepare) = state.last_plan.as_ref() else {
                         return usage("appliquer_plan sans preparer_plan");
                     };
-                    if prepare.empreinte != plan.empreinte {
+                    if prepare.fingerprint != plan.fingerprint {
                         return usage("le plan appliqué n'est pas celui qui a été préparé");
                     }
-                    let cible = prepare.cible.clone();
-                    let port = cible
+                    let target = prepare.target.clone();
+                    let port = target
                         .as_ref()
-                        .and_then(|id| etat.equipements.get(id))
+                        .and_then(|id| state.devices.get(id))
                         .and_then(|e| e.port_sim);
-                    (cible, port)
+                    (target, port)
                 };
                 if let Some(port) = port
-                    && !plan.plan.charge.is_empty()
+                    && !plan.plan.load.is_empty()
                 {
-                    let charge = String::from_utf8_lossy(&plan.plan.charge).into_owned();
-                    envoyer_au_simulateur(port, &charge).await?;
+                    let load = String::from_utf8_lossy(&plan.plan.load).into_owned();
+                    send_to_simulator(port, &load).await?;
                 }
-                let mut etat = self.verrouiller();
-                let Some(prepare) = etat.dernier_plan.take() else {
+                let mut state = self.acquire_lock();
+                let Some(prepare) = state.last_plan.take() else {
                     return usage("plan perdu");
                 };
-                if plan.vide {
-                    return Ok(ResultatCommitNord {
+                if plan.empty {
+                    return Ok(NorthboundCommitResult {
                         transaction: plan.plan.id,
                         version: None,
-                        plan_texte: None,
+                        plan_text: None,
                     });
                 }
-                match &cible {
-                    None => etat.running = prepare.voulue,
+                match &target {
+                    None => state.running = prepare.desired,
                     Some(id) => {
-                        if let Some(e) = etat.equipements.get_mut(id) {
-                            e.copie = Some(prepare.voulue);
+                        if let Some(e) = state.devices.get_mut(id) {
+                            e.copy = Some(prepare.desired);
                             e.version += 1;
                         }
                     }
                 }
                 let message = format!("{} [transaction {}]", options.message, plan.plan.id);
-                let numero =
-                    enregistrer_commit(&mut etat, &identite.nom, message, plan.equipements.clone());
-                etat.appliques.push(Applique {
-                    identite,
+                let number_value =
+                    record_commit(&mut state, &identity.name, message, plan.devices.clone());
+                state.applied_list.push(Applied {
+                    identity,
                     message: options.message.clone(),
                     transaction: plan.plan.id,
-                    equipements: plan.equipements.clone(),
-                    charge: plan.plan.charge.clone(),
-                    empreinte: plan.empreinte,
+                    devices: plan.devices.clone(),
+                    load: plan.plan.load.clone(),
+                    fingerprint: plan.fingerprint,
                 });
-                Ok(ResultatCommitNord {
+                Ok(NorthboundCommitResult {
                     transaction: plan.plan.id,
-                    version: Some(numero),
-                    plan_texte: None,
+                    version: Some(number_value),
+                    plan_text: None,
                 })
             })
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            self.verrouiller()
-                .appels
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            self.acquire_lock()
+                .calls
                 .push("modifier_candidate".to_owned());
             Box::pin(ready(usage("candidate ne doit pas être touché")))
         }
 
-        fn valider(&self, _identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            self.verrouiller()
-                .appels
-                .push(format!("valider {}", datastore.nom()));
+        fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            self.acquire_lock()
+                .calls
+                .push(format!("valider {}", datastore.name()));
             Box::pin(ready(Ok(())))
         }
 
-        fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
-            self.verrouiller()
-                .appels
+        fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+            self.acquire_lock()
+                .calls
                 .push("annuler_candidate".to_owned());
             Box::pin(ready(usage("candidate ne doit pas être touché")))
         }
 
-        fn poser_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let Some(session) = identite.session else {
+        fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let Some(session) = identity.session else {
                 return Box::pin(ready(usage("session exigée")));
             };
-            let mut etat = self.verrouiller();
-            if let Some(v) = etat.verrous.get(datastore.nom())
+            let mut state = self.acquire_lock();
+            if let Some(v) = state.locks.get(datastore.name())
                 && v.session != session
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "verrou tenu",
                     vec![("session-id".to_owned(), v.session.to_string())],
                 ))));
             }
-            etat.verrous.insert(
-                datastore.nom(),
-                VerrouNord {
+            state.locks.insert(
+                datastore.name(),
+                NorthboundLock {
                     datastore,
                     session,
-                    utilisateur: identite.nom.clone(),
+                    user: identity.name.clone(),
                 },
             );
             Box::pin(ready(Ok(())))
         }
 
-        fn liberer_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            if etat
-                .verrous
-                .get(datastore.nom())
-                .is_some_and(|v| Some(v.session) == identite.session)
+        fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            if state
+                .locks
+                .get(datastore.name())
+                .is_some_and(|v| Some(v.session) == identity.session)
             {
-                etat.verrous.remove(datastore.nom());
+                state.locks.remove(datastore.name());
             }
             Box::pin(ready(Ok(())))
         }
 
-        fn session_terminee(&self, session: u32) -> FuturCoeur<'_, ()> {
-            self.verrouiller()
-                .verrous
+        fn session_terminated(&self, session: u32) -> FutureCore<'_, ()> {
+            self.acquire_lock()
+                .locks
                 .retain(|_, v| v.session != session);
             Box::pin(ready(Ok(())))
         }
 
-        fn tenant_verrou(&self, datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            let v = self.verrouiller().verrous.get(datastore.nom()).cloned();
+        fn holding_lock(&self, datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            let v = self.acquire_lock().locks.get(datastore.name()).cloned();
             Box::pin(ready(Ok(v)))
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
-            let c = self.verrouiller().confirmation.clone();
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+            let c = self.acquire_lock().confirmation.clone();
             Box::pin(ready(Ok(c)))
         }
 
-        fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
+        fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
             Box::pin(ready(usage("hors périmètre")))
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
+        ) -> FutureCore<'_, ()> {
             Box::pin(ready(usage("hors périmètre")))
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            _entree: nos_data::codec_json::ArbreOperation,
-        ) -> FuturCoeur<'_, Option<nos_data::codec_json::ArbreOperation>> {
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            _entry: nos_data::codec_json::OperationTree,
+        ) -> FutureCore<'_, Option<nos_data::codec_json::OperationTree>> {
             Box::pin(ready(usage("hors périmètre")))
         }
 
-        fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
+        fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
             Box::pin(ready(usage("hors périmètre")))
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
-            Box::pin(ready(Ok(self.historique_recent(limite))))
+            _identity: &Identity,
+            limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
+            Box::pin(ready(Ok(self.history_recent(limit))))
         }
 
-        fn autoriser(
+        fn authorize(
             &self,
-            _identite: &Identite,
-            _action: ActionAcces,
-            _cible: &CibleNord,
-        ) -> Result<(), ErreurNord> {
+            _identity: &Identity,
+            _action: AccessAction,
+            _target: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
             Ok(())
         }
     }
 
-    /// Authentificateur de test : aucune authentification n'a lieu ici (l'identité est dans la requête).
-    struct AuthentificateurTest;
+    /// Test authenticator: no authentication takes place here (the identity is in the request).
+    struct TestAuthenticator;
 
-    impl Authentificateur for AuthentificateurTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for TestAuthenticator {
+        fn verify_password(
             &self,
-            _nom: &str,
-            _mot_de_passe: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _name: &str,
+            _password: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the testbed
 
-    struct Banc {
-        coeur: Arc<CoeurTest>,
-        contexte: ContextePortes,
-        sim: Option<PoigneeSimulateur>,
+    struct Bench {
+        core: Arc<TestCore>,
+        context: ListenersContext,
+        sim: Option<SimulatorHandle>,
     }
 
-    impl Banc {
-        fn nouveau() -> Banc {
-            let coeur = Arc::new(CoeurTest::nouveau());
-            let contexte = ContextePortes::nouveau(
-                Arc::clone(&coeur) as Arc<dyn Coeur>,
-                Arc::new(AuthentificateurTest),
-                LimitesPortes::default(),
+    impl Bench {
+        fn new() -> Bench {
+            let core = Arc::new(TestCore::new());
+            let context = ListenersContext::new(
+                Arc::clone(&core) as Arc<dyn Core>,
+                Arc::new(TestAuthenticator),
+                ListenerLimits::default(),
             );
-            Banc {
-                coeur,
-                contexte,
+            Bench {
+                core,
+                context,
                 sim: None,
             }
         }
 
-        /// Banc avec un simulateur NETCONF de `nos-testkit` derrière `sim1`.
-        async fn avec_simulateur() -> Banc {
-            let mut banc = Banc::nouveau();
-            let mut config = ConfigSimulateur::nouvelle(
+        /// Testbed with a NETCONF simulator of `nos-testkit` behind `sim1`.
+        async fn with_simulator() -> Bench {
+            let mut bench = Bench::new();
+            let mut config = ConfigSimulator::new_value(
                 "sim1",
-                AuthentificationSim::MotDePasse {
-                    utilisateur: UTILISATEUR_SIM.to_owned(),
-                    mot_de_passe: MOT_DE_PASSE_SIM.to_owned(),
+                AuthentificationSim::Password {
+                    user: USER_SIM.to_owned(),
+                    password: PASSWORD_SIM.to_owned(),
                 },
             );
-            config.schema = SchemaLeger::depuis_yaml(SCHEMA_LEGER_SIM)
+            config.schema = LightSchema::from_yaml(LIGHT_SCHEMA_SIM)
                 .unwrap_or_else(|e| panic!("schéma léger du simulateur : {e:?}"));
-            let sim = Simulateur::demarrer(config)
+            let sim = Simulator::start(config)
                 .await
                 .unwrap_or_else(|e| panic!("démarrage du simulateur : {e:?}"));
-            banc.coeur.brancher_simulateur("sim1", sim.adresse().port());
-            banc.sim = Some(sim);
-            banc
+            bench.core.attach_simulator("sim1", sim.address().port());
+            bench.sim = Some(sim);
+            bench
         }
 
-        async fn envoyer(&self, requete: RequeteRestconf) -> ReponseRestconf {
-            traiter(&self.contexte, &requete).await
+        async fn send(&self, request: RestconfRequest) -> RestconfResponse {
+            process(&self.context, &request).await
         }
 
-        async fn arreter(self) {
+        async fn stop(self) {
             if let Some(sim) = self.sim {
-                sim.arreter().await;
+                sim.stop().await;
             }
         }
     }
 
-    // ------------------------------------------------------------------ requêtes et réponses
+    // ------------------------------------------------------------------ requests and responses
 
-    fn identite() -> Identite {
-        Identite::nouvelle(
+    fn identity() -> Identity {
+        Identity::new_value(
             "alice",
-            Methode::MotDePasse,
+            Method::Password,
             IpAddr::from([192, 0, 2, 7]),
-            Porte::Restconf,
+            Listener::Restconf,
         )
     }
 
-    fn requete(methode: MethodeHttp, uri: &str) -> RequeteRestconf {
-        RequeteRestconf {
-            methode,
+    fn request(method: HttpMethod, uri: &str) -> RestconfRequest {
+        RestconfRequest {
+            method,
             uri: uri.to_owned(),
-            en_tetes: vec![("Accept".to_owned(), JSON.to_owned())],
-            corps: Vec::new(),
-            identite: identite(),
+            in_headers: vec![("Accept".to_owned(), JSON.to_owned())],
+            body: Vec::new(),
+            identity: identity(),
         }
     }
 
-    fn get(uri: &str) -> RequeteRestconf {
-        requete(MethodeHttp::Get, uri)
+    fn get(uri: &str) -> RestconfRequest {
+        request(HttpMethod::Get, uri)
     }
 
-    trait OutilsRequete {
-        fn entete(self, nom: &str, valeur: &str) -> Self;
-        fn sans_entete(self, nom: &str) -> Self;
-        fn avec_json(self, corps: &str) -> Self;
-        fn avec_corps(self, type_contenu: &str, corps: &[u8]) -> Self;
+    trait RequestTools {
+        fn header(self, name: &str, value: &str) -> Self;
+        fn without_header(self, name: &str) -> Self;
+        fn with_json(self, body: &str) -> Self;
+        fn with_body(self, content_type: &str, body: &[u8]) -> Self;
     }
 
-    impl OutilsRequete for RequeteRestconf {
-        fn entete(mut self, nom: &str, valeur: &str) -> Self {
-            self.en_tetes.push((nom.to_owned(), valeur.to_owned()));
+    impl RequestTools for RestconfRequest {
+        fn header(mut self, name: &str, value: &str) -> Self {
+            self.in_headers.push((name.to_owned(), value.to_owned()));
             self
         }
 
-        fn sans_entete(mut self, nom: &str) -> Self {
-            self.en_tetes.retain(|(n, _)| !n.eq_ignore_ascii_case(nom));
+        fn without_header(mut self, name: &str) -> Self {
+            self.in_headers
+                .retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             self
         }
 
-        fn avec_json(self, corps: &str) -> Self {
-            self.avec_corps(JSON, corps.as_bytes())
+        fn with_json(self, body: &str) -> Self {
+            self.with_body(JSON, body.as_bytes())
         }
 
-        fn avec_corps(mut self, type_contenu: &str, corps: &[u8]) -> Self {
-            self.en_tetes
-                .push(("Content-Type".to_owned(), type_contenu.to_owned()));
-            self.corps = corps.to_vec();
+        fn with_body(mut self, content_type: &str, body: &[u8]) -> Self {
+            self.in_headers
+                .push(("Content-Type".to_owned(), content_type.to_owned()));
+            self.body = body.to_vec();
             self
         }
     }
 
-    fn texte(r: &ReponseRestconf) -> String {
-        String::from_utf8_lossy(&r.corps).into_owned()
+    fn text(r: &RestconfResponse) -> String {
+        String::from_utf8_lossy(&r.body).into_owned()
     }
 
-    fn entete<'a>(r: &'a ReponseRestconf, nom: &str) -> Option<&'a str> {
-        r.en_tetes
+    fn header<'a>(r: &'a RestconfResponse, name: &str) -> Option<&'a str> {
+        r.in_headers
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(nom))
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    fn valeur_json(r: &ReponseRestconf) -> Value {
-        serde_json::from_slice(&r.corps)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", texte(r)))
+    fn value_json(r: &RestconfResponse) -> Value {
+        serde_json::from_slice(&r.body)
+            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
-    /// Le membre de `v` nommé `nom`, avec ou sans préfixe de module.
-    fn membre<'a>(v: &'a Value, nom: &str) -> Option<&'a Value> {
+    /// The member of `v` named `name`, with or without module prefix.
+    fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
         v.as_object()?
             .iter()
-            .find(|(k, _)| k.as_str() == nom || k.rsplit(':').next() == Some(nom))
+            .find(|(k, _)| k.as_str() == name || k.rsplit(':').next() == Some(name))
             .map(|(_, v)| v)
     }
 
-    fn chaines(v: &Value, sortie: &mut Vec<String>) {
+    fn chains(v: &Value, output: &mut Vec<String>) {
         match v {
-            Value::String(s) => sortie.push(s.clone()),
-            Value::Array(a) => a.iter().for_each(|x| chaines(x, sortie)),
-            Value::Object(o) => o.values().for_each(|x| chaines(x, sortie)),
+            Value::String(s) => output.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| chains(x, output)),
+            Value::Object(o) => o.values().for_each(|x| chains(x, output)),
             _ => {}
         }
     }
 
-    /// Toutes les chaînes JSON du corps de la réponse.
-    fn toutes_les_chaines(r: &ReponseRestconf) -> Vec<String> {
-        let mut sortie = Vec::new();
-        chaines(&valeur_json(r), &mut sortie);
-        sortie
+    /// All JSON strings of the response body.
+    fn all_strings(r: &RestconfResponse) -> Vec<String> {
+        let mut output = Vec::new();
+        chains(&value_json(r), &mut output);
+        output
     }
 
-    fn contient_chaine(r: &ReponseRestconf, voulue: &str) -> bool {
-        toutes_les_chaines(r).iter().any(|s| s == voulue)
+    fn contains_chain(r: &RestconfResponse, desired: &str) -> bool {
+        all_strings(r).iter().any(|s| s == desired)
     }
 
-    fn erreur_json(r: &ReponseRestconf) -> Value {
-        let v = valeur_json(r);
-        membre(&v, "errors")
-            .and_then(|e| membre(e, "error"))
+    fn json_error(r: &RestconfResponse) -> Value {
+        let v = value_json(r);
+        member(&v, "errors")
+            .and_then(|e| member(e, "error"))
             .and_then(|e| e.as_array())
             .and_then(|a| a.first())
             .cloned()
-            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", texte(r)))
+            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", text(r)))
     }
 
-    fn etiquette(r: &ReponseRestconf) -> String {
-        erreur_json(r)
+    fn label(r: &RestconfResponse) -> String {
+        json_error(r)
             .get("error-tag")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned()
     }
 
-    fn exiger_statut(r: &ReponseRestconf, statut: u16) {
-        assert_eq!(r.statut, statut, "corps : {}", texte(r));
+    fn require_status(r: &RestconfResponse, status: u16) {
+        assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
-    fn exiger_erreur(r: &ReponseRestconf, statut: u16, tag: &str) {
-        exiger_statut(r, statut);
+    fn require_error(r: &RestconfResponse, status: u16, tag: &str) {
+        require_status(r, status);
         assert_eq!(
-            entete(r, "Content-Type"),
+            header(r, "Content-Type"),
             Some(JSON),
             "type de contenu de l'erreur"
         );
-        assert_eq!(etiquette(r), tag, "error-tag ; corps : {}", texte(r));
+        assert_eq!(label(r), tag, "error-tag ; corps : {}", text(r));
     }
 
-    fn methodes_permises(r: &ReponseRestconf) -> Vec<String> {
-        entete(r, "Allow")
+    fn permitted_methods(r: &RestconfResponse) -> Vec<String> {
+        header(r, "Allow")
             .unwrap_or_default()
             .split(',')
             .map(|m| m.trim().to_ascii_uppercase())
@@ -1195,9 +1183,9 @@ mod tests {
             .collect()
     }
 
-    fn id_en_tete(r: &ReponseRestconf) -> String {
-        let id = entete(r, "Nos-Transaction-Id")
-            .unwrap_or_else(|| panic!("Nos-Transaction-Id absent (statut {})", r.statut));
+    fn id_header(r: &RestconfResponse) -> String {
+        let id = header(r, "Nos-Transaction-Id")
+            .unwrap_or_else(|| panic!("Nos-Transaction-Id absent (statut {})", r.status));
         assert_eq!(id.len(), 16, "16 chiffres hexadécimaux : {id}");
         assert!(
             id.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -1212,132 +1200,120 @@ mod tests {
 
     // exigence: RFC8040-3.5.3-MUST-5, RFC8040-3.5.3-MUST-6, RFC8040-3.5.3-MUST-9
     #[tokio::test]
-    async fn donnees_uri_cle_composee() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/item=a,b")).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "ab"), "entrée (a,b) : {}", texte(&r));
+    async fn data_uri_composite_key() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/item=a,b")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "ab"), "entrée (a,b) : {}", text(&r));
         assert!(
-            !contient_chaine(&r, "ba"),
+            !contains_chain(&r, "ba"),
             "pas l'entrée (b,a) : {}",
-            texte(&r)
+            text(&r)
         );
-        // L'ordre des clés est celui de `key` : (b,a) est une autre entrée.
-        let r = banc.envoyer(get("/restconf/data/ex:top/item=b,a")).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "ba"), "entrée (b,a) : {}", texte(&r));
+        // The key order is that of `key`: (b,a) is another entry.
+        let r = bench.send(get("/restconf/data/ex:top/item=b,a")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "ba"), "entrée (b,a) : {}", text(&r));
         assert!(
-            !contient_chaine(&r, "ab"),
+            !contains_chain(&r, "ab"),
             "pas l'entrée (a,b) : {}",
-            texte(&r)
+            text(&r)
         );
-        // Une entrée qui n'existe pas.
-        let r = banc.envoyer(get("/restconf/data/ex:top/item=a,a")).await;
-        exiger_erreur(&r, 404, "invalid-value");
+        // An entry that does not exist.
+        let r = bench.send(get("/restconf/data/ex:top/item=a,a")).await;
+        require_error(&r, 404, "invalid-value");
     }
 
     // exigence: RFC8040-3.5.3-MUST-8
     #[tokio::test]
-    async fn donnees_uri_virgule_encodee() {
-        let banc = Banc::nouveau();
-        // `a%2Cb` est UNE clé « a,b ».
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/simple=a%2Cb"))
-            .await;
-        exiger_statut(&r, 200);
+    async fn data_uri_comma_encoded() {
+        let bench = Bench::new();
+        // `a%2Cb` is ONE key "a,b".
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Cb")).await;
+        require_status(&r, 200);
         assert!(
-            contient_chaine(&r, "virgule"),
+            contains_chain(&r, "virgule"),
             "entrée « a,b » : {}",
-            texte(&r)
+            text(&r)
         );
-        assert!(contient_chaine(&r, "a,b"), "clé décodée : {}", texte(&r));
-        // `a,b` non encodée dans une liste à clé simple : deux valeurs de clé pour une clé.
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=a,b")).await;
-        exiger_erreur(&r, 400, "invalid-value");
+        assert!(contains_chain(&r, "a,b"), "clé décodée : {}", text(&r));
+        // `a,b` not encoded in a list with a simple key: two key values for one key.
+        let r = bench.send(get("/restconf/data/ex:top/simple=a,b")).await;
+        require_error(&r, 400, "invalid-value");
     }
 
     // exigence: RFC8040-3.5.3-MUST-7, NSO-NB-RCRESSOURCE-07
     #[tokio::test]
-    async fn donnees_uri_barre_encodee() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/simple=a%2Fb"))
-            .await;
-        exiger_statut(&r, 200);
-        assert!(
-            contient_chaine(&r, "barre"),
-            "entrée « a/b » : {}",
-            texte(&r)
-        );
-        // Décodage unique : `x%2541` est la clé littérale « x%41 » ...
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/simple=x%2541"))
-            .await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "pct"), "clé « x%41 » : {}", texte(&r));
-        // ... et `x%41` est la clé « xA », qui n'existe pas.
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=x%41")).await;
-        exiger_erreur(&r, 404, "invalid-value");
+    async fn data_uri_slash_encoded() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Fb")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "barre"), "entrée « a/b » : {}", text(&r));
+        // Single decoding: `x%2541` is the literal key "x%41" ...
+        let r = bench.send(get("/restconf/data/ex:top/simple=x%2541")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
+        // ... and `x%41` is the key "xA", which does not exist.
+        let r = bench.send(get("/restconf/data/ex:top/simple=x%41")).await;
+        require_error(&r, 404, "invalid-value");
     }
 
     // exigence: RFC8040-3.5.3-MUST-9
     #[tokio::test]
-    async fn donnees_uri_nombre_de_cles_incorrect() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/item=a")).await;
-        exiger_erreur(&r, 400, "invalid-value");
-        let r = banc.envoyer(get("/restconf/data/ex:top/item=a,b,c")).await;
-        exiger_erreur(&r, 400, "invalid-value");
-        assert_eq!(r.statut, 400);
+    async fn data_uri_key_count_incorrect() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/item=a")).await;
+        require_error(&r, 400, "invalid-value");
+        let r = bench.send(get("/restconf/data/ex:top/item=a,b,c")).await;
+        require_error(&r, 400, "invalid-value");
+        assert_eq!(r.status, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-1, NSO-NB-RCRESSOURCE-06
     #[tokio::test]
-    async fn donnees_uri_module_sans_prefixe() {
-        let banc = Banc::nouveau();
-        // `bonus` vient du module `ex-aug` : le préfixe est obligatoire au changement de module.
-        let r = banc.envoyer(get("/restconf/data/ex:top/bonus")).await;
-        exiger_erreur(&r, 400, "unknown-element");
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/ex-aug:bonus"))
-            .await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "valeur-bonus"), "{}", texte(&r));
+    async fn data_uri_module_without_prefix() {
+        let bench = Bench::new();
+        // `bonus` comes from the module `example-aug`: the prefix is mandatory at a module change.
+        let r = bench.send(get("/restconf/data/ex:top/bonus")).await;
+        require_error(&r, 400, "unknown-element");
+        let r = bench.send(get("/restconf/data/ex:top/ex-aug:bonus")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "valeur-bonus"), "{}", text(&r));
     }
 
     // exigence: RFC8040-3.5.3-MUST-1, NSO-NB-RCRESSOURCE-06
     #[tokio::test]
-    async fn donnees_uri_premier_noeud_sans_prefixe() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/top")).await;
-        exiger_erreur(&r, 400, "unknown-element");
-        let r = banc.envoyer(get("/restconf/data/top/simple=a")).await;
-        exiger_erreur(&r, 400, "unknown-element");
-        let r = banc.envoyer(get("/restconf/data/devices")).await;
-        exiger_erreur(&r, 400, "unknown-element");
-        assert_eq!(r.statut, 400);
+    async fn data_uri_first_node_without_prefix() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/top")).await;
+        require_error(&r, 400, "unknown-element");
+        let r = bench.send(get("/restconf/data/top/simple=a")).await;
+        require_error(&r, 400, "unknown-element");
+        let r = bench.send(get("/restconf/data/devices")).await;
+        require_error(&r, 400, "unknown-element");
+        assert_eq!(r.status, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-2, RFC8040-3.5.3-MUST-3, RFC8040-3.5.3-MUST-4
     #[tokio::test]
-    async fn donnees_uri_leaf_list() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/tags=rouge")).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "rouge"), "{}", texte(&r));
-        // Caractère réservé codé en %xx.
-        let r = banc.envoyer(get("/restconf/data/ex:top/tags=a%2Fb")).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "a/b"), "{}", texte(&r));
-        // Une entrée absente.
-        let r = banc.envoyer(get("/restconf/data/ex:top/tags=vert")).await;
-        exiger_erreur(&r, 404, "invalid-value");
+    async fn data_uri_leaf_list() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/tags=rouge")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "rouge"), "{}", text(&r));
+        // Reserved character encoded as %xx.
+        let r = bench.send(get("/restconf/data/ex:top/tags=a%2Fb")).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "a/b"), "{}", text(&r));
+        // An absent entry.
+        let r = bench.send(get("/restconf/data/ex:top/tags=vert")).await;
+        require_error(&r, 404, "invalid-value");
     }
 
     // exigence: RFC8040-3.5.3.1-MUST-1
     #[tokio::test]
-    async fn donnees_uri_identifiant_invalide() {
-        let banc = Banc::nouveau();
+    async fn data_uri_invalid_identifier() {
+        let bench = Bench::new();
         for uri in [
             "/restconf/data/ex:top/1abc",
             "/restconf/data/ex:top/-x",
@@ -1346,217 +1322,215 @@ mod tests {
             "/restconf/data/:top",
             "/restconf/data/ex:",
         ] {
-            let r = banc.envoyer(get(uri)).await;
-            exiger_statut(&r, 400);
+            let r = bench.send(get(uri)).await;
+            require_status(&r, 400);
         }
-        let r = banc.envoyer(get("/restconf/data/ex:top/1abc")).await;
-        assert_eq!(r.statut, 400);
+        let r = bench.send(get("/restconf/data/ex:top/1abc")).await;
+        assert_eq!(r.status, 400);
     }
 
     // exigence: RFC8040-3.5.3-MUST-1
     #[tokio::test]
-    async fn donnees_uri_module_inconnu() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/inconnu:top")).await;
-        exiger_erreur(&r, 400, "unknown-element");
-        let r = banc
-            .envoyer(get("/restconf/data/inconnu:top/simple=a"))
-            .await;
-        exiger_erreur(&r, 400, "unknown-element");
-        assert_eq!(r.statut, 400);
+    async fn data_uri_unknown_module() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/inconnu:top")).await;
+        require_error(&r, 400, "unknown-element");
+        let r = bench.send(get("/restconf/data/inconnu:top/simple=a")).await;
+        require_error(&r, 400, "unknown-element");
+        assert_eq!(r.status, 400);
     }
 
-    // ================================================================== GET et HEAD (§4.3, §4.2)
+    // ================================================================== GET and HEAD (§4.3, §4.2)
 
     // exigence: RFC8040-4.3-MUST-1, RFC8040-4.3-MUST-4
     #[tokio::test]
     async fn get_datastore_json() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get(BASE)).await;
-        exiger_statut(&r, 200);
-        assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-        let v = valeur_json(&r);
-        let objet = v
+        let bench = Bench::new();
+        let r = bench.send(get(BASE)).await;
+        require_status(&r, 200);
+        assert_eq!(header(&r, "Content-Type"), Some(JSON));
+        let v = value_json(&r);
+        let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", texte(&r)));
-        assert_eq!(objet.len(), 1, "un seul membre : {}", texte(&r));
-        let donnees = objet
+            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+        let data = object_value
             .get("ietf-restconf:data")
-            .unwrap_or_else(|| panic!("ietf-restconf:data : {}", texte(&r)));
-        let top = membre(donnees, "top").unwrap_or_else(|| panic!("ex:top : {}", texte(&r)));
-        assert_eq!(membre(top, "nom").and_then(Value::as_str), Some("coeur"));
-        let simples = membre(top, "simple").and_then(Value::as_array);
-        assert_eq!(simples.map(Vec::len), Some(ENTREES_SIMPLE), "{}", texte(&r));
-        // Le contenu par défaut est `all` : les données d'état sont servies avec la configuration.
-        let compteur = membre(top, "etat").and_then(|e| membre(e, "compteur"));
-        assert_eq!(compteur.and_then(Value::as_u64), Some(1), "{}", texte(&r));
+            .unwrap_or_else(|| panic!("ietf-restconf:data : {}", text(&r)));
+        let top = member(data, "top").unwrap_or_else(|| panic!("ex:top : {}", text(&r)));
+        assert_eq!(member(top, "nom").and_then(Value::as_str), Some("coeur"));
+        let simples = member(top, "simple").and_then(Value::as_array);
+        assert_eq!(simples.map(Vec::len), Some(SIMPLE_ENTRIES), "{}", text(&r));
+        // The default content is `all`: state data is served along with the configuration.
+        let counter = member(top, "etat").and_then(|e| member(e, "compteur"));
+        assert_eq!(counter.and_then(Value::as_u64), Some(1), "{}", text(&r));
     }
 
     // exigence: RFC8040-4.3-MUST-9
     #[tokio::test]
-    async fn get_instance_absente_404() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=zzz")).await;
-        exiger_erreur(&r, 404, "invalid-value");
-        let r = banc.envoyer(get("/restconf/data/ex:autre")).await;
-        exiger_erreur(&r, 404, "invalid-value");
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/simple=zzz/valeur"))
+    async fn get_instance_absent_404() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/simple=zzz")).await;
+        require_error(&r, 404, "invalid-value");
+        let r = bench.send(get("/restconf/data/ex:autre")).await;
+        require_error(&r, 404, "invalid-value");
+        let r = bench
+            .send(get("/restconf/data/ex:top/simple=zzz/valeur"))
             .await;
-        exiger_erreur(&r, 404, "invalid-value");
-        assert_eq!(r.statut, 404);
+        require_error(&r, 404, "invalid-value");
+        assert_eq!(r.status, 404);
     }
 
     // exigence: RFC8040-4.3-MUST-5, RFC8040-4.3-MUST-8
     #[tokio::test]
-    async fn get_liste_plusieurs_entrees_xml_400() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(
+    async fn get_list_multiple_entries_xml_400() {
+        let bench = Bench::new();
+        let r = bench
+            .send(
                 get("/restconf/data/ex:top/simple")
-                    .sans_entete("Accept")
-                    .entete("Accept", XML),
+                    .without_header("Accept")
+                    .header("Accept", XML),
             )
             .await;
-        exiger_statut(&r, 400);
-        // Une seule entrée : le XML sait la servir.
-        banc.coeur.ecrire_direct(|a| {
-            for cle in ["b", "a,b", "a/b", "x%41"] {
-                a.supprimer(&ch(&format!("/ex:top/simple[id='{cle}']")))
-                    .unwrap_or_else(|e| panic!("supprimer {cle} : {e:?}"));
+        require_status(&r, 400);
+        // A single entry: the XML can serve it.
+        bench.core.write_direct(|a| {
+            for key in ["b", "a,b", "a/b", "x%41"] {
+                a.delete(&cur_path(&format!("/ex:top/simple[id='{key}']")))
+                    .unwrap_or_else(|e| panic!("delete {key} : {e:?}"));
             }
         });
-        let r = banc
-            .envoyer(
+        let r = bench
+            .send(
                 get("/restconf/data/ex:top/simple")
-                    .sans_entete("Accept")
-                    .entete("Accept", XML),
+                    .without_header("Accept")
+                    .header("Accept", XML),
             )
             .await;
-        exiger_statut(&r, 200);
-        assert_eq!(entete(&r, "Content-Type"), Some(XML));
-        assert!(texte(&r).contains("<valeur"), "{}", texte(&r));
+        require_status(&r, 200);
+        assert_eq!(header(&r, "Content-Type"), Some(XML));
+        assert!(text(&r).contains("<valeur"), "{}", text(&r));
     }
 
     // exigence: RFC8040-4.3-MUST-6
     #[tokio::test]
-    async fn get_liste_plusieurs_entrees_json_tableau() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple")).await;
-        exiger_statut(&r, 200);
-        assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-        let v = valeur_json(&r);
-        let tableau = membre(&v, "simple").and_then(Value::as_array);
-        assert_eq!(tableau.map(Vec::len), Some(ENTREES_SIMPLE), "{}", texte(&r));
+    async fn get_list_multiple_entries_json_array() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/simple")).await;
+        require_status(&r, 200);
+        assert_eq!(header(&r, "Content-Type"), Some(JSON));
+        let v = value_json(&r);
+        let array = member(&v, "simple").and_then(Value::as_array);
+        assert_eq!(array.map(Vec::len), Some(SIMPLE_ENTRIES), "{}", text(&r));
         let mut ids = Vec::new();
-        for entree in tableau.map(Vec::as_slice).unwrap_or_default() {
+        for entry in array.map(Vec::as_slice).unwrap_or_default() {
             ids.push(
-                membre(entree, "id")
+                member(entry, "id")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
             );
         }
         ids.sort();
-        assert_eq!(ids, ["a", "a,b", "a/b", "b", "x%41"], "{}", texte(&r));
+        assert_eq!(ids, ["a", "a,b", "a/b", "b", "x%41"], "{}", text(&r));
     }
 
     // exigence: RFC8040-4.3-MUST-10
     #[tokio::test]
-    async fn get_ressource_operation_405() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/operations/ex:reset")).await;
-        exiger_erreur(&r, 405, "operation-not-supported");
+    async fn get_resource_operation_405() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/operations/ex:reset")).await;
+        require_error(&r, 405, "operation-not-supported");
         assert!(
-            methodes_permises(&r).contains(&"POST".to_owned()),
+            permitted_methods(&r).contains(&"POST".to_owned()),
             "Allow : {:?}",
-            entete(&r, "Allow")
+            header(&r, "Allow")
         );
     }
 
     // exigence: RFC8040-3.5.4-MUST-2, RFC8040-3.5.4-MUST-3
     #[tokio::test]
-    async fn get_feuille_defaut_non_ecrite() {
-        let banc = Banc::nouveau();
-        // `niveau` n'a jamais été écrite : `GET` direct rend le défaut (5).
-        let r = banc.envoyer(get("/restconf/data/ex:top/niveau")).await;
-        exiger_statut(&r, 200);
-        let v = valeur_json(&r);
+    async fn get_leaf_default_not_written() {
+        let bench = Bench::new();
+        // `level` was never written: direct `GET` returns the default (5).
+        let r = bench.send(get("/restconf/data/ex:top/niveau")).await;
+        require_status(&r, 200);
+        let v = value_json(&r);
         assert_eq!(
-            membre(&v, "niveau").and_then(Value::as_u64),
+            member(&v, "niveau").and_then(Value::as_u64),
             Some(5),
             "{}",
-            texte(&r)
+            text(&r)
         );
-        // Même en mode `trim` : la règle de la feuille cible prime sur le mode de base.
-        let r = banc
-            .envoyer(get("/restconf/data/ex:top/niveau?with-defaults=trim"))
+        // Even in `trim` mode: the rule of the target leaf takes precedence over the base mode.
+        let r = bench
+            .send(get("/restconf/data/ex:top/niveau?with-defaults=trim"))
             .await;
-        exiger_statut(&r, 200);
-        let v = valeur_json(&r);
+        require_status(&r, 200);
+        let v = value_json(&r);
         assert_eq!(
-            membre(&v, "niveau").and_then(Value::as_u64),
+            member(&v, "niveau").and_then(Value::as_u64),
             Some(5),
             "{}",
-            texte(&r)
+            text(&r)
         );
-        // Le mode de base est `explicit` : le défaut non écrit n'est pas dans le conteneur parent.
-        let r = banc.envoyer(get("/restconf/data/ex:top")).await;
-        exiger_statut(&r, 200);
-        assert!(!texte(&r).contains("niveau"), "{}", texte(&r));
+        // The base mode is `explicit`: the unwritten default is not in the parent container.
+        let r = bench.send(get("/restconf/data/ex:top")).await;
+        require_status(&r, 200);
+        assert!(!text(&r).contains("niveau"), "{}", text(&r));
     }
 
     // exigence: RFC8040-4.2-MUST-1, RFC8040-4.2-MUST-3
     #[tokio::test]
-    async fn head_comme_get_sans_corps() {
-        let banc = Banc::nouveau();
+    async fn head_like_get_without_body() {
+        let bench = Bench::new();
         let uri = "/restconf/data/ex:top/simple=a";
-        let g = banc.envoyer(get(uri)).await;
-        let h = banc.envoyer(requete(MethodeHttp::Head, uri)).await;
-        exiger_statut(&g, 200);
-        assert_eq!(h.statut, g.statut);
-        assert!(h.corps.is_empty(), "HEAD sans corps : {}", texte(&h));
-        assert_eq!(entete(&h, "Content-Type"), entete(&g, "Content-Type"));
-        assert!(entete(&h, "ETag").is_some(), "ETag de HEAD");
-        assert_eq!(entete(&h, "ETag"), entete(&g, "ETag"));
-        assert_eq!(entete(&h, "Last-Modified"), entete(&g, "Last-Modified"));
+        let g = bench.send(get(uri)).await;
+        let h = bench.send(request(HttpMethod::Head, uri)).await;
+        require_status(&g, 200);
+        assert_eq!(h.status, g.status);
+        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
+        assert_eq!(header(&h, "Content-Type"), header(&g, "Content-Type"));
+        assert!(header(&h, "ETag").is_some(), "ETag de HEAD");
+        assert_eq!(header(&h, "ETag"), header(&g, "ETag"));
+        assert_eq!(header(&h, "Last-Modified"), header(&g, "Last-Modified"));
     }
 
     // exigence: RFC8040-4.2-MUST-3
     #[tokio::test]
     async fn head_absent_404() {
-        let banc = Banc::nouveau();
-        let h = banc
-            .envoyer(requete(
-                MethodeHttp::Head,
+        let bench = Bench::new();
+        let h = bench
+            .send(request(
+                HttpMethod::Head,
                 "/restconf/data/ex:top/simple=zzz",
             ))
             .await;
-        exiger_statut(&h, 404);
-        assert!(h.corps.is_empty(), "HEAD sans corps : {}", texte(&h));
-        assert!(entete(&h, "Cache-Control").is_some());
+        require_status(&h, 404);
+        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
+        assert!(header(&h, "Cache-Control").is_some());
     }
 
     // exigence: RFC8040-4.3-MUST-2
     #[tokio::test]
-    async fn get_uri_sans_racine_404() {
-        let banc = Banc::nouveau();
+    async fn get_uri_without_root_404() {
+        let bench = Bench::new();
         for uri in ["/", "/data/ex:top", "/ex:top", "/restconfx/data"] {
-            let r = banc.envoyer(get(uri)).await;
-            exiger_statut(&r, 404);
+            let r = bench.send(get(uri)).await;
+            require_status(&r, 404);
         }
-        let r = banc.envoyer(get("/")).await;
-        assert_eq!(r.statut, 404);
+        let r = bench.send(get("/")).await;
+        assert_eq!(r.status, 404);
     }
 
     // exigence: RFC8040-4.2-MUST-2
     #[tokio::test]
-    async fn head_uri_sans_racine_404() {
-        let banc = Banc::nouveau();
+    async fn head_uri_without_root_404() {
+        let bench = Bench::new();
         for uri in ["/", "/data/ex:top", "/ex:top"] {
-            let r = banc.envoyer(requete(MethodeHttp::Head, uri)).await;
-            exiger_statut(&r, 404);
-            assert!(r.corps.is_empty(), "HEAD sans corps");
+            let r = bench.send(request(HttpMethod::Head, uri)).await;
+            require_status(&r, 404);
+            assert!(r.body.is_empty(), "HEAD sans corps");
         }
     }
 
@@ -1564,55 +1538,70 @@ mod tests {
 
     // exigence: RFC8040-4.1-MUST-1, RFC8040-4.1-MUST-2
     #[tokio::test]
-    async fn options_allow_et_accept_patch() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Options,
+    async fn options_allow_and_accept_patch() {
+        let bench = Bench::new();
+        let r = bench
+            .send(request(
+                HttpMethod::Options,
                 "/restconf/data/ex:top/simple=a",
             ))
             .await;
-        exiger_statut(&r, 200);
-        let permises = methodes_permises(&r);
+        require_status(&r, 200);
+        let permitted_items = permitted_methods(&r);
         for m in ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"] {
             assert!(
-                permises.contains(&m.to_owned()),
-                "{m} absent de Allow : {permises:?}"
+                permitted_items.contains(&m.to_owned()),
+                "{m} absent de Allow : {permitted_items:?}"
             );
         }
-        let accept_patch = entete(&r, "Accept-Patch").unwrap_or_default();
+        let accept_patch = header(&r, "Accept-Patch").unwrap_or_default();
         assert!(accept_patch.contains(JSON), "Accept-Patch : {accept_patch}");
         assert!(accept_patch.contains(XML), "Accept-Patch : {accept_patch}");
-        // Le datastore aussi.
-        let r = banc.envoyer(requete(MethodeHttp::Options, BASE)).await;
-        exiger_statut(&r, 200);
-        let permises = methodes_permises(&r);
+        // The datastore too.
+        let r = bench.send(request(HttpMethod::Options, BASE)).await;
+        require_status(&r, 200);
+        let permitted_items = permitted_methods(&r);
         for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "OPTIONS"] {
             assert!(
-                permises.contains(&m.to_owned()),
-                "{m} absent de Allow : {permises:?}"
+                permitted_items.contains(&m.to_owned()),
+                "{m} absent de Allow : {permitted_items:?}"
             );
         }
-        assert!(entete(&r, "Accept-Patch").is_some());
+        assert!(header(&r, "Accept-Patch").is_some());
     }
 
     // exigence: RFC8040-4.1-MUST-1
     #[tokio::test]
     async fn options_operation_allow() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Options,
+        let bench = Bench::new();
+        let r = bench
+            .send(request(
+                HttpMethod::Options,
                 "/restconf/operations/ex:reset",
             ))
             .await;
-        exiger_statut(&r, 200);
-        let permises = methodes_permises(&r);
-        assert!(permises.contains(&"POST".to_owned()), "{permises:?}");
-        assert!(permises.contains(&"OPTIONS".to_owned()), "{permises:?}");
-        assert!(!permises.contains(&"PUT".to_owned()), "{permises:?}");
-        assert!(!permises.contains(&"PATCH".to_owned()), "{permises:?}");
-        assert!(!permises.contains(&"DELETE".to_owned()), "{permises:?}");
+        require_status(&r, 200);
+        let permitted_items = permitted_methods(&r);
+        assert!(
+            permitted_items.contains(&"POST".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            permitted_items.contains(&"OPTIONS".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"PUT".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"PATCH".to_owned()),
+            "{permitted_items:?}"
+        );
+        assert!(
+            !permitted_items.contains(&"DELETE".to_owned()),
+            "{permitted_items:?}"
+        );
     }
 
     // ================================================================== POST (§4.4.1)
@@ -1620,322 +1609,322 @@ mod tests {
     // exigence: RFC8040-4.4.1-MUST-3, RFC8040-5.4-MUST-1, NSO-NB-RCMETHODE-02, NSO-NB-RCMETHODE-03
     #[tokio::test]
     async fn post_creation_201_location() {
-        let banc = Banc::nouveau();
-        // Enfant d'un conteneur : une entrée de liste à clé simple.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"nouveau","valeur":"vn"}]}"#),
+        let bench = Bench::new();
+        // Child of a container: a list entry with a simple key.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"nouveau","valeur":"vn"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        let lieu = entete(&r, "Location").unwrap_or_default();
+        require_status(&r, 201);
+        let place = header(&r, "Location").unwrap_or_default();
         assert!(
-            lieu.ends_with("/restconf/data/ex:top/simple=nouveau"),
-            "Location : {lieu}"
+            place.ends_with("/restconf/data/ex:top/simple=nouveau"),
+            "Location : {place}"
         );
         assert!(
-            !texte(&r).contains("errors"),
+            !text(&r).contains("errors"),
             "pas d'informations d'erreur : {}",
-            texte(&r)
+            text(&r)
         );
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='nouveau']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='nouveau']/valeur").as_deref(),
             Some("vn")
         );
-        // Clé composée : une seule clé dans l'URI, séparée par une virgule.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:item":[{"k1":"c","k2":"d","val":"cd"}]}"#),
+        // Composite key: a single key in the URI, separated by a comma.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:item":[{"k1":"c","k2":"d","val":"cd"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        let lieu = entete(&r, "Location").unwrap_or_default();
+        require_status(&r, 201);
+        let place = header(&r, "Location").unwrap_or_default();
         assert!(
-            lieu.ends_with("/restconf/data/ex:top/item=c,d"),
-            "Location : {lieu}"
+            place.ends_with("/restconf/data/ex:top/item=c,d"),
+            "Location : {place}"
         );
-        // Caractères réservés de la clé : codés en %xx dans le `Location`.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"p,q/r","valeur":"v"}]}"#),
+        // Reserved characters of the key: encoded as %xx in the `Location`.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"p,q/r","valeur":"v"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        let lieu = entete(&r, "Location").unwrap_or_default();
+        require_status(&r, 201);
+        let place = header(&r, "Location").unwrap_or_default();
         assert!(
-            lieu.ends_with("/restconf/data/ex:top/simple=p%2Cq%2Fr"),
-            "Location : {lieu}"
+            place.ends_with("/restconf/data/ex:top/simple=p%2Cq%2Fr"),
+            "Location : {place}"
         );
-        assert!(existe(&banc.coeur.running(), "/ex:top/simple[id='p,q/r']"));
-        // Enfant d'une entrée de liste : une feuille.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top/simple=b")
-                    .avec_json(r#"{"ex:note":"nb"}"#),
+        assert!(exists(&bench.core.running(), "/ex:top/simple[id='p,q/r']"));
+        // Child of a list entry: a leaf.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top/simple=b")
+                    .with_json(r#"{"ex:note":"nb"}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        let lieu = entete(&r, "Location").unwrap_or_default();
+        require_status(&r, 201);
+        let place = header(&r, "Location").unwrap_or_default();
         assert!(
-            lieu.ends_with("/restconf/data/ex:top/simple=b/note"),
-            "Location : {lieu}"
+            place.ends_with("/restconf/data/ex:top/simple=b/note"),
+            "Location : {place}"
         );
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='b']/note").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='b']/note").as_deref(),
             Some("nb")
         );
     }
 
     // exigence: RFC8040-4.4.1-MUST-4, RFC8040-4.4.1-MUST-5
     #[tokio::test]
-    async fn post_existant_409() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"autre"}]}"#),
+    async fn post_existing_409() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"a","valeur":"autre"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 409, "data-exists");
+        require_error(&r, 409, "data-exists");
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va"),
             "l'entrée existante n'est pas modifiée"
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
-        // Une feuille existante aussi.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:nom":"autre"}"#),
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        // An existing leaf too.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:nom":"autre"}"#),
             )
             .await;
-        exiger_erreur(&r, 409, "data-exists");
+        require_error(&r, 409, "data-exists");
     }
 
     // exigence: RFC8040-4.4.1-MUST-1
     #[tokio::test]
-    async fn post_deux_instances_400() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        // Deux entrées d'une liste dans un seul corps.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"x1"},{"id":"x2"}]}"#),
+    async fn post_two_instances_400() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        // Two entries of a list in a single body.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"x1"},{"id":"x2"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "malformed-message");
-        // Deux membres de premier niveau.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"x1"}],"ex:item":[{"k1":"x","k2":"y"}]}"#),
+        require_error(&r, 400, "malformed-message");
+        // Two top-level members.
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"x1"}],"ex:item":[{"k1":"x","k2":"y"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "malformed-message");
-        assert!(!existe(&banc.coeur.running(), "/ex:top/simple[id='x1']"));
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        require_error(&r, 400, "malformed-message");
+        assert!(!exists(&bench.core.running(), "/ex:top/simple[id='x1']"));
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
     }
 
     // exigence: RFC8040-4.4-MUST-1
     #[tokio::test]
-    async fn post_datastore_conteneur_racine() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(requete(MethodeHttp::Post, BASE).avec_json(r#"{"ex:autre":{"x":"1"}}"#))
+    async fn post_datastore_root_container() {
+        let bench = Bench::new();
+        let r = bench
+            .send(request(HttpMethod::Post, BASE).with_json(r#"{"ex:autre":{"x":"1"}}"#))
             .await;
-        exiger_statut(&r, 201);
-        let lieu = entete(&r, "Location").unwrap_or_default();
+        require_status(&r, 201);
+        let place = header(&r, "Location").unwrap_or_default();
         assert!(
-            lieu.ends_with("/restconf/data/ex:autre"),
-            "Location : {lieu}"
+            place.ends_with("/restconf/data/ex:autre"),
+            "Location : {place}"
         );
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:autre/x").as_deref(),
+            text_of(&bench.core.running(), "/ex:autre/x").as_deref(),
             Some("1")
         );
-        // Le conteneur existe maintenant : un second `POST` échoue.
-        let r = banc
-            .envoyer(requete(MethodeHttp::Post, BASE).avec_json(r#"{"ex:autre":{"x":"2"}}"#))
+        // The container now exists: a second `POST` fails.
+        let r = bench
+            .send(request(HttpMethod::Post, BASE).with_json(r#"{"ex:autre":{"x":"2"}}"#))
             .await;
-        exiger_erreur(&r, 409, "data-exists");
+        require_error(&r, 409, "data-exists");
     }
 
     // ================================================================== PUT (§4.5)
 
     // exigence: RFC8040-4.5-MUST-1, NSO-NB-RCMETHODE-05
     #[tokio::test]
-    async fn put_cree_201_remplace_204() {
-        let banc = Banc::nouveau();
+    async fn put_created_201_replaces_204() {
+        let bench = Bench::new();
         let uri = "/restconf/data/ex:top/simple=n1";
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, uri)
-                    .avec_json(r#"{"ex:simple":[{"id":"n1","valeur":"v","note":"n"}]}"#),
+        let r = bench
+            .send(
+                request(HttpMethod::Put, uri)
+                    .with_json(r#"{"ex:simple":[{"id":"n1","valeur":"v","note":"n"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
+        require_status(&r, 201);
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='n1']/note").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='n1']/note").as_deref(),
             Some("n")
         );
-        // La ressource existe : remplacement, `204` sans corps ; la feuille absente du corps disparaît.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, uri)
-                    .avec_json(r#"{"ex:simple":[{"id":"n1","valeur":"v2"}]}"#),
+        // The resource exists: replacement, `204` without body; the leaf absent from the body disappears.
+        let r = bench
+            .send(
+                request(HttpMethod::Put, uri)
+                    .with_json(r#"{"ex:simple":[{"id":"n1","valeur":"v2"}]}"#),
             )
             .await;
-        exiger_statut(&r, 204);
-        assert!(r.corps.is_empty(), "204 sans corps");
-        let running = banc.coeur.running();
+        require_status(&r, 204);
+        assert!(r.body.is_empty(), "204 sans corps");
+        let running = bench.core.running();
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='n1']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='n1']/valeur").as_deref(),
             Some("v2")
         );
         assert!(
-            !existe(&running, "/ex:top/simple[id='n1']/note"),
+            !exists(&running, "/ex:top/simple[id='n1']/note"),
             "remplacement, pas fusion"
         );
-        // Une feuille existante.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"nouveau"}"#),
+        // An existing leaf.
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                    .with_json(r#"{"ex:nom":"nouveau"}"#),
             )
             .await;
-        exiger_statut(&r, 204);
+        require_status(&r, 204);
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/nom").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("nouveau")
         );
     }
 
     // exigence: RFC8040-4.5-MUST-2, RFC8040-4.5-MUST-3
     #[tokio::test]
-    async fn put_sans_corps_400() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
+    async fn put_without_body_400() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
         let uri = "/restconf/data/ex:top/simple=a";
-        let r = banc.envoyer(requete(MethodeHttp::Put, uri)).await;
-        exiger_statut(&r, 400);
-        let r = banc
-            .envoyer(requete(MethodeHttp::Put, uri).avec_json(""))
+        let r = bench.send(request(HttpMethod::Put, uri)).await;
+        require_status(&r, 400);
+        let r = bench
+            .send(request(HttpMethod::Put, uri).with_json(""))
             .await;
-        exiger_statut(&r, 400);
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
-        assert!(existe(
-            &banc.coeur.running(),
+        require_status(&r, 400);
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
+        assert!(exists(
+            &bench.core.running(),
             "/ex:top/simple[id='a']/valeur"
         ));
     }
 
     // exigence: RFC8040-4.5-MUST-4
     #[tokio::test]
-    async fn put_datastore_entier() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(requete(MethodeHttp::Put, BASE).avec_json(
+    async fn put_whole_datastore() {
+        let bench = Bench::new();
+        let r = bench
+            .send(request(HttpMethod::Put, BASE).with_json(
                 r#"{"ietf-restconf:data":{"ex:top":{"nom":"seul"},"ex:autre":{"x":"1"}}}"#,
             ))
             .await;
-        exiger_statut(&r, 204);
-        let running = banc.coeur.running();
-        assert_eq!(texte_de(&running, "/ex:top/nom").as_deref(), Some("seul"));
-        assert_eq!(texte_de(&running, "/ex:autre/x").as_deref(), Some("1"));
+        require_status(&r, 204);
+        let running = bench.core.running();
+        assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("seul"));
+        assert_eq!(text_of(&running, "/ex:autre/x").as_deref(), Some("1"));
         assert!(
-            !existe(&running, "/ex:top/simple[id='a']"),
+            !exists(&running, "/ex:top/simple[id='a']"),
             "toute la config est remplacée"
         );
-        assert!(!existe(&running, "/ex:top/item[k1='a'][k2='b']"));
-        assert!(!existe(&running, "/ex:top/ex-aug:bonus"));
+        assert!(!exists(&running, "/ex:top/item[k1='a'][k2='b']"));
+        assert!(!exists(&running, "/ex:top/ex-aug:bonus"));
     }
 
     // exigence: RFC8040-4.5-MUST-7, RFC8040-4.5-MUST-8
     #[tokio::test]
-    async fn put_cle_differente() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/simple=a")
-                    .avec_json(r#"{"ex:simple":[{"id":"b","valeur":"x"}]}"#),
+    async fn put_different_key() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/simple=a")
+                    .with_json(r#"{"ex:simple":[{"id":"b","valeur":"x"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "invalid-value");
-        let running = banc.coeur.running();
+        require_error(&r, 400, "invalid-value");
+        let running = bench.core.running();
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
-        // Clé composée : un seul des deux composants change.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/item=a,b")
-                    .avec_json(r#"{"ex:item":[{"k1":"a","k2":"z","val":"x"}]}"#),
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        // Composite key: only one of the two components changes.
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/item=a,b")
+                    .with_json(r#"{"ex:item":[{"k1":"a","k2":"z","val":"x"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "invalid-value");
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        require_error(&r, 400, "invalid-value");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
     }
 
     // exigence: RFC8040-4.5-MUST-6
     #[tokio::test]
-    async fn put_leaf_list_autre_valeur() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/tags=rouge")
-                    .avec_json(r#"{"ex:tags":["bleu"]}"#),
+    async fn put_leaf_list_other_value() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/tags=rouge")
+                    .with_json(r#"{"ex:tags":["bleu"]}"#),
             )
             .await;
-        exiger_statut(&r, 400);
-        let running = banc.coeur.running();
+        require_status(&r, 400);
+        let running = bench.core.running();
         assert!(
-            existe(&running, "/ex:top/tags[.='rouge']"),
+            exists(&running, "/ex:top/tags[.='rouge']"),
             "valeur inchangée"
         );
-        assert!(!existe(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
     }
 
     // ================================================================== PATCH (§4.6, §4.6.1)
 
     // exigence: RFC8040-4.6-MUST-1, NSO-NB-RCMETHODE-04
     #[tokio::test]
-    async fn patch_fusion_204() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=a")
-                    .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"nouveau"}]}"#),
+    async fn patch_merge_204() {
+        let bench = Bench::new();
+        let r = bench
+            .send(
+                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                    .with_json(r#"{"ex:simple":[{"id":"a","valeur":"nouveau"}]}"#),
             )
             .await;
-        exiger_statut(&r, 204);
-        assert!(r.corps.is_empty(), "204 sans corps");
-        let running = banc.coeur.running();
+        require_status(&r, 204);
+        assert!(r.body.is_empty(), "204 sans corps");
+        let running = bench.core.running();
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("nouveau")
         );
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='a']/note").as_deref(),
+            text_of(&running, "/ex:top/simple[id='a']/note").as_deref(),
             Some("na"),
             "la feuille non envoyée est conservée (fusion)"
         );
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
     }
@@ -1943,87 +1932,87 @@ mod tests {
     // exigence: RFC8040-4.6-MUST-2
     #[tokio::test]
     async fn patch_absent_404() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=zzz")
-                    .avec_json(r#"{"ex:simple":[{"id":"zzz","valeur":"v"}]}"#),
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=zzz")
+                    .with_json(r#"{"ex:simple":[{"id":"zzz","valeur":"v"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 404, "invalid-value");
+        require_error(&r, 404, "invalid-value");
         assert!(
-            !existe(&banc.coeur.running(), "/ex:top/simple[id='zzz']"),
+            !exists(&bench.core.running(), "/ex:top/simple[id='zzz']"),
             "rien n'est créé"
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
     }
 
     // exigence: RFC8040-4.6.1-MUST-1, RFC8040-4.6.1-MUST-2, RFC8040-5.2-MUST-4
     #[tokio::test]
-    async fn patch_sans_corps_et_mauvais_type() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
+    async fn patch_without_body_and_bad_type() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
         let uri = "/restconf/data/ex:top/simple=a";
-        let r = banc.envoyer(requete(MethodeHttp::Patch, uri)).await;
-        exiger_statut(&r, 400);
-        let r = banc
-            .envoyer(requete(MethodeHttp::Patch, uri).avec_corps(
+        let r = bench.send(request(HttpMethod::Patch, uri)).await;
+        require_status(&r, 400);
+        let r = bench
+            .send(request(HttpMethod::Patch, uri).with_body(
                 "application/json",
                 br#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#,
             ))
             .await;
-        exiger_erreur(&r, 415, "invalid-value");
+        require_error(&r, 415, "invalid-value");
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
     }
 
     // exigence: RFC8040-4.6.1-MUST-4, RFC8040-4.6.1-MUST-5
     #[tokio::test]
-    async fn patch_change_cle() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=a")
-                    .avec_json(r#"{"ex:simple":[{"id":"b","valeur":"x"}]}"#),
+    async fn patch_change_key() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                    .with_json(r#"{"ex:simple":[{"id":"b","valeur":"x"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "invalid-value");
-        let running = banc.coeur.running();
+        require_error(&r, 400, "invalid-value");
+        let running = bench.core.running();
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
         assert_eq!(
-            texte_de(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
+            text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
     }
 
     // exigence: RFC8040-4.6.1-MUST-3
     #[tokio::test]
     async fn patch_leaf_list() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/tags=rouge")
-                    .avec_json(r#"{"ex:tags":["bleu"]}"#),
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Patch, "/restconf/data/ex:top/tags=rouge")
+                    .with_json(r#"{"ex:tags":["bleu"]}"#),
             )
             .await;
-        exiger_statut(&r, 400);
-        let running = banc.coeur.running();
+        require_status(&r, 400);
+        let running = bench.core.running();
         assert!(
-            existe(&running, "/ex:top/tags[.='rouge']"),
+            exists(&running, "/ex:top/tags[.='rouge']"),
             "valeur inchangée"
         );
-        assert!(!existe(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est modifié");
+        assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
     }
 
     // ================================================================== DELETE (§4.7)
@@ -2031,311 +2020,329 @@ mod tests {
     // exigence: RFC8040-4.7-MUST-1, NSO-NB-RCMETHODE-06
     #[tokio::test]
     async fn delete_204() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Delete,
+        let bench = Bench::new();
+        let r = bench
+            .send(request(
+                HttpMethod::Delete,
                 "/restconf/data/ex:top/simple=b",
             ))
             .await;
-        exiger_statut(&r, 204);
-        assert!(r.corps.is_empty(), "204 sans corps");
-        let running = banc.coeur.running();
-        assert!(!existe(&running, "/ex:top/simple[id='b']"));
+        require_status(&r, 204);
+        assert!(r.body.is_empty(), "204 sans corps");
+        let running = bench.core.running();
+        assert!(!exists(&running, "/ex:top/simple[id='b']"));
         assert!(
-            existe(&running, "/ex:top/simple[id='a']"),
+            exists(&running, "/ex:top/simple[id='a']"),
             "les autres entrées restent"
         );
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=b")).await;
-        exiger_erreur(&r, 404, "invalid-value");
-        // Une entrée de leaf-list.
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Delete,
+        let r = bench.send(get("/restconf/data/ex:top/simple=b")).await;
+        require_error(&r, 404, "invalid-value");
+        // An entry of a leaf-list.
+        let r = bench
+            .send(request(
+                HttpMethod::Delete,
                 "/restconf/data/ex:top/tags=rouge",
             ))
             .await;
-        exiger_statut(&r, 204);
-        let running = banc.coeur.running();
-        assert!(!existe(&running, "/ex:top/tags[.='rouge']"));
-        assert!(existe(&running, "/ex:top/tags[.='a/b']"));
+        require_status(&r, 204);
+        let running = bench.core.running();
+        assert!(!exists(&running, "/ex:top/tags[.='rouge']"));
+        assert!(exists(&running, "/ex:top/tags[.='a/b']"));
     }
 
     // exigence: RFC8040-4.7-MUST-1
     #[tokio::test]
     async fn delete_absent_404() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Delete,
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(request(
+                HttpMethod::Delete,
                 "/restconf/data/ex:top/simple=zzz",
             ))
             .await;
-        exiger_erreur(&r, 404, "invalid-value");
-        let r = banc
-            .envoyer(requete(MethodeHttp::Delete, "/restconf/data/ex:autre"))
+        require_error(&r, 404, "invalid-value");
+        let r = bench
+            .send(request(HttpMethod::Delete, "/restconf/data/ex:autre"))
             .await;
-        exiger_erreur(&r, 404, "invalid-value");
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
+        require_error(&r, 404, "invalid-value");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
     }
 
     // exigence: RFC8040-4.7-MUST-2, RFC8040-4.7-MUST-3
     #[tokio::test]
-    async fn delete_liste_sans_cle_400() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(requete(MethodeHttp::Delete, "/restconf/data/ex:top/simple"))
+    async fn delete_list_without_key_400() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(request(HttpMethod::Delete, "/restconf/data/ex:top/simple"))
             .await;
-        exiger_statut(&r, 400);
-        let r = banc
-            .envoyer(requete(MethodeHttp::Delete, "/restconf/data/ex:top/tags"))
+        require_status(&r, 400);
+        let r = bench
+            .send(request(HttpMethod::Delete, "/restconf/data/ex:top/tags"))
             .await;
-        exiger_statut(&r, 400);
-        let running = banc.coeur.running();
-        for cle in ["a", "b", "a,b", "a/b", "x%41"] {
+        require_status(&r, 400);
+        let running = bench.core.running();
+        for key in ["a", "b", "a,b", "a/b", "x%41"] {
             assert!(
-                existe(&running, &format!("/ex:top/simple[id='{cle}']")),
-                "{cle} supprimée"
+                exists(&running, &format!("/ex:top/simple[id='{key}']")),
+                "{key} supprimée"
             );
         }
-        assert!(existe(&running, "/ex:top/tags[.='rouge']"));
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est supprimé");
+        assert!(exists(&running, "/ex:top/tags[.='rouge']"));
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est supprimé");
     }
 
-    // ================================================================== encodage et en-têtes (§5)
+    // ================================================================== encoding and headers (§5)
 
     // exigence: RFC8040-5.2-MUST-1, RFC8040-5.2-MUST-3, RFC8040-5.2-MUST-5
     #[tokio::test]
-    async fn accept_xml_puis_406() {
-        let banc = Banc::nouveau();
+    async fn accept_xml_then_406() {
+        let bench = Bench::new();
         let uri = "/restconf/data/ex:top/simple=a";
-        let r = banc
-            .envoyer(get(uri).sans_entete("Accept").entete("Accept", XML))
+        let r = bench
+            .send(get(uri).without_header("Accept").header("Accept", XML))
             .await;
-        exiger_statut(&r, 200);
-        assert_eq!(entete(&r, "Content-Type"), Some(XML));
-        let t = texte(&r);
+        require_status(&r, 200);
+        assert_eq!(header(&r, "Content-Type"), Some(XML));
+        let t = text(&r);
         assert!(t.trim_start().starts_with('<'), "XML : {t}");
         assert!(t.contains("<valeur") && t.contains("va"), "{t}");
-        let r = banc.envoyer(get(uri)).await;
-        exiger_statut(&r, 200);
-        assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-        let r = banc
-            .envoyer(get(uri).sans_entete("Accept").entete("Accept", "text/html"))
+        let r = bench.send(get(uri)).await;
+        require_status(&r, 200);
+        assert_eq!(header(&r, "Content-Type"), Some(JSON));
+        let r = bench
+            .send(
+                get(uri)
+                    .without_header("Accept")
+                    .header("Accept", "text/html"),
+            )
             .await;
-        exiger_erreur_quelconque_type(&r, 406, "invalid-value");
+        require_arbitrary_error_type(&r, 406, "invalid-value");
     }
 
-    /// Comme `exiger_erreur`, sans exiger le type de contenu JSON (le client n'a accepté aucun type
-    /// servi : le serveur choisit entre les deux types `yang-data`).
-    fn exiger_erreur_quelconque_type(r: &ReponseRestconf, statut: u16, tag: &str) {
-        exiger_statut(r, statut);
-        let type_contenu = entete(r, "Content-Type").unwrap_or_default();
+    /// As `require_error`, without requiring the JSON content type (the client accepted no served
+    /// type: the server chooses between the two types `yang-data`).
+    fn require_arbitrary_error_type(r: &RestconfResponse, status: u16, tag: &str) {
+        require_status(r, status);
+        let content_type = header(r, "Content-Type").unwrap_or_default();
         assert!(
-            type_contenu == JSON || type_contenu == XML,
-            "type de l'erreur : {type_contenu}"
+            content_type == JSON || content_type == XML,
+            "type de l'erreur : {content_type}"
         );
-        let t = texte(r);
+        let t = text(r);
         assert!(t.contains(tag), "error-tag {tag} : {t}");
     }
 
     // exigence: RFC8040-5.2-MUST-2
     #[tokio::test]
-    async fn corps_sans_content_type_400() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let mut r = requete(MethodeHttp::Put, "/restconf/data/ex:top/nom");
-        r.corps = br#"{"ex:nom":"x"}"#.to_vec();
-        let rep = banc.envoyer(r).await;
-        exiger_erreur(&rep, 400, "malformed-message");
-        let mut r = requete(MethodeHttp::Post, "/restconf/data/ex:top");
-        r.corps = br#"{"ex:simple":[{"id":"x"}]}"#.to_vec();
-        let rep = banc.envoyer(r).await;
-        exiger_erreur(&rep, 400, "malformed-message");
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
+    async fn body_without_content_type_400() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let mut r = request(HttpMethod::Put, "/restconf/data/ex:top/nom");
+        r.body = br#"{"ex:nom":"x"}"#.to_vec();
+        let rep = bench.send(r).await;
+        require_error(&rep, 400, "malformed-message");
+        let mut r = request(HttpMethod::Post, "/restconf/data/ex:top");
+        r.body = br#"{"ex:simple":[{"id":"x"}]}"#.to_vec();
+        let rep = bench.send(r).await;
+        require_error(&rep, 400, "malformed-message");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
     }
 
     // exigence: RFC8040-5.2-MUST-4
     #[tokio::test]
-    async fn content_type_inconnu_415() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        for methode in [MethodeHttp::Put, MethodeHttp::Post, MethodeHttp::Patch] {
-            let r = banc
-                .envoyer(
-                    requete(methode, "/restconf/data/ex:top/nom")
-                        .avec_corps("application/x-foo", br#"{"ex:nom":"x"}"#),
+    async fn content_type_unknown_415() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        for method in [HttpMethod::Put, HttpMethod::Post, HttpMethod::Patch] {
+            let r = bench
+                .send(
+                    request(method, "/restconf/data/ex:top/nom")
+                        .with_body("application/x-foo", br#"{"ex:nom":"x"}"#),
                 )
                 .await;
-            exiger_erreur(&r, 415, "invalid-value");
+            require_error(&r, 415, "invalid-value");
         }
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
     }
 
     // exigence: RFC8040-5.5-MUST-1
     #[tokio::test]
-    async fn cache_control_partout() {
-        let banc = Banc::nouveau();
-        let mut reponses = vec![
-            banc.envoyer(get("/restconf/data/ex:top/simple=a")).await,
-            banc.envoyer(get(BASE)).await,
-            banc.envoyer(get("/restconf/data/ex:top/simple=zzz")).await,
-            banc.envoyer(get("/restconf/data/top")).await,
-            banc.envoyer(get("/restconf/operations/ex:reset")).await,
-            banc.envoyer(requete(MethodeHttp::Head, "/restconf/data/ex:top"))
+    async fn cache_control_everywhere() {
+        let bench = Bench::new();
+        let mut responses = vec![
+            bench.send(get("/restconf/data/ex:top/simple=a")).await,
+            bench.send(get(BASE)).await,
+            bench.send(get("/restconf/data/ex:top/simple=zzz")).await,
+            bench.send(get("/restconf/data/top")).await,
+            bench.send(get("/restconf/operations/ex:reset")).await,
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            banc.envoyer(requete(MethodeHttp::Options, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Options, "/restconf/data/ex:top"))
                 .await,
-            banc.envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            banc.envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            banc.envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            banc.envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=a")
-                    .avec_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            banc.envoyer(requete(
-                MethodeHttp::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
-            banc.envoyer(requete(MethodeHttp::Put, "/restconf/data/ex:top/nom"))
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
+            bench
+                .send(request(HttpMethod::Put, "/restconf/data/ex:top/nom"))
                 .await,
         ];
-        reponses.push(
-            banc.envoyer(
-                get("/restconf/data/ex:top")
-                    .sans_entete("Accept")
-                    .entete("Accept", "text/html"),
-            )
-            .await,
+        responses.push(
+            bench
+                .send(
+                    get("/restconf/data/ex:top")
+                        .without_header("Accept")
+                        .header("Accept", "text/html"),
+                )
+                .await,
         );
-        let mut statuts: Vec<u16> = reponses.iter().map(|r| r.statut).collect();
-        statuts.sort_unstable();
-        for r in &reponses {
-            let cache = entete(r, "Cache-Control");
+        let mut statuses: Vec<u16> = responses.iter().map(|r| r.status).collect();
+        statuses.sort_unstable();
+        for r in &responses {
+            let cache = header(r, "Cache-Control");
             assert!(
                 cache.is_some_and(|c| c.contains("no-cache") || c.contains("no-store")),
                 "Cache-Control absent (statut {}) : {:?}",
-                r.statut,
+                r.status,
                 cache
             );
         }
         assert!(
-            statuts.iter().any(|s| *s >= 400),
-            "des erreurs ont été testées : {statuts:?}"
+            statuses.iter().any(|s| *s >= 400),
+            "des erreurs ont été testées : {statuses:?}"
         );
         assert!(
-            statuts.iter().any(|s| *s < 300),
-            "des succès ont été testés : {statuts:?}"
+            statuses.iter().any(|s| *s < 300),
+            "des succès ont été testés : {statuses:?}"
         );
     }
 
     // exigence: RFC8040-5.4-MUST-1
     #[tokio::test]
-    async fn reponses_2xx_sans_erreurs() {
-        let banc = Banc::nouveau();
-        let reponses = vec![
-            banc.envoyer(get("/restconf/data/ex:top")).await,
-            banc.envoyer(get(BASE)).await,
-            banc.envoyer(requete(MethodeHttp::Options, BASE)).await,
-            banc.envoyer(requete(MethodeHttp::Head, "/restconf/data/ex:top"))
+    async fn responses_2xx_without_errors() {
+        let bench = Bench::new();
+        let responses = vec![
+            bench.send(get("/restconf/data/ex:top")).await,
+            bench.send(get(BASE)).await,
+            bench.send(request(HttpMethod::Options, BASE)).await,
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            banc.envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            banc.envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            banc.envoyer(
-                requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=a")
-                    .avec_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            banc.envoyer(requete(
-                MethodeHttp::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
         ];
-        for r in &reponses {
+        for r in &responses {
             assert!(
-                (200..300).contains(&r.statut),
+                (200..300).contains(&r.status),
                 "statut {} : {}",
-                r.statut,
-                texte(r)
+                r.status,
+                text(r)
             );
             assert!(
-                !texte(r).contains("ietf-restconf:errors") && !texte(r).contains("<errors"),
+                !text(r).contains("ietf-restconf:errors") && !text(r).contains("<errors"),
                 "pas d'informations d'erreur dans une réponse 2xx : {}",
-                texte(r)
+                text(r)
             );
         }
     }
 
-    // ================================================================== erreurs (§7)
+    // ================================================================== errors (§7)
 
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test]
-    async fn erreur_corps_json() {
-        let banc = Banc::nouveau();
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=zzz")).await;
-        exiger_statut(&r, 404);
-        assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-        let v = valeur_json(&r);
-        let objet = v
+    async fn body_json_error() {
+        let bench = Bench::new();
+        let r = bench.send(get("/restconf/data/ex:top/simple=zzz")).await;
+        require_status(&r, 404);
+        assert_eq!(header(&r, "Content-Type"), Some(JSON));
+        let v = value_json(&r);
+        let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", texte(&r)));
-        assert_eq!(objet.len(), 1, "un seul membre : {}", texte(&r));
-        let erreurs = objet
+            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+        let errors = object_value
             .get("ietf-restconf:errors")
-            .unwrap_or_else(|| panic!("ietf-restconf:errors : {}", texte(&r)));
-        let liste = membre(erreurs, "error").and_then(Value::as_array);
-        assert_eq!(liste.map(Vec::len), Some(1), "{}", texte(&r));
-        let e = erreur_json(&r);
+            .unwrap_or_else(|| panic!("ietf-restconf:errors : {}", text(&r)));
+        let list = member(errors, "error").and_then(Value::as_array);
+        assert_eq!(list.map(Vec::len), Some(1), "{}", text(&r));
+        let e = json_error(&r);
         assert_eq!(
             e.get("error-tag").and_then(Value::as_str),
             Some("invalid-value")
         );
-        let genre = e
+        let kind = e
             .get("error-type")
             .and_then(Value::as_str)
             .unwrap_or_default();
         assert!(
-            ["transport", "rpc", "protocol", "application"].contains(&genre),
-            "error-type : {genre}"
+            ["transport", "rpc", "protocol", "application"].contains(&kind),
+            "error-type : {kind}"
         );
-        // Tous les champs d'une erreur riche.
-        let riche = ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: EtiquetteErreur::LockDenied,
-            chemin: Some("/ex:top/simple[id='a']".to_owned()),
+        // All fields of a rich error.
+        let rich = NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: ErrorLabel::LockDenied,
+            path: Some("/ex:top/simple[id='a']".to_owned()),
             message: "verrou tenu".to_owned(),
             app_tag: Some("candidate-perime".to_owned()),
             info: vec![("session-id".to_owned(), "7".to_owned())],
         };
-        let r = reponse_erreur(&riche, SituationHttp::Generale, FormatCorps::Json);
-        exiger_statut(&r, 409);
-        assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-        let e = erreur_json(&r);
+        let r = error_response(&rich, SituationHttp::General, BodyFormat::Json);
+        require_status(&r, 409);
+        assert_eq!(header(&r, "Content-Type"), Some(JSON));
+        let e = json_error(&r);
         assert_eq!(
             e.get("error-type").and_then(Value::as_str),
             Some("application")
@@ -2364,19 +2371,19 @@ mod tests {
             info.contains("session-id") && info.contains('7'),
             "error-info : {info}"
         );
-        // Le même au format XML.
-        let r = reponse_erreur(&riche, SituationHttp::Generale, FormatCorps::Xml);
-        exiger_statut(&r, 409);
-        assert_eq!(entete(&r, "Content-Type"), Some(XML));
-        let t = texte(&r);
+        // The same in XML format.
+        let r = error_response(&rich, SituationHttp::General, BodyFormat::Xml);
+        require_status(&r, 409);
+        assert_eq!(header(&r, "Content-Type"), Some(XML));
+        let t = text(&r);
         assert!(t.contains("<error-tag>lock-denied</error-tag>"), "{t}");
         assert!(t.contains("errors"), "{t}");
     }
 
     // exigence: RFC8040-7.1-MUST-2
     #[tokio::test]
-    async fn erreur_sans_accept_type_fixe() {
-        let banc = Banc::nouveau();
+    async fn error_without_accept_type_fixed() {
+        let bench = Bench::new();
         let mut types = Vec::new();
         for uri in [
             "/restconf/data/ex:top/simple=zzz",
@@ -2384,14 +2391,14 @@ mod tests {
             "/restconf/data/ex:top/item=a",
             "/restconf/operations/ex:reset",
         ] {
-            let r = banc.envoyer(get(uri).sans_entete("Accept")).await;
-            assert!(r.statut >= 400, "erreur attendue pour {uri} : {}", r.statut);
-            let type_contenu = entete(&r, "Content-Type").unwrap_or_default().to_owned();
+            let r = bench.send(get(uri).without_header("Accept")).await;
+            assert!(r.status >= 400, "erreur attendue pour {uri} : {}", r.status);
+            let content_type = header(&r, "Content-Type").unwrap_or_default().to_owned();
             assert!(
-                type_contenu == JSON || type_contenu == XML,
-                "type de l'erreur pour {uri} : {type_contenu}"
+                content_type == JSON || content_type == XML,
+                "type de l'erreur pour {uri} : {content_type}"
             );
-            types.push(type_contenu);
+            types.push(content_type);
         }
         assert!(
             types.windows(2).all(|p| p[0] == p[1]),
@@ -2401,273 +2408,267 @@ mod tests {
 
     // exigence: RFC8040-7.1-MUST-1, BRIEF-TEST-1
     #[tokio::test]
-    async fn table_error_tag_vers_statut() {
-        let attendu: [(EtiquetteErreur, u16); 19] = [
-            (EtiquetteErreur::InUse, 409),
-            (EtiquetteErreur::InvalidValue, 400),
-            (EtiquetteErreur::TooBig, 413),
-            (EtiquetteErreur::MissingAttribute, 400),
-            (EtiquetteErreur::BadAttribute, 400),
-            (EtiquetteErreur::UnknownAttribute, 400),
-            (EtiquetteErreur::MissingElement, 400),
-            (EtiquetteErreur::BadElement, 400),
-            (EtiquetteErreur::UnknownElement, 400),
-            (EtiquetteErreur::UnknownNamespace, 400),
-            (EtiquetteErreur::AccessDenied, 403),
-            (EtiquetteErreur::LockDenied, 409),
-            (EtiquetteErreur::ResourceDenied, 409),
-            (EtiquetteErreur::RollbackFailed, 500),
-            (EtiquetteErreur::DataExists, 409),
-            (EtiquetteErreur::DataMissing, 409),
-            (EtiquetteErreur::OperationNotSupported, 501),
-            (EtiquetteErreur::OperationFailed, 500),
-            (EtiquetteErreur::MalformedMessage, 400),
+    async fn table_error_tag_to_status() {
+        let expected: [(ErrorLabel, u16); 19] = [
+            (ErrorLabel::InUse, 409),
+            (ErrorLabel::InvalidValue, 400),
+            (ErrorLabel::TooBig, 413),
+            (ErrorLabel::MissingAttribute, 400),
+            (ErrorLabel::BadAttribute, 400),
+            (ErrorLabel::UnknownAttribute, 400),
+            (ErrorLabel::MissingElement, 400),
+            (ErrorLabel::BadElement, 400),
+            (ErrorLabel::UnknownElement, 400),
+            (ErrorLabel::UnknownNamespace, 400),
+            (ErrorLabel::AccessDenied, 403),
+            (ErrorLabel::LockDenied, 409),
+            (ErrorLabel::ResourceDenied, 409),
+            (ErrorLabel::RollbackFailed, 500),
+            (ErrorLabel::DataExists, 409),
+            (ErrorLabel::DataMissing, 409),
+            (ErrorLabel::OperationNotSupported, 501),
+            (ErrorLabel::OperationFailed, 500),
+            (ErrorLabel::MalformedMessage, 400),
         ];
-        assert_eq!(EtiquetteErreur::TOUTES.len(), 19);
-        let erreur =
-            |tag: EtiquetteErreur| protocole(TypeErreur::Application, tag, "message", Vec::new());
-        for (tag, statut) in attendu {
-            assert!(EtiquetteErreur::TOUTES.contains(&tag));
-            let r = reponse_erreur(&erreur(tag), SituationHttp::Generale, FormatCorps::Json);
-            assert_eq!(r.statut, statut, "statut de {}", tag.texte());
-            assert_eq!(entete(&r, "Content-Type"), Some(JSON));
-            assert_eq!(etiquette(&r), tag.texte());
+        assert_eq!(ErrorLabel::ALL_ITEMS.len(), 19);
+        let error = |tag: ErrorLabel| protocole(ErrorType::Application, tag, "message", Vec::new());
+        for (tag, status) in expected {
+            assert!(ErrorLabel::ALL_ITEMS.contains(&tag));
+            let r = error_response(&error(tag), SituationHttp::General, BodyFormat::Json);
+            assert_eq!(r.status, status, "statut de {}", tag.text());
+            assert_eq!(header(&r, "Content-Type"), Some(JSON));
+            assert_eq!(label(&r), tag.text());
         }
-        // `partial-operation` (obsolète) se replie sur `operation-failed`.
-        let repli = EtiquetteErreur::depuis_texte("partial-operation");
-        assert_eq!(repli, Some(EtiquetteErreur::OperationFailed));
-        // Les autres cas du tableau du contrat.
-        let cas: [(EtiquetteErreur, SituationHttp, u16); 8] = [
+        // `partial-operation` (obsolete) falls back to `operation-failed`.
+        let fallback = ErrorLabel::from_text("partial-operation");
+        assert_eq!(fallback, Some(ErrorLabel::OperationFailed));
+        // The other cases of the contract table.
+        let case: [(ErrorLabel, SituationHttp, u16); 8] = [
             (
-                EtiquetteErreur::InvalidValue,
-                SituationHttp::RessourceCibleAbsente,
+                ErrorLabel::InvalidValue,
+                SituationHttp::AbsentTargetResource,
                 404,
             ),
             (
-                EtiquetteErreur::InvalidValue,
-                SituationHttp::RepresentationNonServie,
+                ErrorLabel::InvalidValue,
+                SituationHttp::RepresentationNotServed,
                 406,
             ),
             (
-                EtiquetteErreur::InvalidValue,
-                SituationHttp::TypeMediaNonSupporte,
+                ErrorLabel::InvalidValue,
+                SituationHttp::UnsupportedMediaType,
                 415,
             ),
+            (ErrorLabel::TooBig, SituationHttp::ResponseTooBig, 400),
             (
-                EtiquetteErreur::TooBig,
-                SituationHttp::ReponseTropGrosse,
-                400,
-            ),
-            (
-                EtiquetteErreur::AccessDenied,
-                SituationHttp::NonAuthentifie,
+                ErrorLabel::AccessDenied,
+                SituationHttp::NotAuthenticated,
                 401,
             ),
             (
-                EtiquetteErreur::OperationNotSupported,
-                SituationHttp::MethodeRefusee,
+                ErrorLabel::OperationNotSupported,
+                SituationHttp::MethodDenied,
                 405,
             ),
             (
-                EtiquetteErreur::OperationFailed,
-                SituationHttp::PreconditionFausse,
+                ErrorLabel::OperationFailed,
+                SituationHttp::FalsePrecondition,
                 412,
             ),
             (
-                EtiquetteErreur::DataExists,
-                SituationHttp::RessourceCibleAbsente,
+                ErrorLabel::DataExists,
+                SituationHttp::AbsentTargetResource,
                 409,
             ),
         ];
-        for (tag, situation, statut) in cas {
-            let r = reponse_erreur(&erreur(tag), situation, FormatCorps::Json);
-            assert_eq!(r.statut, statut, "{} en {situation:?}", tag.texte());
-            assert!(entete(&r, "Cache-Control").is_some());
-            if statut == 401 {
-                let auth = entete(&r, "WWW-Authenticate").unwrap_or_default();
+        for (tag, situation, status) in case {
+            let r = error_response(&error(tag), situation, BodyFormat::Json);
+            assert_eq!(r.status, status, "{} en {situation:?}", tag.text());
+            assert!(header(&r, "Cache-Control").is_some());
+            if status == 401 {
+                let auth = header(&r, "WWW-Authenticate").unwrap_or_default();
                 assert!(auth.contains("Basic"), "WWW-Authenticate : {auth}");
             }
-            if statut == 405 {
-                assert!(entete(&r, "Allow").is_some(), "Allow sur un 405");
+            if status == 405 {
+                assert!(header(&r, "Allow").is_some(), "Allow sur un 405");
             }
         }
     }
 
     // exigence: RFC7950-8.1-MUST-6
     #[tokio::test]
-    async fn erreur_validation_ecriture_400() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/niveau")
-                    .avec_json(r#"{"ex:niveau":99}"#),
+    async fn write_validation_error_400() {
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/niveau")
+                    .with_json(r#"{"ex:niveau":99}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "invalid-value");
-        let chemin = erreur_json(&r)
+        require_error(&r, 400, "invalid-value");
+        let path = json_error(&r)
             .get("error-path")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
         assert!(
-            chemin.contains("top") && chemin.ends_with("niveau"),
-            "error-path : {chemin}"
+            path.contains("top") && path.ends_with("niveau"),
+            "error-path : {path}"
         );
         assert!(
-            !existe(&banc.coeur.running(), "/ex:top/niveau"),
+            !exists(&bench.core.running(), "/ex:top/niveau"),
             "rien n'est écrit"
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucun commit");
-        // Valeur dans la plage : acceptée (la plage n'est pas refusée en bloc).
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/niveau")
-                    .avec_json(r#"{"ex:niveau":7}"#),
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        // Value within range: accepted (the range is not rejected as a whole).
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/niveau")
+                    .with_json(r#"{"ex:niveau":7}"#),
             )
             .await;
         assert!(
-            r.statut == 201 || r.statut == 204,
+            r.status == 201 || r.status == 204,
             "statut {} : {}",
-            r.statut,
-            texte(&r)
+            r.status,
+            text(&r)
         );
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/niveau").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/niveau").as_deref(),
             Some("7")
         );
     }
 
-    // ================================================================== horodatage et ETag
+    // ================================================================== timestamp and ETag
 
     // exigence: RFC8040-3.4.1.2-MUST-1, RFC8040-3.4.1.2-MUST-2, RFC8040-3.4.1.2-MUST-3
     #[tokio::test]
-    async fn etag_et_last_modified_datastore() {
-        let banc = Banc::nouveau();
-        let r1 = banc.envoyer(get(BASE)).await;
-        exiger_statut(&r1, 200);
-        let etag = entete(&r1, "ETag").unwrap_or_default().to_owned();
+    async fn etag_and_last_modified_datastore() {
+        let bench = Bench::new();
+        let r1 = bench.send(get(BASE)).await;
+        require_status(&r1, 200);
+        let etag = header(&r1, "ETag").unwrap_or_default().to_owned();
         assert!(
             etag.len() > 2 && etag.trim_start_matches("W/").starts_with('"') && etag.ends_with('"'),
             "ETag entre guillemets : {etag}"
         );
-        let modifie = entete(&r1, "Last-Modified").unwrap_or_default().to_owned();
-        assert!(modifie.ends_with(" GMT"), "date HTTP : {modifie}");
-        // Rien n'a changé : mêmes valeurs.
-        let r2 = banc.envoyer(get(BASE)).await;
-        assert_eq!(entete(&r2, "ETag"), Some(etag.as_str()));
-        assert_eq!(entete(&r2, "Last-Modified"), Some(modifie.as_str()));
-        // Une écriture de configuration : l'ETag est tenu à jour et rendu dans la réponse de lecture.
-        banc.coeur
-            .ecrire_direct(|a| poser(a, "/ex:top/nom", "autre-nom"));
-        let r3 = banc.envoyer(get(BASE)).await;
-        let etag3 = entete(&r3, "ETag").unwrap_or_default().to_owned();
+        let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
+        assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
+        // Nothing changed: same values.
+        let r2 = bench.send(get(BASE)).await;
+        assert_eq!(header(&r2, "ETag"), Some(etag.as_str()));
+        assert_eq!(header(&r2, "Last-Modified"), Some(modified.as_str()));
+        // A configuration write: the ETag is kept up to date and returned in the read response.
+        bench
+            .core
+            .write_direct(|a| set(a, "/ex:top/nom", "autre-nom"));
+        let r3 = bench.send(get(BASE)).await;
+        let etag3 = header(&r3, "ETag").unwrap_or_default().to_owned();
         assert!(
             !etag3.is_empty() && etag3 != etag,
             "ETag changé : {etag} -> {etag3}"
         );
-        assert_ne!(entete(&r3, "Last-Modified"), Some(modifie.as_str()));
-        // Le `ETag` d'une ressource est servi aussi.
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=a")).await;
+        assert_ne!(header(&r3, "Last-Modified"), Some(modified.as_str()));
+        // The `ETag` of a resource is served too.
+        let r = bench.send(get("/restconf/data/ex:top/simple=a")).await;
         assert!(
-            entete(&r, "ETag").is_some_and(|e| !e.is_empty()),
+            header(&r, "ETag").is_some_and(|e| !e.is_empty()),
             "ETag de la ressource"
         );
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-4, RFC8040-3.4.1.1-MUST-1, RFC8040-3.5.2-MUST-3
     #[tokio::test]
-    async fn etag_ecriture_config_contre_etat() {
-        let banc = Banc::nouveau();
-        let avant = banc.envoyer(get(BASE)).await;
-        let etag0 = entete(&avant, "ETag").unwrap_or_default().to_owned();
-        let top0 = banc.envoyer(get("/restconf/data/ex:top")).await;
-        let etag_top0 = entete(&top0, "ETag").unwrap_or_default().to_owned();
+    async fn etag_write_config_against_state() {
+        let bench = Bench::new();
+        let prior = bench.send(get(BASE)).await;
+        let etag0 = header(&prior, "ETag").unwrap_or_default().to_owned();
+        let top0 = bench.send(get("/restconf/data/ex:top")).await;
+        let etag_top0 = header(&top0, "ETag").unwrap_or_default().to_owned();
         assert!(!etag0.is_empty() && !etag_top0.is_empty());
-        // Écriture de configuration par RESTCONF : l'ETag du datastore change.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"nouveau"}"#),
+        // Configuration write via RESTCONF: the ETag of the datastore changes.
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                    .with_json(r#"{"ex:nom":"nouveau"}"#),
             )
             .await;
-        exiger_statut(&r, 204);
-        let apres = banc.envoyer(get(BASE)).await;
-        let etag1 = entete(&apres, "ETag").unwrap_or_default().to_owned();
-        let modifie1 = entete(&apres, "Last-Modified")
+        require_status(&r, 204);
+        let after = bench.send(get(BASE)).await;
+        let etag1 = header(&after, "ETag").unwrap_or_default().to_owned();
+        let modifie1 = header(&after, "Last-Modified")
             .unwrap_or_default()
             .to_owned();
         assert_ne!(
             etag1, etag0,
             "l'ETag change après une écriture de configuration"
         );
-        let top1 = banc.envoyer(get("/restconf/data/ex:top")).await;
-        let etag_top1 = entete(&top1, "ETag").unwrap_or_default().to_owned();
+        let top1 = bench.send(get("/restconf/data/ex:top")).await;
+        let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
-        // Seules les données d'état changent : ni ETag ni horodatage ne bougent, mais la donnée est lue.
-        banc.coeur
-            .modifier_etat(|a| poser(a, "/ex:top/etat/compteur", "42"));
-        let etat = banc.envoyer(get(BASE)).await;
+        // Only state data changes: neither ETag nor timestamp moves, but the data is read.
+        bench
+            .core
+            .modify_state(|a| set(a, "/ex:top/etat/compteur", "42"));
+        let state = bench.send(get(BASE)).await;
         assert_eq!(
-            entete(&etat, "ETag"),
+            header(&state, "ETag"),
             Some(etag1.as_str()),
             "ETag insensible à l'état"
         );
-        assert_eq!(entete(&etat, "Last-Modified"), Some(modifie1.as_str()));
-        let top2 = banc.envoyer(get("/restconf/data/ex:top")).await;
+        assert_eq!(header(&state, "Last-Modified"), Some(modifie1.as_str()));
+        let top2 = bench.send(get("/restconf/data/ex:top")).await;
         assert_eq!(
-            entete(&top2, "ETag"),
+            header(&top2, "ETag"),
             Some(etag_top1.as_str()),
             "ETag de la ressource"
         );
-        let v = valeur_json(
-            &banc
-                .envoyer(get("/restconf/data/ex:top/etat/compteur"))
-                .await,
-        );
-        assert_eq!(membre(&v, "compteur").and_then(Value::as_u64), Some(42));
+        let v = value_json(&bench.send(get("/restconf/data/ex:top/etat/compteur")).await);
+        assert_eq!(member(&v, "compteur").and_then(Value::as_u64), Some(42));
     }
 
     // exigence: RFC8040-3.4.1.2-MUST-1
     #[tokio::test]
-    async fn if_match_ancien_etag_412() {
-        let banc = Banc::nouveau();
+    async fn if_match_old_etag_412() {
+        let bench = Bench::new();
         let uri = "/restconf/data/ex:top/simple=a";
-        let lu = banc.envoyer(get(uri)).await;
-        let ancien = entete(&lu, "ETag").unwrap_or_default().to_owned();
-        assert!(!ancien.is_empty());
-        // Un autre client modifie la ressource : l'ETag lu est périmé.
-        banc.coeur
-            .ecrire_direct(|a| poser(a, "/ex:top/simple[id='a']/valeur", "changee-ailleurs"));
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, uri)
-                    .entete("If-Match", &ancien)
-                    .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"mienne"}]}"#),
+        let lu = bench.send(get(uri)).await;
+        let old = header(&lu, "ETag").unwrap_or_default().to_owned();
+        assert!(!old.is_empty());
+        // Another client modifies the resource: the ETag read is stale.
+        bench
+            .core
+            .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "changee-ailleurs"));
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, uri)
+                    .header("If-Match", &old)
+                    .with_json(r#"{"ex:simple":[{"id":"a","valeur":"mienne"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 412, "operation-failed");
+        require_error(&r, 412, "operation-failed");
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("changee-ailleurs"),
             "rien n'est écrit"
         );
-        assert_eq!(banc.coeur.nombre_commits(), avant);
-        // Avec l'ETag courant, l'écriture passe.
-        let lu = banc.envoyer(get(uri)).await;
-        let courant = entete(&lu, "ETag").unwrap_or_default().to_owned();
-        assert_ne!(courant, ancien);
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, uri)
-                    .entete("If-Match", &courant)
-                    .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"mienne"}]}"#),
+        assert_eq!(bench.core.commit_count(), prior);
+        // With the current ETag, the write goes through.
+        let lu = bench.send(get(uri)).await;
+        let current = header(&lu, "ETag").unwrap_or_default().to_owned();
+        assert_ne!(current, old);
+        let r = bench
+            .send(
+                request(HttpMethod::Put, uri)
+                    .header("If-Match", &current)
+                    .with_json(r#"{"ex:simple":[{"id":"a","valeur":"mienne"}]}"#),
             )
             .await;
-        exiger_statut(&r, 204);
+        require_status(&r, 204);
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("mienne")
         );
     }
@@ -2675,68 +2676,70 @@ mod tests {
     // exigence: RFC8040-3.4.1.1-MUST-1
     #[tokio::test]
     async fn if_unmodified_since_412() {
-        let banc = Banc::nouveau();
-        let avant = banc.coeur.nombre_commits();
+        let bench = Bench::new();
+        let prior = bench.core.commit_count();
         let uri = "/restconf/data/ex:top/simple=a";
-        // Modifié après le 1er janvier 2000.
-        for methode in [MethodeHttp::Put, MethodeHttp::Patch, MethodeHttp::Delete] {
-            let mut r = requete(methode, uri)
-                .entete("If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT");
-            if methode != MethodeHttp::Delete {
-                r = r.avec_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#);
+        // Modified after January 1, 2000.
+        for method in [HttpMethod::Put, HttpMethod::Patch, HttpMethod::Delete] {
+            let mut r =
+                request(method, uri).header("If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT");
+            if method != HttpMethod::Delete {
+                r = r.with_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#);
             }
-            let rep = banc.envoyer(r).await;
-            exiger_erreur(&rep, 412, "operation-failed");
+            let rep = bench.send(r).await;
+            require_error(&rep, 412, "operation-failed");
         }
-        assert_eq!(banc.coeur.nombre_commits(), avant, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
-        // Pas modifié depuis le 1er janvier 2100 : la précondition est vraie.
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, uri)
-                    .entete("If-Unmodified-Since", "Fri, 01 Jan 2100 00:00:00 GMT")
-                    .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#),
+        // Not modified since January 1, 2100: the precondition is true.
+        let r = bench
+            .send(
+                request(HttpMethod::Put, uri)
+                    .header("If-Unmodified-Since", "Fri, 01 Jan 2100 00:00:00 GMT")
+                    .with_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#),
             )
             .await;
-        exiger_statut(&r, 204);
+        require_status(&r, 204);
     }
 
     // exigence: RFC8040-3.5.2-MUST-1, RFC8040-3.5.2-MUST-2
     #[tokio::test]
-    async fn etag_ressource_descendant() {
-        let banc = Banc::nouveau();
-        let e0 = entete(&banc.envoyer(get("/restconf/data/ex:top")).await, "ETag")
+    async fn etag_descendant_resource() {
+        let bench = Bench::new();
+        let e0 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
             .to_owned();
-        let d0 = entete(&banc.envoyer(get(BASE)).await, "ETag")
+        let d0 = header(&bench.send(get(BASE)).await, "ETag")
             .unwrap_or_default()
             .to_owned();
         assert!(!e0.is_empty() && !d0.is_empty());
-        // Un descendant de configuration change : l'ETag de l'ancêtre change (et celui du datastore).
-        banc.coeur
-            .ecrire_direct(|a| poser(a, "/ex:top/simple[id='a']/valeur", "autre"));
-        let e1 = entete(&banc.envoyer(get("/restconf/data/ex:top")).await, "ETag")
+        // A configuration descendant changes: the ETag of the ancestor changes (and that of the datastore).
+        bench
+            .core
+            .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
+        let e1 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
             .to_owned();
-        let f1 = entete(
-            &banc.envoyer(get("/restconf/data/ex:top/simple=a")).await,
+        let f1 = header(
+            &bench.send(get("/restconf/data/ex:top/simple=a")).await,
             "ETag",
         )
         .unwrap_or_default()
         .to_owned();
-        let d1 = entete(&banc.envoyer(get(BASE)).await, "ETag")
+        let d1 = header(&bench.send(get(BASE)).await, "ETag")
             .unwrap_or_default()
             .to_owned();
         assert_ne!(e1, e0, "ETag de l'ancêtre");
         assert_ne!(d1, d0, "ETag du datastore");
         assert!(!f1.is_empty(), "ETag de la ressource modifiée");
-        // Un descendant plus profond encore.
-        banc.coeur
-            .ecrire_direct(|a| poser(a, "/ex:top/item[k1='a'][k2='b']/val", "profond"));
-        let e2 = entete(&banc.envoyer(get("/restconf/data/ex:top")).await, "ETag")
+        // A descendant deeper still.
+        bench
+            .core
+            .write_direct(|a| set(a, "/ex:top/item[k1='a'][k2='b']/val", "profond"));
+        let e2 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
             .to_owned();
         assert_ne!(e2, e1);
@@ -2744,71 +2747,66 @@ mod tests {
 
     // exigence: RFC8040-3.5.1-MUST-1, RFC8040-3.5.1-MUST-2, RFC8040-3.5.1-MUST-4
     #[tokio::test]
-    async fn last_modified_ressource() {
-        let banc = Banc::nouveau();
-        let date = |r: &ReponseRestconf| entete(r, "Last-Modified").unwrap_or_default().to_owned();
-        let ds0 = date(&banc.envoyer(get(BASE)).await);
+    async fn last_modified_resource() {
+        let bench = Bench::new();
+        let date = |r: &RestconfResponse| header(r, "Last-Modified").unwrap_or_default().to_owned();
+        let ds0 = date(&bench.send(get(BASE)).await);
         assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
-        // Un descendant de configuration change (commit suivant, une heure plus tard).
-        banc.coeur
-            .ecrire_direct(|a| poser(a, "/ex:top/simple[id='a']/valeur", "autre"));
-        let ds1 = date(&banc.envoyer(get(BASE)).await);
+        // A configuration descendant changes (next commit, one hour later).
+        bench
+            .core
+            .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
+        let ds1 = date(&bench.send(get(BASE)).await);
         assert_ne!(ds1, ds0, "le datastore a été modifié");
-        let top1 = date(&banc.envoyer(get("/restconf/data/ex:top")).await);
-        let entree1 = date(&banc.envoyer(get("/restconf/data/ex:top/simple=a")).await);
+        let top1 = date(&bench.send(get("/restconf/data/ex:top")).await);
+        let entree1 = date(&bench.send(get("/restconf/data/ex:top/simple=a")).await);
         assert_eq!(top1, ds1, "ex:top : un descendant a changé");
         assert_eq!(entree1, ds1, "simple=a : sa feuille a changé");
-        // Une ressource intacte : son propre horodatage ou celui du datastore.
-        let nom = date(&banc.envoyer(get("/restconf/data/ex:top/nom")).await);
-        assert!(nom == ds0 || nom == ds1, "ex:top/nom : {nom}");
-        // Seule une donnée d'état change : aucun horodatage ne bouge.
-        banc.coeur
-            .modifier_etat(|a| poser(a, "/ex:top/etat/compteur", "9"));
-        assert_eq!(date(&banc.envoyer(get(BASE)).await), ds1);
+        // An unchanged resource: its own timestamp or that of the datastore.
+        let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
+        assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
+        // Only a state data changes: no timestamp moves.
+        bench
+            .core
+            .modify_state(|a| set(a, "/ex:top/etat/compteur", "9"));
+        assert_eq!(date(&bench.send(get(BASE)).await), ds1);
+        assert_eq!(date(&bench.send(get("/restconf/data/ex:top")).await), top1);
         assert_eq!(
-            date(&banc.envoyer(get("/restconf/data/ex:top")).await),
-            top1
-        );
-        assert_eq!(
-            date(&banc.envoyer(get("/restconf/data/ex:top/simple=a")).await),
+            date(&bench.send(get("/restconf/data/ex:top/simple=a")).await),
             entree1
         );
     }
 
-    // ================================================================== coexistence avec NETCONF
+    // ================================================================== coexistence with NETCONF
 
     // exigence: RFC8040-1.4-MUST-1
     #[tokio::test]
-    async fn ecriture_visible_dans_running() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/simple=n1")
-                    .avec_json(r#"{"ex:simple":[{"id":"n1","valeur":"v"}]}"#),
+    async fn writing_visible_in_running() {
+        let bench = Bench::new();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/simple=n1")
+                    .with_json(r#"{"ex:simple":[{"id":"n1","valeur":"v"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        // Validée et committée aussitôt dans `running`.
+        require_status(&r, 201);
+        // Validated and committed immediately in `running`.
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/simple[id='n1']/valeur").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/simple[id='n1']/valeur").as_deref(),
             Some("v")
         );
-        let r = banc.envoyer(get("/restconf/data/ex:top/simple=n1")).await;
-        exiger_statut(&r, 200);
-        // Un plan, puis son application, sans jamais passer par `candidate`.
-        let appels: Vec<String> = banc
-            .coeur
-            .appels()
+        let r = bench.send(get("/restconf/data/ex:top/simple=n1")).await;
+        require_status(&r, 200);
+        // A plan, then its application, without ever going through `candidate`.
+        let calls: Vec<String> = bench
+            .core
+            .calls()
             .into_iter()
             .filter(|a| a.contains("plan") || a.contains("candidate"))
             .collect();
+        assert_eq!(calls, ["prepare_plan", "apply_plan"], "appels du cœur");
         assert_eq!(
-            appels,
-            ["preparer_plan", "appliquer_plan"],
-            "appels du cœur"
-        );
-        assert_eq!(
-            banc.coeur.nombre_commits(),
+            bench.core.commit_count(),
             2,
             "une seule transaction de plus"
         );
@@ -2816,217 +2814,221 @@ mod tests {
 
     // exigence: RFC8040-1.4-MUST-4, RFC8040-3.4.1-MUST-1
     #[tokio::test]
-    async fn ecriture_refusee_verrou_netconf() {
-        let banc = Banc::nouveau();
-        banc.coeur.poser_verrou_direct(7);
-        let avant = banc.coeur.nombre_commits();
-        let ecritures = [
-            requete(MethodeHttp::Put, "/restconf/data/ex:top/nom").avec_json(r#"{"ex:nom":"x"}"#),
-            requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                .avec_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            requete(MethodeHttp::Patch, "/restconf/data/ex:top/simple=a")
-                .avec_json(r#"{"ex:simple":[{"id":"a","note":"x"}]}"#),
-            requete(MethodeHttp::Delete, "/restconf/data/ex:top/simple=b"),
+    async fn writing_denied_lock_netconf() {
+        let bench = Bench::new();
+        bench.core.set_lock_direct(7);
+        let prior = bench.core.commit_count();
+        let writes = [
+            request(HttpMethod::Put, "/restconf/data/ex:top/nom").with_json(r#"{"ex:nom":"x"}"#),
+            request(HttpMethod::Post, "/restconf/data/ex:top")
+                .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+            request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                .with_json(r#"{"ex:simple":[{"id":"a","note":"x"}]}"#),
+            request(HttpMethod::Delete, "/restconf/data/ex:top/simple=b"),
         ];
-        for e in ecritures {
-            let r = banc.envoyer(e).await;
-            exiger_statut(&r, 409);
-            let tag = etiquette(&r);
+        for e in writes {
+            let r = bench.send(e).await;
+            require_status(&r, 409);
+            let tag = label(&r);
             assert!(tag == "in-use" || tag == "lock-denied", "error-tag : {tag}");
         }
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucune écriture");
-        let running = banc.coeur.running();
-        assert_eq!(texte_de(&running, "/ex:top/nom").as_deref(), Some("coeur"));
-        assert!(existe(&running, "/ex:top/simple[id='b']"));
-        // La lecture reste possible.
-        let r = banc.envoyer(get("/restconf/data/ex:top/nom")).await;
-        exiger_statut(&r, 200);
+        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
+        let running = bench.core.running();
+        assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("coeur"));
+        assert!(exists(&running, "/ex:top/simple[id='b']"));
+        // Reading remains possible.
+        let r = bench.send(get("/restconf/data/ex:top/nom")).await;
+        require_status(&r, 200);
     }
 
     // exigence: RFC8040-1.4-MUST-2
     #[tokio::test]
-    async fn ecriture_refusee_commit_confirme_persist() {
-        let banc = Banc::nouveau();
-        banc.coeur.fixer_confirmation(Some(EtatConfirmationNord {
+    async fn writing_denied_confirmed_commit_persists() {
+        let bench = Bench::new();
+        bench.core.fix_confirmation(Some(NorthConfirmationState {
             persist: Some("jeton-1".to_owned()),
-            secondes_restantes: 120,
-            utilisateur: "netconf".to_owned(),
+            seconds_remaining: 120,
+            user: "netconf".to_owned(),
         }));
-        let avant = banc.coeur.nombre_commits();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"x"}"#),
+        let prior = bench.core.commit_count();
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                    .with_json(r#"{"ex:nom":"x"}"#),
             )
             .await;
-        exiger_erreur(&r, 409, "in-use");
-        let r = banc
-            .envoyer(requete(
-                MethodeHttp::Delete,
+        require_error(&r, 409, "in-use");
+        let r = bench
+            .send(request(
+                HttpMethod::Delete,
                 "/restconf/data/ex:top/simple=b",
             ))
             .await;
-        exiger_statut(&r, 409);
-        assert_eq!(banc.coeur.nombre_commits(), avant, "aucune écriture");
+        require_status(&r, 409);
+        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
         assert_eq!(
-            texte_de(&banc.coeur.running(), "/ex:top/nom").as_deref(),
+            text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        // Le commit est confirmé : l'écriture est de nouveau permise.
-        banc.coeur.fixer_confirmation(None);
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Put, "/restconf/data/ex:top/nom")
-                    .avec_json(r#"{"ex:nom":"x"}"#),
+        // The commit is confirmed: writing is allowed again.
+        bench.core.fix_confirmation(None);
+        let r = bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                    .with_json(r#"{"ex:nom":"x"}"#),
             )
             .await;
-        exiger_statut(&r, 204);
-        // Cet état n'existe pas pour une confirmation sans `persist` de la même identité : voir NETCONF.
-        let _ = ConfirmeNord {
-            delai: Duration::from_secs(1),
+        require_status(&r, 204);
+        // This state does not exist for a confirmation without `persist` by the same identity: see NETCONF.
+        let _ = ConfirmedNorthbound {
+            timeout: Duration::from_secs(1),
             persist: None,
         };
     }
 
     // exigence: BRIEF-SIG-3, BRIEF-SIG-4
     #[tokio::test]
-    async fn ecriture_une_transaction_avec_auteur() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(
-                requete(MethodeHttp::Post, "/restconf/data/ex:top")
-                    .avec_json(r#"{"ex:simple":[{"id":"nouveau","valeur":"vn"}]}"#),
+    async fn writing_transaction_with_author() {
+        let bench = Bench::new();
+        let r = bench
+            .send(
+                request(HttpMethod::Post, "/restconf/data/ex:top")
+                    .with_json(r#"{"ex:simple":[{"id":"nouveau","valeur":"vn"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        // Une transaction M4, avec l'identité de l'utilisateur.
-        assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 1);
-        let appliques = banc.coeur.appliques();
-        assert_eq!(appliques.len(), 1);
-        assert_eq!(appliques[0].identite.nom, "alice");
-        assert_eq!(appliques[0].identite.porte, Porte::Restconf);
-        // L'historique (M3) contient l'auteur et la transaction.
-        let historique = banc
-            .contexte
-            .coeur
-            .historique(&identite(), 5)
+        require_status(&r, 201);
+        // An M4 transaction, with the identity of the user.
+        assert_eq!(bench.core.call_count("apply_plan"), 1);
+        let applied_list = bench.core.applied_list();
+        assert_eq!(applied_list.len(), 1);
+        assert_eq!(applied_list[0].identity.name, "alice");
+        assert_eq!(applied_list[0].identity.listener, Listener::Restconf);
+        // The history (M3) contains the author and the transaction.
+        let history_log = bench
+            .context
+            .core
+            .history_log(&identity(), 5)
             .await
             .unwrap_or_else(|e| panic!("historique : {e}"));
-        assert_eq!(historique.len(), 2, "commit initial et celui de RESTCONF");
-        assert_eq!(historique[0].auteur, "alice");
+        assert_eq!(history_log.len(), 2, "commit initial et celui de RESTCONF");
+        assert_eq!(history_log[0].author, "alice");
         assert!(
-            historique[0]
+            history_log[0]
                 .message
-                .contains(&format!("[transaction {}]", appliques[0].transaction)),
+                .contains(&format!("[transaction {}]", applied_list[0].transaction)),
             "message : {}",
-            historique[0].message
+            history_log[0].message
         );
-        assert_eq!(historique[1].auteur, "systeme");
+        assert_eq!(history_log[1].author, "systeme");
     }
 
-    // ================================================================== équipements sous ncs:devices
+    // ================================================================== devices under ncs:devices
 
     // exigence: BRIEF-SIG-1
     #[tokio::test]
-    async fn equipement_ecriture_plan_egal_envoye() {
-        let banc = Banc::avec_simulateur().await;
-        let sim1 = id_equipement("sim1");
-        let avant = banc.coeur.copie_equipement("sim1");
-        let version = banc.coeur.version_equipement("sim1");
-        let running_avant = banc.coeur.running();
-        let r = banc
-            .envoyer(
-                requete(
-                    MethodeHttp::Put,
+    async fn device_write_plan_equal_sent() {
+        let bench = Bench::with_simulator().await;
+        let sim1 = device_id("sim1");
+        let prior = bench.core.copy_device("sim1");
+        let version = bench.core.device_version("sim1");
+        let running_before = bench.core.running();
+        let r = bench
+            .send(
+                request(
+                    HttpMethod::Put,
                     "/restconf/data/ncs:devices/device=sim1/config/ex:top/item=a,b",
                 )
-                .avec_json(r#"{"ex:item":[{"k1":"a","k2":"b","val":"v1"}]}"#),
+                .with_json(r#"{"ex:item":[{"k1":"a","k2":"b","val":"v1"}]}"#),
             )
             .await;
-        exiger_statut(&r, 201);
-        // Le plan que `plan` aurait montré pour la même modification, calculé à part.
-        let mut voulue = avant.clone();
-        poser(&mut voulue, "/ex:top/item[k1='a'][k2='b']/val", "v1");
-        let stockee = ConfigStockee {
-            empreinte_schema: avant.empreinte_schema(),
-            arbre: avant,
-            version: NumeroCommit(version),
+        require_status(&r, 201);
+        // The plan that `plan` would have shown for the same change, computed separately.
+        let mut desired = prior.clone();
+        set(&mut desired, "/ex:top/item[k1='a'][k2='b']/val", "v1");
+        let stored = ConfigStored {
+            fingerprint_schema: prior.fingerprint_schema(),
+            tree: prior,
+            version: CommitNumber(version),
         };
-        let attendu: Plan = calculer_plan(&sim1, &stockee, &voulue, &reglages_test())
+        let expected: Plan = compute_plan(&sim1, &stored, &desired, &test_settings())
             .unwrap_or_else(|e| panic!("plan attendu : {e}"));
-        assert!(!attendu.charge.is_empty());
-        // Une seule transaction M4, pour `sim1` seul, avec le plan préparé tel quel.
-        assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 1);
-        let appliques = banc.coeur.appliques();
-        assert_eq!(appliques.len(), 1);
-        assert_eq!(appliques[0].equipements, std::slice::from_ref(&sim1));
-        assert_eq!(appliques[0].charge, attendu.charge, "la charge du plan");
+        assert!(!expected.load.is_empty());
+        // A single M4 transaction, for `sim1` only, with the plan prepared as is.
+        assert_eq!(bench.core.call_count("apply_plan"), 1);
+        let applied_list = bench.core.applied_list();
+        assert_eq!(applied_list.len(), 1);
+        assert_eq!(applied_list[0].devices, std::slice::from_ref(&sim1));
+        assert_eq!(applied_list[0].load, expected.load, "la charge du plan");
         assert_eq!(
-            appliques[0].empreinte, attendu.empreinte,
+            applied_list[0].fingerprint, expected.fingerprint,
             "l'empreinte du plan"
         );
-        // Les octets reçus par le simulateur sont ceux du plan.
-        let charge = String::from_utf8_lossy(&attendu.charge).into_owned();
-        let sim = banc
+        // The bytes received by the simulator are those of the plan.
+        let load = String::from_utf8_lossy(&expected.load).into_owned();
+        let sim = bench
             .sim
             .as_ref()
             .unwrap_or_else(|| panic!("simulateur absent"));
-        let recus: Vec<MessageJournal> = sim
-            .journal()
+        let received_list: Vec<LogMessage> = sim
+            .log()
             .into_iter()
-            .filter(|m| m.sens == Sens::Recu && m.xml.contains("edit-config"))
+            .filter(|m| m.direction == Direction::Received && m.xml.contains("edit-config"))
             .collect();
-        assert_eq!(recus.len(), 1, "un seul edit-config reçu : {recus:?}");
-        assert!(
-            recus[0].xml.contains(&charge),
-            "charge {charge} absente de {}",
-            recus[0].xml
-        );
-        // Seul l'équipement est touché.
         assert_eq!(
-            banc.coeur.running().taille(),
-            running_avant.taille(),
+            received_list.len(),
+            1,
+            "un seul edit-config reçu : {received_list:?}"
+        );
+        assert!(
+            received_list[0].xml.contains(&load),
+            "charge {load} absente de {}",
+            received_list[0].xml
+        );
+        // Only the device is touched.
+        assert_eq!(
+            bench.core.running().size(),
+            running_before.size(),
             "le serveur est inchangé"
         );
-        assert!(existe(
-            &banc.coeur.copie_equipement("sim1"),
+        assert!(exists(
+            &bench.core.copy_device("sim1"),
             "/ex:top/item[k1='a'][k2='b']"
         ));
-        banc.arreter().await;
+        bench.stop().await;
     }
 
     // exigence: NSO-NB-RCRESSOURCE-06
     #[tokio::test]
-    async fn equipement_lecture_copie_et_erreurs() {
-        let banc = Banc::nouveau();
+    async fn device_read_copy_and_errors() {
+        let bench = Bench::new();
         let base = "/restconf/data/ncs:devices/device=sim1/config";
-        // La copie enregistrée de sim1, lue avec le schéma de sim1.
-        let r = banc.envoyer(get(&format!("{base}/ex:top/simple=a"))).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "copie-sim1"), "{}", texte(&r));
+        // The recorded copy of sim1, read with the schema of sim1.
+        let r = bench.send(get(&format!("{base}/ex:top/simple=a"))).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "copie-sim1"), "{}", text(&r));
         assert!(
-            !contient_chaine(&r, "va"),
+            !contains_chain(&r, "va"),
             "pas la valeur du serveur : {}",
-            texte(&r)
+            text(&r)
         );
-        let r = banc.envoyer(get(&format!("{base}/ex:top/materiel"))).await;
-        exiger_statut(&r, 200);
-        assert!(contient_chaine(&r, "routeur"), "{}", texte(&r));
-        // Équipement inconnu.
-        let r = banc
-            .envoyer(get(
+        let r = bench.send(get(&format!("{base}/ex:top/materiel"))).await;
+        require_status(&r, 200);
+        assert!(contains_chain(&r, "routeur"), "{}", text(&r));
+        // Unknown device.
+        let r = bench
+            .send(get(
                 "/restconf/data/ncs:devices/device=inconnu/config/ex:top/simple=a",
             ))
             .await;
-        exiger_erreur(&r, 404, "invalid-value");
-        // Équipement jamais synchronisé.
-        let r = banc
-            .envoyer(get(
+        require_error(&r, 404, "invalid-value");
+        // Device never synchronized.
+        let r = bench
+            .send(get(
                 "/restconf/data/ncs:devices/device=sim2/config/ex:top/simple=a",
             ))
             .await;
-        exiger_erreur(&r, 409, "operation-failed");
-        let message = erreur_json(&r)
+        require_error(&r, 409, "operation-failed");
+        let message = json_error(&r)
             .get("error-message")
             .and_then(Value::as_str)
             .unwrap_or_default()
@@ -3039,26 +3041,26 @@ mod tests {
 
     // exigence: NSO-NB-RCRESSOURCE-06
     #[tokio::test]
-    async fn equipement_prefixe_module_absent() {
-        let banc = Banc::nouveau();
-        let r = banc
-            .envoyer(get(
+    async fn device_prefix_module_absent() {
+        let bench = Bench::new();
+        let r = bench
+            .send(get(
                 "/restconf/data/ncs:devices/device=sim1/config/top/simple=a",
             ))
             .await;
-        exiger_erreur(&r, 400, "unknown-element");
-        let r = banc
-            .envoyer(
-                requete(
-                    MethodeHttp::Put,
+        require_error(&r, 400, "unknown-element");
+        let r = bench
+            .send(
+                request(
+                    HttpMethod::Put,
                     "/restconf/data/ncs:devices/device=sim1/config/top/simple=a",
                 )
-                .avec_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#),
+                .with_json(r#"{"ex:simple":[{"id":"a","valeur":"x"}]}"#),
             )
             .await;
-        exiger_erreur(&r, 400, "unknown-element");
+        require_error(&r, 400, "unknown-element");
         assert_eq!(
-            banc.coeur.nombre_appels("appliquer_plan"),
+            bench.core.call_count("apply_plan"),
             0,
             "rien n'est appliqué"
         );
@@ -3066,59 +3068,59 @@ mod tests {
 
     // exigence: BRIEF-SIG-4
     #[tokio::test]
-    async fn ecriture_en_tete_transaction_id() {
-        let banc = Banc::nouveau();
-        let ecritures: [(MethodeHttp, &str, Option<&str>, u16); 4] = [
+    async fn writing_header_transaction_id() {
+        let bench = Bench::new();
+        let writes: [(HttpMethod, &str, Option<&str>, u16); 4] = [
             (
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 "/restconf/data/ex:top",
                 Some(r#"{"ex:simple":[{"id":"z1","valeur":"z"}]}"#),
                 201,
             ),
             (
-                MethodeHttp::Put,
+                HttpMethod::Put,
                 "/restconf/data/ex:top/nom",
                 Some(r#"{"ex:nom":"n2"}"#),
                 204,
             ),
             (
-                MethodeHttp::Patch,
+                HttpMethod::Patch,
                 "/restconf/data/ex:top/simple=a",
                 Some(r#"{"ex:simple":[{"id":"a","note":"nouvelle"}]}"#),
                 204,
             ),
             (
-                MethodeHttp::Delete,
+                HttpMethod::Delete,
                 "/restconf/data/ex:top/simple=b",
                 None,
                 204,
             ),
         ];
-        for (n, (methode, uri, corps, statut)) in ecritures.into_iter().enumerate() {
-            let mut requete_ecriture = requete(methode, uri);
-            if let Some(corps) = corps {
-                requete_ecriture = requete_ecriture.avec_json(corps);
+        for (n, (method, uri, body, status)) in writes.into_iter().enumerate() {
+            let mut write_request = request(method, uri);
+            if let Some(body) = body {
+                write_request = write_request.with_json(body);
             }
-            let r = banc.envoyer(requete_ecriture).await;
-            exiger_statut(&r, statut);
-            let id = id_en_tete(&r);
-            let appliques = banc.coeur.appliques();
-            assert_eq!(appliques.len(), n + 1);
-            let dernier = &appliques[n];
+            let r = bench.send(write_request).await;
+            require_status(&r, status);
+            let id = id_header(&r);
+            let applied_list = bench.core.applied_list();
+            assert_eq!(applied_list.len(), n + 1);
+            let last = &applied_list[n];
             assert_eq!(
                 id,
-                dernier.transaction.to_string(),
+                last.transaction.to_string(),
                 "en-tête et transaction M4"
             );
             assert_eq!(
-                dernier.message,
-                format!("restconf {methode:?} {uri}").to_uppercase_methode()
+                last.message,
+                format!("restconf {method:?} {uri}").to_uppercase_method()
             );
-            // Le même identifiant dans le message du commit de l'historique.
-            let commit = banc.coeur.historique_recent(1);
-            assert_eq!(commit[0].auteur, "alice");
+            // The same identifier in the commit message of the history.
+            let commit = bench.core.history_recent(1);
+            assert_eq!(commit[0].author, "alice");
             assert!(
-                commit[0].message.starts_with(&dernier.message),
+                commit[0].message.starts_with(&last.message),
                 "message du commit : {}",
                 commit[0].message
             );
@@ -3130,25 +3132,25 @@ mod tests {
         }
     }
 
-    /// `restconf Post /restconf/...` -> `restconf POST /restconf/...` (le message de commit porte la
-    /// méthode en majuscules).
-    trait MethodeEnMajuscules {
-        fn to_uppercase_methode(&self) -> String;
+    /// `restconf Post /restconf/...` -> `restconf POST /restconf/...` (the commit message carries the
+    /// method in upper case).
+    trait MethodUppercase {
+        fn to_uppercase_method(&self) -> String;
     }
 
-    impl MethodeEnMajuscules for String {
-        fn to_uppercase_methode(&self) -> String {
-            let mut parties = self.splitn(3, ' ');
-            let porte = parties.next().unwrap_or_default();
-            let methode = parties.next().unwrap_or_default().to_uppercase();
-            let uri = parties.next().unwrap_or_default();
-            format!("{porte} {methode} {uri}")
+    impl MethodUppercase for String {
+        fn to_uppercase_method(&self) -> String {
+            let mut parts = self.splitn(3, ' ');
+            let listener = parts.next().unwrap_or_default();
+            let method = parts.next().unwrap_or_default().to_uppercase();
+            let uri = parts.next().unwrap_or_default();
+            format!("{listener} {method} {uri}")
         }
     }
 
-    // ================================================================== robustesse (BRIEF-TEST-7)
+    // ================================================================== robustness (BRIEF-TEST-7)
 
-    fn segment_quelconque() -> impl Strategy<Value = String> {
+    fn segment_arbitrary() -> impl Strategy<Value = String> {
         prop_oneof![
             "[a-zA-Z0-9%=,:._-]{0,12}",
             Just("%ff".to_owned()),
@@ -3160,9 +3162,9 @@ mod tests {
         ]
     }
 
-    /// Un segment qui ne peut jamais être un identifiant YANG (commence par un chiffre, `-`, `.`, `=`
-    /// ou `,`).
-    fn segment_invalide() -> impl Strategy<Value = String> {
+    /// A segment that can never be a YANG identifier (starts with a digit, `-`, `.`, `=`
+    /// or `,`).
+    fn segment_invalid() -> impl Strategy<Value = String> {
         ("[0-9=,.-]", "[a-z0-9%=,._-]{0,12}").prop_map(|(a, b)| format!("{a}{b}"))
     }
 
@@ -3172,18 +3174,18 @@ mod tests {
         // exigence: BRIEF-TEST-7
         #[test]
         fn uri_aleatoires_sans_panique(
-            avant in proptest::collection::vec(segment_quelconque(), 0..4),
-            mauvais in segment_invalide(),
-            apres in proptest::collection::vec(segment_quelconque(), 0..3),
-            methode in prop_oneof![
-                Just(MethodeHttp::Get),
-                Just(MethodeHttp::Head),
-                Just(MethodeHttp::Delete),
-                Just(MethodeHttp::Options),
+            prior in proptest::collection::vec(segment_arbitrary(), 0..4),
+            bad in segment_invalid(),
+            after in proptest::collection::vec(segment_arbitrary(), 0..3),
+            method in prop_oneof![
+                Just(HttpMethod::Get),
+                Just(HttpMethod::Head),
+                Just(HttpMethod::Delete),
+                Just(HttpMethod::Options),
             ],
         ) {
             let mut uri = String::from("/restconf/data");
-            for s in avant.iter().chain(std::iter::once(&mauvais)).chain(apres.iter()) {
+            for s in prior.iter().chain(std::iter::once(&bad)).chain(after.iter()) {
                 uri.push('/');
                 uri.push_str(s);
             }
@@ -3191,24 +3193,24 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap_or_else(|e| panic!("runtime : {e}"));
-            let banc = Banc::nouveau();
-            let r = runtime.block_on(banc.envoyer(requete(methode, &uri)));
-            prop_assert!((400..500).contains(&r.statut), "statut {} pour {uri}", r.statut);
-            prop_assert!(banc.coeur.nombre_commits() == 1, "rien n'est écrit pour {uri}");
+            let bench = Bench::new();
+            let r = runtime.block_on(bench.send(request(method, &uri)));
+            prop_assert!((400..500).contains(&r.status), "statut {} pour {uri}", r.status);
+            prop_assert!(bench.core.commit_count() == 1, "rien n'est écrit pour {uri}");
         }
 
         // exigence: BRIEF-TEST-7
         #[test]
         fn corps_aleatoires_sans_panique(
-            octets in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
             xml in proptest::prelude::any::<bool>(),
-            methode in prop_oneof![Just(MethodeHttp::Put), Just(MethodeHttp::Post), Just(MethodeHttp::Patch)],
+            method in prop_oneof![Just(HttpMethod::Put), Just(HttpMethod::Post), Just(HttpMethod::Patch)],
         ) {
-            // Un octet de contrôle en tête : jamais du JSON ni du XML valide.
-            let mut corps = vec![0x01u8];
-            corps.extend(octets);
-            let type_contenu = if xml { XML } else { JSON };
-            let uri = if methode == MethodeHttp::Post {
+            // A control byte at the start: never valid JSON or XML.
+            let mut body = vec![0x01u8];
+            body.extend(bytes);
+            let content_type = if xml { XML } else { JSON };
+            let uri = if method == HttpMethod::Post {
                 "/restconf/data/ex:top"
             } else {
                 "/restconf/data/ex:top/nom"
@@ -3217,32 +3219,32 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap_or_else(|e| panic!("runtime : {e}"));
-            let banc = Banc::nouveau();
-            let r = runtime.block_on(banc.envoyer(requete(methode, uri).avec_corps(type_contenu, &corps)));
-            prop_assert!(r.statut == 400 || r.statut == 415, "statut {}", r.statut);
-            prop_assert!(banc.coeur.nombre_commits() == 1, "la config est inchangée");
-            prop_assert!(texte_de(&banc.coeur.running(), "/ex:top/nom").as_deref() == Some("coeur"));
+            let bench = Bench::new();
+            let r = runtime.block_on(bench.send(request(method, uri).with_body(content_type, &body)));
+            prop_assert!(r.status == 400 || r.status == 415, "statut {}", r.status);
+            prop_assert!(bench.core.commit_count() == 1, "la config est inchangée");
+            prop_assert!(text_of(&bench.core.running(), "/ex:top/nom").as_deref() == Some("coeur"));
         }
     }
 
     // exigence: BRIEF-TEST-7
     #[tokio::test]
-    async fn uri_de_100000_caracteres() {
-        let banc = Banc::nouveau();
+    async fn uri_100000_characters() {
+        let bench = Bench::new();
         let uri = format!("/restconf/data/ex:top/{}", "a".repeat(100_000));
-        for methode in [MethodeHttp::Get, MethodeHttp::Head, MethodeHttp::Delete] {
-            let r = banc.envoyer(requete(methode, &uri)).await;
+        for method in [HttpMethod::Get, HttpMethod::Head, HttpMethod::Delete] {
+            let r = bench.send(request(method, &uri)).await;
             assert!(
-                r.statut == 414 || r.statut == 400,
-                "statut {} pour {methode:?}",
-                r.statut
+                r.status == 414 || r.status == 400,
+                "statut {} pour {method:?}",
+                r.status
             );
             assert!(
-                r.corps.len() < 64 * 1024,
+                r.body.len() < 64 * 1024,
                 "réponse bornée : {} octets",
-                r.corps.len()
+                r.body.len()
             );
         }
-        assert_eq!(banc.coeur.nombre_commits(), 1, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), 1, "rien n'est écrit");
     }
 }

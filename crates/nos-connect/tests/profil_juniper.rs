@@ -1,19 +1,19 @@
-//! Tests d'acceptation verrouillés (WP512T) : profil déclaratif Juniper Junos-router et moteur de
-//! profils étendu (contrat WP501, `crates/nos-connect/src/profil.rs`).
+//! Locked acceptance tests (WP512T): declarative Juniper Junos-router profile and extended
+//! profile engine (WP501 contract, `crates/nos-connect/src/profile.rs`).
 //!
-//! Aucun banc matériel. Deux sources de profils :
-//! - le profil **du dépôt** `profils/juniper-junos/` (écrit par WP512) et le profil historique
-//!   `profils/nokia-sros/` (J1) ;
-//! - des profils **inventees dans ce fichier** (marque réelle, mais aucun contenu constructeur :
-//!   noms de modules et espaces de noms de `example.test`), pour fixer une règle à la fois.
+//! No hardware testbed. Two profile sources:
+//! - the **repository** profile `profiles/juniper-junos/` (written by WP512) and the historical profile
+//!   `profiles/nokia-sros/` (J1);
+//! - **invented** profiles in this file (real brand, but no vendor content: module names and
+//!   namespaces of `example.test`), to fix one rule at a time.
 //!
-//! Les tests de séquence (`p06` à `p08`) pilotent le simulateur NETCONF de `nos-testkit` avec le
-//! client réel (`ClientNetconf`) selon la stratégie d'écriture et les réglages que le **profil**
-//! donne. Le journal du simulateur est l'oracle indépendant de ce qui part sur le fil.
+//! The sequence tests (`p06` to `p08`) drive the NETCONF simulator of `nos-testkit` with the real client
+//! (`ClientNetconf`) according to the write strategy and the settings that the **profile** gives. The
+//! simulator's log is the independent oracle of what goes on the wire.
 //!
-//! Index des tests de banc, qui vivent dans `banc_junos.rs` (profil nextest `banc`, jamais lancés
-//! ici). Cette liste existe parce que la ligne `done_when` de la spec ne cherche les noms `b01` à
-//! `b08` que dans `profil_juniper.rs` et `pannes_profil_juniper.rs` :
+//! Index of the testbed tests, which live in `banc_junos.rs` (nextest profile `bench`, never run here). This
+//! list exists because the line `done_when` of the spec only looks for the names `b01` to
+//! `b08` in `profil_juniper.rs` and `pannes_profil_juniper.rs`:
 //! - fn b01_connexion_ssh_hello_junos
 //! - fn b02_recuperation_schemas_get_schema
 //! - fn b03_lecture_idempotente_config
@@ -23,14 +23,14 @@
 //! - fn b07_detection_ecarts_hors_bande
 //! - fn b08_conflit_verrou_session_tierce
 //!
-//! Choix de lecture (voir aussi le rapport `agentwork/reports/wp512t.md`) :
-//! - un test sans profil du dépôt ne peut pas être vert avant WP512 : chaque test passe par au moins
-//!   une partie du contrat qui n'existe pas encore (section `strategie_ecriture`, `particularites`,
-//!   `transport_principal`, profil `juniper-junos`) ;
-//! - le commit ordinaire (`p06`) est testé avec un profil inventee **sans** `commit_confirme` ;
-//!   le commit confirmé (`p08`) avec le profil du dépôt, qui doit en déclarer un ;
-//! - `p09` fixe la lecture de RFC 6243 §2 pour le client : le mode `with-defaults` vient du profil
-//!   (`mode_defauts`) ou, à défaut, du mode de base annoncé par l'équipement.
+//! Reading choices (see also the report `agentwork/reports/wp512t.md`):
+//! - a test without the repository profile cannot be green before WP512: each test goes through
+//!   at least one part of the contract that does not exist yet (section `write_strategy`, `quirks`,
+//!   `transport_principal`, profile `juniper-junos`);
+//! - the ordinary commit (`p06`) is tested with an invented profile **without** `confirmed_commit`;
+//!   the confirmed commit (`p08`) with the repository profile, which must declare one;
+//! - `p09` fixes the reading of RFC 6243 §2 for the client: the mode `with-defaults` comes from the profile
+//!   (`defaults_mode`) or, failing that, from the base mode announced by the device.
 
 use std::collections::hash_map::RandomState;
 use std::fs;
@@ -39,56 +39,55 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nos_connect::erreurs::{ErreurConnexion, EtiquetteRpc};
+use nos_connect::errors::{ConnectionError, RpcLabel};
 use nos_connect::netconf_client::{
-    Capacites, ClientNetconf, Connecteur, ConnecteurNetconf, OptionsEdition, SessionEquipement,
+    Capabilities, ClientNetconf, Connector, DeviceSession, NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
-use nos_connect::profil::{
-    ExtensionsProfil, NiveauSupport, ProfilEquipement, SourceModeles, StrategieEcriture,
-    TransportProfil,
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
+use nos_connect::profile::{
+    DeviceProfile, ModelSource, ProfileExtensions, ProfileTransport, SupportLevel, WriteStrategy,
 };
-use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::chemin::CheminDonnees;
-use nos_data::codec_xml::{OptionsDecodage, decoder_edition_xml};
-use nos_data::defauts::{ModeDefauts, vue_recuperation};
-use nos_data::erreurs::ErreurDonnees;
-use nos_data::fusion::{Edition, GenreOperation, OperationParDefaut, appliquer_edition};
-use nos_data::valeur::Valeur;
-use nos_testkit::sim_comportements::{Declencheur, Effet, Panne, Repetition};
+use nos_data::codec_xml::{DecodingOptions, decoder_edition_xml};
+use nos_data::defaults::{DefaultMode, view_recovery};
+use nos_data::errors::DataError;
+use nos_data::merge::{DefaultOperation, Edition, OperationKind, apply_edition};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::value::DataValue;
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentification as AuthentificationSim, ConfigSimulateur, PoigneeSimulateur, Sens, Simulateur,
-    VersionCommitConfirme,
+    Authentication as AuthentificationSim, ConfigSimulator, ConfirmedCommitVersion, Direction,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NoeudXml, TagErreur};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_testkit::sim_store::{Datastore, NodeXml, TagError};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect : le lint du workspace vise aussi les tests)
+// General helpers (no unwrap or expect: the workspace lint also targets tests)
 // ---------------------------------------------------------------------------------------
 
-fn racine_depot() -> PathBuf {
+fn root_repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    match resultat {
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    match outcome {
         Ok(v) => v,
-        Err(e) => panic!("{contexte} : {e:?}"),
+        Err(e) => panic!("{context} : {e:?}"),
     }
 }
 
-fn erreur_de<T: std::fmt::Debug>(
-    resultat: Result<T, ErreurConnexion>,
-    contexte: &str,
-) -> ErreurConnexion {
-    match resultat {
-        Ok(v) => panic!("{contexte} : succès inattendu ({v:?})"),
+fn error_of<T: std::fmt::Debug>(
+    outcome: Result<T, ConnectionError>,
+    context: &str,
+) -> ConnectionError {
+    match outcome {
+        Ok(v) => panic!("{context} : succès inattendu ({v:?})"),
         Err(e) => e,
     }
 }
 
-fn aleatoire() -> String {
+fn random() -> String {
     let mut h = RandomState::new().build_hasher();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -98,203 +97,191 @@ fn aleatoire() -> String {
     format!("{:016x}", h.finish())
 }
 
-/// Dossier temporaire hors du dépôt, supprimé à la fin du test.
-struct Temporaire {
-    chemin: PathBuf,
+/// Temporary folder outside the repository, deleted at the end of the test.
+struct Temporary {
+    path: PathBuf,
 }
 
-impl Temporaire {
-    fn nouveau() -> Temporaire {
-        let chemin = std::env::temp_dir().join(format!("nos-wp512t-{}", aleatoire()));
-        ok(
-            fs::create_dir_all(&chemin),
-            "création du dossier temporaire",
-        );
-        Temporaire { chemin }
+impl Temporary {
+    fn new() -> Temporary {
+        let path = std::env::temp_dir().join(format!("nos-wp512t-{}", random()));
+        ok(fs::create_dir_all(&path), "création du dossier temporaire");
+        Temporary { path }
     }
 }
 
-impl Drop for Temporaire {
+impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.chemin);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 
-/// Tous les fichiers sous `dossier`, récursivement (les liens ne sont pas suivis).
-fn fichiers_sous(dossier: &Path) -> Vec<PathBuf> {
-    let mut resultat = Vec::new();
-    let Ok(entrees) = fs::read_dir(dossier) else {
-        return resultat;
+/// All files under `folder`, recursively (links are not followed).
+fn files_under(folder: &Path) -> Vec<PathBuf> {
+    let mut outcome = Vec::new();
+    let Ok(entries) = fs::read_dir(folder) else {
+        return outcome;
     };
-    for entree in entrees.flatten() {
-        let chemin = entree.path();
-        match entree.file_type() {
-            Ok(t) if t.is_dir() => resultat.extend(fichiers_sous(&chemin)),
-            Ok(t) if t.is_file() => resultat.push(chemin),
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => outcome.extend(files_under(&path)),
+            Ok(t) if t.is_file() => outcome.push(path),
             _ => {}
         }
     }
-    resultat.sort();
-    resultat
+    outcome.sort();
+    outcome
 }
 
-fn profil_du_depot() -> ProfilEquipement {
+fn repository_profile() -> DeviceProfile {
     ok(
-        ProfilEquipement::charger(&racine_depot().join("profils/juniper-junos")),
+        DeviceProfile::do_load(&root_repository().join("profils/juniper-junos")),
         "profil juniper-junos du dépôt",
     )
 }
 
 // ---------------------------------------------------------------------------------------
-// Profils inventees (forme du contrat WP501, section 2.2 ; aucun contenu constructeur)
+// Invented profiles (shape of the WP501 contract, section 2.2; no vendor content)
 // ---------------------------------------------------------------------------------------
 
 const TRANSPORT: &str = "transport: { type: netconf, port: 830 }";
-const MODULES: &str = "modules: { source: get-schema, depart: [\"junos-essai-*\"] }";
-const STRATEGIE_SIMPLE: &str = "strategie_ecriture:\n  type: candidate-commit";
-const PARTICULARITES: &str = "particularites:\n  espaces_de_noms: { \"junos-essai-racine\": \"http://yang.example.test/junos-essai/racine\" }";
+const MODULES: &str = "modules: { source: get-schema, departure: [\"junos-essai-*\"] }";
+const SIMPLE_STRATEGY: &str = "write_strategy:\n  type: candidate-commit";
+const QUIRKS: &str = "quirks:\n  namespaces: { \"junos-essai-racine\": \"http://yang.example.test/junos-essai/racine\" }";
 
-/// Profil inventee complet, dont on remplace une section à la fois.
-fn yaml(
-    transport: &str,
-    modules: &str,
-    strategie: &str,
-    particularites: &str,
-    ajout: &str,
-) -> String {
+/// Complete invented profile, of which one section is replaced at a time.
+fn yaml(transport: &str, modules: &str, strategy: &str, quirks: &str, addition: &str) -> String {
     format!(
-        "nom: junos-essai\n\
-         marque: juniper\n\
-         modele: junos-router\n\
-         famille: junos\n\
-         versions_logiciel: [\"23.2\"]\n\
-         niveau_support: simulateur\n\
-         reconnaissance: [\"urn:ietf:params:netconf:capability:candidate:1.0\"]\n\
+        "name: junos-essai\n\
+         brand: juniper\n\
+         model: junos-router\n\
+         family: junos\n\
+         software_versions: [\"23.2\"]\n\
+         support_level: simulateur\n\
+         recognition: [\"urn:ietf:params:netconf:capability:candidate:1.0\"]\n\
          {transport}\n\
          {modules}\n\
-         datastore_cible: candidate\n\
-         filtres_lecture: ['<configuration xmlns=\"http://xml.example.test/junos-essai\"/>']\n\
-         {strategie}\n\
-         {particularites}\n\
-         {ajout}\n"
+         target_datastore: candidate\n\
+         read_filters: ['<configuration xmlns=\"http://xml.example.test/junos-essai\"/>']\n\
+         {strategy}\n\
+         {quirks}\n\
+         {addition}\n"
     )
 }
 
 fn yaml_standard() -> String {
-    yaml(TRANSPORT, MODULES, STRATEGIE_SIMPLE, PARTICULARITES, "")
+    yaml(TRANSPORT, MODULES, SIMPLE_STRATEGY, QUIRKS, "")
 }
 
-fn profil_inline(texte: &str) -> ProfilEquipement {
-    ok(ProfilEquipement::depuis_yaml(texte), "profil inventee")
+fn profile_inline(text: &str) -> DeviceProfile {
+    ok(DeviceProfile::from_yaml(text), "profil inventee")
 }
 
-fn invalide(texte: &str) -> ErreurConnexion {
-    erreur_de(ProfilEquipement::depuis_yaml(texte), "profil à refuser")
+fn invalid(text: &str) -> ConnectionError {
+    error_of(DeviceProfile::from_yaml(text), "profil à refuser")
 }
 
-/// Vrai si l'erreur est un `ProfilInvalide` et que `mot` figure dans le champ ou la raison.
-fn profil_invalide_citant(e: &ErreurConnexion, mot: &str) -> bool {
+/// True if the error is a `InvalidProfile` and `word` appears in the field or the reason.
+fn profile_invalid_citing(e: &ConnectionError, word: &str) -> bool {
     match e {
-        ErreurConnexion::ProfilInvalide { champ, raison, .. } => {
-            champ.as_deref().is_some_and(|c| c.contains(mot)) || raison.contains(mot)
+        ConnectionError::InvalidProfile { field, reason, .. } => {
+            field.as_deref().is_some_and(|c| c.contains(word)) || reason.contains(word)
         }
         _ => false,
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Aides du simulateur
+// Simulator helpers
 // ---------------------------------------------------------------------------------------
 
-const CONFIG_INITIALE: &str = concat!(
+const INITIAL_CONFIG: &str = concat!(
     "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">",
     "<conf xmlns=\"urn:example:conf\"><nom>pe-test</nom></conf>",
     "</data>"
 );
 
-const CHARGE: &str = "<conf xmlns=\"urn:example:conf\"><nom>pe-junos</nom></conf>";
+const LOAD: &str = "<conf xmlns=\"urn:example:conf\"><nom>pe-junos</nom></conf>";
 
-struct Banc {
-    sim: PoigneeSimulateur,
-    utilisateur: String,
-    mot_de_passe: String,
+struct Bench {
+    sim: SimulatorHandle,
+    user: String,
+    password: String,
 }
 
-impl Banc {
-    async fn demarrer(reglage: impl FnOnce(&mut ConfigSimulateur)) -> Banc {
-        let utilisateur = format!("u{}", aleatoire());
-        let mot_de_passe = format!("p{}{}", aleatoire(), aleatoire());
-        let auth = AuthentificationSim::MotDePasse {
-            utilisateur: utilisateur.clone(),
-            mot_de_passe: mot_de_passe.clone(),
+impl Bench {
+    async fn start(setting: impl FnOnce(&mut ConfigSimulator)) -> Bench {
+        let user = format!("u{}", random());
+        let password = format!("p{}{}", random(), random());
+        let auth = AuthentificationSim::Password {
+            user: user.clone(),
+            password: password.clone(),
         };
-        let mut config = ConfigSimulateur::nouvelle("sim-wp512t", auth);
-        config.config_initiale = Some(Arc::new(ok(
-            NoeudXml::analyser(CONFIG_INITIALE),
+        let mut config = ConfigSimulator::new_value("sim-wp512t", auth);
+        config.config_initial = Some(Arc::new(ok(
+            NodeXml::parse(INITIAL_CONFIG),
             "configuration initiale",
         )));
-        config.horloge_manuelle = true;
-        reglage(&mut config);
-        let sim = ok(
-            Simulateur::demarrer(config).await,
-            "démarrage du simulateur",
-        );
-        Banc {
+        config.manual_clock = true;
+        setting(&mut config);
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
+        Bench {
             sim,
-            utilisateur,
-            mot_de_passe,
+            user,
+            password,
         }
     }
 
-    /// Simulateur avec `:candidate` et `:confirmed-commit:1.1`, sans `:validate`.
-    async fn candidat() -> Banc {
-        Banc::demarrer(|c| {
-            c.avec_confirmed_commit = true;
-            c.version_commit_confirme = VersionCommitConfirme::V1_1;
+    /// Simulator with `:candidate` and `:confirmed-commit:1.1`, without `:validate`.
+    async fn candidate() -> Bench {
+        Bench::start(|c| {
+            c.with_confirmed_commit = true;
+            c.confirmed_commit_version = ConfirmedCommitVersion::V1_1;
         })
         .await
     }
 
-    fn cible(&self) -> CibleSsh {
-        let mut cible = CibleSsh::nouvelle(
+    fn target(&self) -> SshTarget {
+        let mut target = SshTarget::new_value(
             "127.0.0.1",
-            &self.utilisateur,
-            Authentification::MotDePasse(Secret::nouveau(self.mot_de_passe.clone())),
-            VerificationHote::Empreinte(self.sim.empreinte_cle_hote()),
+            &self.user,
+            Authentication::Password(Secret::new(self.password.clone())),
+            HostVerification::Fingerprint(self.sim.fingerprint_host_key()),
         );
-        cible.port = self.sim.adresse().port();
-        cible
+        target.port = self.sim.address().port();
+        target
     }
 
-    /// Session ouverte avec les réglages calculés par le profil.
-    async fn ouvrir(&self, profil: &ProfilEquipement) -> ClientNetconf {
-        let connecteur = ConnecteurNetconf::pour_profil(profil.clone());
+    /// Session opened with the settings computed by the profile.
+    async fn open(&self, profile: &DeviceProfile) -> ClientNetconf {
+        let connector = NetconfConnector::per_profile(profile.clone());
         ok(
-            connecteur.ouvrir(&self.cible(), None).await,
+            connector.open(&self.target(), None).await,
             "ouverture de la session",
         )
     }
 }
 
-/// Contenu d'un `<rpc>` : ce qui est entre la balise ouvrante et `</rpc>`.
-fn contenu_rpc(message: &str) -> String {
-    let debut = message.find('>').map_or(0, |p| p + 1);
-    let fin = message.rfind("</rpc>").unwrap_or(message.len());
-    message[debut..fin].to_owned()
+/// Content of a `<rpc>`: what lies between the opening tag and `</rpc>`.
+fn rpc_content(message: &str) -> String {
+    let start = message.find('>').map_or(0, |p| p + 1);
+    let end = message.rfind("</rpc>").unwrap_or(message.len());
+    message[start..end].to_owned()
 }
 
-/// Contenus des `<rpc>` reçus par le simulateur, dans l'ordre (sans `close-session`).
-fn contenus_recus(sim: &PoigneeSimulateur) -> Vec<String> {
-    sim.journal()
+/// Contents of the `<rpc>` received by the simulator, in order (without `close-session`).
+fn received_contents(sim: &SimulatorHandle) -> Vec<String> {
+    sim.log()
         .into_iter()
-        .filter(|m| m.sens == Sens::Recu && m.xml.trim_start().starts_with("<rpc"))
-        .map(|m| contenu_rpc(&m.xml))
+        .filter(|m| m.direction == Direction::Received && m.xml.trim_start().starts_with("<rpc"))
+        .map(|m| rpc_content(&m.xml))
         .filter(|c| !c.contains("<close-session"))
         .collect()
 }
 
-fn nom_operation(contenu: &str) -> String {
-    contenu
+fn operation_name(content: &str) -> String {
+    content
         .trim_start()
         .trim_start_matches('<')
         .chars()
@@ -302,129 +289,126 @@ fn nom_operation(contenu: &str) -> String {
         .collect()
 }
 
-/// Noms des opérations reçues, dans l'ordre.
-fn operations(sim: &PoigneeSimulateur) -> Vec<String> {
-    contenus_recus(sim)
+/// Names of the operations received, in order.
+fn operations(sim: &SimulatorHandle) -> Vec<String> {
+    received_contents(sim)
         .iter()
-        .map(|c| nom_operation(c))
+        .map(|c| operation_name(c))
         .collect()
 }
 
-fn running_contient(sim: &PoigneeSimulateur, nom: &str) -> bool {
+fn running_contains(sim: &SimulatorHandle, name: &str) -> bool {
     sim.config(Datastore::Running)
-        .serialiser()
-        .contains(&format!("<nom>{nom}</nom>"))
+        .serialize()
+        .contains(&format!("<nom>{name}</nom>"))
 }
 
-fn candidate_contient(sim: &PoigneeSimulateur, nom: &str) -> bool {
+fn candidate_contains(sim: &SimulatorHandle, name: &str) -> bool {
     sim.config(Datastore::Candidate)
-        .serialiser()
-        .contains(&format!("<nom>{nom}</nom>"))
+        .serialize()
+        .contains(&format!("<nom>{name}</nom>"))
 }
 
-/// Écriture telle que M4 la fait avec un profil `candidate-commit` : verrou si le profil le veut,
-/// `edit-config`, `validate` si le profil et l'équipement le permettent, `commit` (confirmé si le
-/// profil le déclare), puis confirmation sur la **même session** si `confirmer` ; en cas d'échec,
-/// `discard-changes` ; déverrouillage dans tous les cas.
-async fn appliquer(
+/// Write as M4 does it with a `candidate-commit` profile: lock if the profile
+/// requires it, `edit-config`, `validate` if the profile and the device allow it, `commit`
+/// (confirmed if the profile declares it), then confirmation on the
+/// **same session** if `confirm`; on failure, `discard-changes`; unlock in all cases.
+async fn apply(
     session: &mut ClientNetconf,
-    strategie: &StrategieEcriture,
-    charge: &[u8],
-    confirmer: bool,
-) -> Result<(), ErreurConnexion> {
-    let reglages = match session.reglages() {
+    strategy: &WriteStrategy,
+    load: &[u8],
+    confirm: bool,
+) -> Result<(), ConnectionError> {
+    let settings = match session.settings() {
         Some(r) => r.clone(),
         None => panic!("la session n'a pas de réglages de profil"),
     };
     let options = OptionsEdition {
-        operation_defaut: Some(reglages.operation_par_defaut),
+        default_operation: Some(settings.default_operation),
         ..OptionsEdition::default()
     };
-    if reglages.verrouiller {
-        session.verrouiller(reglages.cible).await?;
+    if settings.acquire_lock {
+        session.acquire_lock(settings.target).await?;
     }
-    let resultat = async {
-        session.editer(reglages.cible, charge, &options).await?;
-        if reglages.valider {
-            session.valider(reglages.cible).await?;
+    let outcome = async {
+        session.edit(settings.target, load, &options).await?;
+        if settings.validate {
+            session.validate(settings.target).await?;
         }
-        match strategie {
-            StrategieEcriture::CandidateCommit {
-                commit_confirme: Some(cc),
+        match strategy {
+            WriteStrategy::CandidateCommit {
+                confirmed_commit: Some(cc),
             } => {
-                let jeton = if cc.persist {
+                let token = if cc.persist {
                     Some("jeton-essai")
                 } else {
                     None
                 };
-                session.commit_confirme(cc.delai, jeton).await?;
-                if confirmer {
-                    session.confirmer_commit(jeton).await?;
+                session.confirmed_commit(cc.timeout, token).await?;
+                if confirm {
+                    session.confirm_commit(token).await?;
                 }
             }
-            _ => session.valider_candidat().await?,
+            _ => session.validate_candidate().await?,
         }
-        Ok::<(), ErreurConnexion>(())
+        Ok::<(), ConnectionError>(())
     }
     .await;
-    if resultat.is_err() && reglages.cible == IdDatastore::Candidate {
-        let _ = session.abandonner().await;
+    if outcome.is_err() && settings.target == IdDatastore::Candidate {
+        let _ = session.abandon().await;
     }
-    if reglages.verrouiller {
-        let deverrou = session.deverrouiller(reglages.cible).await;
-        resultat?;
-        return deverrou;
+    if settings.acquire_lock {
+        let unlock = session.unlock(settings.target).await;
+        outcome?;
+        return unlock;
     }
-    resultat
+    outcome
 }
 
 // ---------------------------------------------------------------------------------------
-// p01 à p05 : le format de profil et le profil du dépôt
+// p01 to p05: profile format and the repository profile
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-3
 #[test]
-fn p01_chargement_profil_juniper_valide() {
-    let p = profil_du_depot();
-    assert_eq!(p.nom, "juniper-junos");
-    assert_eq!(p.marque, "juniper");
-    assert_eq!(p.niveau_support, NiveauSupport::Simulateur);
-    assert_eq!(p.datastore_cible, IdDatastore::Candidate);
-    assert!(
-        !p.reconnaissance.is_empty(),
-        "aucun motif de reconnaissance"
-    );
-    assert!(!p.filtres_lecture.is_empty(), "aucune racine de lecture");
-    assert_eq!(p.modules.source, SourceModeles::GetSchema);
-    assert!(!p.modules.depart.is_empty(), "aucun module de départ");
+fn p01_loading_juniper_profile_valid() {
+    let p = repository_profile();
+    assert_eq!(p.name, "juniper-junos");
+    assert_eq!(p.brand, "juniper");
+    assert_eq!(p.support_level, SupportLevel::Simulator);
+    assert_eq!(p.target_datastore, IdDatastore::Candidate);
+    assert!(!p.recognition.is_empty(), "aucun motif de reconnaissance");
+    assert!(!p.read_filters.is_empty(), "aucune racine de lecture");
+    assert_eq!(p.modules.source, ModelSource::GetSchema);
+    assert!(!p.modules.departure.is_empty(), "aucun module de départ");
     // Transport NETCONF sur SSH, port 830.
     match p.transport_principal() {
-        TransportProfil::Netconf(n) => assert_eq!(n.port, 830),
-        autre => panic!("transport NETCONF attendu, obtenu {autre:?}"),
+        ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
+        other => panic!("transport NETCONF attendu, obtenu {other:?}"),
     }
-    assert_eq!(p.transport_principal().nom(), "netconf");
-    assert_eq!(p.transports_par_priorite().len(), 1);
-    // Stratégie : candidate avec commit confirmé, confirmation sur la même session (pas de persist).
-    let strategie = ok(p.strategie_ecriture_effective(), "stratégie d'écriture");
-    match strategie {
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: Some(cc),
+    assert_eq!(p.transport_principal().name(), "netconf");
+    assert_eq!(p.transports_by_priority().len(), 1);
+    // Strategy: candidate with confirmed commit, confirmation on the same session (no persist).
+    let strategy = ok(p.effective_write_strategy(), "stratégie d'écriture");
+    match strategy {
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: Some(cc),
         } => {
             assert!(
                 !cc.persist,
                 "la confirmation doit rester sur la même session"
             );
             assert!(
-                (1..=3600).contains(&cc.delai.as_secs()),
+                (1..=3600).contains(&cc.timeout.as_secs()),
                 "délai hors plage : {:?}",
-                cc.delai
+                cc.timeout
             );
         }
-        autre => panic!("candidate-commit avec commit confirmé attendu, obtenu {autre:?}"),
+        other => panic!("candidate-commit avec commit confirmé attendu, obtenu {other:?}"),
     }
-    ok(p.valider_structure(), "structure du profil du dépôt");
-    // Kit de conformité : des fragments, déjà canonicalisés par `charger`.
-    let kit = p.extensions.kit_conformite.as_ref();
+    ok(p.validate_structure(), "structure du profil du dépôt");
+    // Conformance kit: fragments, already canonicalized by `do_load`.
+    let kit = p.extensions.conformance_kit.as_ref();
     assert!(
         kit.is_some_and(|k| !k.fragments.is_empty()),
         "le profil doit déclarer des fragments de conformité"
@@ -433,84 +417,84 @@ fn p01_chargement_profil_juniper_valide() {
 
 // exigence: BRIEF-PROD-3
 #[test]
-fn p02_compatibilite_profil_sros_j1() {
+fn p02_compatibility_profile_sros_j1() {
     let p = ok(
-        ProfilEquipement::charger(&racine_depot().join("profils/nokia-sros")),
+        DeviceProfile::do_load(&root_repository().join("profils/nokia-sros")),
         "profil nokia-sros (format J1)",
     );
-    assert_eq!(p.nom, "nokia-sros");
-    assert_eq!(p.datastore_cible, IdDatastore::Candidate);
-    assert_eq!(p.niveau_support, NiveauSupport::Simulateur);
-    // Un profil J1 reçoit exactement les extensions par défaut, sans changement ni avertissement.
-    assert_eq!(p.extensions, ExtensionsProfil::par_defaut_j1());
-    ok(p.valider_structure(), "structure du profil J1");
+    assert_eq!(p.name, "nokia-sros");
+    assert_eq!(p.target_datastore, IdDatastore::Candidate);
+    assert_eq!(p.support_level, SupportLevel::Simulator);
+    // A J1 profile receives exactly the default extensions, with no change and no warning.
+    assert_eq!(p.extensions, ProfileExtensions::by_default_j1());
+    ok(p.validate_structure(), "structure du profil J1");
     match p.transport_principal() {
-        TransportProfil::Netconf(n) => assert_eq!(n.port, 830),
-        autre => panic!("transport NETCONF attendu, obtenu {autre:?}"),
+        ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
+        other => panic!("transport NETCONF attendu, obtenu {other:?}"),
     }
     assert_eq!(
-        ok(p.strategie_ecriture_effective(), "stratégie déduite"),
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None
+        ok(p.effective_write_strategy(), "stratégie déduite"),
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None
         }
     );
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p03_erreur_champ_obligatoire_manquant() {
-    // Section `modules` absente : refus qui nomme la section.
-    let sans_modules = yaml(TRANSPORT, "", STRATEGIE_SIMPLE, PARTICULARITES, "");
-    let e = invalide(&sans_modules);
-    assert!(profil_invalide_citant(&e, "modules"), "{e}");
+fn p03_error_mandatory_field_missing() {
+    // Section `modules` missing: refusal that names the section.
+    let without_modules = yaml(TRANSPORT, "", SIMPLE_STRATEGY, QUIRKS, "");
+    let e = invalid(&without_modules);
+    assert!(profile_invalid_citing(&e, "modules"), "{e}");
 
-    // Les autres champs obligatoires d'un profil NETCONF sont nommés eux aussi.
-    let sans_reconnaissance = yaml_standard().replace(
-        "reconnaissance: [\"urn:ietf:params:netconf:capability:candidate:1.0\"]\n",
+    // The other mandatory fields of a NETCONF profile are named as well.
+    let without_recognition = yaml_standard().replace(
+        "recognition: [\"urn:ietf:params:netconf:capability:candidate:1.0\"]\n",
         "",
     );
-    let e = invalide(&sans_reconnaissance);
-    assert!(profil_invalide_citant(&e, "reconnaissance"), "{e}");
-    let sans_filtres = yaml_standard()
+    let e = invalid(&without_recognition);
+    assert!(profile_invalid_citing(&e, "reconnaissance"), "{e}");
+    let without_filters = yaml_standard()
         .lines()
-        .filter(|l| !l.starts_with("filtres_lecture"))
+        .filter(|l| !l.starts_with("read_filters"))
         .collect::<Vec<_>>()
         .join("\n");
-    let e = invalide(&sans_filtres);
-    assert!(profil_invalide_citant(&e, "filtres_lecture"), "{e}");
-    // Sans `strategie_ecriture`, `datastore_cible` reste obligatoire (comme en J1).
-    let sans_cible = yaml(TRANSPORT, MODULES, "", PARTICULARITES, "")
+    let e = invalid(&without_filters);
+    assert!(profile_invalid_citing(&e, "filtres_lecture"), "{e}");
+    // Without `write_strategy`, `target_datastore` remains mandatory (as in J1).
+    let without_target = yaml(TRANSPORT, MODULES, "", QUIRKS, "")
         .lines()
-        .filter(|l| !l.starts_with("datastore_cible"))
+        .filter(|l| !l.starts_with("target_datastore"))
         .collect::<Vec<_>>()
         .join("\n");
-    let e = invalide(&sans_cible);
-    assert!(profil_invalide_citant(&e, "datastore_cible"), "{e}");
+    let e = invalid(&without_target);
+    assert!(profile_invalid_citing(&e, "datastore_cible"), "{e}");
 
-    // `transport` absent reste valide : NETCONF, port 830 (comme le profil Nokia de J1).
-    let sans_transport = profil_inline(&yaml("", MODULES, STRATEGIE_SIMPLE, PARTICULARITES, ""));
-    match sans_transport.transport_principal() {
-        TransportProfil::Netconf(n) => assert_eq!(n.port, 830),
-        autre => panic!("NETCONF 830 attendu par défaut, obtenu {autre:?}"),
+    // `transport` absent remains valid: NETCONF, port 830 (as in the Nokia profile of J1).
+    let without_transport = profile_inline(&yaml("", MODULES, SIMPLE_STRATEGY, QUIRKS, ""));
+    match without_transport.transport_principal() {
+        ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
+        other => panic!("NETCONF 830 attendu par défaut, obtenu {other:?}"),
     }
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p04_detection_champ_inconnu() {
-    // Témoin : le profil sans champ inconnu est accepté.
-    let propre = profil_inline(&yaml_standard());
-    assert_eq!(propre.nom, "junos-essai");
+fn p04_detection_unknown_field() {
+    // Control: a profile without an unknown field is accepted.
+    let own = profile_inline(&yaml_standard());
+    assert_eq!(own.name, "junos-essai");
 
-    // Champ inconnu à la racine et dans chaque section : refus qui nomme le champ.
-    let cas = [
+    // Unknown field at the root and in each section: refusal that names the field.
+    let case = [
         (
             "racine",
             yaml(
                 TRANSPORT,
                 MODULES,
-                STRATEGIE_SIMPLE,
-                PARTICULARITES,
+                SIMPLE_STRATEGY,
+                QUIRKS,
                 "champ_inconnu_a: 1",
             ),
         ),
@@ -519,8 +503,8 @@ fn p04_detection_champ_inconnu() {
             yaml(
                 "transport: { type: netconf, port: 830, champ_inconnu_b: 1 }",
                 MODULES,
-                STRATEGIE_SIMPLE,
-                PARTICULARITES,
+                SIMPLE_STRATEGY,
+                QUIRKS,
                 "",
             ),
         ),
@@ -528,9 +512,9 @@ fn p04_detection_champ_inconnu() {
             "modules",
             yaml(
                 TRANSPORT,
-                "modules: { source: get-schema, depart: [\"junos-essai-*\"], champ_inconnu_c: 1 }",
-                STRATEGIE_SIMPLE,
-                PARTICULARITES,
+                "modules: { source: get-schema, departure: [\"junos-essai-*\"], champ_inconnu_c: 1 }",
+                SIMPLE_STRATEGY,
+                QUIRKS,
                 "",
             ),
         ),
@@ -539,18 +523,18 @@ fn p04_detection_champ_inconnu() {
             yaml(
                 TRANSPORT,
                 MODULES,
-                "strategie_ecriture:\n  type: candidate-commit\n  champ_inconnu_d: 1",
-                PARTICULARITES,
+                "write_strategy:\n  type: candidate-commit\n  champ_inconnu_d: 1",
+                QUIRKS,
                 "",
             ),
         ),
         (
-            "commit_confirme",
+            "confirmed_commit",
             yaml(
                 TRANSPORT,
                 MODULES,
-                "strategie_ecriture:\n  type: candidate-commit\n  commit_confirme: { delai_s: 60, persist: false, champ_inconnu_e: 1 }",
-                PARTICULARITES,
+                "write_strategy:\n  type: candidate-commit\n  confirmed_commit: { timeout_s: 60, persist: false, champ_inconnu_e: 1 }",
+                QUIRKS,
                 "",
             ),
         ),
@@ -559,8 +543,8 @@ fn p04_detection_champ_inconnu() {
             yaml(
                 TRANSPORT,
                 MODULES,
-                STRATEGIE_SIMPLE,
-                "particularites:\n  champ_inconnu_f: 1",
+                SIMPLE_STRATEGY,
+                "quirks:\n  champ_inconnu_f: 1",
                 "",
             ),
         ),
@@ -569,16 +553,16 @@ fn p04_detection_champ_inconnu() {
             yaml(
                 TRANSPORT,
                 MODULES,
-                STRATEGIE_SIMPLE,
-                PARTICULARITES,
-                "kit_conformite:\n  champ_inconnu_g: 1",
+                SIMPLE_STRATEGY,
+                QUIRKS,
+                "conformance_kit:\n  champ_inconnu_g: 1",
             ),
         ),
     ];
-    for (section, texte) in cas {
-        let e = invalide(&texte);
+    for (section, text) in case {
+        let e = invalid(&text);
         assert!(
-            profil_invalide_citant(&e, "champ_inconnu_"),
+            profile_invalid_citing(&e, "champ_inconnu_"),
             "section {section} : l'erreur ne nomme pas le champ inconnu : {e}"
         );
     }
@@ -586,20 +570,20 @@ fn p04_detection_champ_inconnu() {
 
 // exigence: BRIEF-PROD-6
 #[test]
-fn p05_absence_modeles_yang_dans_depot() {
-    let dossier = racine_depot().join("profils/juniper-junos");
+fn p05_absence_models_yang_in_repository() {
+    let folder = root_repository().join("profils/juniper-junos");
     assert!(
-        dossier.join("profil.yaml").is_file(),
+        folder.join("profil.yaml").is_file(),
         "profil du dépôt absent : {}",
-        dossier.display()
+        folder.display()
     );
-    let fichiers = fichiers_sous(&dossier);
+    let files = files_under(&folder);
     assert!(
-        fichiers.len() >= 2,
-        "profil et documentation attendus : {fichiers:?}"
+        files.len() >= 2,
+        "profil et documentation attendus : {files:?}"
     );
-    // Aucun fichier de modèle, quel que soit son nom.
-    let yang: Vec<&PathBuf> = fichiers
+    // No model file, whatever its name.
+    let yang: Vec<&PathBuf> = files
         .iter()
         .filter(|f| {
             f.extension()
@@ -607,8 +591,8 @@ fn p05_absence_modeles_yang_dans_depot() {
         })
         .collect();
     assert!(yang.is_empty(), "modèle YANG dans le dépôt : {yang:?}");
-    // Ni un texte de module renommé : un module YANG porte `yang-version` ou `namespace` et `prefix`.
-    let ressemble_a_un_module: Vec<&PathBuf> = fichiers
+    // Nor a module text under another name: a YANG module carries `yang-version` or `namespace` and `prefix`.
+    let resembles_module: Vec<&PathBuf> = files
         .iter()
         .filter(|f| {
             fs::read_to_string(f).is_ok_and(|t| {
@@ -617,187 +601,197 @@ fn p05_absence_modeles_yang_dans_depot() {
         })
         .collect();
     assert!(
-        ressemble_a_un_module.is_empty(),
-        "texte de module YANG dans : {ressemble_a_un_module:?}"
+        resembles_module.is_empty(),
+        "texte de module YANG dans : {resembles_module:?}"
     );
-    // La documentation de la version testée existe (LISEZMOI.md, livrable de WP512).
+    // The documentation of the tested version exists (LISEZMOI.md, WP512 deliverable).
     assert!(
-        dossier.join("LISEZMOI.md").is_file(),
+        folder.join("LISEZMOI.md").is_file(),
         "LISEZMOI.md absent du profil juniper-junos"
     );
 }
 
 // ---------------------------------------------------------------------------------------
-// p06 à p08 : séquences d'écriture contre le simulateur
+// p06 to p08: write sequences against the simulator
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.1-MUST-1, RFC6241-8.3.4.1-MUST-2, BRIEF-SIG-1
 #[tokio::test]
-async fn p06_sequence_candidate_simulateur() {
-    let profil = profil_inline(&yaml_standard());
-    let strategie = ok(profil.strategie_ecriture_effective(), "stratégie");
+async fn p06_sequence_candidate_simulator() {
+    let profile = profile_inline(&yaml_standard());
+    let strategy = ok(profile.effective_write_strategy(), "stratégie");
     assert_eq!(
-        strategie,
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None
+        strategy,
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None
         }
     );
-    let banc = Banc::candidat().await;
-    let mut session = banc.ouvrir(&profil).await;
-    let reglages = match session.reglages() {
+    let bench = Bench::candidate().await;
+    let mut session = bench.open(&profile).await;
+    let settings = match session.settings() {
         Some(r) => r.clone(),
         None => panic!("la session n'a pas de réglages de profil"),
     };
-    assert_eq!(reglages.cible, IdDatastore::Candidate);
-    assert!(reglages.verrouiller);
-    assert!(!reglages.valider, "le simulateur n'annonce pas :validate");
+    assert_eq!(settings.target, IdDatastore::Candidate);
+    assert!(settings.acquire_lock);
+    assert!(!settings.validate, "le simulateur n'annonce pas :validate");
 
     ok(
-        appliquer(&mut session, &strategie, CHARGE.as_bytes(), false).await,
+        apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
         "écriture par la stratégie du profil",
     );
 
-    // Séquence exacte : verrou, édition, commit, déverrouillage.
+    // Exact sequence: lock, edit, commit, unlock.
     assert_eq!(
-        operations(&banc.sim),
+        operations(&bench.sim),
         ["lock", "edit-config", "commit", "unlock"]
     );
-    let recus = contenus_recus(&banc.sim);
-    assert_eq!(recus[0], "<lock><target><candidate/></target></lock>");
-    assert_eq!(recus[2], "<commit/>");
-    assert_eq!(recus[3], "<unlock><target><candidate/></target></unlock>");
-    // Le plan calculé est ce qui part : la charge est dans la trame, octet pour octet.
+    let received_list = received_contents(&bench.sim);
     assert_eq!(
-        recus[1],
+        received_list[0],
+        "<lock><target><candidate/></target></lock>"
+    );
+    assert_eq!(received_list[2], "<commit/>");
+    assert_eq!(
+        received_list[3],
+        "<unlock><target><candidate/></target></unlock>"
+    );
+    // The computed plan is what is sent: the payload is in the frame, byte for byte.
+    assert_eq!(
+        received_list[1],
         format!(
-            "<edit-config><target><candidate/></target><default-operation>merge</default-operation><config>{CHARGE}</config></edit-config>"
+            "<edit-config><target><candidate/></target><default-operation>merge</default-operation><config>{LOAD}</config></edit-config>"
         )
     );
-    // Running reçoit la candidate seulement au commit.
-    assert!(running_contient(&banc.sim, "pe-junos"));
-    assert!(banc.sim.confirmation_en_attente().is_none());
+    // Running receives the candidate only at commit.
+    assert!(running_contains(&bench.sim, "pe-junos"));
+    assert!(bench.sim.confirmation_pending().is_none());
 }
 
 // exigence: RFC6241-8.3.4.1-MUST-1
 #[tokio::test]
-async fn p07_echec_commit_simulateur_rollback() {
-    let profil = profil_inline(&yaml_standard());
-    let strategie = ok(profil.strategie_ecriture_effective(), "stratégie");
-    let banc = Banc::demarrer(|c| {
-        c.comportements.pannes.push(Panne {
-            declencheur: Declencheur::Operation("commit".to_owned()),
-            effet: Effet::ErreurRpc {
-                tag: TagErreur::OperationFailed,
+async fn p07_failure_commit_simulator_rollback() {
+    let profile = profile_inline(&yaml_standard());
+    let strategy = ok(profile.effective_write_strategy(), "stratégie");
+    let bench = Bench::start(|c| {
+        c.behaviors.outages.push(Failure {
+            trigger: Trigger::Operation("commit".to_owned()),
+            effect: Effect::RpcError {
+                tag: TagError::OperationFailed,
                 message: "commit refusé par l'équipement simulé".to_owned(),
             },
-            repetition: Repetition::UneFois,
+            repetition: Repetition::Once,
         });
     })
     .await;
-    let mut session = banc.ouvrir(&profil).await;
+    let mut session = bench.open(&profile).await;
 
-    let e = erreur_de(
-        appliquer(&mut session, &strategie, CHARGE.as_bytes(), false).await,
+    let e = error_of(
+        apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
         "le commit simulé doit échouer",
     );
     assert!(
         matches!(
             e.cause(),
-            ErreurConnexion::Rpc { erreurs, .. }
-                if erreurs.iter().any(|r| r.etiquette == EtiquetteRpc::OperationFailed)
+            ConnectionError::Rpc { errors, .. }
+                if errors.iter().any(|r| r.label == RpcLabel::OperationFailed)
         ),
         "{e}"
     );
-    // Retour arrière : discard-changes puis déverrouillage, dans cet ordre.
+    // Rollback: discard-changes, then unlock, in that order.
     assert_eq!(
-        operations(&banc.sim),
+        operations(&bench.sim),
         ["lock", "edit-config", "commit", "discard-changes", "unlock"]
     );
-    // Running est resté tel qu'avant ; la candidate aussi après l'abandon.
-    assert!(running_contient(&banc.sim, "pe-test"));
-    assert!(!running_contient(&banc.sim, "pe-junos"));
-    assert!(!candidate_contient(&banc.sim, "pe-junos"));
-    // La session reste utilisable : on peut réessayer sans reconnecter.
-    assert!(session.est_utilisable());
+    // Running is left as it was; the candidate too after the abort.
+    assert!(running_contains(&bench.sim, "pe-test"));
+    assert!(!running_contains(&bench.sim, "pe-junos"));
+    assert!(!candidate_contains(&bench.sim, "pe-junos"));
+    // The session remains usable: one can retry without reconnecting.
+    assert!(session.is_usable());
     ok(
-        appliquer(&mut session, &strategie, CHARGE.as_bytes(), false).await,
+        apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
         "second essai (la panne était unique)",
     );
-    assert!(running_contient(&banc.sim, "pe-junos"));
+    assert!(running_contains(&bench.sim, "pe-junos"));
 }
 
 // exigence: RFC6241-8.4.1-MUST-1, RFC6241-8.4.1-MUST-2
 #[tokio::test]
-async fn p08_sequence_confirmed_commit_simulateur() {
-    let profil = profil_du_depot();
-    let strategie = ok(profil.strategie_ecriture_effective(), "stratégie");
-    let (delai, persist) = match &strategie {
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: Some(cc),
-        } => (cc.delai, cc.persist),
-        autre => panic!("candidate-commit avec commit confirmé attendu, obtenu {autre:?}"),
+async fn p08_sequence_confirmed_commit_simulator() {
+    let profile = repository_profile();
+    let strategy = ok(profile.effective_write_strategy(), "stratégie");
+    let (timeout, persist) = match &strategy {
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: Some(cc),
+        } => (cc.timeout, cc.persist),
+        other => panic!("candidate-commit avec commit confirmé attendu, obtenu {other:?}"),
     };
     assert!(
         !persist,
         "confirmation sur la même session : pas de persist"
     );
-    let secondes = delai.as_secs();
+    let seconds = timeout.as_secs();
 
-    // Cas 1 : le commit confirmé est confirmé sur la même session.
-    let banc = Banc::candidat().await;
-    let mut session = banc.ouvrir(&profil).await;
+    // Case 1: the confirmed commit is confirmed on the same session.
+    let bench = Bench::candidate().await;
+    let mut session = bench.open(&profile).await;
     ok(
-        appliquer(&mut session, &strategie, CHARGE.as_bytes(), true).await,
+        apply(&mut session, &strategy, LOAD.as_bytes(), true).await,
         "commit confirmé puis confirmation",
     );
-    let recus = contenus_recus(&banc.sim);
+    let received_list = received_contents(&bench.sim);
     assert_eq!(
-        operations(&banc.sim),
+        operations(&bench.sim),
         ["lock", "edit-config", "commit", "commit", "unlock"]
     );
     assert_eq!(
-        recus[2],
-        format!("<commit><confirmed/><confirm-timeout>{secondes}</confirm-timeout></commit>")
+        received_list[2],
+        format!("<commit><confirmed/><confirm-timeout>{seconds}</confirm-timeout></commit>")
     );
-    assert!(!recus[2].contains("<persist"));
-    assert_eq!(recus[3], "<commit/>", "confirmation sans persist-id");
-    assert!(!recus[3].contains("persist-id"));
-    assert!(banc.sim.confirmation_en_attente().is_none(), "confirmé");
-    assert_eq!(banc.sim.sessions_ouvertes(), 1, "une seule session a servi");
-    banc.sim.avancer(delai + Duration::from_secs(60));
+    assert!(!received_list[2].contains("<persist"));
+    assert_eq!(
+        received_list[3], "<commit/>",
+        "confirmation sans persist-id"
+    );
+    assert!(!received_list[3].contains("persist-id"));
+    assert!(bench.sim.confirmation_pending().is_none(), "confirmé");
+    assert_eq!(bench.sim.sessions_open(), 1, "une seule session a servi");
+    bench.sim.advance(timeout + Duration::from_secs(60));
     assert!(
-        running_contient(&banc.sim, "pe-junos"),
+        running_contains(&bench.sim, "pe-junos"),
         "confirmé : définitif"
     );
 
-    // Cas 2 : sans confirmation, l'échéance ramène running à l'état d'avant.
-    let banc = Banc::candidat().await;
-    let mut session = banc.ouvrir(&profil).await;
+    // Case 2: without confirmation, the timeout returns running to its prior state.
+    let bench = Bench::candidate().await;
+    let mut session = bench.open(&profile).await;
     ok(
-        appliquer(&mut session, &strategie, CHARGE.as_bytes(), false).await,
+        apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
         "commit confirmé sans confirmation",
     );
     assert_eq!(
-        operations(&banc.sim),
+        operations(&bench.sim),
         ["lock", "edit-config", "commit", "unlock"]
     );
-    let attente = banc.sim.confirmation_en_attente();
-    assert_eq!(attente.map(|a| a.echeance), Some(delai));
-    assert!(running_contient(&banc.sim, "pe-junos"), "provisoire");
-    banc.sim
-        .avancer(delai.saturating_sub(Duration::from_secs(1)));
-    assert!(running_contient(&banc.sim, "pe-junos"), "avant l'échéance");
-    banc.sim.avancer(Duration::from_secs(2));
-    assert!(running_contient(&banc.sim, "pe-test"), "après l'échéance");
-    assert!(!running_contient(&banc.sim, "pe-junos"));
-    assert!(banc.sim.confirmation_en_attente().is_none());
+    let waiting = bench.sim.confirmation_pending();
+    assert_eq!(waiting.map(|a| a.deadline), Some(timeout));
+    assert!(running_contains(&bench.sim, "pe-junos"), "provisoire");
+    bench
+        .sim
+        .advance(timeout.saturating_sub(Duration::from_secs(1)));
+    assert!(running_contains(&bench.sim, "pe-junos"), "avant l'échéance");
+    bench.sim.advance(Duration::from_secs(2));
+    assert!(running_contains(&bench.sim, "pe-test"), "après l'échéance");
+    assert!(!running_contains(&bench.sim, "pe-junos"));
+    assert!(bench.sim.confirmation_pending().is_none());
 }
 
 // ---------------------------------------------------------------------------------------
-// p09 : particularités Junos (espaces de noms, with-defaults)
+// p09: Junos specifics (namespaces, with-defaults)
 // ---------------------------------------------------------------------------------------
 
-const YANG_DEFAUTS: &str = r#"
+const YANG_DEFAULTS: &str = r#"
 module t-wd {
   yang-version 1.1; namespace "urn:nos:test:wd"; prefix w;
   container r {
@@ -808,392 +802,395 @@ module t-wd {
 "#;
 
 const MTU: &str = "/t-wd:r/mtu";
-const NOM: &str = "/t-wd:r/nom";
+const NAME: &str = "/t-wd:r/nom";
 
-fn contexte_defauts() -> Arc<ContexteYang> {
-    let constructeur = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(YANG_DEFAUTS, FormatSource::Yang),
+fn defaults_context() -> Arc<YangContext> {
+    let builder = ok(
+        ContextBuilder::new().add_module_text(YANG_DEFAULTS, FormatSource::Yang),
         "module t-wd",
     );
-    Arc::new(ok(constructeur.compiler(), "compilation de t-wd"))
+    Arc::new(ok(builder.compile(), "compilation de t-wd"))
 }
 
-fn chemin(texte: &str) -> CheminDonnees {
-    ok(CheminDonnees::analyser(texte), texte)
+fn path(text: &str) -> DataPath {
+    ok(DataPath::parse(text), text)
 }
 
-/// Arbre à `nom` posé ; `mtu` posé par le client si donné.
-fn arbre_defauts(contexte: &Arc<ContexteYang>, mtu: Option<&str>) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(Arc::clone(contexte));
-    ok(a.definir_texte(&chemin(NOM), "x"), "nom");
+/// Tree with `name` set; `mtu` set by the client if given.
+fn tree_defaults(context: &Arc<YangContext>, mtu: Option<&str>) -> DataTree {
+    let mut a = DataTree::new(Arc::clone(context));
+    ok(a.define_text(&path(NAME), "x"), "nom");
     if let Some(m) = mtu {
-        ok(a.definir_texte(&chemin(MTU), m), "mtu");
+        ok(a.define_text(&path(MTU), m), "mtu");
     }
     a
 }
 
-fn edition_mtu(contexte: &Arc<ContexteYang>, genre: GenreOperation) -> Edition {
-    let mut e = Edition::nouvelle(Arc::clone(contexte));
+fn edition_mtu(context: &Arc<YangContext>, kind: OperationKind) -> Edition {
+    let mut e = Edition::new_value(Arc::clone(context));
     ok(
-        e.ajouter(&chemin(MTU), Some(genre), Some(Valeur::Uint16(1500)), None),
+        e.add(&path(MTU), Some(kind), Some(DataValue::Uint16(1500)), None),
         "édition de mtu",
     );
     e
 }
 
-/// Mode `with-defaults` que le client retient pour ce profil et cet équipement.
-fn mode_retenu(profil: &ProfilEquipement, capacites: &Capacites) -> ModeDefauts {
-    ok(profil.reglages_effectifs(capacites), "réglages effectifs").mode_defauts
+/// Mode `with-defaults` that the client retains for this profile and this device.
+fn retained_mode(profile: &DeviceProfile, capabilities: &Capabilities) -> DefaultMode {
+    ok(
+        profile.effective_settings(capabilities),
+        "réglages effectifs",
+    )
+    .defaults_mode
 }
 
-fn capacites_defauts(base: &str, aussi: &str) -> Capacites {
+fn capabilities_defaults(base: &str, also: &str) -> Capabilities {
     let uris = [
         "urn:ietf:params:netconf:base:1.0".to_owned(),
         "urn:ietf:params:netconf:capability:candidate:1.0".to_owned(),
         format!(
-            "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode={base}&also-supported={aussi}"
+            "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode={base}&also-supported={also}"
         ),
     ];
-    ok(Capacites::depuis_uris(&uris), "capacités de l'équipement")
+    ok(Capabilities::from_uris(&uris), "capacités de l'équipement")
 }
 
 // exigence: RFC6243-2.1.3-MUST-1, RFC6243-2.1.3-MUST-2, RFC6243-2.1.3-MUST-3, RFC6243-2.1.3-MUST-4, RFC6243-2.2.3-MUST-1, RFC6243-2.3.1-MUST-1, BRIEF-PROD-3
 #[test]
-fn p09_particularites_junos_decodees() {
-    // Espaces de noms : le profil du dépôt les déclare, jamais vides.
-    let depot = profil_du_depot();
-    let noms = &depot.extensions.particularites.espaces_de_noms;
+fn p09_quirks_junos_decoded() {
+    // Namespaces: the repository profile declares them, never empty.
+    let repository = repository_profile();
+    let names = &repository.extensions.quirks.namespaces;
     assert!(
-        !noms.is_empty(),
+        !names.is_empty(),
         "le profil Junos doit déclarer ses espaces de noms"
     );
     assert!(
-        noms.iter().all(|(m, u)| !m.is_empty() && !u.is_empty()),
-        "{noms:?}"
+        names.iter().all(|(m, u)| !m.is_empty() && !u.is_empty()),
+        "{names:?}"
     );
-    // Profil inventee : la table est lue telle quelle.
-    let inventee = profil_inline(&yaml_standard());
+    // Invented profile: the table is read as is.
+    let invented = profile_inline(&yaml_standard());
     assert_eq!(
-        inventee
+        invented
             .extensions
-            .particularites
-            .espaces_de_noms
+            .quirks
+            .namespaces
             .get("junos-essai-racine")
             .map(String::as_str),
         Some("http://yang.example.test/junos-essai/racine")
     );
 
-    let contexte = contexte_defauts();
+    let context = defaults_context();
 
-    // report-all (RFC 6243 §2.1.3) : choisi par le profil, qui prime sur l'équipement.
-    let report_all = profil_inline(&yaml(
+    // report-all (RFC 6243 §2.1.3): chosen by the profile, which takes precedence over the device.
+    let report_all = profile_inline(&yaml(
         TRANSPORT,
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
-        "mode_defauts: report-all",
+        SIMPLE_STRATEGY,
+        QUIRKS,
+        "defaults_mode: report-all",
     ));
-    let caps = capacites_defauts("explicit", "report-all,trim");
-    let mode = mode_retenu(&report_all, &caps);
-    assert_eq!(mode, ModeDefauts::RapporterTout);
-    //   MUST-1 : tout nœud existe, même au défaut.
-    let sans_mtu = arbre_defauts(&contexte, None);
-    let vue = vue_recuperation(&sans_mtu, mode);
+    let caps = capabilities_defaults("explicit", "report-all,trim");
+    let mode = retained_mode(&report_all, &caps);
+    assert_eq!(mode, DefaultMode::ReportAll);
+    //   MUST-1: every node exists, even at its default.
+    let without_mtu = tree_defaults(&context, None);
+    let view = view_recovery(&without_mtu, mode);
     assert!(
-        vue.obtenir(&chemin(MTU)).is_some(),
+        view.obtain(&path(MTU)).is_some(),
         "le défaut doit être rapporté"
     );
-    //   MUST-2 : `create` d'un nœud qui porte son défaut échoue (data-exists).
-    let mut avec_mtu = arbre_defauts(&contexte, Some("1500"));
-    let refus = appliquer_edition(
-        &mut avec_mtu,
-        &edition_mtu(&contexte, GenreOperation::Creation),
-        OperationParDefaut::Fusion,
+    //   MUST-2: `create` of a node that carries its default fails (data-exists).
+    let mut with_mtu = tree_defaults(&context, Some("1500"));
+    let denial = apply_edition(
+        &mut with_mtu,
+        &edition_mtu(&context, OperationKind::Creation),
+        DefaultOperation::Merge,
     );
     assert!(
-        matches!(&refus, Err(ErreurDonnees::DonneesExistantes { .. })),
-        "{refus:?}"
+        matches!(&denial, Err(DataError::ExistingData { .. })),
+        "{denial:?}"
     );
-    assert_eq!(refus.map_err(|e| e.etiquette_netconf()), Err("data-exists"));
-    //   MUST-3 : `delete` d'un nœud qui porte son défaut réussit.
-    let mut avec_mtu = arbre_defauts(&contexte, Some("1500"));
-    let effacement = appliquer_edition(
-        &mut avec_mtu,
-        &edition_mtu(&contexte, GenreOperation::Effacement),
-        OperationParDefaut::Fusion,
+    assert_eq!(denial.map_err(|e| e.netconf_label()), Err("data-exists"));
+    //   MUST-3: `delete` of a node that carries its default succeeds.
+    let mut with_mtu = tree_defaults(&context, Some("1500"));
+    let erasure = apply_edition(
+        &mut with_mtu,
+        &edition_mtu(&context, OperationKind::Erasure),
+        DefaultOperation::Merge,
     );
-    assert!(effacement.is_ok(), "{effacement:?}");
-    //   MUST-4 : l'attribut `default` dans une édition est refusé (unknown-attribute).
-    let avec_attribut = "<r xmlns=\"urn:nos:test:wd\" xmlns:wd=\"urn:ietf:params:xml:ns:netconf:default:1.0\"><mtu wd:default=\"true\">1500</mtu></r>";
+    assert!(erasure.is_ok(), "{erasure:?}");
+    //   MUST-4: the attribute `default` in an edit is refused (unknown-attribute).
+    let with_attribute = "<r xmlns=\"urn:nos:test:wd\" xmlns:wd=\"urn:ietf:params:xml:ns:netconf:default:1.0\"><mtu wd:default=\"true\">1500</mtu></r>";
     let decode = decoder_edition_xml(
-        &contexte,
-        avec_attribut.as_bytes(),
-        &OptionsDecodage::default(),
+        &context,
+        with_attribute.as_bytes(),
+        &DecodingOptions::default(),
     );
     assert!(
-        matches!(&decode, Err(ErreurDonnees::AttributInconnu { .. })),
+        matches!(&decode, Err(DataError::UnknownAttribute { .. })),
         "{:?}",
         decode.as_ref().err()
     );
     assert_eq!(
-        decode.err().map(|e| e.etiquette_netconf()),
+        decode.err().map(|e| e.netconf_label()),
         Some("unknown-attribute")
     );
 
-    // trim (§2.2.3) : un nœud au défaut n'existe pas, un autre existe (MUST-1).
-    let trim = profil_inline(&yaml(
+    // trim (§2.2.3): a node at its default does not exist, another one does (MUST-1).
+    let trim = profile_inline(&yaml(
         TRANSPORT,
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
-        "mode_defauts: trim",
+        SIMPLE_STRATEGY,
+        QUIRKS,
+        "defaults_mode: trim",
     ));
-    let mode = mode_retenu(&trim, &caps);
-    assert_eq!(mode, ModeDefauts::Reduire);
-    let vue = vue_recuperation(&arbre_defauts(&contexte, Some("1500")), mode);
+    let mode = retained_mode(&trim, &caps);
+    assert_eq!(mode, DefaultMode::Reduce);
+    let view = view_recovery(&tree_defaults(&context, Some("1500")), mode);
     assert!(
-        vue.obtenir(&chemin(MTU)).is_none(),
+        view.obtain(&path(MTU)).is_none(),
         "défaut non rapporté en trim"
     );
     assert!(
-        vue.obtenir(&chemin(NOM)).is_some(),
+        view.obtain(&path(NAME)).is_some(),
         "valeur non défaut rapportée"
     );
-    let vue = vue_recuperation(&arbre_defauts(&contexte, Some("9000")), mode);
+    let view = view_recovery(&tree_defaults(&context, Some("9000")), mode);
     assert!(
-        vue.obtenir(&chemin(MTU)).is_some(),
+        view.obtain(&path(MTU)).is_some(),
         "valeur non défaut rapportée"
     );
 
-    // explicit (§2.3.1) : sans surcharge du profil, le mode de base de l'équipement s'applique ;
-    // un nœud posé par le client est rapporté même s'il porte son défaut (MUST-1).
-    let suit_equipement = profil_inline(&yaml_standard());
-    let mode = mode_retenu(&suit_equipement, &caps);
-    assert_eq!(mode, ModeDefauts::Explicite);
-    let pose = vue_recuperation(&arbre_defauts(&contexte, Some("1500")), mode);
+    // explicit (§2.3.1): without a profile override, the device's base mode applies;
+    // a node set by the client is reported even if it carries its default (MUST-1).
+    let follows_device = profile_inline(&yaml_standard());
+    let mode = retained_mode(&follows_device, &caps);
+    assert_eq!(mode, DefaultMode::Explicit);
+    let placed = view_recovery(&tree_defaults(&context, Some("1500")), mode);
     assert!(
-        pose.obtenir(&chemin(MTU)).is_some_and(|v| !v.est_defaut()),
+        placed.obtain(&path(MTU)).is_some_and(|v| !v.is_default()),
         "valeur posée par le client, rapportée telle quelle"
     );
-    let non_pose = vue_recuperation(&arbre_defauts(&contexte, None), mode);
+    let not_set = view_recovery(&tree_defaults(&context, None), mode);
     assert!(
-        non_pose.obtenir(&chemin(MTU)).is_none(),
+        not_set.obtain(&path(MTU)).is_none(),
         "défaut du serveur non rapporté"
     );
-    // Le même profil suit un équipement dont le mode de base est trim.
-    let caps_trim = capacites_defauts("trim", "report-all");
+    // The same profile follows a device whose base mode is trim.
+    let caps_trim = capabilities_defaults("trim", "report-all");
     assert_eq!(
-        mode_retenu(&suit_equipement, &caps_trim),
-        ModeDefauts::Reduire
+        retained_mode(&follows_device, &caps_trim),
+        DefaultMode::Reduce
     );
 }
 
 // ---------------------------------------------------------------------------------------
-// Compléments : règles de cohérence du contrat (section 2.2), hors liste imposée
+// Additional checks: consistency rules of the contract (section 2.2), outside the imposed list
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p11_strategie_incoherente_refusee() {
-    // Témoin : une stratégie cohérente avec la cible est acceptée.
-    let propre = profil_inline(&yaml_standard());
+fn p11_incoherent_strategy_refused() {
+    // Control: a strategy consistent with the target is accepted.
+    let own = profile_inline(&yaml_standard());
     assert_eq!(
-        ok(propre.strategie_ecriture_effective(), "stratégie"),
-        StrategieEcriture::CandidateCommit {
-            commit_confirme: None
+        ok(own.effective_write_strategy(), "stratégie"),
+        WriteStrategy::CandidateCommit {
+            confirmed_commit: None
         }
     );
 
-    // `running-direct` avec une cible `candidate` : refus.
-    let e = invalide(&yaml(
+    // `running-direct` with a target `candidate`: refusal.
+    let e = invalid(&yaml(
         TRANSPORT,
         MODULES,
-        "strategie_ecriture:\n  type: running-direct",
-        PARTICULARITES,
+        "write_strategy:\n  type: running-direct",
+        QUIRKS,
         "",
     ));
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
-    // `set-gnmi` sans transport gNMI : refus.
-    let e = invalide(&yaml(
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
+    // `set-gnmi` without gNMI transport: refusal.
+    let e = invalid(&yaml(
         TRANSPORT,
         MODULES,
-        "strategie_ecriture:\n  type: set-gnmi",
-        PARTICULARITES,
+        "write_strategy:\n  type: set-gnmi",
+        QUIRKS,
         "",
     ));
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
-    // `commit_confirme` : délai de 1 à 3600 secondes seulement.
-    for delai in ["0", "3601"] {
-        let e = invalide(&yaml(
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
+    // `confirmed_commit`: timeout of 1 to 3600 seconds only.
+    for timeout in ["0", "3601"] {
+        let e = invalid(&yaml(
             TRANSPORT,
             MODULES,
             &format!(
-                "strategie_ecriture:\n  type: candidate-commit\n  commit_confirme: {{ delai_s: {delai}, persist: false }}"
+                "write_strategy:\n  type: candidate-commit\n  confirmed_commit: {{ timeout_s: {timeout}, persist: false }}"
             ),
-            PARTICULARITES,
+            QUIRKS,
             "",
         ));
-        assert!(profil_invalide_citant(&e, "delai_s"), "délai {delai} : {e}");
-    }
-    for delai in ["1", "3600"] {
-        let p = profil_inline(&yaml(
-            TRANSPORT,
-            MODULES,
-            &format!(
-                "strategie_ecriture:\n  type: candidate-commit\n  commit_confirme: {{ delai_s: {delai}, persist: false }}"
-            ),
-            PARTICULARITES,
-            "",
-        ));
-        let attendu = delai.parse::<u64>().unwrap_or(0);
         assert!(
-            matches!(
-                p.strategie_ecriture_effective(),
-                Ok(StrategieEcriture::CandidateCommit { commit_confirme: Some(cc) })
-                    if cc.delai.as_secs() == attendu
-            ),
-            "délai {delai}"
+            profile_invalid_citing(&e, "delai_s"),
+            "délai {timeout} : {e}"
         );
     }
-    // `commit_confirme` avec `running-direct` : refus (running n'a pas de commit).
+    for timeout in ["1", "3600"] {
+        let p = profile_inline(&yaml(
+            TRANSPORT,
+            MODULES,
+            &format!(
+                "write_strategy:\n  type: candidate-commit\n  confirmed_commit: {{ timeout_s: {timeout}, persist: false }}"
+            ),
+            QUIRKS,
+            "",
+        ));
+        let expected = timeout.parse::<u64>().unwrap_or(0);
+        assert!(
+            matches!(
+                p.effective_write_strategy(),
+                Ok(WriteStrategy::CandidateCommit { confirmed_commit: Some(cc) })
+                    if cc.timeout.as_secs() == expected
+            ),
+            "délai {timeout}"
+        );
+    }
+    // `confirmed_commit` with `running-direct`: refusal (running has no commit).
     let running = yaml(
         TRANSPORT,
         MODULES,
-        "strategie_ecriture:\n  type: running-direct\n  commit_confirme: { delai_s: 60, persist: false }",
-        PARTICULARITES,
+        "write_strategy:\n  type: running-direct\n  confirmed_commit: { timeout_s: 60, persist: false }",
+        QUIRKS,
         "",
     )
-    .replace("datastore_cible: candidate", "datastore_cible: running");
-    let e = invalide(&running);
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
+    .replace("target_datastore: candidate", "target_datastore: running");
+    let e = invalid(&running);
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
 }
 
 // exigence: BRIEF-PROD-3
 #[test]
-fn p12_transports_declares_et_ordre() {
-    // `transport` et `transports` ensemble : refus.
-    let les_deux = yaml(
+fn p12_transports_declared_and_order() {
+    // `transport` and `transports` together: refusal.
+    let both = yaml(
         TRANSPORT,
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
+        SIMPLE_STRATEGY,
+        QUIRKS,
         "transports:\n  - { type: netconf, port: 830 }",
     );
-    let e = invalide(&les_deux);
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
-    // Deux transports de même type : refus.
-    let deux_netconf = yaml(
+    let e = invalid(&both);
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
+    // Two transports of the same type: refusal.
+    let two_netconf = yaml(
         "transports:\n  - { type: netconf, port: 830 }\n  - { type: netconf, port: 2022 }",
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
+        SIMPLE_STRATEGY,
+        QUIRKS,
         "",
     );
-    let e = invalide(&deux_netconf);
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
-    // Une liste d'un transport : valide ; le premier est le principal.
-    let une_liste = profil_inline(&yaml(
+    let e = invalid(&two_netconf);
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
+    // A list of one transport: valid; the first one is the primary.
+    let list = profile_inline(&yaml(
         "transports:\n  - { type: netconf, port: 2022 }",
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
+        SIMPLE_STRATEGY,
+        QUIRKS,
         "",
     ));
-    assert_eq!(une_liste.transports_par_priorite().len(), 1);
-    match une_liste.transport_principal() {
-        TransportProfil::Netconf(n) => assert_eq!(n.port, 2022),
-        autre => panic!("NETCONF attendu, obtenu {autre:?}"),
+    assert_eq!(list.transports_by_priority().len(), 1);
+    match list.transport_principal() {
+        ProfileTransport::Netconf(n) => assert_eq!(n.port, 2022),
+        other => panic!("NETCONF attendu, obtenu {other:?}"),
     }
-    // Un port NETCONF vaut 830 quand il n'est pas donné.
-    let sans_port = profil_inline(&yaml(
+    // A NETCONF port is 830 when not given.
+    let without_port = profile_inline(&yaml(
         "transport: { type: netconf }",
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
+        SIMPLE_STRATEGY,
+        QUIRKS,
         "",
     ));
     assert!(matches!(
-        sans_port.transport_principal(),
-        TransportProfil::Netconf(n) if n.port == 830
+        without_port.transport_principal(),
+        ProfileTransport::Netconf(n) if n.port == 830
     ));
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p13_aucun_secret_dans_un_profil() {
-    // Témoin.
-    let propre = profil_inline(&yaml_standard());
-    assert_eq!(propre.marque, "juniper");
-    for champ in ["mot_de_passe", "secret", "cle_privee", "jeton"] {
-        let e = invalide(&yaml(
+fn p13_no_secret_in_profile() {
+    // Control.
+    let own = profile_inline(&yaml_standard());
+    assert_eq!(own.brand, "juniper");
+    for field in ["mot_de_passe", "secret", "cle_privee", "jeton"] {
+        let e = invalid(&yaml(
             TRANSPORT,
             MODULES,
-            STRATEGIE_SIMPLE,
-            PARTICULARITES,
-            &format!("{champ}: valeur-d-essai"),
+            SIMPLE_STRATEGY,
+            QUIRKS,
+            &format!("{field}: valeur-d-essai"),
         ));
-        assert!(profil_invalide_citant(&e, champ), "{champ} : {e}");
-        let texte = format!("{e}");
+        assert!(profile_invalid_citing(&e, field), "{field} : {e}");
+        let text = format!("{e}");
         assert!(
-            !texte.contains("valeur-d-essai"),
-            "la valeur d'un secret ne doit pas figurer dans l'erreur : {texte}"
+            !text.contains("valeur-d-essai"),
+            "la valeur d'un secret ne doit pas figurer dans l'erreur : {text}"
         );
     }
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p14_fragments_du_kit_sous_le_dossier_du_profil() {
-    // Chemins refusés dès la lecture du texte : `..` et chemin absolu.
-    for mauvais in [
+fn p14_kit_fragments_under_profile_folder() {
+    // Paths refused as soon as the text is read: `..` and absolute path.
+    for bad in [
         "../evil.yaml",
         "fragments/../../evil.yaml",
         "/etc/evil.yaml",
     ] {
-        let e = invalide(&yaml(
+        let e = invalid(&yaml(
             TRANSPORT,
             MODULES,
-            STRATEGIE_SIMPLE,
-            PARTICULARITES,
-            &format!("kit_conformite:\n  fragments: [\"{mauvais}\"]"),
+            SIMPLE_STRATEGY,
+            QUIRKS,
+            &format!("conformance_kit:\n  fragments: [\"{bad}\"]"),
         ));
         assert!(
-            profil_invalide_citant(&e, "kit_conformite") || profil_invalide_citant(&e, "fragments"),
-            "{mauvais} : {e}"
+            profile_invalid_citing(&e, "kit_conformite") || profile_invalid_citing(&e, "fragments"),
+            "{bad} : {e}"
         );
     }
-    // Fragment absent du dossier : `charger` refuse.
-    let temp = Temporaire::nouveau();
-    let profil = yaml(
+    // Fragment absent from the folder: `do_load` refuses.
+    let temp = Temporary::new();
+    let profile = yaml(
         TRANSPORT,
         MODULES,
-        STRATEGIE_SIMPLE,
-        PARTICULARITES,
-        "kit_conformite:\n  fragments: [\"fragments/interface.yaml\"]",
+        SIMPLE_STRATEGY,
+        QUIRKS,
+        "conformance_kit:\n  fragments: [\"fragments/interface.yaml\"]",
     );
     ok(
-        fs::write(temp.chemin.join("profil.yaml"), &profil),
+        fs::write(temp.path.join("profil.yaml"), &profile),
         "profil.yaml",
     );
-    let e = erreur_de(ProfilEquipement::charger(&temp.chemin), "fragment absent");
-    assert!(matches!(e, ErreurConnexion::ProfilInvalide { .. }), "{e}");
-    // Fragment présent : accepté, et conservé dans l'ordre.
+    let e = error_of(DeviceProfile::do_load(&temp.path), "fragment absent");
+    assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e}");
+    // Fragment present: accepted, and kept in order.
     ok(
-        fs::create_dir_all(temp.chemin.join("fragments")),
+        fs::create_dir_all(temp.path.join("fragments")),
         "dossier fragments",
     );
     ok(
-        fs::write(temp.chemin.join("fragments/interface.yaml"), "a: 1\n"),
+        fs::write(temp.path.join("fragments/interface.yaml"), "a: 1\n"),
         "fragment",
     );
-    let charge = ok(
-        ProfilEquipement::charger(&temp.chemin),
-        "profil avec fragment",
-    );
+    let load = ok(DeviceProfile::do_load(&temp.path), "profil avec fragment");
     assert_eq!(
-        charge
-            .extensions
-            .kit_conformite
+        load.extensions
+            .conformance_kit
             .as_ref()
             .map(|k| k.fragments.clone()),
         Some(vec!["fragments/interface.yaml".to_owned()])
@@ -1202,15 +1199,15 @@ fn p14_fragments_du_kit_sous_le_dossier_du_profil() {
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn p15_registre_mentionne_juniper() {
-    let registre = racine_depot().join("profils/registre.yaml");
-    let texte = ok(fs::read_to_string(&registre), "profils/registre.yaml");
+fn p15_registry_mentions_juniper() {
+    let registry = root_repository().join("profils/registre.yaml");
+    let text = ok(fs::read_to_string(&registry), "profils/registre.yaml");
     assert!(
-        texte.contains("juniper-junos"),
+        text.contains("juniper-junos"),
         "le registre ne mentionne pas juniper-junos"
     );
     assert!(
-        texte.contains("nokia-sros"),
+        text.contains("nokia-sros"),
         "l'entrée de J1 ne doit pas disparaître du registre"
     );
 }

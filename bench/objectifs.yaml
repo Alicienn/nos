@@ -1,92 +1,92 @@
-# Objectifs de performance du brief (v1.0). Les valeurs viennent du brief ; aucune n'est inventée.
+# Performance targets of the brief (v1.0). The values come from the brief; none is invented.
 objectifs:
   - id: BRIEF-PERF-1
     description: Vérifier les écarts de 10 000 équipements inchangés prend au plus 120 secondes.
     mesure: ecarts_10000_inchanges
     seuil: 120
     unite: s
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-2
     description: Synchroniser 1 000 équipements de 50 000 lignes chacun prend au plus 600 secondes.
     mesure: synchro_1000x50000_lignes
     seuil: 600
     unite: s
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-2
     description: Le surcoût propre à l'outil pendant la synchronisation reste sous 10 % du temps total.
     mesure: synchro_surcout_outil
     seuil: 10
     unite: "%"
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-3
     description: Une petite transaction ajoute au plus 50 millisecondes de surcoût.
     mesure: transaction_petite_surcout
     seuil: 50
     unite: ms
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-4
     description: Déployer un service sur 500 équipements prend au plus 180 secondes.
     mesure: service_deploiement_500
     seuil: 180
     unite: s
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-5
     description: Modifier un paramètre d'un service sur 500 équipements prend au plus 30 secondes.
     mesure: service_modif_parametre_500
     seuil: 30
     unite: s
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-5
     description: Une modification de service ne touche aucun équipement non concerné.
     mesure: service_modif_equipements_non_concernes_touches
     seuil: 0
     unite: nombre
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-6
     description: Le démarrage avec 10 000 équipements prend au plus 30 secondes.
     mesure: demarrage_10000
     seuil: 30
     unite: s
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-7
     description: Une mise à jour de structure ne provoque aucune coupure de service.
     mesure: maj_structure_coupures
     seuil: 0
     unite: nombre
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-8
     description: La mémoire résidente ne dépasse jamais le plafond réglé (excès égal à zéro).
     mesure: memoire_depassement_plafond
     seuil: 0
     unite: octets
-    sens: plus_petit_meilleur
+    direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
     description: La vérification des écarts est au moins 5 fois plus rapide que NSO.
     mesure: nso_ratio_ecarts
     seuil: 5
     unite: ratio
-    sens: plus_grand_meilleur
+    direction: plus_grand_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
     description: La modification de service est au moins 5 fois plus rapide que NSO.
     mesure: nso_ratio_modif_service
     seuil: 5
     unite: ratio
-    sens: plus_grand_meilleur
+    direction: plus_grand_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
     mesure: nso_ratio_minimum_autres
     seuil: 1
     unite: ratio
-    sens: plus_grand_meilleur
+    direction: plus_grand_meilleur
     jalon: J8

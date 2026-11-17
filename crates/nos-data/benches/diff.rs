@@ -1,17 +1,17 @@
-//! Banc de mesure Criterion « diff » (WP114).
+//! Criterion "diff" measurement benchmark (WP114).
 //!
-//! Mesures requises :
-//! - `identiques_50k` : deux arbres égaux de 50 000 feuilles.
-//! - `modifie_1pc_50k` : 1 % des feuilles modifiées (500 sur 50 000).
-//! - `appliquer_50k` : application de la différence de 1 % sur 50 000 feuilles.
-//! - `ordre_utilisateur_10k` : liste ordonnée par l'utilisateur de 10 000 entrées, 10 déplacements.
+//! Required measurements:
+//! - `identical_items_50k`: two equal trees of 50 000 leaves.
+//! - `modified_1pc_50k`: 1 % of the leaves modified (500 out of 50 000).
+//! - `apply_50k`: application of the 1 % difference on 50 000 leaves.
+//! - `order_user_10k`: user-ordered list of 10 000 entries, 10 moves.
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use nos_data::arbre::{ArbreDonnees, Position};
-use nos_data::chemin::CheminDonnees;
-use nos_data::diff::{appliquer, diff};
-use nos_data::valeur::Valeur;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::diff::{apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, Position};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -34,54 +34,51 @@ module b-diff {
 }
 "#;
 
-fn ok_ou_panique<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
+fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
     match res {
         Ok(v) => v,
         Err(e) => panic!("{msg}: {e}"),
     }
 }
 
-fn bench_ctx() -> Arc<ContexteYang> {
-    let builder = ok_ou_panique(
-        ConstructeurContexte::nouveau().ajouter_module_texte(YANG_BENCH, FormatSource::Yang),
-        "chargement du modèle YANG de banc",
+fn bench_ctx() -> Arc<YangContext> {
+    let builder = ok_or_panic(
+        ContextBuilder::new().add_module_text(YANG_BENCH, FormatSource::Yang),
+        "loading bench YANG model",
     );
-    let ctx = ok_ou_panique(
-        builder.compiler(),
-        "compilation du contexte YANG pour le banc",
-    );
+    let ctx = ok_or_panic(builder.compile(), "compiling YANG context for the bench");
     Arc::new(ctx)
 }
 
-/// Prépare deux arbres de 50 000 feuilles (25 000 items x 2 feuilles : id + val).
-/// Si `modifier_1pc` est vrai, 500 items ont leur feuille `val` modifiée (1 % des 50 000 feuilles).
-fn preparer_arbres_50k(modifier_1pc: bool) -> (ArbreDonnees, ArbreDonnees) {
+/// Prepares two trees of 50 000 leaves (25 000 items x 2 leaves: id + val).
+/// If `modify_1pc` is true, 500 items have their `val` leaf modified (1 % of the 50 000 leaves).
+fn prepare_trees_50k(modify_1pc: bool) -> (DataTree, DataTree) {
     let ctx = bench_ctx();
-    let mut a = ArbreDonnees::nouveau(ctx);
+    let mut a = DataTree::new(ctx);
 
-    // 25 000 items * 2 feuilles (id, val) = 50 000 feuilles
+    // 25 000 items * 2 leaves (id, val) = 50 000 leaves
     for i in 0..25_000u32 {
-        let ch_id = ok_ou_panique(
-            CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val")),
+        let child_id = ok_or_panic(
+            DataPath::parse(&format!("/b-diff:racine/item[id='{i}']/val")),
             "chemin valide",
         );
-        ok_ou_panique(
-            a.definir_feuille(&ch_id, Valeur::Uint32(i)),
-            "définition de feuille dans l'arbre",
+        ok_or_panic(
+            a.define_leaf(&child_id, DataValue::Uint32(i)),
+            "leaf definition in the tree",
         );
     }
 
     let mut b = a.clone();
-    if modifier_1pc {
-        // Modifier 1 % des 50 000 feuilles = 500 feuilles
+    if modify_1pc {
+        // Modify 1 % of the 50 000 leaves = 500 leaves
         for i in 0..500u32 {
-            let ch_val = ok_ou_panique(
-                CheminDonnees::analyser(&format!("/b-diff:racine/item[id='{i}']/val")),
+            let child_value = ok_or_panic(
+                DataPath::parse(&format!("/b-diff:racine/item[id='{i}']/val")),
                 "chemin valide",
             );
-            ok_ou_panique(
-                b.definir_feuille(&ch_val, Valeur::Uint32(i + 1_000_000)),
-                "modification de feuille",
+            ok_or_panic(
+                b.define_leaf(&child_value, DataValue::Uint32(i + 1_000_000)),
+                "leaf change",
             );
         }
     }
@@ -89,112 +86,103 @@ fn preparer_arbres_50k(modifier_1pc: bool) -> (ArbreDonnees, ArbreDonnees) {
     (a, b)
 }
 
-/// Prépare deux arbres avec une liste utilisateur de 10 000 entrées, dont 10 déplacées.
-fn preparer_arbres_user_10k() -> (ArbreDonnees, ArbreDonnees) {
+/// Prepares two trees with a user list of 10 000 entries, of which 10 are moved.
+fn prepare_user_trees_10k() -> (DataTree, DataTree) {
     let ctx = bench_ctx();
-    let mut a = ArbreDonnees::nouveau(ctx);
+    let mut a = DataTree::new(ctx);
 
     for i in 0..10_000u32 {
-        let ch = ok_ou_panique(
-            CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{i}']")),
-            "chemin de règle valide",
+        let cur_path = ok_or_panic(
+            DataPath::parse(&format!("/b-diff:racine/regle[seq='{i}']")),
+            "valid rule path",
         );
-        ok_ou_panique(
-            a.placer(&ch, Position::Dernier),
-            "placement en dernier dans la liste",
+        ok_or_panic(
+            a.place(&cur_path, Position::Last),
+            "placement last in the list",
         );
     }
 
     let mut b = a.clone();
-    // 10 déplacements vers la tête
+    // 10 moves to the head
     for i in 0..10u32 {
         let seq = 5000 + i * 100;
-        let ch = ok_ou_panique(
-            CheminDonnees::analyser(&format!("/b-diff:racine/regle[seq='{seq}']")),
-            "chemin de déplacement valide",
+        let cur_path = ok_or_panic(
+            DataPath::parse(&format!("/b-diff:racine/regle[seq='{seq}']")),
+            "valid move path",
         );
-        ok_ou_panique(b.placer(&ch, Position::Premier), "déplacement en premier");
+        ok_or_panic(b.place(&cur_path, Position::First), "move first");
     }
 
     (a, b)
 }
 
-fn identiques_50k(c: &mut Criterion) {
-    let (a, b) = preparer_arbres_50k(false);
-    // Vérification hors de la boucle mesurée.
-    let d = ok_ou_panique(diff(&a, &b), "diff de configs identiques");
+fn identical_items_50k(c: &mut Criterion) {
+    let (a, b) = prepare_trees_50k(false);
+    // Verification outside the measured loop.
+    let d = ok_or_panic(diff(&a, &b), "diff of identical configs");
     assert!(
-        d.est_vide(),
-        "deux arbres égaux doivent donner une différence vide"
+        d.is_empty(),
+        "two equal trees must give an empty difference"
     );
     c.bench_function("identiques_50k", |bencher| {
         bencher.iter(|| {
-            let d = ok_ou_panique(
+            let d = ok_or_panic(
                 diff(black_box(&a), black_box(&b)),
-                "diff de configs identiques",
+                "diff of identical configs",
             );
             black_box(d);
         });
     });
 }
 
-fn modifie_1pc_50k(c: &mut Criterion) {
-    let (a, b) = preparer_arbres_50k(true);
-    // Vérification hors de la boucle mesurée : 500 feuilles modifiées, rien d'autre.
-    let d = ok_ou_panique(diff(&a, &b), "diff de configs modifiées de 1%");
-    assert_eq!(d.resume().modifies, 500);
-    assert_eq!(d.changements().len(), 500);
+fn modified_1pc_50k(c: &mut Criterion) {
+    let (a, b) = prepare_trees_50k(true);
+    // Verification outside the measured loop: 500 modified leaves, nothing else.
+    let d = ok_or_panic(diff(&a, &b), "diff of configs changed by 1%");
+    assert_eq!(d.summary().modifies, 500);
+    assert_eq!(d.changes().len(), 500);
     c.bench_function("modifie_1pc_50k", |bencher| {
         bencher.iter(|| {
-            let d = ok_ou_panique(
+            let d = ok_or_panic(
                 diff(black_box(&a), black_box(&b)),
-                "diff de configs modifiées de 1%",
+                "diff of configs changed by 1%",
             );
             black_box(d);
         });
     });
 }
 
-fn appliquer_50k(c: &mut Criterion) {
-    let (a, b) = preparer_arbres_50k(true);
-    let d = ok_ou_panique(diff(&a, &b), "calcul du diff de 1%");
-    // Vérification hors de la boucle mesurée : appliquer la différence à A donne B (I7).
-    let mut verifie = a.clone();
-    ok_ou_panique(appliquer(&mut verifie, &d), "appliquer doit rendre Ok");
-    assert_eq!(verifie, b, "l'application du diff doit donner b");
+fn apply_50k(c: &mut Criterion) {
+    let (a, b) = prepare_trees_50k(true);
+    let d = ok_or_panic(diff(&a, &b), "computing diff of 1%");
+    // Verification outside the measured loop: applying the difference to A yields B (I7).
+    let mut verified = a.clone();
+    ok_or_panic(apply(&mut verified, &d), "apply must return Ok");
+    assert_eq!(verified, b, "applying the diff must yield b");
     c.bench_function("appliquer_50k", |bencher| {
         bencher.iter_batched(
             || a.clone(),
-            |mut arbre| {
-                ok_ou_panique(
-                    appliquer(&mut arbre, black_box(&d)),
-                    "appliquer doit rendre Ok",
-                );
-                black_box(arbre);
+            |mut tree| {
+                ok_or_panic(apply(&mut tree, black_box(&d)), "apply must return Ok");
+                black_box(tree);
             },
             BatchSize::SmallInput,
         );
     });
 }
 
-fn ordre_utilisateur_10k(c: &mut Criterion) {
-    let (a, b) = preparer_arbres_user_10k();
-    // Vérification hors de la boucle mesurée : 10 entrées déplacées (I10), et I7.
-    let d = ok_ou_panique(diff(&a, &b), "diff sur liste utilisateur");
-    assert_eq!(d.resume().deplaces, 10);
-    assert_eq!(d.changements().len(), 10);
-    let mut verifie = a.clone();
-    ok_ou_panique(
-        appliquer(&mut verifie, &d),
-        "appliquer sur liste utilisateur",
-    );
-    assert_eq!(verifie, b);
+fn order_user_10k(c: &mut Criterion) {
+    let (a, b) = prepare_user_trees_10k();
+    // Verification outside the measured loop: 10 moved entries (I10), and I7.
+    let d = ok_or_panic(diff(&a, &b), "diff on user list");
+    assert_eq!(d.summary().moved, 10);
+    assert_eq!(d.changes().len(), 10);
+    let mut verified = a.clone();
+    ok_or_panic(apply(&mut verified, &d), "apply on user list");
+    assert_eq!(verified, b);
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {
-            let d = ok_ou_panique(
-                diff(black_box(&a), black_box(&b)),
-                "diff sur liste utilisateur",
-            );
+            let d = ok_or_panic(diff(black_box(&a), black_box(&b)), "diff on user list");
             black_box(d);
         });
     });
@@ -203,6 +191,6 @@ fn ordre_utilisateur_10k(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(10);
-    targets = identiques_50k, modifie_1pc_50k, appliquer_50k, ordre_utilisateur_10k
+    targets = identical_items_50k, modified_1pc_50k, apply_50k, order_user_10k
 }
 criterion_main!(benches);

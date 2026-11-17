@@ -1,13 +1,13 @@
-//! Justifications de non-applicabilité NSO pour le périmètre J7 de `nos-devices`.
+//! NSO non-applicability justifications for the J7 scope of `nos-devices`.
 
-// Le contrat WP702 §10 limite ADMINSTATE-09 à l'écoute de notifications quand la configuration est verrouillée;
-// le contrôle des écritures de transaction, lectures et RPC n'est pas un comportement livré par ce contrat.
-// exigence-na: NSO-DEVICE-ADMINSTATE-09 WP702 §10 ne spécifie que l'écoute des notifications en état config-locked.
+// Contract WP702 §10 limits ADMINSTATE-09 to listening for notifications when the configuration is locked;
+// control of transaction writes, reads and RPCs is not a behaviour delivered by this contract.
+// exigence-na: NSO-DEVICE-ADMINSTATE-09 WP702 §10 only specifies listening for notifications in the config-locked state.
 
-// Le contrat WP702 §2.6 réutilise les identifiants chiffrés déjà présents dans l'inventaire;
-// il ne spécifie ni ne modifie le stockage des noms distants ou des méthodes d'authentification.
-// exigence-na: NSO-DEVICE-AUTHGROUP-06 WP702 §2.6 réutilise les identifiants J1 sans spécifier leur stockage.
+// Contract WP702 §2.6 reuses the encrypted credentials already present in the inventory;
+// it neither specifies nor changes the storage of remote names or authentication methods.
+// exigence-na: NSO-DEVICE-AUTHGROUP-06 WP702 §2.6 reuses the J1 credentials without specifying their storage.
 
-// Le contrat WP702 §10 limite DATASTORE-04 à la détection sur running et indique que candidate
-// est traitée par l'orchestrateur; la copie running vers candidate avant tentative n'est pas spécifiée ici.
-// exigence-na: NSO-DEVICE-DATASTORE-04 WP702 §10 ne spécifie que la détection running, candidate relevant de l'orchestrateur.
+// Contract WP702 §10 limits DATASTORE-04 to detection on running and states that candidate
+// is handled by the orchestrator; copying running to candidate before an attempt is not specified here.
+// exigence-na: NSO-DEVICE-DATASTORE-04 WP702 §10 only specifies running detection, candidate being the orchestrator's concern.

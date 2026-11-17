@@ -1,0 +1,57 @@
+# Example correspondence file for the generic REST adapter using a project-authored synthetic service.
+# base_url is a profile setting, not a file setting.
+auth: bearer
+
+resources:
+  - path: /nos-rest-example:inventory/item
+    list:
+      method: GET
+      url: "{base_url}/items"
+      read_pointer: /items
+      success_codes: [200]
+    get:
+      method: GET
+      url: "{base_url}/items/{id}"
+      read_pointer: ""
+      success_codes: [200]
+    create:
+      method: POST
+      url: "{base_url}/items"
+      body: '{"id": {id}, "name": {name}, "quantity": {quantity}}'
+      success_codes: [201]
+    replace:
+      method: PUT
+      url: "{base_url}/items/{id}"
+      body: '{"name": {name}, "quantity": {quantity}}'
+      success_codes: [200, 204]
+    update:
+      method: PATCH
+      url: "{base_url}/items/{id}"
+      body: '{{fields}}'
+      success_codes: [200, 204]
+    delete:
+      method: DELETE
+      url: "{base_url}/items/{id}"
+      success_codes: [200, 204]
+
+pagination:
+  style: link_header
+
+fingerprint:
+  source: etag
+  url: "{base_url}/items"
+
+state:
+  - path: /nos-rest-example:service-state
+    get:
+      method: GET
+      url: "{base_url}/status"
+      read_pointer: ""
+
+actions: []
+
+notifications:
+  style: poll
+  interval_s: 30
+
+rollback: inverse

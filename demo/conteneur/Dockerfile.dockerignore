@@ -1,0 +1,12 @@
+target/
+.git/
+.claude/
+agentwork/
+connaissances/
+docs/
+bench/
+fuzz/
+**/.env
+**/.env.*
+**/*.key
+**/*.pem

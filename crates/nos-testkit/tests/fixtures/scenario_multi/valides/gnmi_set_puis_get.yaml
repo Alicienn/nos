@@ -1,5 +1,5 @@
 version: 1
-nom: gnmi_set_puis_get
+name: gnmi_set_puis_get
 description: "Étape gnmi set suivie de get : l'effet persiste ; supprimer passe avant mettre_a_jour"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.4-MUST-1]
 cibles:
@@ -11,73 +11,73 @@ cibles:
           interface:
             - name: eth1
               config: {name: eth1, mtu: 1500, description: lien}
-etapes:
-  - nom: ecrire_mtu
-    cible: eq
+steps:
+  - name: ecrire_mtu
+    target: eq
     gnmi:
       set:
         mettre_a_jour:
-          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9000}
-    attendu:
+          - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
+    expected:
       ok: true
-  - nom: relire_mtu
-    cible: eq
+  - name: relire_mtu
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+    expected:
       valeurs: [9000]
-  - nom: remplacer_config
-    cible: eq
+  - name: remplacer_config
+    target: eq
     gnmi:
       set:
         remplacer:
-          - chemin: "openconfig:/interfaces/interface[name=eth1]/config"
-            valeur: {name: eth1, mtu: 1400}
-    attendu:
+          - path: "openconfig:/interfaces/interface[name=eth1]/config"
+            value: {name: eth1, mtu: 1400}
+    expected:
       ok: true
-  - nom: relire_config
-    cible: eq
+  - name: relire_config
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config"]
-    attendu:
+    expected:
       valeurs:
         - {name: eth1, mtu: 1400}
-  - nom: description_disparue
-    cible: eq
+  - name: description_disparue
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/description"]
-    attendu:
+    expected:
       code_grpc: NOT_FOUND
-  - nom: supprimer_puis_ecrire
-    cible: eq
+  - name: supprimer_puis_ecrire
+    target: eq
     gnmi:
       set:
         mettre_a_jour:
-          - {chemin: "openconfig:/interfaces/interface[name=eth1]/config/mtu", valeur: 9100}
-        supprimer: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+          - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9100}
+        delete: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+    expected:
       ok: true
-  - nom: relire_apres_ordre
-    cible: eq
+  - name: relire_apres_ordre
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+    expected:
       valeurs: [9100]
-  - nom: supprimer_entree
-    cible: eq
+  - name: supprimer_entree
+    target: eq
     gnmi:
       set:
-        supprimer: ["openconfig:/interfaces/interface[name=eth1]"]
-    attendu:
+        delete: ["openconfig:/interfaces/interface[name=eth1]"]
+    expected:
       ok: true
-  - nom: entree_disparue
-    cible: eq
+  - name: entree_disparue
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-    attendu:
+    expected:
       code_grpc: NOT_FOUND

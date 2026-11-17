@@ -1,46 +1,44 @@
-//! Propriétés (WP318T) du recalcul partiel : `MoteurRecalcul::{instances_touchees, recalculer}`
-//! (contrat WP302, §7, invariants `R1` et `R2`).
+//! Properties (WP318T) of the partial recalculation: `RecalculationEngine::{touched_instances, recalculate}`
+//! (contract WP302, §7, invariants `R1` and `R2`).
 //!
-//! Écrites contre les signatures et la documentation du contrat final, sans lire `recalcul.rs`. Les
-//! services de test sont ceux de `recalcul.rs` (rappels Rust qui déclarent leurs dépendances comme le
-//! ferait `Template::dependances()`), avec quatre genres d'instances choisis pour que `R1` soit fausse
-//! si une règle manque :
+//! Written against the signatures and the documentation of the final contract, without reading `recalculation.rs`. The
+//! test services are those of `recalculation.rs` (Rust callbacks that declare their dependencies as
+//! `Template::dependencies()` would), with four kinds of instances chosen so that `R1` is false
+//! if a rule is missing:
 //!
-//! - `vpn` : lit `/globaux/as` (dépendance par chemin absolu) ;
-//! - `tunnel` : change de racine pour lire une classe de `/politiques/qos` : dépendance « tout »
-//!   (`"/"`), sans quoi une classe modifiée serait oubliée ;
-//! - `pont` : lit une entrée de `/liens/lien` désignée par sa clé : dépendance = l'entrée de liste, sans
-//!   quoi un `debit` modifié serait oublié ;
-//! - `opaque` : ne déclare rien (`"/"` par défaut).
+//! - `vpn`: reads `/global_values/as` (dependency by absolute path);
+//! - `tunnel`: changes root to read a class of `/politiques/qos`: "everything" dependency
+//!   (`"/"`), otherwise a modified class would be forgotten;
+//! - `bridge`: reads an entry of `/links/link` designated by its key: dependency = the list entry, otherwise
+//!   a modified `throughput` would be forgotten;
+//! - `opaque`: declares nothing (`"/"` by default).
 //!
-//! Chaque cas engendre 1 à 12 équipements, 1 à 6 instances et 1 à 3 modifications des données
-//! (changement de l'AS, d'une classe, d'un lien global, d'un débit de vpn, ajout ou retrait d'un lien
-//! de vpn, instance supprimée...). Chaque propriété appelle `MoteurRecalcul::indexer` en premier.
+//! Each case generates 1 to 12 devices, 1 to 6 instances and 1 to 3 data changes
+//! (change of the AS, of a class, of a global link, of a vpn bandwidth, addition or removal of a
+//! vpn link, instance deleted...). Each property calls `RecalculationEngine::index` first.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::diff::{Difference, diff};
-use nos_data::valeur::Valeur;
-use nos_services::cycle::{CycleServices, EntreeCycle, OperationService, PlanService};
-use nos_services::erreurs::ErreurService;
-use nos_services::memoire::{EtatEquipements, IdInstance, MemoireService};
-use nos_services::recalcul::MoteurRecalcul;
-use nos_services::servicepoint::{Implementation, RappelService, RegistreServicePoint};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_data::value::DataValue;
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
+use nos_services::errors::ServiceError;
+use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
+use nos_services::recalculation::RecalculationEngine;
+use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::OperationTemplate;
-use nos_services::template::evaluation::{
-    ContexteTemplate, EffetEquipement, Effets, FournisseurSchemas,
-};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const MODULE_SVC: &str = "nos-wp318t-svc";
-const MODULE_EQ: &str = "nos-wp318t-eq";
+const MODULE_DEVICE: &str = "nos-wp318t-eq";
 const POINT_VPN: &str = "wp318t-vpn";
 const POINT_TUNNEL: &str = "wp318t-tunnel";
-const POINT_PONT: &str = "wp318t-pont";
+const BRIDGE_PROBE: &str = "wp318t-pont";
 const POINT_OPAQUE: &str = "wp318t-opaque";
 
 const YANG_NCS: &str = r#"module tailf-ncs {
@@ -95,7 +93,7 @@ const YANG_SVC: &str = r#"module nos-wp318t-svc {
 }
 "#;
 
-const YANG_EQ: &str = r#"module nos-wp318t-eq {
+const YANG_DEV: &str = r#"module nos-wp318t-eq {
   yang-version 1.1;
   namespace "urn:nos:wp318t:eq";
   prefix e;
@@ -106,588 +104,601 @@ const YANG_EQ: &str = r#"module nos-wp318t-eq {
 }
 "#;
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn chemin(texte: &str) -> CheminDonnees {
-    ok(CheminDonnees::analyser(texte), texte)
+fn path(text: &str) -> DataPath {
+    ok(DataPath::parse(text), text)
 }
 
-fn id_de(liste: &str, nom: &str) -> IdInstance {
-    IdInstance::depuis_chemin(&chemin(&format!("/{MODULE_SVC}:{liste}[name='{nom}']")))
+fn id_of(list: &str, name: &str) -> IdInstance {
+    IdInstance::from_path(&path(&format!("/{MODULE_SVC}:{list}[name='{name}']")))
 }
 
-fn dependances_texte(textes: &[&str]) -> Vec<String> {
-    textes.iter().map(|t| (*t).to_owned()).collect()
+fn dependencies_text(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|t| (*t).to_owned()).collect()
 }
 
 // ---------------------------------------------------------------------------------------
-// Services de test (rappels Rust)
+// Test services (Rust callbacks)
 // ---------------------------------------------------------------------------------------
 
-fn echec(point: &str, raison: impl std::fmt::Display) -> ErreurService {
-    ErreurService::RappelEchoue {
+fn failure(point: &str, reason: impl std::fmt::Display) -> ServiceError {
+    ServiceError::CallbackFailed {
         point: point.to_owned(),
-        raison: raison.to_string(),
+        reason: reason.to_string(),
     }
 }
 
-fn effet(
+fn effect(
     point: &str,
-    equipement: &str,
-    texte: &str,
-    valeur: Option<Valeur>,
-) -> Result<EffetEquipement, ErreurService> {
-    Ok(EffetEquipement {
-        equipement: equipement.to_owned(),
-        chemin: CheminDonnees::analyser(texte).map_err(|e| echec(point, e))?,
-        operation: OperationTemplate::Fusion,
-        valeur,
+    device: &str,
+    text: &str,
+    value: Option<DataValue>,
+) -> Result<DeviceEffect, ServiceError> {
+    Ok(DeviceEffect {
+        device: device.to_owned(),
+        path: DataPath::parse(text).map_err(|e| failure(point, e))?,
+        operation: OperationTemplate::Merge,
+        value,
         insertion: None,
     })
 }
 
-fn lire_u32(
-    point: &str,
-    donnees: &ArbreDonnees,
-    texte: &str,
-) -> Result<Option<u32>, ErreurService> {
-    let c = CheminDonnees::analyser(texte).map_err(|e| echec(point, e))?;
-    Ok(
-        match donnees.obtenir(&c).and_then(|v| v.valeur().cloned()) {
-            Some(Valeur::Uint32(n)) => Some(n),
-            _ => None,
-        },
-    )
+fn read_u32(point: &str, data: &DataTree, text: &str) -> Result<Option<u32>, ServiceError> {
+    let c = DataPath::parse(text).map_err(|e| failure(point, e))?;
+    Ok(match data.obtain(&c).and_then(|v| v.value().cloned()) {
+        Some(DataValue::Uint32(n)) => Some(n),
+        _ => None,
+    })
 }
 
-/// Valeurs texte des feuilles `name`, `equipement`, `classe`, `lien` de l'instance.
-fn feuilles_texte(
+/// Text values of the leaves `name`, `device`, `class_name`, `link` of the instance.
+fn leaves_text(
     point: &str,
-    contexte: &ContexteTemplate<'_>,
-) -> Result<BTreeMap<String, String>, ErreurService> {
-    let vue = contexte
-        .donnees()
-        .obtenir(contexte.instance())
-        .ok_or_else(|| echec(point, "instance absente des données"))?;
-    let mut feuilles = BTreeMap::new();
-    for enfant in vue.enfants() {
-        if let Some(Valeur::Chaine(texte)) = enfant.valeur() {
-            feuilles.insert(enfant.nom().to_owned(), texte.clone());
+    context: &TemplateContext<'_>,
+) -> Result<BTreeMap<String, String>, ServiceError> {
+    let view = context
+        .data()
+        .obtain(context.instance())
+        .ok_or_else(|| failure(point, "instance absente des données"))?;
+    let mut leaves = BTreeMap::new();
+    for child in view.children() {
+        if let Some(DataValue::Chain(text)) = child.value() {
+            leaves.insert(child.name().to_owned(), text.clone());
         }
     }
-    Ok(feuilles)
+    Ok(leaves)
 }
 
-fn champ<'a>(
+fn field<'a>(
     point: &str,
-    feuilles: &'a BTreeMap<String, String>,
-    nom: &str,
-) -> Result<&'a String, ErreurService> {
-    feuilles
-        .get(nom)
-        .ok_or_else(|| echec(point, format!("feuille {nom} absente")))
+    leaves: &'a BTreeMap<String, String>,
+    name: &str,
+) -> Result<&'a String, ServiceError> {
+    leaves
+        .get(name)
+        .ok_or_else(|| failure(point, format!("feuille {name} absente")))
 }
 
-/// `vpn` : une interface `<nom du vpn>` par équipement de ses `lien`, plus l'AS commun. Lit
-/// `/globaux/as`.
-struct RappelVpn;
+/// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
+/// `/global_values/as`.
+struct VpnCallback;
 
-impl RappelService for RappelVpn {
-    fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
-        let donnees = contexte.donnees();
-        let vue = donnees
-            .obtenir(contexte.instance())
-            .ok_or_else(|| echec(POINT_VPN, "instance absente des données"))?;
-        let mut nom = None;
-        let mut liens = Vec::new();
-        for enfant in vue.enfants() {
-            match (enfant.nom(), enfant.valeur()) {
-                ("name", Some(Valeur::Chaine(texte))) => nom = Some(texte.clone()),
+impl ServiceCallback for VpnCallback {
+    fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        let data = context.data();
+        let view = data
+            .obtain(context.instance())
+            .ok_or_else(|| failure(POINT_VPN, "instance absente des données"))?;
+        let mut name = None;
+        let mut links = Vec::new();
+        for child in view.children() {
+            match (child.name(), child.value()) {
+                ("name", Some(DataValue::Chain(text))) => name = Some(text.clone()),
                 ("lien", _) => {
-                    let mut equipement = None;
-                    let mut debit = None;
-                    for f in enfant.enfants() {
-                        match (f.nom(), f.valeur()) {
-                            ("equipement", Some(Valeur::Chaine(t))) => equipement = Some(t.clone()),
-                            ("debit", Some(Valeur::Uint32(n))) => debit = Some(*n),
+                    let mut device = None;
+                    let mut throughput = None;
+                    for f in child.children() {
+                        match (f.name(), f.value()) {
+                            ("equipement", Some(DataValue::Chain(t))) => device = Some(t.clone()),
+                            ("debit", Some(DataValue::Uint32(n))) => throughput = Some(*n),
                             _ => {}
                         }
                     }
-                    if let Some(e) = equipement {
-                        liens.push((e, debit));
+                    if let Some(e) = device {
+                        links.push((e, throughput));
                     }
                 }
                 _ => {}
             }
         }
-        let nom = nom.ok_or_else(|| echec(POINT_VPN, "nom absent"))?;
-        let as_global = lire_u32(POINT_VPN, donnees, &format!("/{MODULE_SVC}:globaux/as"))?;
-        let mut effets = Vec::new();
-        for (equipement, debit) in liens {
+        let name = name.ok_or_else(|| failure(POINT_VPN, "nom absent"))?;
+        let as_global = read_u32(POINT_VPN, data, &format!("/{MODULE_SVC}:globaux/as"))?;
+        let mut effects = Vec::new();
+        for (device, throughput) in links {
             if let Some(a) = as_global {
-                effets.push(effet(
+                effects.push(effect(
                     POINT_VPN,
-                    &equipement,
-                    &format!("/{MODULE_EQ}:conf/as"),
-                    Some(Valeur::Uint32(a)),
+                    &device,
+                    &format!("/{MODULE_DEVICE}:conf/as"),
+                    Some(DataValue::Uint32(a)),
                 )?);
             }
-            let interface = format!("/{MODULE_EQ}:conf/interface[nom='{nom}']");
-            effets.push(effet(POINT_VPN, &equipement, &interface, None)?);
-            if let Some(d) = debit {
-                effets.push(effet(
+            let interface = format!("/{MODULE_DEVICE}:conf/interface[nom='{name}']");
+            effects.push(effect(POINT_VPN, &device, &interface, None)?);
+            if let Some(d) = throughput {
+                effects.push(effect(
                     POINT_VPN,
-                    &equipement,
+                    &device,
                     &format!("{interface}/debit"),
-                    Some(Valeur::Uint32(d)),
+                    Some(DataValue::Uint32(d)),
                 )?);
             }
         }
-        Ok(Effets::nouveau(effets))
+        Ok(Effects::new(effects))
     }
 
-    fn dependances(&self) -> Vec<String> {
-        dependances_texte(&["/globaux/as", "debit"])
+    fn dependencies(&self) -> Vec<String> {
+        dependencies_text(&["/globaux/as", "debit"])
     }
 }
 
-/// `tunnel` : lit la classe `/politiques/qos/classe[nom=<classe>]/debit` après un changement de
-/// racine. Un template qui fait cela déclare la dépendance « tout » (`"/"`, §7, décision B3).
-struct RappelTunnel;
+/// `tunnel`: reads the class `/politiques/qos/class_name[name=<class_name>]/throughput` after a change of
+/// root. A template that does this declares the "everything" dependency (`"/"`, §7, decision B3).
+struct TunnelCallback;
 
-impl RappelService for RappelTunnel {
-    fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
-        let feuilles = feuilles_texte(POINT_TUNNEL, contexte)?;
-        let nom = champ(POINT_TUNNEL, &feuilles, "name")?;
-        let equipement = champ(POINT_TUNNEL, &feuilles, "equipement")?;
-        let classe = champ(POINT_TUNNEL, &feuilles, "classe")?;
-        let debit = lire_u32(
+impl ServiceCallback for TunnelCallback {
+    fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        let leaves = leaves_text(POINT_TUNNEL, context)?;
+        let name = field(POINT_TUNNEL, &leaves, "name")?;
+        let device = field(POINT_TUNNEL, &leaves, "equipement")?;
+        let class_name = field(POINT_TUNNEL, &leaves, "classe")?;
+        let throughput = read_u32(
             POINT_TUNNEL,
-            contexte.donnees(),
-            &format!("/{MODULE_SVC}:politiques/qos/classe[nom='{classe}']/debit"),
+            context.data(),
+            &format!("/{MODULE_SVC}:politiques/qos/classe[nom='{class_name}']/debit"),
         )?;
-        let interface = format!("/{MODULE_EQ}:conf/interface[nom='t-{nom}']");
-        let mut effets = vec![effet(POINT_TUNNEL, equipement, &interface, None)?];
-        if let Some(d) = debit {
-            effets.push(effet(
+        let interface = format!("/{MODULE_DEVICE}:conf/interface[nom='t-{name}']");
+        let mut effects = vec![effect(POINT_TUNNEL, device, &interface, None)?];
+        if let Some(d) = throughput {
+            effects.push(effect(
                 POINT_TUNNEL,
-                equipement,
+                device,
                 &format!("{interface}/debit"),
-                Some(Valeur::Uint32(d)),
+                Some(DataValue::Uint32(d)),
             )?);
         }
-        Ok(Effets::nouveau(effets))
+        Ok(Effects::new(effects))
     }
 
-    fn dependances(&self) -> Vec<String> {
-        dependances_texte(&["classe", "/"])
+    fn dependencies(&self) -> Vec<String> {
+        dependencies_text(&["classe", "/"])
     }
 }
 
-/// `pont` : lit `debit` dans l'entrée `/liens/lien[nom=<lien>]` désignée par sa clé. Le template
-/// équivalent lit la clé `/liens/lien/nom` (le contexte passe à l'entrée) puis `debit` en relatif.
-struct RappelPont;
+/// `bridge`: reads `throughput` in the entry `/links/link[name=<link>]` designated by its key. The equivalent
+/// template reads the key `/links/link/name` (the context moves to the entry) then `throughput` relatively.
+struct BridgeCallback;
 
-impl RappelService for RappelPont {
-    fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
-        let feuilles = feuilles_texte(POINT_PONT, contexte)?;
-        let nom = champ(POINT_PONT, &feuilles, "name")?;
-        let equipement = champ(POINT_PONT, &feuilles, "equipement")?;
-        let lien = champ(POINT_PONT, &feuilles, "lien")?;
-        let debit = lire_u32(
-            POINT_PONT,
-            contexte.donnees(),
-            &format!("/{MODULE_SVC}:liens/lien[nom='{lien}']/debit"),
+impl ServiceCallback for BridgeCallback {
+    fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        let leaves = leaves_text(BRIDGE_PROBE, context)?;
+        let name = field(BRIDGE_PROBE, &leaves, "name")?;
+        let device = field(BRIDGE_PROBE, &leaves, "equipement")?;
+        let link = field(BRIDGE_PROBE, &leaves, "lien")?;
+        let throughput = read_u32(
+            BRIDGE_PROBE,
+            context.data(),
+            &format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"),
         )?;
-        let interface = format!("/{MODULE_EQ}:conf/interface[nom='p-{nom}']");
-        let mut effets = vec![effet(POINT_PONT, equipement, &interface, None)?];
-        if let Some(d) = debit {
-            effets.push(effet(
-                POINT_PONT,
-                equipement,
+        let interface = format!("/{MODULE_DEVICE}:conf/interface[nom='p-{name}']");
+        let mut effects = vec![effect(BRIDGE_PROBE, device, &interface, None)?];
+        if let Some(d) = throughput {
+            effects.push(effect(
+                BRIDGE_PROBE,
+                device,
                 &format!("{interface}/debit"),
-                Some(Valeur::Uint32(d)),
+                Some(DataValue::Uint32(d)),
             )?);
         }
-        Ok(Effets::nouveau(effets))
+        Ok(Effects::new(effects))
     }
 
-    fn dependances(&self) -> Vec<String> {
-        dependances_texte(&["/liens/lien/nom", "lien"])
+    fn dependencies(&self) -> Vec<String> {
+        dependencies_text(&["/liens/lien/nom", "lien"])
     }
 }
 
-/// `opaque` : ne déclare **aucune** dépendance (valeur par défaut du trait : `["/"]`) ; écrit toujours
-/// la même chose.
-struct RappelOpaque;
+/// `opaque`: declares **no** dependency (default value of the trait: `["/"]`); always writes
+/// the same thing.
+struct OpaqueCallback;
 
-impl RappelService for RappelOpaque {
-    fn creer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurService> {
-        let feuilles = feuilles_texte(POINT_OPAQUE, contexte)?;
-        let nom = champ(POINT_OPAQUE, &feuilles, "name")?;
-        let equipement = champ(POINT_OPAQUE, &feuilles, "equipement")?;
-        let interface = format!("/{MODULE_EQ}:conf/interface[nom='o-{nom}']");
-        Ok(Effets::nouveau(vec![
-            effet(POINT_OPAQUE, equipement, &interface, None)?,
-            effet(
+impl ServiceCallback for OpaqueCallback {
+    fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        let leaves = leaves_text(POINT_OPAQUE, context)?;
+        let name = field(POINT_OPAQUE, &leaves, "name")?;
+        let device = field(POINT_OPAQUE, &leaves, "equipement")?;
+        let interface = format!("/{MODULE_DEVICE}:conf/interface[nom='o-{name}']");
+        Ok(Effects::new(vec![
+            effect(POINT_OPAQUE, device, &interface, None)?,
+            effect(
                 POINT_OPAQUE,
-                equipement,
+                device,
                 &format!("{interface}/debit"),
-                Some(Valeur::Uint32(1)),
+                Some(DataValue::Uint32(1)),
             )?,
         ]))
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Les données de service, sous forme d'une description qu'on modifie puis qu'on construit
+// The service data, as a description that is modified and then built
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
-struct Donnees {
+struct Data {
     as_global: Option<u32>,
     classes: BTreeMap<String, u32>,
-    liens: BTreeMap<String, u32>,
+    links: BTreeMap<String, u32>,
     note: Option<String>,
     vpns: BTreeMap<String, BTreeMap<String, u32>>,
     tunnels: BTreeMap<String, (String, String)>,
-    ponts: BTreeMap<String, (String, String)>,
-    opaques: BTreeMap<String, String>,
+    bridges: BTreeMap<String, (String, String)>,
+    opaque_items: BTreeMap<String, String>,
 }
 
-impl Donnees {
-    /// Ajoute le vpn `nom` sur les `equipements`, tous avec le même débit.
-    /// Arbre de la vue de données.
-    fn arbre(&self, svc: &Arc<ContexteYang>) -> ArbreDonnees {
-        let mut a = ArbreDonnees::nouveau(Arc::clone(svc));
+impl Data {
+    /// Adds the vpn `name` to the `devices`, all with the same bandwidth.
+    /// Data view tree.
+    fn tree(&self, svc: &Arc<YangContext>) -> DataTree {
+        let mut a = DataTree::new(Arc::clone(svc));
         if let Some(v) = self.as_global {
             ok(
-                a.definir_feuille(
-                    &chemin(&format!("/{MODULE_SVC}:globaux/as")),
-                    Valeur::Uint32(v),
+                a.define_leaf(
+                    &path(&format!("/{MODULE_SVC}:globaux/as")),
+                    DataValue::Uint32(v),
                 ),
                 "as",
             );
         }
-        for (classe, debit) in &self.classes {
-            let c = chemin(&format!(
-                "/{MODULE_SVC}:politiques/qos/classe[nom='{classe}']/debit"
+        for (class_name, throughput) in &self.classes {
+            let c = path(&format!(
+                "/{MODULE_SVC}:politiques/qos/classe[nom='{class_name}']/debit"
             ));
-            ok(a.definir_feuille(&c, Valeur::Uint32(*debit)), "classe");
+            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "classe");
         }
-        for (lien, debit) in &self.liens {
-            let c = chemin(&format!("/{MODULE_SVC}:liens/lien[nom='{lien}']/debit"));
-            ok(a.definir_feuille(&c, Valeur::Uint32(*debit)), "lien global");
+        for (link, throughput) in &self.links {
+            let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
+            ok(
+                a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                "lien global",
+            );
         }
         if let Some(note) = &self.note {
-            let c = chemin(&format!("/{MODULE_SVC}:reserve/note"));
-            ok(a.definir_feuille(&c, Valeur::Chaine(note.clone())), "note");
+            let c = path(&format!("/{MODULE_SVC}:reserve/note"));
+            ok(a.define_leaf(&c, DataValue::Chain(note.clone())), "note");
         }
-        for (nom, liens) in &self.vpns {
+        for (name, links) in &self.vpns {
             ok(
-                a.creer(&chemin(&format!("/{MODULE_SVC}:vpn[name='{nom}']"))),
+                a.create(&path(&format!("/{MODULE_SVC}:vpn[name='{name}']"))),
                 "vpn",
             );
-            for (equipement, debit) in liens {
-                let c = chemin(&format!(
-                    "/{MODULE_SVC}:vpn[name='{nom}']/lien[equipement='{equipement}']/debit"
+            for (device, throughput) in links {
+                let c = path(&format!(
+                    "/{MODULE_SVC}:vpn[name='{name}']/lien[equipement='{device}']/debit"
                 ));
-                ok(a.definir_feuille(&c, Valeur::Uint32(*debit)), "lien du vpn");
+                ok(
+                    a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                    "lien du vpn",
+                );
             }
         }
-        for (nom, (equipement, classe)) in &self.tunnels {
-            let base = format!("/{MODULE_SVC}:tunnel[name='{nom}']");
+        for (name, (device, class_name)) in &self.tunnels {
+            let base = format!("/{MODULE_SVC}:tunnel[name='{name}']");
             ok(
-                a.definir_feuille(
-                    &chemin(&format!("{base}/equipement")),
-                    Valeur::Chaine(equipement.clone()),
+                a.define_leaf(
+                    &path(&format!("{base}/equipement")),
+                    DataValue::Chain(device.clone()),
                 ),
                 "tunnel",
             );
             ok(
-                a.definir_feuille(
-                    &chemin(&format!("{base}/classe")),
-                    Valeur::Chaine(classe.clone()),
+                a.define_leaf(
+                    &path(&format!("{base}/classe")),
+                    DataValue::Chain(class_name.clone()),
                 ),
                 "tunnel",
             );
         }
-        for (nom, (equipement, lien)) in &self.ponts {
-            let base = format!("/{MODULE_SVC}:pont[name='{nom}']");
+        for (name, (device, link)) in &self.bridges {
+            let base = format!("/{MODULE_SVC}:pont[name='{name}']");
             ok(
-                a.definir_feuille(
-                    &chemin(&format!("{base}/equipement")),
-                    Valeur::Chaine(equipement.clone()),
+                a.define_leaf(
+                    &path(&format!("{base}/equipement")),
+                    DataValue::Chain(device.clone()),
                 ),
                 "pont",
             );
             ok(
-                a.definir_feuille(
-                    &chemin(&format!("{base}/lien")),
-                    Valeur::Chaine(lien.clone()),
+                a.define_leaf(
+                    &path(&format!("{base}/lien")),
+                    DataValue::Chain(link.clone()),
                 ),
                 "pont",
             );
         }
-        for (nom, equipement) in &self.opaques {
-            let c = chemin(&format!("/{MODULE_SVC}:opaque[name='{nom}']/equipement"));
+        for (name, device) in &self.opaque_items {
+            let c = path(&format!("/{MODULE_SVC}:opaque[name='{name}']/equipement"));
             ok(
-                a.definir_feuille(&c, Valeur::Chaine(equipement.clone())),
+                a.define_leaf(&c, DataValue::Chain(device.clone())),
                 "opaque",
             );
         }
         a
     }
 
-    /// Instances de service décrites, avec leur point.
+    /// Described service instances, with their point.
     fn instances(&self) -> Vec<(IdInstance, &'static str)> {
         let mut v = Vec::new();
-        v.extend(self.vpns.keys().map(|n| (id_de("vpn", n), POINT_VPN)));
+        v.extend(self.vpns.keys().map(|n| (id_of("vpn", n), POINT_VPN)));
         v.extend(
             self.tunnels
                 .keys()
-                .map(|n| (id_de("tunnel", n), POINT_TUNNEL)),
+                .map(|n| (id_of("tunnel", n), POINT_TUNNEL)),
         );
-        v.extend(self.ponts.keys().map(|n| (id_de("pont", n), POINT_PONT)));
         v.extend(
-            self.opaques
+            self.bridges
                 .keys()
-                .map(|n| (id_de("opaque", n), POINT_OPAQUE)),
+                .map(|n| (id_of("pont", n), BRIDGE_PROBE)),
+        );
+        v.extend(
+            self.opaque_items
+                .keys()
+                .map(|n| (id_of("opaque", n), POINT_OPAQUE)),
         );
         v
     }
 
-    /// Les opérations `Creer` de toutes les instances.
-    fn operations_creer(&self) -> Vec<OperationService> {
+    /// The `Create` operations of all instances.
+    fn operations_create(&self) -> Vec<OperationService> {
         self.instances()
             .into_iter()
-            .map(|(instance, point)| OperationService::Creer {
+            .map(|(instance, point)| OperationService::Create {
                 instance,
                 point: point.to_owned(),
             })
             .collect()
     }
 
-    /// Dépendances déclarées par l'implémentation de chaque instance.
-    fn dependances(&self) -> Vec<(IdInstance, Vec<String>)> {
+    /// Dependencies declared by the implementation of each instance.
+    fn dependencies(&self) -> Vec<(IdInstance, Vec<String>)> {
         let mut v = Vec::new();
         v.extend(
             self.vpns
                 .keys()
-                .map(|n| (id_de("vpn", n), RappelVpn.dependances())),
+                .map(|n| (id_of("vpn", n), VpnCallback.dependencies())),
         );
         v.extend(
             self.tunnels
                 .keys()
-                .map(|n| (id_de("tunnel", n), RappelTunnel.dependances())),
+                .map(|n| (id_of("tunnel", n), TunnelCallback.dependencies())),
         );
         v.extend(
-            self.ponts
+            self.bridges
                 .keys()
-                .map(|n| (id_de("pont", n), RappelPont.dependances())),
+                .map(|n| (id_of("pont", n), BridgeCallback.dependencies())),
         );
         v.extend(
-            self.opaques
+            self.opaque_items
                 .keys()
-                .map(|n| (id_de("opaque", n), RappelOpaque.dependances())),
+                .map(|n| (id_of("opaque", n), OpaqueCallback.dependencies())),
         );
         v
     }
 }
 
-/// Moteur dont l'index suit les dépendances déclarées par les rappels des instances décrites. Premier
-/// appel du service dans chaque test.
-fn moteur_pour(donnees: &Donnees) -> MoteurRecalcul {
-    let mut moteur = MoteurRecalcul::nouveau();
-    for (instance, dependances) in donnees.dependances() {
-        moteur.indexer(&instance, &dependances);
+/// Engine whose index tracks the dependencies declared by the callbacks of the described instances. First
+/// call of the service in each test.
+fn engine_for(data: &Data) -> RecalculationEngine {
+    let mut engine = RecalculationEngine::new();
+    for (instance, dependencies) in data.dependencies() {
+        engine.index(&instance, &dependencies);
     }
-    moteur
+    engine
 }
 
 // ---------------------------------------------------------------------------------------
-// Le monde : schémas, registre, cycle
+// The world: schemas, registry, lifecycle
 // ---------------------------------------------------------------------------------------
 
-struct Fournisseur {
-    schema: Arc<ContexteYang>,
-    noms: Vec<String>,
+struct Provider {
+    schema: Arc<YangContext>,
+    names: Vec<String>,
 }
 
-impl FournisseurSchemas for Fournisseur {
-    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>> {
-        self.noms
+impl SchemasProvider for Provider {
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+        self.names
             .iter()
-            .any(|n| n == equipement)
+            .any(|n| n == device)
             .then(|| Arc::clone(&self.schema))
     }
 
-    fn profil(&self, equipement: &str) -> Option<String> {
-        self.noms
+    fn profile(&self, device: &str) -> Option<String> {
+        self.names
             .iter()
-            .any(|n| n == equipement)
+            .any(|n| n == device)
             .then(|| "profil-wp318t".to_owned())
     }
 
-    fn equipements(&self) -> Vec<String> {
-        self.noms.clone()
+    fn devices(&self) -> Vec<String> {
+        self.names.clone()
     }
 }
 
-fn contexte_yang(modules: &[&str]) -> Arc<ContexteYang> {
-    let mut constructeur = ConstructeurContexte::nouveau();
-    for texte in modules {
-        constructeur = ok(
-            constructeur.ajouter_module_texte(texte, FormatSource::Yang),
+fn yang_context(modules: &[&str]) -> Arc<YangContext> {
+    let mut builder = ContextBuilder::new();
+    for text in modules {
+        builder = ok(
+            builder.add_module_text(text, FormatSource::Yang),
             "module YANG",
         );
     }
-    Arc::new(ok(constructeur.compiler(), "compilation YANG"))
+    Arc::new(ok(builder.compile(), "compilation YANG"))
 }
 
-static CONTEXTES: OnceLock<(Arc<ContexteYang>, Arc<ContexteYang>)> = OnceLock::new();
+static CONTEXTS: OnceLock<(Arc<YangContext>, Arc<YangContext>)> = OnceLock::new();
 
-struct Monde {
-    svc: Arc<ContexteYang>,
-    eq: Arc<ContexteYang>,
+struct World {
+    svc: Arc<YangContext>,
+    eq: Arc<YangContext>,
     cycle: CycleServices,
-    noms: Vec<String>,
+    names: Vec<String>,
 }
 
-impl Monde {
-    fn nouveau(noms: Vec<String>) -> Monde {
-        let (svc, eq) = CONTEXTES
+impl World {
+    fn new(names: Vec<String>) -> World {
+        let (svc, eq) = CONTEXTS
             .get_or_init(|| {
                 (
-                    contexte_yang(&[YANG_NCS, YANG_SVC]),
-                    contexte_yang(&[YANG_EQ]),
+                    yang_context(&[YANG_NCS, YANG_SVC]),
+                    yang_context(&[YANG_DEV]),
                 )
             })
             .clone();
-        let registre = Arc::new(RegistreServicePoint::nouveau());
+        let registry = Arc::new(ServicePointRegistry::new());
         ok(
-            registre.enregistrer(POINT_VPN, Implementation::Rappel(Arc::new(RappelVpn))),
+            registry.record(POINT_VPN, Implementation::Callback(Arc::new(VpnCallback))),
             "point vpn",
         );
         ok(
-            registre.enregistrer(POINT_TUNNEL, Implementation::Rappel(Arc::new(RappelTunnel))),
+            registry.record(
+                POINT_TUNNEL,
+                Implementation::Callback(Arc::new(TunnelCallback)),
+            ),
             "point tunnel",
         );
         ok(
-            registre.enregistrer(POINT_PONT, Implementation::Rappel(Arc::new(RappelPont))),
+            registry.record(
+                BRIDGE_PROBE,
+                Implementation::Callback(Arc::new(BridgeCallback)),
+            ),
             "point pont",
         );
         ok(
-            registre.enregistrer(POINT_OPAQUE, Implementation::Rappel(Arc::new(RappelOpaque))),
+            registry.record(
+                POINT_OPAQUE,
+                Implementation::Callback(Arc::new(OpaqueCallback)),
+            ),
             "point opaque",
         );
-        let schemas: Arc<dyn FournisseurSchemas> = Arc::new(Fournisseur {
+        let schemas: Arc<dyn SchemasProvider> = Arc::new(Provider {
             schema: Arc::clone(&eq),
-            noms: noms.clone(),
+            names: names.clone(),
         });
-        Monde {
+        World {
             svc,
             eq,
-            cycle: CycleServices::nouveau(registre, schemas),
-            noms,
+            cycle: CycleServices::new(registry, schemas),
+            names,
         }
     }
 
-    /// Une config vide par équipement.
-    fn configs_vides(&self) -> EtatEquipements {
-        self.noms
+    /// One empty config per device.
+    fn empty_configs(&self) -> DevicesState {
+        self.names
             .iter()
-            .map(|n| (n.clone(), ArbreDonnees::nouveau(Arc::clone(&self.eq))))
+            .map(|n| (n.clone(), DataTree::new(Arc::clone(&self.eq))))
             .collect()
     }
 }
 
-/// Copie des configs `base` où les équipements du plan prennent leur config voulue.
-fn avec_cibles(base: &EtatEquipements, plan: &PlanService) -> EtatEquipements {
+/// Copy of the configs `base` where the plan's devices take their desired config.
+fn with_targets(base: &DevicesState, plan: &PlanService) -> DevicesState {
     let mut configs = base.clone();
-    for (equipement, cible) in plan.cibles() {
-        configs.insert(equipement.clone(), cible.clone());
+    for (device, target) in plan.targets() {
+        configs.insert(device.clone(), target.clone());
     }
     configs
 }
 
-/// État du service après un cycle : données, configs et mémoire.
-struct Etat {
-    donnees: ArbreDonnees,
-    spec: Donnees,
-    configs: EtatEquipements,
-    memoire: MemoireService,
+/// Service state after a cycle: data, configs and memory.
+struct State {
+    data: DataTree,
+    spec: Data,
+    configs: DevicesState,
+    memory: ServiceMemory,
 }
 
-/// Crée toutes les instances de `spec` (un seul `calculer`), sans cible externe.
-fn creer_tout(monde: &Monde, spec: Donnees) -> (Etat, PlanService) {
-    let donnees = spec.arbre(&monde.svc);
-    let configs = monde.configs_vides();
-    let memoire = MemoireService::nouvelle();
-    let operations = spec.operations_creer();
+/// Creates all instances of `spec` (a single `compute`), with in-process simulators.
+fn create_all(world: &World, spec: Data) -> (State, PlanService) {
+    let data = spec.tree(&world.svc);
+    let configs = world.empty_configs();
+    let memory = ServiceMemory::new_value();
+    let operations = spec.operations_create();
     let plan = ok(
-        monde.cycle.calculer(&EntreeCycle {
-            donnees: &donnees,
+        world.cycle.compute(&CycleEntry {
+            data: &data,
             configs: &configs,
-            memoire: &memoire,
+            memory: &memory,
             operations: &operations,
         }),
         "calculer (création)",
     );
-    let etat = Etat {
-        configs: avec_cibles(&configs, &plan),
-        memoire: plan.memoire_apres().clone(),
-        donnees,
+    let state = State {
+        configs: with_targets(&configs, &plan),
+        memory: plan.memory_after().clone(),
+        data,
         spec,
     };
-    (etat, plan)
+    (state, plan)
 }
 
 // ---------------------------------------------------------------------------------------
-// Le cas engendré
+// The generated case
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 enum Inst {
     Vpn(Vec<(u8, u32)>),
     Tunnel(u8, u8),
-    Pont(u8, u8),
+    Bridge(u8, u8),
     Opaque(u8),
 }
 
 #[derive(Debug, Clone)]
-enum Modif {
+enum Modification {
     SetAs(Option<u32>),
-    SetClasse(u8, u32),
-    RetirerClasse(u8),
-    SetLienGlobal(u8, u32),
-    RetirerLienGlobal(u8),
+    SetClass(u8, u32),
+    RemoveClass(u8),
+    SetGlobalLink(u8, u32),
+    RemoveGlobalLink(u8),
     SetNote(u8),
-    VpnDebit(u8, u8, u32),
-    VpnAjout(u8, u8, u32),
-    VpnRetrait(u8, u8),
+    VpnThroughput(u8, u8, u32),
+    VpnAdd(u8, u8, u32),
+    VpnRemoval(u8, u8),
     SetTunnel(u8, u8),
-    SetPont(u8, u8),
-    Supprimer(u8),
+    SetBridge(u8, u8),
+    Delete(u8),
 }
 
 #[derive(Debug, Clone)]
-struct Cas {
-    equipements: usize,
+struct Case {
+    devices: usize,
     as_global: Option<u32>,
     classes: Vec<u32>,
-    liens: Vec<u32>,
+    links: Vec<u32>,
     instances: Vec<Inst>,
-    modifs: Vec<Modif>,
+    modifications: Vec<Modification>,
 }
 
-fn nom_equipement(n: usize, i: u8) -> String {
+fn device_name(n: usize, i: u8) -> String {
     format!("r{:05}", usize::from(i) % n + 1)
 }
 
-fn ieme<V>(m: &BTreeMap<String, V>, i: u8) -> Option<String> {
+fn nth<V>(m: &BTreeMap<String, V>, i: u8) -> Option<String> {
     if m.is_empty() {
         None
     } else {
@@ -695,287 +706,282 @@ fn ieme<V>(m: &BTreeMap<String, V>, i: u8) -> Option<String> {
     }
 }
 
-impl Cas {
-    fn noms(&self) -> Vec<String> {
-        (1..=self.equipements).map(|i| format!("r{i:05}")).collect()
+impl Case {
+    fn names(&self) -> Vec<String> {
+        (1..=self.devices).map(|i| format!("r{i:05}")).collect()
     }
 
-    /// Données avant les modifications.
-    fn avant(&self) -> Donnees {
-        let n = self.equipements;
-        let mut d = Donnees {
+    /// Data before the changes.
+    fn prior(&self) -> Data {
+        let n = self.devices;
+        let mut d = Data {
             as_global: self.as_global,
             note: Some("a".to_owned()),
-            ..Donnees::default()
+            ..Data::default()
         };
         for (k, v) in self.classes.iter().enumerate() {
             d.classes.insert(format!("c{k}"), *v);
         }
-        for (k, v) in self.liens.iter().enumerate() {
-            d.liens.insert(format!("l{k}"), *v);
+        for (k, v) in self.links.iter().enumerate() {
+            d.links.insert(format!("l{k}"), *v);
         }
         for (k, inst) in self.instances.iter().enumerate() {
-            let nom = format!("i{k}");
+            let name = format!("i{k}");
             match inst {
-                Inst::Vpn(liens) => {
-                    let table = liens
+                Inst::Vpn(links) => {
+                    let table = links
                         .iter()
-                        .map(|(e, debit)| (nom_equipement(n, *e), *debit))
+                        .map(|(e, throughput)| (device_name(n, *e), *throughput))
                         .collect();
-                    d.vpns.insert(nom, table);
+                    d.vpns.insert(name, table);
                 }
                 Inst::Tunnel(e, c) => {
                     d.tunnels.insert(
-                        nom,
-                        (nom_equipement(n, *e), format!("c{}", usize::from(*c) % 4)),
+                        name,
+                        (device_name(n, *e), format!("c{}", usize::from(*c) % 4)),
                     );
                 }
-                Inst::Pont(e, l) => {
-                    d.ponts.insert(
-                        nom,
-                        (nom_equipement(n, *e), format!("l{}", usize::from(*l) % 4)),
+                Inst::Bridge(e, l) => {
+                    d.bridges.insert(
+                        name,
+                        (device_name(n, *e), format!("l{}", usize::from(*l) % 4)),
                     );
                 }
                 Inst::Opaque(e) => {
-                    d.opaques.insert(nom, nom_equipement(n, *e));
+                    d.opaque_items.insert(name, device_name(n, *e));
                 }
             }
         }
         d
     }
 
-    /// Données après les modifications (sans effet quand une modification ne s'applique pas).
-    fn apres(&self, avant: &Donnees) -> Donnees {
-        let n = self.equipements;
-        let mut d = avant.clone();
-        for m in &self.modifs {
+    /// Data after the changes (no effect when a change does not apply).
+    fn after(&self, prior: &Data) -> Data {
+        let n = self.devices;
+        let mut d = prior.clone();
+        for m in &self.modifications {
             match m {
-                Modif::SetAs(v) => d.as_global = *v,
-                Modif::SetClasse(k, v) => {
+                Modification::SetAs(v) => d.as_global = *v,
+                Modification::SetClass(k, v) => {
                     d.classes.insert(format!("c{}", usize::from(*k) % 4), *v);
                 }
-                Modif::RetirerClasse(k) => {
+                Modification::RemoveClass(k) => {
                     d.classes.remove(&format!("c{}", usize::from(*k) % 4));
                 }
-                Modif::SetLienGlobal(k, v) => {
-                    d.liens.insert(format!("l{}", usize::from(*k) % 4), *v);
+                Modification::SetGlobalLink(k, v) => {
+                    d.links.insert(format!("l{}", usize::from(*k) % 4), *v);
                 }
-                Modif::RetirerLienGlobal(k) => {
-                    d.liens.remove(&format!("l{}", usize::from(*k) % 4));
+                Modification::RemoveGlobalLink(k) => {
+                    d.links.remove(&format!("l{}", usize::from(*k) % 4));
                 }
-                Modif::SetNote(k) => d.note = Some(format!("n{k}")),
-                Modif::VpnDebit(i, j, v) => {
-                    if let Some(nom) = ieme(&d.vpns, *i)
-                        && let Some(liens) = d.vpns.get_mut(&nom)
-                        && let Some(e) = ieme(liens, *j)
+                Modification::SetNote(k) => d.note = Some(format!("n{k}")),
+                Modification::VpnThroughput(i, j, v) => {
+                    if let Some(name) = nth(&d.vpns, *i)
+                        && let Some(links) = d.vpns.get_mut(&name)
+                        && let Some(e) = nth(links, *j)
                     {
-                        liens.insert(e, *v);
+                        links.insert(e, *v);
                     }
                 }
-                Modif::VpnAjout(i, e, v) => {
-                    if let Some(nom) = ieme(&d.vpns, *i)
-                        && let Some(liens) = d.vpns.get_mut(&nom)
+                Modification::VpnAdd(i, e, v) => {
+                    if let Some(name) = nth(&d.vpns, *i)
+                        && let Some(links) = d.vpns.get_mut(&name)
                     {
-                        liens.insert(nom_equipement(n, *e), *v);
+                        links.insert(device_name(n, *e), *v);
                     }
                 }
-                Modif::VpnRetrait(i, j) => {
-                    if let Some(nom) = ieme(&d.vpns, *i)
-                        && let Some(liens) = d.vpns.get_mut(&nom)
-                        && liens.len() > 1
-                        && let Some(e) = ieme(liens, *j)
+                Modification::VpnRemoval(i, j) => {
+                    if let Some(name) = nth(&d.vpns, *i)
+                        && let Some(links) = d.vpns.get_mut(&name)
+                        && links.len() > 1
+                        && let Some(e) = nth(links, *j)
                     {
-                        liens.remove(&e);
+                        links.remove(&e);
                     }
                 }
-                Modif::SetTunnel(i, c) => {
-                    if let Some(nom) = ieme(&d.tunnels, *i)
-                        && let Some(t) = d.tunnels.get_mut(&nom)
+                Modification::SetTunnel(i, c) => {
+                    if let Some(name) = nth(&d.tunnels, *i)
+                        && let Some(t) = d.tunnels.get_mut(&name)
                     {
                         t.1 = format!("c{}", usize::from(*c) % 4);
                     }
                 }
-                Modif::SetPont(i, l) => {
-                    if let Some(nom) = ieme(&d.ponts, *i)
-                        && let Some(p) = d.ponts.get_mut(&nom)
+                Modification::SetBridge(i, l) => {
+                    if let Some(name) = nth(&d.bridges, *i)
+                        && let Some(p) = d.bridges.get_mut(&name)
                     {
                         p.1 = format!("l{}", usize::from(*l) % 4);
                     }
                 }
-                Modif::Supprimer(i) => supprimer_instance(&mut d, usize::from(*i)),
+                Modification::Delete(i) => delete_instance(&mut d, usize::from(*i)),
             }
         }
         d
     }
 }
 
-/// Supprime la `i`-ième instance (modulo leur nombre) tant qu'il en reste au moins une autre.
-fn supprimer_instance(d: &mut Donnees, i: usize) {
-    let total = d.vpns.len() + d.tunnels.len() + d.ponts.len() + d.opaques.len();
+/// Deletes the `i`-th instance (modulo their count) as long as at least one other remains.
+fn delete_instance(d: &mut Data, i: usize) {
+    let total = d.vpns.len() + d.tunnels.len() + d.bridges.len() + d.opaque_items.len();
     if total < 2 {
         return;
     }
-    let mut rang = i % total;
-    if rang < d.vpns.len() {
-        if let Some(cle) = d.vpns.keys().nth(rang).cloned() {
-            d.vpns.remove(&cle);
+    let mut rank = i % total;
+    if rank < d.vpns.len() {
+        if let Some(key) = d.vpns.keys().nth(rank).cloned() {
+            d.vpns.remove(&key);
         }
         return;
     }
-    rang -= d.vpns.len();
-    if rang < d.tunnels.len() {
-        if let Some(cle) = d.tunnels.keys().nth(rang).cloned() {
-            d.tunnels.remove(&cle);
+    rank -= d.vpns.len();
+    if rank < d.tunnels.len() {
+        if let Some(key) = d.tunnels.keys().nth(rank).cloned() {
+            d.tunnels.remove(&key);
         }
         return;
     }
-    rang -= d.tunnels.len();
-    if rang < d.ponts.len() {
-        if let Some(cle) = d.ponts.keys().nth(rang).cloned() {
-            d.ponts.remove(&cle);
+    rank -= d.tunnels.len();
+    if rank < d.bridges.len() {
+        if let Some(key) = d.bridges.keys().nth(rank).cloned() {
+            d.bridges.remove(&key);
         }
         return;
     }
-    rang -= d.ponts.len();
-    if let Some(cle) = d.opaques.keys().nth(rang).cloned() {
-        d.opaques.remove(&cle);
+    rank -= d.bridges.len();
+    if let Some(key) = d.opaque_items.keys().nth(rank).cloned() {
+        d.opaque_items.remove(&key);
     }
 }
 
-fn strategie_instance() -> impl Strategy<Value = Inst> {
+fn instance_strategy() -> impl Strategy<Value = Inst> {
     prop_oneof![
         3 => prop::collection::vec((any::<u8>(), 1u32..6), 1..4).prop_map(Inst::Vpn),
         3 => (any::<u8>(), any::<u8>()).prop_map(|(e, c)| Inst::Tunnel(e, c)),
-        3 => (any::<u8>(), any::<u8>()).prop_map(|(e, l)| Inst::Pont(e, l)),
+        3 => (any::<u8>(), any::<u8>()).prop_map(|(e, l)| Inst::Bridge(e, l)),
         1 => any::<u8>().prop_map(Inst::Opaque),
     ]
 }
 
-fn strategie_modif() -> impl Strategy<Value = Modif> {
+fn modification_strategy() -> impl Strategy<Value = Modification> {
     prop_oneof![
-        2 => prop::option::of(65000u32..65003).prop_map(Modif::SetAs),
-        3 => (any::<u8>(), 1u32..8).prop_map(|(k, v)| Modif::SetClasse(k, v)),
-        1 => any::<u8>().prop_map(Modif::RetirerClasse),
-        3 => (any::<u8>(), 1u32..8).prop_map(|(k, v)| Modif::SetLienGlobal(k, v)),
-        1 => any::<u8>().prop_map(Modif::RetirerLienGlobal),
-        2 => any::<u8>().prop_map(Modif::SetNote),
-        2 => (any::<u8>(), any::<u8>(), 1u32..8).prop_map(|(i, j, v)| Modif::VpnDebit(i, j, v)),
-        1 => (any::<u8>(), any::<u8>(), 1u32..8).prop_map(|(i, e, v)| Modif::VpnAjout(i, e, v)),
-        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, j)| Modif::VpnRetrait(i, j)),
-        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, c)| Modif::SetTunnel(i, c)),
-        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, l)| Modif::SetPont(i, l)),
-        1 => any::<u8>().prop_map(Modif::Supprimer),
+        2 => prop::option::of(65000u32..65003).prop_map(Modification::SetAs),
+        3 => (any::<u8>(), 1u32..8).prop_map(|(k, v)| Modification::SetClass(k, v)),
+        1 => any::<u8>().prop_map(Modification::RemoveClass),
+        3 => (any::<u8>(), 1u32..8).prop_map(|(k, v)| Modification::SetGlobalLink(k, v)),
+        1 => any::<u8>().prop_map(Modification::RemoveGlobalLink),
+        2 => any::<u8>().prop_map(Modification::SetNote),
+        2 => (any::<u8>(), any::<u8>(), 1u32..8).prop_map(|(i, j, v)| Modification::VpnThroughput(i, j, v)),
+        1 => (any::<u8>(), any::<u8>(), 1u32..8).prop_map(|(i, e, v)| Modification::VpnAdd(i, e, v)),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, j)| Modification::VpnRemoval(i, j)),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, c)| Modification::SetTunnel(i, c)),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(i, l)| Modification::SetBridge(i, l)),
+        1 => any::<u8>().prop_map(Modification::Delete),
     ]
 }
 
-fn strategie_cas() -> impl Strategy<Value = Cas> {
+fn case_strategy() -> impl Strategy<Value = Case> {
     (
         1usize..=12,
         prop::option::of(65000u32..65003),
         prop::collection::vec(1u32..8, 4),
         prop::collection::vec(1u32..8, 4),
-        prop::collection::vec(strategie_instance(), 1..=6),
-        prop::collection::vec(strategie_modif(), 1..=3),
+        prop::collection::vec(instance_strategy(), 1..=6),
+        prop::collection::vec(modification_strategy(), 1..=3),
     )
         .prop_map(
-            |(equipements, as_global, classes, liens, instances, modifs)| Cas {
-                equipements,
+            |(devices, as_global, classes, links, instances, modifications)| Case {
+                devices,
                 as_global,
                 classes,
-                liens,
+                links,
                 instances,
-                modifs,
+                modifications,
             },
         )
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution d'un cas
+// Running a case
 // ---------------------------------------------------------------------------------------
 
 struct Execution {
-    monde: Monde,
-    avant: Etat,
-    /// État obtenu en créant d'un coup toutes les instances sur les données d'après (référence).
-    complet: Etat,
-    touchees: BTreeSet<IdInstance>,
+    world: World,
+    prior: State,
+    /// State obtained by creating all instances at once on the data after (reference).
+    complete: State,
+    touched: BTreeSet<IdInstance>,
     plan: PlanService,
 }
 
-fn executer(cas: &Cas) -> Execution {
-    let avant = cas.avant();
-    let apres = cas.apres(&avant);
-    // Premier appel du service : l'index des dépendances.
-    let moteur = moteur_pour(&avant);
-    let monde = Monde::nouveau(cas.noms());
-    let (etat, _) = creer_tout(&monde, avant);
-    let arbre_apres = apres.arbre(&monde.svc);
-    let difference: Difference = ok(diff(&etat.donnees, &arbre_apres), "différence des données");
-    let touchees = moteur.instances_touchees(&difference, &etat.memoire);
+fn execute(case: &Case) -> Execution {
+    let prior = case.prior();
+    let after = case.after(&prior);
+    // First service call: the dependency index.
+    let engine = engine_for(&prior);
+    let world = World::new(case.names());
+    let (state, _) = create_all(&world, prior);
+    let tree_after = after.tree(&world.svc);
+    let difference: Difference = ok(diff(&state.data, &tree_after), "différence des données");
+    let touched = engine.touched_instances(&difference, &state.memory);
     let plan = ok(
-        moteur.recalculer(
-            &monde.cycle,
-            &EntreeCycle {
-                donnees: &arbre_apres,
-                configs: &etat.configs,
-                memoire: &etat.memoire,
+        engine.recalculate(
+            &world.cycle,
+            &CycleEntry {
+                data: &tree_after,
+                configs: &state.configs,
+                memory: &state.memory,
                 operations: &[],
             },
             &difference,
         ),
         "recalculer",
     );
-    let (complet, _) = creer_tout(&monde, apres);
+    let (complete, _) = create_all(&world, after);
     Execution {
-        monde,
-        avant: etat,
-        complet,
-        touchees,
+        world,
+        prior: state,
+        complete,
+        touched,
         plan,
     }
 }
 
-fn config_de(configs: &EtatEquipements, monde: &Monde, equipement: &str) -> ArbreDonnees {
+fn config_of(configs: &DevicesState, world: &World, device: &str) -> DataTree {
     configs
-        .get(equipement)
+        .get(device)
         .cloned()
-        .unwrap_or_else(|| ArbreDonnees::nouveau(Arc::clone(&monde.eq)))
+        .unwrap_or_else(|| DataTree::new(Arc::clone(&world.eq)))
 }
 
-fn memes_configs(monde: &Monde, a: &EtatEquipements, b: &EtatEquipements) -> bool {
-    monde.noms.iter().all(|nom| {
-        let (x, y) = (config_de(a, monde, nom), config_de(b, monde, nom));
-        ok(diff(&x, &y), "différence de configs").est_vide()
+fn same_configs(world: &World, a: &DevicesState, b: &DevicesState) -> bool {
+    world.names.iter().all(|name| {
+        let (x, y) = (config_of(a, world, name), config_of(b, world, name));
+        ok(diff(&x, &y), "différence de configs").is_empty()
     })
 }
 
-/// Configs voulues par l'instance seule (créée sur des équipements vides) ; vides si l'instance
-/// n'existe pas dans `etat`.
-fn evaluer_seule(
-    monde: &Monde,
-    etat: &Etat,
-    instance: &IdInstance,
-    point: &str,
-) -> EtatEquipements {
-    if !etat.spec.instances().iter().any(|(i, _)| i == instance) {
-        return EtatEquipements::new();
+/// Desired configs by the instance alone (created on empty devices); empty if the instance
+/// does not exist in `state`.
+fn evaluate_only(world: &World, state: &State, instance: &IdInstance, point: &str) -> DevicesState {
+    if !state.spec.instances().iter().any(|(i, _)| i == instance) {
+        return DevicesState::new();
     }
-    let configs = monde.configs_vides();
-    let memoire = MemoireService::nouvelle();
-    let operations = [OperationService::Creer {
+    let configs = world.empty_configs();
+    let memory = ServiceMemory::new_value();
+    let operations = [OperationService::Create {
         instance: instance.clone(),
         point: point.to_owned(),
     }];
     let plan = ok(
-        monde.cycle.calculer(&EntreeCycle {
-            donnees: &etat.donnees,
+        world.cycle.compute(&CycleEntry {
+            data: &state.data,
             configs: &configs,
-            memoire: &memoire,
+            memory: &memory,
             operations: &operations,
         }),
         "calculer (instance seule)",
     );
-    plan.cibles().clone()
+    plan.targets().clone()
 }
 
 proptest! {
@@ -983,57 +989,57 @@ proptest! {
 
     // exigence: BRIEF-TEST-2, BRIEF-PERF-5
     #[test]
-    fn prop_recalcul_seuls_equipements_concernes(cas in strategie_cas()) {
-        let e = executer(&cas);
-        // Les équipements du plan sont exactement ceux dont la config change vraiment.
-        let attendus: BTreeSet<String> = e
-            .monde
-            .noms
+    fn prop_recalcul_seuls_equipements_concernes(case in case_strategy()) {
+        let e = execute(&case);
+        // The plan's devices are exactly those whose config really changes.
+        let expected_all: BTreeSet<String> = e
+            .world
+            .names
             .iter()
-            .filter(|nom| {
-                let avant = config_de(&e.avant.configs, &e.monde, nom);
-                let apres = config_de(&e.complet.configs, &e.monde, nom);
-                !ok(diff(&avant, &apres), "différence").est_vide()
+            .filter(|name| {
+                let prior = config_of(&e.prior.configs, &e.world, name);
+                let after = config_of(&e.complete.configs, &e.world, name);
+                !ok(diff(&prior, &after), "différence").is_empty()
             })
             .cloned()
             .collect();
-        prop_assert_eq!(e.plan.equipements_touches(), attendus.clone());
-        let cibles: BTreeSet<String> = e.plan.cibles().keys().cloned().collect();
-        prop_assert_eq!(cibles, attendus);
-        for (nom, difference) in e.plan.differences() {
-            prop_assert!(!difference.est_vide(), "différence vide pour {}", nom);
+        prop_assert_eq!(e.plan.touched_devices(), expected_all.clone());
+        let targets: BTreeSet<String> = e.plan.targets().keys().cloned().collect();
+        prop_assert_eq!(targets, expected_all);
+        for (name, difference) in e.plan.differences() {
+            prop_assert!(!difference.is_empty(), "différence vide pour {}", name);
         }
     }
 
     // exigence: BRIEF-TEST-2, NSO-SERVICE-REDEPLOY-05
     #[test]
-    fn prop_recalcul_partiel_egal_complet(cas in strategie_cas()) {
-        let e = executer(&cas);
-        let finales = avec_cibles(&e.avant.configs, &e.plan);
+    fn prop_recalcul_partiel_egal_complet(case in case_strategy()) {
+        let e = execute(&case);
+        let finales = with_targets(&e.prior.configs, &e.plan);
         prop_assert!(
-            memes_configs(&e.monde, &finales, &e.complet.configs),
+            same_configs(&e.world, &finales, &e.complete.configs),
             "le recalcul partiel diffère du recalcul complet"
         );
     }
 
     // exigence: BRIEF-TEST-2, NSO-SERVICE-REDEPLOY-02
     #[test]
-    fn prop_instances_touchees_exhaustif(cas in strategie_cas()) {
-        let e = executer(&cas);
-        for (instance, point) in e.avant.spec.instances() {
-            let avant = evaluer_seule(&e.monde, &e.avant, &instance, point);
-            let apres = evaluer_seule(&e.monde, &e.complet, &instance, point);
-            if !memes_configs(&e.monde, &avant, &apres) {
+    fn prop_instances_touchees_exhaustif(case in case_strategy()) {
+        let e = execute(&case);
+        for (instance, point) in e.prior.spec.instances() {
+            let prior = evaluate_only(&e.world, &e.prior, &instance, point);
+            let after = evaluate_only(&e.world, &e.complete, &instance, point);
+            if !same_configs(&e.world, &prior, &after) {
                 prop_assert!(
-                    e.touchees.contains(&instance),
+                    e.touched.contains(&instance),
                     "instance {} oubliée alors que son plan change",
                     instance
                 );
             }
         }
-        // Seules les instances de la mémoire sont rendues.
-        for instance in &e.touchees {
-            prop_assert!(e.avant.memoire.contient(instance));
+        // Only the instances in memory are returned.
+        for instance in &e.touched {
+            prop_assert!(e.prior.memory.contains(instance));
         }
     }
 }

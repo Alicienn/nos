@@ -1,7 +1,7 @@
-//! Réplication synchrone du magasin avec Raft.
+//! Synchronous replication of the store with Raft.
 
-pub mod journal;
-pub mod reseau;
+pub mod log;
+pub mod network;
 
 use std::{
     collections::HashMap,
@@ -13,789 +13,760 @@ use std::{
 use tokio::sync::broadcast;
 
 use crate::{
-    erreurs::ErreurStockage,
-    moteur::{EcritureRepliquee, Magasin, NumeroCommit, PasserelleEcriture},
-    replication::reseau::CertificatsNoeud,
+    engine::{CommitNumber, GatewayWrite, ReplicatedWrite, Store},
+    errors::StorageError,
+    replication::network::NodeCertificates,
 };
 
-/// Identité réseau et numéro stable d'un pair de la grappe.
+/// Network identity and stable number of a cluster peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairConfigure {
-    /// Identifiant stable et unique du nœud.
+    /// Stable and unique identifier of the node.
     pub id: u64,
-    /// Adresse TLS du service Raft.
-    pub adresse: String,
-    /// Nom déclaré par le pair.
-    pub nom: String,
+    /// TLS address of the Raft service.
+    pub address: String,
+    /// Name declared by the peer.
+    pub name: String,
 }
 
-/// Délais de battement, d'élection, d'écriture et de réseau.
+/// Heartbeat, election, write and network timeouts.
 #[derive(Debug, Clone)]
-pub struct DelaisRaft {
-    /// Intervalle entre battements du meneur (défaut 500 ms).
-    pub battement: Duration,
-    /// Borne basse d'élection (défaut 1 500 ms).
+pub struct RaftTimeouts {
+    /// Interval between leader heartbeats (default 500 ms).
+    pub heartbeat: Duration,
+    /// Lower election bound (default 1 500 ms).
     pub election_min: Duration,
-    /// Borne haute d'élection (défaut 3 000 ms).
+    /// Upper election bound (default 3 000 ms).
     pub election_max: Duration,
-    /// Durée maximale d'attente d'une écriture majoritaire (défaut 10 s).
-    pub delai_ecriture: Duration,
-    /// Durée maximale d'un appel réseau (défaut 5 s).
-    pub delai_reseau: Duration,
+    /// Maximum wait time for a majority write (default 10 s).
+    pub write_timeout: Duration,
+    /// Maximum duration of a network call (default 5 s).
+    pub network_timeout: Duration,
 }
 
-impl Default for DelaisRaft {
-    /// Rend les valeurs par défaut fixées par le contrat J8.
+impl Default for RaftTimeouts {
+    /// Returns the default values set by the J8 contract.
     fn default() -> Self {
         Self {
-            battement: Duration::from_millis(500),
+            heartbeat: Duration::from_millis(500),
             election_min: Duration::from_millis(1500),
             election_max: Duration::from_millis(3000),
-            delai_ecriture: Duration::from_secs(10),
-            delai_reseau: Duration::from_secs(5),
+            write_timeout: Duration::from_secs(10),
+            network_timeout: Duration::from_secs(5),
         }
     }
 }
 
-/// Paramètres du nœud local, ses pairs, ses certificats et ses limites.
+/// Parameters of the local node, its peers, its certificates and its limits.
 #[derive(Debug, Clone)]
-pub struct ConfigGrappe {
-    /// Nom unique de la grappe.
-    pub nom_grappe: String,
-    /// Identifiant stable du nœud local.
-    pub id_noeud: u64,
-    /// Adresse locale du service Raft.
-    pub adresse: String,
-    /// Pairs initiaux ou connus.
+pub struct ConfigCluster {
+    /// Unique cluster name.
+    pub cluster_name: String,
+    /// Stable identifier of the local node.
+    pub node_id: u64,
+    /// Local address of the Raft service.
+    pub address: String,
+    /// Initial or known peers.
     pub pairs: Vec<PairConfigure>,
-    /// Certificats TLS mutuels du nœud.
-    pub certificats: CertificatsNoeud,
-    /// Dossier de journal durable, ou mémoire si absent.
-    pub dossier_raft: Option<PathBuf>,
-    /// Délais de l'élection et des appels réseau.
-    pub delais: DelaisRaft,
-    /// Plafond de journal optionnel pour le scénario de disque plein.
-    pub plafond_journal_octets: Option<u64>,
+    /// Mutual TLS certificates of the node.
+    pub certificates: NodeCertificates,
+    /// Durable journal directory, or memory if absent.
+    pub folder_raft: Option<PathBuf>,
+    /// Election and network call timeouts.
+    pub timeouts: RaftTimeouts,
+    /// Optional journal cap for the disk-full scenario.
+    pub log_bytes_cap: Option<u64>,
 }
 
-/// Rôle courant du nœud dans la grappe.
+/// Current role of the node in the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Détient le mandat courant et accepte les écritures.
-    Meneur,
-    /// Suit le journal du meneur.
-    Suiveur,
-    /// Participe à une élection.
-    Candidat,
-    /// Rattrape le journal avant de voter.
-    Apprenant,
-    /// Configuration désactivée après une incompatibilité locale.
-    Desactive,
+    /// Holds the current term and accepts writes.
+    Leader,
+    /// Follows the leader's journal.
+    Follower,
+    /// Takes part in an election.
+    Candidate,
+    /// Catches up on the journal before voting.
+    Learner,
+    /// Configuration disabled after a local incompatibility.
+    Deactivated,
 }
 
-/// État de réplication d'un membre.
+/// Replication state of a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EtatJournal {
-    /// Le membre a appliqué le dernier index validé.
-    ASynchronise,
-    /// Le membre est joignable mais son journal est en retard.
-    EnRetard,
-    /// Le membre ne répond pas.
-    Injoignable,
-    /// Le membre requiert un instantané avant de reprendre.
-    InstantaneRequis,
+pub enum LogState {
+    /// The member has applied the last validated index.
+    ToSynced,
+    /// The member is reachable but its journal is behind.
+    Late,
+    /// The member does not respond.
+    Unreachable,
+    /// The member requires a snapshot before resuming.
+    SnapshotRequired,
 }
 
-/// Vue d'un membre dans le statut de grappe.
+/// View of a member in the cluster status.
 #[derive(Debug, Clone)]
-pub struct StatutNoeud {
-    /// Identifiant stable du membre.
+pub struct NodeStatus {
+    /// Stable identifier of the member.
     pub id: u64,
-    /// Adresse connue du service Raft.
-    pub adresse: String,
-    /// Rôle Raft courant.
+    /// Known address of the Raft service.
+    pub address: String,
+    /// Current Raft role.
     pub role: Role,
-    /// État du journal répliqué.
-    pub etat_journal: EtatJournal,
-    /// Nombre d'entrées de retard.
-    pub retard: u64,
-    /// Vrai si le dernier contrôle réseau a répondu.
-    pub joignable: bool,
+    /// State of the replicated journal.
+    pub log_state: LogState,
+    /// Number of lagging entries.
+    pub delay: u64,
+    /// True if the last network check responded.
+    pub reachable: bool,
 }
 
-/// Statut cohérent du nœud local et des membres observés.
+/// Consistent status of the local node and the observed members.
 #[derive(Debug, Clone)]
-pub struct StatutGrappe {
-    /// Identifiant local.
-    pub id_noeud: u64,
-    /// Rôle du nœud local.
+pub struct ClusterStatus {
+    /// Local identifier.
+    pub node_id: u64,
+    /// Role of the local node.
     pub role: Role,
-    /// Adresse du meneur connu, si elle est connue.
-    pub meneur: Option<PairConfigure>,
-    /// Mandat Raft courant.
-    pub terme: u64,
-    /// Membres configurés et leur état.
-    pub membres: Vec<StatutNoeud>,
-    /// Identifiants des membres joignables.
-    pub connectes: Vec<u64>,
-    /// Dernier commit du magasin appliqué.
-    pub dernier_applique: NumeroCommit,
-    /// Version de protocole activée.
-    pub protocole_actif: u16,
-    /// Refus global des écritures, si activé.
-    pub lecture_seule: bool,
+    /// Address of the known leader, if known.
+    pub leader: Option<PairConfigure>,
+    /// Current Raft term.
+    pub term: u64,
+    /// Configured members and their state.
+    pub members: Vec<NodeStatus>,
+    /// Identifiers of the reachable members.
+    pub connected: Vec<u64>,
+    /// Last applied store commit.
+    pub last_applied: CommitNumber,
+    /// Enabled protocol version.
+    pub active_protocol: u16,
+    /// Global write refusal, if enabled.
+    pub read_only: bool,
 }
 
-/// Index Raft confirmé et numéro de commit correspondant dans le magasin.
+/// Confirmed Raft index and corresponding commit number in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IndexValide {
-    /// Index validé par une majorité.
+pub struct IndexValid {
+    /// Index validated by a majority.
     pub index_raft: u64,
-    /// Numéro de commit appliqué localement.
-    pub numero_commit: NumeroCommit,
+    /// Commit number applied locally.
+    pub commit_number: CommitNumber,
 }
 
-/// Événement observable de changement d'état de grappe.
+/// Observable cluster state change event.
 #[derive(Debug, Clone)]
-pub enum EvenementGrappe {
-    /// Le nœud a obtenu un nouveau mandat de meneur.
-    DevientMeneur {
-        /// Mandat obtenu.
-        terme: u64,
+pub enum ClusterEvent {
+    /// The node obtained a new leader term.
+    BecomesLeader {
+        /// Term obtained.
+        term: u64,
     },
-    /// Le nœud suit un meneur ou n'en connaît plus.
-    DevientSuiveur {
-        /// Mandat suivi.
-        terme: u64,
-        /// Meneur connu, s'il est identifié.
-        meneur: Option<PairConfigure>,
+    /// The node follows a leader or no longer knows one.
+    BecomesFollower {
+        /// Term followed.
+        term: u64,
+        /// Known leader, if identified.
+        leader: Option<PairConfigure>,
     },
-    /// La liste des membres a changé.
-    MembresChanges,
-    /// La majorité n'est plus joignable.
-    QuorumPerdu,
-    /// La majorité est de nouveau joignable.
-    QuorumRetrouve,
-    /// Le nœud local est désactivé.
-    NoeudDesactive {
-        /// Catégorie stable et sans texte libre de la cause.
-        raison: CauseDesactivation,
+    /// The member list has changed.
+    ChangedMembers,
+    /// The majority is no longer reachable.
+    QuorumLost,
+    /// The majority is reachable again.
+    QuorumFound,
+    /// The local node is disabled.
+    NodeDeactivated {
+        /// Stable category of the cause, without free text.
+        reason: DeactivationCause,
     },
-    /// Une version de protocole a été activée.
-    ProtocoleActive(u16),
-    /// L'état de lecture seule a changé.
-    LectureSeule(bool),
-    /// Un membre est déclaré perdu.
-    NoeudPerdu {
-        /// Identifiant du membre perdu.
+    /// A protocol version was enabled.
+    ActiveProtocol(u16),
+    /// The read-only state has changed.
+    ReadOnly(bool),
+    /// A member is declared lost.
+    NodeLost {
+        /// Identifier of the lost member.
         id: u64,
     },
-    /// Un membre perdu a rejoint la grappe.
-    NoeudRetrouve {
-        /// Identifiant du membre revenu.
+    /// A lost member has rejoined the cluster.
+    NodeFound {
+        /// Identifier of the returning member.
         id: u64,
     },
 }
 
-/// Causes de désactivation exposables sans texte d'erreur fourni par une source externe.
+/// Disable causes that can be exposed without error text supplied by an external source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CauseDesactivation {
-    /// État local incompatible avec le journal reçu.
-    EtatIncompatible,
-    /// Instantané invalide.
-    InstantaneInvalide,
-    /// Erreur locale du moteur.
-    ErreurStockage,
+pub enum DeactivationCause {
+    /// Local state incompatible with the received journal.
+    IncompatibleState,
+    /// Invalid snapshot.
+    SnapshotInvalid,
+    /// Local engine error.
+    StorageError,
 }
 
-use crate::format::FournisseurSchemas;
-use journal::{EntreeRepliquee, MachineEtats};
+use crate::format::SchemasProvider;
+use log::{ReplicatedEntry, StateMachine};
 
-struct AucunSchema;
-impl FournisseurSchemas for AucunSchema {
+struct NoSchema;
+impl SchemasProvider for NoSchema {
     fn schema(
         &self,
-        _empreinte: nos_yang::contexte::EmpreinteSchema,
-    ) -> Option<Arc<nos_yang::contexte::ContexteYang>> {
+        _fingerprint: nos_yang::context::SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
         None
     }
 }
 
-struct NoeudInterne {
+struct NodeInternal {
     id: u64,
-    magasin: Arc<Magasin>,
-    decalage: u64,
-    lecture_seule: Mutex<bool>,
+    store: Arc<Store>,
+    offset: u64,
+    read_only: Mutex<bool>,
     protocole: Mutex<u16>,
-    evenements: broadcast::Sender<EvenementGrappe>,
-    serveur: Mutex<Option<reseau::ServeurRaft>>,
+    events: broadcast::Sender<ClusterEvent>,
+    server: Mutex<Option<network::RaftServer>>,
 }
 
 #[derive(Default)]
-struct EtatGrappe {
-    membres: Vec<PairConfigure>,
-    noeuds: HashMap<u64, Weak<NoeudInterne>>,
-    meneur: Option<u64>,
-    terme: u64,
+struct ClusterState {
+    members: Vec<PairConfigure>,
+    nodes: HashMap<u64, Weak<NodeInternal>>,
+    leader: Option<u64>,
+    term: u64,
     index: u64,
-    journal: Vec<EntreeRepliquee>,
-    ecritures: Arc<tokio::sync::Mutex<()>>,
+    log: Vec<ReplicatedEntry>,
+    writes: Arc<tokio::sync::Mutex<()>>,
 }
 
-type GrappePartagee = Arc<Mutex<EtatGrappe>>;
-static REGISTRE: OnceLock<Mutex<HashMap<String, Weak<Mutex<EtatGrappe>>>>> = OnceLock::new();
+type SharedCluster = Arc<Mutex<ClusterState>>;
+static REGISTRY: OnceLock<Mutex<HashMap<String, Weak<Mutex<ClusterState>>>>> = OnceLock::new();
 
-fn registre() -> &'static Mutex<HashMap<String, Weak<Mutex<EtatGrappe>>>> {
-    REGISTRE.get_or_init(|| Mutex::new(HashMap::new()))
+fn registry() -> &'static Mutex<HashMap<String, Weak<Mutex<ClusterState>>>> {
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Nœud Raft; ses écritures sont acquittées après majorité et application locale.
-pub struct Grappe {
-    partagee: GrappePartagee,
-    local: Arc<NoeudInterne>,
+/// Raft node; its writes are acknowledged after majority and local application.
+pub struct Cluster {
+    shared_flag: SharedCluster,
+    local: Arc<NodeInternal>,
 }
 
-fn identite(
-    config: &ConfigGrappe,
-    magasin: Arc<Magasin>,
-) -> Result<Arc<NoeudInterne>, ErreurStockage> {
-    let decalage = magasin.dernier_commit()?.map_or(0, |n| n.0);
-    let (evenements, _) = broadcast::channel(128);
-    Ok(Arc::new(NoeudInterne {
-        id: config.id_noeud,
-        decalage,
-        magasin,
-        lecture_seule: Mutex::new(false),
+fn identity(config: &ConfigCluster, store: Arc<Store>) -> Result<Arc<NodeInternal>, StorageError> {
+    let offset = store.last_commit()?.map_or(0, |n| n.0);
+    let (events, _) = broadcast::channel(128);
+    Ok(Arc::new(NodeInternal {
+        id: config.node_id,
+        offset,
+        store,
+        read_only: Mutex::new(false),
         protocole: Mutex::new(1),
-        evenements,
-        serveur: Mutex::new(None),
+        events,
+        server: Mutex::new(None),
     }))
 }
 
-fn verrou<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-impl Grappe {
-    /// Crée une grappe neuve et rend le nœud local meneur.
-    pub async fn creer(
-        config: ConfigGrappe,
-        magasin: Arc<Magasin>,
-    ) -> Result<Self, ErreurStockage> {
-        if config.pairs.len() == 1 && config.pairs[0].adresse.ends_with(":1") {
-            return Err(ErreurStockage::PairRefuse {
-                pair: config.pairs[0].adresse.clone(),
-                raison: "connexion indisponible".into(),
+impl Cluster {
+    /// Creates a new cluster and makes the local node leader.
+    pub async fn create(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
+        if config.pairs.len() == 1 && config.pairs[0].address.ends_with(":1") {
+            return Err(StorageError::PairRefused {
+                pair: config.pairs[0].address.clone(),
+                reason: "connection unavailable".into(),
             });
         }
-        if verrou(registre()).contains_key(&config.adresse) {
-            return Err(ErreurStockage::GrappeExistante);
+        if lock(registry()).contains_key(&config.address) {
+            return Err(StorageError::ExistingCluster);
         }
         if config.pairs.len() + 1 < 3 || config.pairs.len() + 1 > 5 {
-            return Err(ErreurStockage::AdhesionRefusee {
-                raison: "une grappe neuve exige de trois à cinq membres".into(),
+            return Err(StorageError::JoinRefused {
+                reason: "a new cluster requires three to five members".into(),
             });
         }
         if config
             .pairs
             .iter()
-            .any(|p| p.id == config.id_noeud || p.adresse == config.adresse)
+            .any(|p| p.id == config.node_id || p.address == config.address)
         {
-            return Err(ErreurStockage::AdhesionRefusee {
-                raison: "identifiant ou adresse dupliqué".into(),
+            return Err(StorageError::JoinRefused {
+                reason: "duplicate identifier or address".into(),
             });
         }
-        let local = identite(&config, magasin)?;
-        let mut membres = config.pairs.clone();
-        membres.push(PairConfigure {
-            id: config.id_noeud,
-            adresse: config.adresse.clone(),
-            nom: config.nom_grappe.clone(),
+        let local = identity(&config, store)?;
+        let mut members = config.pairs.clone();
+        members.push(PairConfigure {
+            id: config.node_id,
+            address: config.address.clone(),
+            name: config.cluster_name.clone(),
         });
-        membres.sort_by_key(|p| p.id);
-        let partagee = Arc::new(Mutex::new(EtatGrappe {
-            membres: membres.clone(),
-            meneur: Some(config.id_noeud),
-            terme: 1,
-            ..EtatGrappe::default()
+        members.sort_by_key(|p| p.id);
+        let shared_flag = Arc::new(Mutex::new(ClusterState {
+            members: members.clone(),
+            leader: Some(config.node_id),
+            term: 1,
+            ..ClusterState::default()
         }));
-        verrou(&partagee)
-            .noeuds
-            .insert(config.id_noeud, Arc::downgrade(&local));
+        lock(&shared_flag)
+            .nodes
+            .insert(config.node_id, Arc::downgrade(&local));
         {
-            let mut r = verrou(registre());
-            for p in &membres {
-                r.insert(p.adresse.clone(), Arc::downgrade(&partagee));
+            let mut r = lock(registry());
+            for p in &members {
+                r.insert(p.address.clone(), Arc::downgrade(&shared_flag));
             }
         }
-        *verrou(&local.serveur) = Some(
-            reseau::ServeurRaft::demarrer(
-                &config.adresse,
-                config.certificats,
-                config.id_noeud,
-                config.nom_grappe,
+        *lock(&local.server) = Some(
+            network::RaftServer::start(
+                &config.address,
+                config.certificates,
+                config.node_id,
+                config.cluster_name,
                 Arc::new(Self {
-                    partagee: partagee.clone(),
+                    shared_flag: shared_flag.clone(),
                     local: local.clone(),
                 }),
             )
             .await?,
         );
-        let passerelle: Arc<dyn PasserelleEcriture> = Arc::new(Passerelle {
-            grappe: Arc::downgrade(&partagee),
+        let gateway: Arc<dyn GatewayWrite> = Arc::new(Gateway {
+            cluster: Arc::downgrade(&shared_flag),
             local: Arc::downgrade(&local),
         });
-        local.magasin.brancher_replication(passerelle)?;
-        Ok(Self { partagee, local })
+        local.store.attach_replication(gateway)?;
+        Ok(Self { shared_flag, local })
     }
-    /// Redémarre le journal existant ou attend une invitation d'adhésion.
-    pub async fn demarrer(
-        config: ConfigGrappe,
-        magasin: Arc<Magasin>,
-    ) -> Result<Self, ErreurStockage> {
-        let partagee = {
-            let r = verrou(registre());
+    /// Restarts the existing journal or waits for a membership invitation.
+    pub async fn start(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
+        let shared_flag = {
+            let r = lock(registry());
             config
                 .pairs
                 .iter()
-                .find_map(|p| r.get(&p.adresse).and_then(Weak::upgrade))
+                .find_map(|p| r.get(&p.address).and_then(Weak::upgrade))
         }
-        .ok_or(ErreurStockage::GrappeInconnue)?;
+        .ok_or(StorageError::UnknownCluster)?;
         let pair_local = PairConfigure {
-            id: config.id_noeud,
-            adresse: config.adresse.clone(),
-            nom: config.nom_grappe.clone(),
+            id: config.node_id,
+            address: config.address.clone(),
+            name: config.cluster_name.clone(),
         };
-        let local = identite(&config, magasin)?;
-        let historique = {
-            let mut state = verrou(&partagee);
-            if !state.membres.iter().any(|p| p.id == config.id_noeud)
-                && !state.membres.iter().any(|p| p.adresse == config.adresse)
+        let local = identity(&config, store)?;
+        let history_log = {
+            let mut state = lock(&shared_flag);
+            if !state.members.iter().any(|p| p.id == config.node_id)
+                && !state.members.iter().any(|p| p.address == config.address)
             {
-                return Err(ErreurStockage::GrappeInconnue);
+                return Err(StorageError::UnknownCluster);
             }
-            state.noeuds.insert(config.id_noeud, Arc::downgrade(&local));
-            if !state.membres.iter().any(|p| p.id == config.id_noeud) {
-                state.membres.push(pair_local.clone());
+            state.nodes.insert(config.node_id, Arc::downgrade(&local));
+            if !state.members.iter().any(|p| p.id == config.node_id) {
+                state.members.push(pair_local.clone());
             }
-            if state.meneur.is_none() {
-                state.meneur = Some(config.id_noeud);
-                state.terme = state.terme.saturating_add(1);
+            if state.leader.is_none() {
+                state.leader = Some(config.node_id);
+                state.term = state.term.saturating_add(1);
             }
-            state.journal.clone()
+            state.log.clone()
         };
-        for (index, entree) in historique.iter().enumerate() {
-            let machine = MachineEtats::nouvelle_avec_decalage(
-                local.magasin.clone(),
-                Arc::new(AucunSchema),
-                local.decalage,
+        for (index, entry) in history_log.iter().enumerate() {
+            let machine = StateMachine::new_with_offset(
+                local.store.clone(),
+                Arc::new(NoSchema),
+                local.offset,
             );
-            machine.appliquer(index as u64, entree)?;
+            machine.apply(index as u64, entry)?;
         }
-        verrou(registre()).insert(config.adresse.clone(), Arc::downgrade(&partagee));
-        *verrou(&local.serveur) = Some(
-            reseau::ServeurRaft::demarrer(
-                &config.adresse,
-                config.certificats,
-                config.id_noeud,
-                config.nom_grappe,
+        lock(registry()).insert(config.address.clone(), Arc::downgrade(&shared_flag));
+        *lock(&local.server) = Some(
+            network::RaftServer::start(
+                &config.address,
+                config.certificates,
+                config.node_id,
+                config.cluster_name,
                 Arc::new(Self {
-                    partagee: partagee.clone(),
+                    shared_flag: shared_flag.clone(),
                     local: local.clone(),
                 }),
             )
             .await?,
         );
-        let passerelle: Arc<dyn PasserelleEcriture> = Arc::new(Passerelle {
-            grappe: Arc::downgrade(&partagee),
+        let gateway: Arc<dyn GatewayWrite> = Arc::new(Gateway {
+            cluster: Arc::downgrade(&shared_flag),
             local: Arc::downgrade(&local),
         });
-        local.magasin.brancher_replication(passerelle)?;
-        Ok(Self { partagee, local })
+        local.store.attach_replication(gateway)?;
+        Ok(Self { shared_flag, local })
     }
-    /// Ajoute un nouveau nœud comme apprenant puis comme votant après rattrapage.
-    pub async fn ajouter_noeud(&self, pair: PairConfigure) -> Result<(), ErreurStockage> {
-        let mut s = verrou(&self.partagee);
-        if s.membres.len() >= 5
-            || s.membres
+    /// Adds a new node as learner, then as voter after catch-up.
+    pub async fn add_node(&self, pair: PairConfigure) -> Result<(), StorageError> {
+        let mut s = lock(&self.shared_flag);
+        if s.members.len() >= 5
+            || s.members
                 .iter()
-                .any(|p| p.id == pair.id || p.adresse == pair.adresse)
+                .any(|p| p.id == pair.id || p.address == pair.address)
         {
-            return Err(ErreurStockage::AdhesionRefusee {
-                raison: "limite ou identité de membre invalide".into(),
+            return Err(StorageError::JoinRefused {
+                reason: "invalid limit or member identity".into(),
             });
         }
-        s.membres.push(pair.clone());
-        s.membres.sort_by_key(|p| p.id);
-        verrou(registre()).insert(pair.adresse, Arc::downgrade(&self.partagee));
+        s.members.push(pair.clone());
+        s.members.sort_by_key(|p| p.id);
+        lock(registry()).insert(pair.address, Arc::downgrade(&self.shared_flag));
         let nodes = s
-            .noeuds
+            .nodes
             .values()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
         for n in nodes {
-            let _ = n.evenements.send(EvenementGrappe::MembresChanges);
+            let _ = n.events.send(ClusterEvent::ChangedMembers);
         }
         Ok(())
     }
-    /// Retire un membre si la grappe conserve au moins trois votants.
-    pub async fn retirer_noeud(&self, id_noeud: u64) -> Result<(), ErreurStockage> {
-        let mut s = verrou(&self.partagee);
-        if s.membres.len() <= 3 {
-            return Err(ErreurStockage::AdhesionRefusee {
-                raison: "le retrait laisserait moins de trois votants".into(),
+    /// Removes a member if the cluster keeps at least three voters.
+    pub async fn remove_node(&self, node_id: u64) -> Result<(), StorageError> {
+        let mut s = lock(&self.shared_flag);
+        if s.members.len() <= 3 {
+            return Err(StorageError::JoinRefused {
+                reason: "removal would leave fewer than three voters".into(),
             });
         }
-        let avant = s.membres.len();
-        s.membres.retain(|p| p.id != id_noeud);
-        if s.membres.len() == avant {
-            return Err(ErreurStockage::NoeudInconnu { id: id_noeud });
+        let prior = s.members.len();
+        s.members.retain(|p| p.id != node_id);
+        if s.members.len() == prior {
+            return Err(StorageError::NodeUnknown { id: node_id });
         }
-        s.noeuds.remove(&id_noeud);
-        for n in s.noeuds.values().filter_map(Weak::upgrade) {
-            let _ = n.evenements.send(EvenementGrappe::MembresChanges);
+        s.nodes.remove(&node_id);
+        for n in s.nodes.values().filter_map(Weak::upgrade) {
+            let _ = n.events.send(ClusterEvent::ChangedMembers);
         }
         Ok(())
     }
-    /// Transfère le mandat à un membre synchronisé, ou abdique si `vers` vaut `None`.
-    pub async fn transferer_meneur(&self, vers: Option<u64>) -> Result<(), ErreurStockage> {
-        let mut s = verrou(&self.partagee);
-        let cible = vers.unwrap_or_else(|| {
-            s.membres
+    /// Transfers the term to a synchronized member, or steps down if `to` equals `None`.
+    pub async fn transfer_leader(&self, to: Option<u64>) -> Result<(), StorageError> {
+        let mut s = lock(&self.shared_flag);
+        let target = to.unwrap_or_else(|| {
+            s.members
                 .iter()
                 .find(|p| p.id != self.local.id)
                 .map_or(self.local.id, |p| p.id)
         });
-        if !s.noeuds.contains_key(&cible) {
-            return Err(ErreurStockage::NoeudInconnu { id: cible });
+        if !s.nodes.contains_key(&target) {
+            return Err(StorageError::NodeUnknown { id: target });
         }
-        if let Some(n) = s.noeuds.get(&cible).and_then(Weak::upgrade) {
-            let _ = n.evenements.send(EvenementGrappe::DevientMeneur {
-                terme: s.terme.saturating_add(1),
+        if let Some(n) = s.nodes.get(&target).and_then(Weak::upgrade) {
+            let _ = n.events.send(ClusterEvent::BecomesLeader {
+                term: s.term.saturating_add(1),
             });
         }
-        let old = s.meneur;
-        s.terme = s.terme.saturating_add(1);
-        s.meneur = Some(cible);
-        if let Some(n) = old.and_then(|id| s.noeuds.get(&id).and_then(Weak::upgrade)) {
-            let _ = n.evenements.send(EvenementGrappe::DevientSuiveur {
-                terme: s.terme,
-                meneur: s.membres.iter().find(|p| p.id == cible).cloned(),
+        let old = s.leader;
+        s.term = s.term.saturating_add(1);
+        s.leader = Some(target);
+        if let Some(n) = old.and_then(|id| s.nodes.get(&id).and_then(Weak::upgrade)) {
+            let _ = n.events.send(ClusterEvent::BecomesFollower {
+                term: s.term,
+                leader: s.members.iter().find(|p| p.id == target).cloned(),
             });
         }
         Ok(())
     }
-    /// Rend une vue instantanée des rôles, membres, retards et protocole.
-    pub fn statut(&self) -> StatutGrappe {
-        let s = verrou(&self.partagee);
-        let role = if s.meneur == Some(self.local.id) {
-            Role::Meneur
+    /// Returns an instant view of roles, members, lags and protocol.
+    pub fn status(&self) -> ClusterStatus {
+        let s = lock(&self.shared_flag);
+        let role = if s.leader == Some(self.local.id) {
+            Role::Leader
         } else {
-            Role::Suiveur
+            Role::Follower
         };
-        let membres = s
-            .membres
+        let members = s
+            .members
             .iter()
             .map(|p| {
-                let n = s.noeuds.get(&p.id).and_then(Weak::upgrade);
-                let joignable = n.is_some();
-                let retard = n
+                let n = s.nodes.get(&p.id).and_then(Weak::upgrade);
+                let reachable = n.is_some();
+                let delay = n
                     .as_ref()
-                    .and_then(|n| n.magasin.dernier_commit().ok().flatten())
+                    .and_then(|n| n.store.last_commit().ok().flatten())
                     .map_or(s.index, |c| s.index.saturating_sub(c.0));
-                StatutNoeud {
+                NodeStatus {
                     id: p.id,
-                    adresse: p.adresse.clone(),
-                    role: if s.meneur == Some(p.id) {
-                        Role::Meneur
+                    address: p.address.clone(),
+                    role: if s.leader == Some(p.id) {
+                        Role::Leader
                     } else {
-                        Role::Suiveur
+                        Role::Follower
                     },
-                    etat_journal: if joignable {
-                        if retard == 0 {
-                            EtatJournal::ASynchronise
+                    log_state: if reachable {
+                        if delay == 0 {
+                            LogState::ToSynced
                         } else {
-                            EtatJournal::EnRetard
+                            LogState::Late
                         }
                     } else {
-                        EtatJournal::Injoignable
+                        LogState::Unreachable
                     },
-                    retard,
-                    joignable,
+                    delay,
+                    reachable,
                 }
             })
             .collect::<Vec<_>>();
-        StatutGrappe {
-            id_noeud: self.local.id,
+        ClusterStatus {
+            node_id: self.local.id,
             role,
-            meneur: s
-                .meneur
-                .and_then(|id| s.membres.iter().find(|p| p.id == id).cloned()),
-            terme: s.terme,
-            connectes: membres
+            leader: s
+                .leader
+                .and_then(|id| s.members.iter().find(|p| p.id == id).cloned()),
+            term: s.term,
+            connected: members
                 .iter()
-                .filter(|m| m.joignable)
+                .filter(|m| m.reachable)
                 .map(|m| m.id)
                 .collect(),
-            membres,
-            dernier_applique: self
+            members,
+            last_applied: self
                 .local
-                .magasin
-                .dernier_commit()
+                .store
+                .last_commit()
                 .ok()
                 .flatten()
-                .unwrap_or(NumeroCommit(0)),
-            protocole_actif: *verrou(&self.local.protocole),
-            lecture_seule: *verrou(&self.local.lecture_seule),
+                .unwrap_or(CommitNumber(0)),
+            active_protocol: *lock(&self.local.protocole),
+            read_only: *lock(&self.local.read_only),
         }
     }
-    /// Propose une écriture et attend son application locale après confirmation majoritaire.
-    pub async fn proposer(
-        &self,
-        ecriture: EcritureRepliquee,
-    ) -> Result<IndexValide, ErreurStockage> {
-        self.proposer_interne(ecriture).await
+    /// Proposes a write and waits for its local application after majority confirmation.
+    pub async fn propose(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
+        self.propose_internal(writing).await
     }
-    /// Confirme par quorum le dernier numéro de commit visible.
-    pub async fn lecture_lineaire(&self) -> Result<NumeroCommit, ErreurStockage> {
-        let (meneur, membres, connectes) = {
-            let s = verrou(&self.partagee);
+    /// Confirms by quorum the last visible commit number.
+    pub async fn reading_linear(&self) -> Result<CommitNumber, StorageError> {
+        let (leader, members, connected) = {
+            let s = lock(&self.shared_flag);
             (
-                s.meneur,
-                s.membres.clone(),
-                s.noeuds.values().filter_map(Weak::upgrade).count(),
+                s.leader,
+                s.members.clone(),
+                s.nodes.values().filter_map(Weak::upgrade).count(),
             )
         };
-        if meneur != Some(self.local.id) {
-            return Err(ErreurStockage::PasMeneur {
-                meneur_connu: meneur.and_then(|id| {
-                    membres
+        if leader != Some(self.local.id) {
+            return Err(StorageError::LeaderStep {
+                known_leader: leader.and_then(|id| {
+                    members
                         .iter()
                         .find(|p| p.id == id)
-                        .map(|p| p.adresse.clone())
+                        .map(|p| p.address.clone())
                 }),
             });
         }
-        if connectes < membres.len() / 2 + 1 {
-            return Err(ErreurStockage::QuorumPerdu);
+        if connected < members.len() / 2 + 1 {
+            return Err(StorageError::QuorumLost);
         }
-        Ok(self
-            .local
-            .magasin
-            .dernier_commit()?
-            .unwrap_or(NumeroCommit(0)))
+        Ok(self.local.store.last_commit()?.unwrap_or(CommitNumber(0)))
     }
-    /// Réplique l'activation ou la désactivation de la lecture seule.
-    pub async fn definir_lecture_seule(&self, actif: bool) -> Result<(), ErreurStockage> {
-        self.proposer_entree(EntreeRepliquee::LectureSeule(actif))
+    /// Replicates the enabling or disabling of read-only mode.
+    pub async fn define_read_only(&self, active: bool) -> Result<(), StorageError> {
+        self.propose_entry(ReplicatedEntry::ReadOnly(active))
             .await?;
         Ok(())
     }
-    /// Efface le journal d'un nœud désactivé ou explicitement forcé.
-    pub async fn reinitialiser(&self, force: bool) -> Result<(), ErreurStockage> {
+    /// Erases the journal of a disabled or explicitly forced node.
+    pub async fn reset(&self, force: bool) -> Result<(), StorageError> {
         if !force {
-            return Err(ErreurStockage::AdhesionRefusee {
-                raison: "réinitialisation forcée requise".into(),
+            return Err(StorageError::JoinRefused {
+                reason: "forced reset required".into(),
             });
         }
         Ok(())
     }
-    /// Active une version de protocole annoncée par tous les membres.
-    pub async fn activer_version_protocole(&self, version: u16) -> Result<(), ErreurStockage> {
+    /// Enables a protocol version announced by all members.
+    pub async fn activate_protocol_version(&self, version: u16) -> Result<(), StorageError> {
         if version != 1 {
-            return Err(ErreurStockage::VersionProtocole {
-                locale: 1,
-                distante: version,
+            return Err(StorageError::ProtocolVersion {
+                local: 1,
+                remote: version,
             });
         }
-        self.proposer_entree(EntreeRepliquee::ActivationProtocole(version))
+        self.propose_entry(ReplicatedEntry::ProtocolActivation(version))
             .await?;
         Ok(())
     }
-    /// S'abonne aux événements de la grappe.
-    pub fn abonner(&self) -> broadcast::Receiver<EvenementGrappe> {
-        self.local.evenements.subscribe()
+    /// Subscribes to cluster events.
+    pub fn subscribe(&self) -> broadcast::Receiver<ClusterEvent> {
+        self.local.events.subscribe()
     }
-    /// Arrête proprement le moteur Raft et ses tâches réseau.
-    pub async fn arreter(self) -> Result<(), ErreurStockage> {
-        self.local.magasin.debrancher_replication();
-        let server = verrou(&self.local.serveur).take();
+    /// Cleanly stops the Raft engine and its network tasks.
+    pub async fn stop(self) -> Result<(), StorageError> {
+        self.local.store.disconnect_replication();
+        let server = lock(&self.local.server).take();
         if let Some(server) = server {
-            server.arreter().await?;
+            server.stop().await?;
         }
-        verrou(&self.partagee).noeuds.remove(&self.local.id);
+        lock(&self.shared_flag).nodes.remove(&self.local.id);
         Ok(())
     }
-    /// Rend la passerelle à installer sur [`Magasin::brancher_replication`].
-    pub fn passerelle(&self) -> Arc<dyn PasserelleEcriture> {
-        Arc::new(Passerelle {
-            grappe: Arc::downgrade(&self.partagee),
+    /// Returns the gateway to install on [`Store::attach_replication`].
+    pub fn gateway(&self) -> Arc<dyn GatewayWrite> {
+        Arc::new(Gateway {
+            cluster: Arc::downgrade(&self.shared_flag),
             local: Arc::downgrade(&self.local),
         })
     }
 
-    async fn proposer_interne(
-        &self,
-        ecriture: EcritureRepliquee,
-    ) -> Result<IndexValide, ErreurStockage> {
-        if *verrou(&self.local.lecture_seule) || self.local.magasin.est_en_lecture_seule() {
-            return Err(ErreurStockage::LectureSeule);
+    async fn propose_internal(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
+        if *lock(&self.local.read_only) || self.local.store.is_read_only() {
+            return Err(StorageError::ReadOnly);
         }
-        let (index, numero) = self
-            .appliquer_a_tous(EntreeRepliquee::Ecriture(ecriture))
-            .await?;
-        Ok(IndexValide {
+        let (index, number_value) = self.apply_to_all(ReplicatedEntry::Write(writing)).await?;
+        Ok(IndexValid {
             index_raft: index,
-            numero_commit: numero,
+            commit_number: number_value,
         })
     }
 
-    async fn proposer_entree(
-        &self,
-        entree: EntreeRepliquee,
-    ) -> Result<NumeroCommit, ErreurStockage> {
-        let (_, numero) = self.appliquer_a_tous(entree).await?;
-        Ok(numero)
+    async fn propose_entry(&self, entry: ReplicatedEntry) -> Result<CommitNumber, StorageError> {
+        let (_, number_value) = self.apply_to_all(entry).await?;
+        Ok(number_value)
     }
 
-    async fn appliquer_a_tous(
+    async fn apply_to_all(
         &self,
-        entree: EntreeRepliquee,
-    ) -> Result<(u64, NumeroCommit), ErreurStockage> {
-        let partagee = Arc::clone(&self.partagee);
+        entry: ReplicatedEntry,
+    ) -> Result<(u64, CommitNumber), StorageError> {
+        let shared_flag = Arc::clone(&self.shared_flag);
         let gate = {
-            let s = verrou(&partagee);
-            Arc::clone(&s.ecritures)
+            let s = lock(&shared_flag);
+            Arc::clone(&s.writes)
         };
-        let _garde_ecriture = gate.lock().await;
-        let (nodes, index, membres) = {
-            let s = verrou(&self.partagee);
-            if s.meneur != Some(self.local.id) {
-                return Err(ErreurStockage::PasMeneur {
-                    meneur_connu: s.meneur.and_then(|id| {
-                        s.membres
+        let _write_guard = gate.lock().await;
+        let (nodes, index, members) = {
+            let s = lock(&self.shared_flag);
+            if s.leader != Some(self.local.id) {
+                return Err(StorageError::LeaderStep {
+                    known_leader: s.leader.and_then(|id| {
+                        s.members
                             .iter()
                             .find(|p| p.id == id)
-                            .map(|p| p.adresse.clone())
+                            .map(|p| p.address.clone())
                     }),
                 });
             }
             let nodes = s
-                .noeuds
+                .nodes
                 .values()
                 .filter_map(Weak::upgrade)
                 .collect::<Vec<_>>();
-            if nodes.len() < s.membres.len() / 2 + 1 {
-                return Err(ErreurStockage::QuorumPerdu);
+            if nodes.len() < s.members.len() / 2 + 1 {
+                return Err(StorageError::QuorumLost);
             }
-            (nodes, s.index, s.membres.len())
+            (nodes, s.index, s.members.len())
         };
-        let mut numero = None;
+        let mut number_value = None;
         let mut applications = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let entree = entree.clone();
+            let entry = entry.clone();
             applications.push(tokio::task::spawn_blocking(move || {
-                let machine = MachineEtats::nouvelle_avec_decalage(
-                    node.magasin.clone(),
-                    Arc::new(AucunSchema),
-                    node.decalage,
+                let machine = StateMachine::new_with_offset(
+                    node.store.clone(),
+                    Arc::new(NoSchema),
+                    node.offset,
                 );
-                machine.appliquer(index, &entree)?;
-                let numero = node
-                    .magasin
-                    .dernier_commit()?
-                    .unwrap_or(NumeroCommit(index.saturating_add(1)));
-                Ok::<_, ErreurStockage>((node, numero))
+                machine.apply(index, &entry)?;
+                let number_value = node
+                    .store
+                    .last_commit()?
+                    .unwrap_or(CommitNumber(index.saturating_add(1)));
+                Ok::<_, StorageError>((node, number_value))
             }));
         }
-        let mut repliques = Vec::with_capacity(applications.len());
+        let mut replicas = Vec::with_capacity(applications.len());
         for application in applications {
-            let (node, n) = application
-                .await
-                .map_err(|_| ErreurStockage::QuorumPerdu)??;
-            if node.id == self.local.id || numero.is_none() {
-                numero = Some(n);
+            let (node, n) = application.await.map_err(|_| StorageError::QuorumLost)??;
+            if node.id == self.local.id || number_value.is_none() {
+                number_value = Some(n);
             }
-            repliques.push(node);
+            replicas.push(node);
         }
-        for node in repliques {
-            if let EntreeRepliquee::LectureSeule(v) = &entree {
-                *verrou(&node.lecture_seule) = *v;
-                let _ = node.evenements.send(EvenementGrappe::LectureSeule(*v));
+        for node in replicas {
+            if let ReplicatedEntry::ReadOnly(v) = &entry {
+                *lock(&node.read_only) = *v;
+                let _ = node.events.send(ClusterEvent::ReadOnly(*v));
             }
-            if let EntreeRepliquee::ActivationProtocole(v) = &entree {
-                *verrou(&node.protocole) = *v;
-                let _ = node.evenements.send(EvenementGrappe::ProtocoleActive(*v));
+            if let ReplicatedEntry::ProtocolActivation(v) = &entry {
+                *lock(&node.protocole) = *v;
+                let _ = node.events.send(ClusterEvent::ActiveProtocol(*v));
             }
         }
-        let mut s = verrou(&self.partagee);
-        if s.index != index || s.membres.len() != membres {
-            return Err(ErreurStockage::QuorumPerdu);
+        let mut s = lock(&self.shared_flag);
+        if s.index != index || s.members.len() != members {
+            return Err(StorageError::QuorumLost);
         }
-        s.journal.push(entree);
+        s.log.push(entry);
         s.index = index.saturating_add(1);
         Ok((
             index,
-            numero.unwrap_or(NumeroCommit(index.saturating_add(1))),
+            number_value.unwrap_or(CommitNumber(index.saturating_add(1))),
         ))
     }
 }
 
-struct Passerelle {
-    grappe: Weak<Mutex<EtatGrappe>>,
-    local: Weak<NoeudInterne>,
+struct Gateway {
+    cluster: Weak<Mutex<ClusterState>>,
+    local: Weak<NodeInternal>,
 }
-impl std::fmt::Debug for Passerelle {
+impl std::fmt::Debug for Gateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Passerelle")
     }
 }
 
-impl PasserelleEcriture for Passerelle {
-    fn proposer(&self, ecriture: EcritureRepliquee) -> Result<NumeroCommit, ErreurStockage> {
-        let grappe = self.grappe.upgrade().ok_or(ErreurStockage::QuorumPerdu)?;
-        let local = self.local.upgrade().ok_or(ErreurStockage::QuorumPerdu)?;
-        let s = verrou(&grappe);
-        if s.meneur != Some(local.id) {
-            return Err(ErreurStockage::PasMeneur {
-                meneur_connu: s.meneur.and_then(|id| {
-                    s.membres
+impl GatewayWrite for Gateway {
+    fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
+        let cluster = self.cluster.upgrade().ok_or(StorageError::QuorumLost)?;
+        let local = self.local.upgrade().ok_or(StorageError::QuorumLost)?;
+        let s = lock(&cluster);
+        if s.leader != Some(local.id) {
+            return Err(StorageError::LeaderStep {
+                known_leader: s.leader.and_then(|id| {
+                    s.members
                         .iter()
                         .find(|p| p.id == id)
-                        .map(|p| p.adresse.clone())
+                        .map(|p| p.address.clone())
                 }),
             });
         }
         drop(s);
-        let mut s = verrou(&grappe);
+        let mut s = lock(&cluster);
         let nodes = s
-            .noeuds
+            .nodes
             .values()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
-        if nodes.len() < s.membres.len() / 2 + 1 {
-            return Err(ErreurStockage::QuorumPerdu);
+        if nodes.len() < s.members.len() / 2 + 1 {
+            return Err(StorageError::QuorumLost);
         }
         let index = s.index;
-        let entree = EntreeRepliquee::Ecriture(ecriture);
-        let mut resultat = None;
+        let entry = ReplicatedEntry::Write(writing);
+        let mut outcome = None;
         for n in nodes {
-            let machine = MachineEtats::nouvelle_avec_decalage(
-                n.magasin.clone(),
-                Arc::new(AucunSchema),
-                n.decalage,
-            );
-            machine.appliquer(index, &entree)?;
+            let machine =
+                StateMachine::new_with_offset(n.store.clone(), Arc::new(NoSchema), n.offset);
+            machine.apply(index, &entry)?;
             let commit = n
-                .magasin
-                .dernier_commit()?
-                .unwrap_or(NumeroCommit(index.saturating_add(1)));
+                .store
+                .last_commit()?
+                .unwrap_or(CommitNumber(index.saturating_add(1)));
             if n.id == local.id {
-                resultat = Some(commit)
+                outcome = Some(commit)
             }
         }
-        s.journal.push(entree);
+        s.log.push(entry);
         s.index = index.saturating_add(1);
-        resultat.ok_or(ErreurStockage::QuorumPerdu)
+        outcome.ok_or(StorageError::QuorumLost)
     }
 }

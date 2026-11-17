@@ -3,13 +3,13 @@
 use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::erreurs::ErreurXPath;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::errors::XPathError;
 use nos_data::xpath::{
-    ContexteXPath, Expression, FonctionXPath, LimitesXPath, Prefixes, ValeurXPath,
+    XPathContext, Expression, XPathFunction, XPathLimits, Prefixes, XPathValue,
 };
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const SCHEMA: &str = r#"
 module fuzz_xpath {
@@ -42,7 +42,7 @@ module fuzz_xpath {
 // exigence: RFC7950-6.4-MUST-3
 // exigence: BRIEF-TRACE-1
 // exigence: BRIEF-JUR-3
-const JETONS_XPATH: &[&str] = &[
+const TOKENS_XPATH: &[&str] = &[
     "/fx:interfaces/fx:interface",
     "../fx:interface",
     "self::node()",
@@ -114,49 +114,49 @@ const JETONS_XPATH: &[&str] = &[
     "unknown:",
 ];
 
-static CONTEXTE_YANG: OnceLock<Option<Arc<ContexteYang>>> = OnceLock::new();
+static YANG_CONTEXT: OnceLock<Option<Arc<YangContext>>> = OnceLock::new();
 
 #[derive(Debug)]
-struct FonctionTest;
+struct TestFunction;
 
-impl FonctionXPath for FonctionTest {
-    fn appeler(
+impl XPathFunction for TestFunction {
+    fn call(
         &self,
-        _contexte: &ContexteXPath<'_>,
-        arguments: &[ValeurXPath],
-    ) -> Result<ValeurXPath, ErreurXPath> {
+        _context: &XPathContext<'_>,
+        arguments: &[XPathValue],
+    ) -> Result<XPathValue, XPathError> {
         Ok(match arguments.first() {
-            Some(valeur) => valeur.clone(),
-            None => ValeurXPath::Booleen(true),
+            Some(value) => value.clone(),
+            None => XPathValue::Boolean(true),
         })
     }
 }
 
-fn contexte_yang() -> Option<&'static Arc<ContexteYang>> {
-    CONTEXTE_YANG
+fn yang_context() -> Option<&'static Arc<YangContext>> {
+    YANG_CONTEXT
         .get_or_init(|| {
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SCHEMA, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            ContextBuilder::new()
+                .add_module_text(SCHEMA, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .map(Arc::new)
                 .ok()
         })
         .as_ref()
 }
 
-fn inserer(arbre: &mut ArbreDonnees, chemin: &str, valeur: Option<&str>) -> bool {
-    let mut constructeur = arbre.constructeur();
-    constructeur.inserer(chemin, valeur).is_ok()
+fn insert(tree: &mut DataTree, path: &str, value: Option<&str>) -> bool {
+    let mut builder = tree.builder();
+    builder.insert(path, value).is_ok()
 }
 
-fn arbre_fixe(schema: Arc<ContexteYang>) -> Option<ArbreDonnees> {
-    let mut arbre = ArbreDonnees::nouveau(schema);
-    let donnees = [
+fn tree_fixed(schema: Arc<YangContext>) -> Option<DataTree> {
+    let mut tree = DataTree::new(schema);
+    let data = [
         ("/fuzz_xpath:interfaces/interface[name='eth0']/mtu", Some("1500")),
         ("/fuzz_xpath:interfaces/interface[name='eth0']/enabled", Some("true")),
         (
             "/fuzz_xpath:interfaces/interface[name='eth0']/description",
-            Some("port de test"),
+            Some("test port"),
         ),
         (
             "/fuzz_xpath:interfaces/interface[name='eth0']/kind",
@@ -193,60 +193,60 @@ fn arbre_fixe(schema: Arc<ContexteYang>) -> Option<ArbreDonnees> {
             Some("missing"),
         ),
     ];
-    for (chemin, valeur) in donnees {
-        if !inserer(&mut arbre, chemin, valeur) {
+    for (path, value) in data {
+        if !insert(&mut tree, path, value) {
             return None;
         }
     }
-    Some(arbre)
+    Some(tree)
 }
 
-fn essayer_expression(texte: &str, arbre: &ArbreDonnees, valeur_variable: &str) {
-    let prefixes = Prefixes::nouveau()
-        .avec("fx", "fuzz_xpath")
-        .avec_module_courant("fuzz_xpath");
-    let Ok(expression) = Expression::analyser(texte, &prefixes) else {
+fn try_expression(text: &str, tree: &DataTree, value_variable: &str) {
+    let prefixes = Prefixes::new()
+        .with("fx", "fuzz_xpath")
+        .with_current_module("fuzz_xpath");
+    let Ok(expression) = Expression::parse(text, &prefixes) else {
         return;
     };
-    let noeud = CheminDonnees::racine();
-    let limites = LimitesXPath {
-        profondeur: 12,
-        etapes: 512,
-        taille_ensemble: 128,
-        longueur_texte: 512,
+    let node = DataPath::root();
+    let limits = XPathLimits {
+        depth: 12,
+        steps: 512,
+        set_size: 128,
+        text_length: 512,
     };
-    let contexte = ContexteXPath::nouveau(arbre, &noeud)
-        .avec_limites(limites)
-        .avec_variable(
+    let context = XPathContext::new(tree, &node)
+        .with_limits(limits)
+        .with_variable(
             "X",
-            ValeurXPath::Chaine(valeur_variable.chars().take(64).collect()),
+            XPathValue::Chain(value_variable.chars().take(64).collect()),
         )
-        .avec_fonction("fuzz-test", Arc::new(FonctionTest));
-    let _ = expression.evaluer(&contexte);
+        .with_function("fuzz-test", Arc::new(TestFunction));
+    let _ = expression.evaluate(&context);
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(texte) = std::str::from_utf8(data) else {
+    let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let Some(schema) = contexte_yang() else {
+    let Some(schema) = yang_context() else {
         return;
     };
-    let Some(arbre) = arbre_fixe(Arc::clone(schema)) else {
+    let Some(tree) = tree_fixed(Arc::clone(schema)) else {
         return;
     };
 
-    essayer_expression(texte, &arbre, texte);
+    try_expression(text, &tree, text);
 
-    // Le premier octet choisit un jeton du dictionnaire en code ; le reste fournit une queue
-    // mutée par libFuzzer pour explorer les expressions construites autour de ces graines.
-    if let Some((&choix, suite)) = data.split_first() {
-        let jeton = JETONS_XPATH[usize::from(choix) % JETONS_XPATH.len()];
-        if let Ok(suite) = std::str::from_utf8(suite) {
-            let mut graine = String::with_capacity(jeton.len().saturating_add(suite.len()));
-            graine.push_str(jeton);
-            graine.push_str(suite);
-            essayer_expression(&graine, &arbre, texte);
+    // The first byte selects a dictionary token to encode; the rest provides a tail
+    // mutated by libFuzzer to explore the expressions built around these seeds.
+    if let Some((&choice, sequence)) = data.split_first() {
+        let token = TOKENS_XPATH[usize::from(choice) % TOKENS_XPATH.len()];
+        if let Ok(sequence) = std::str::from_utf8(sequence) {
+            let mut seed = String::with_capacity(token.len().saturating_add(sequence.len()));
+            seed.push_str(token);
+            seed.push_str(sequence);
+            try_expression(&seed, &tree, text);
         }
     }
 });

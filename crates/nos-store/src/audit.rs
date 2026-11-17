@@ -1,40 +1,40 @@
-//! Journal d'audit des changements (J7 ; contrat WP701 §2, corps WP711).
+//! Audit log of changes (J7; WP701 contract §2, WP711 body).
 //!
-//! Le journal garde, pour chaque opération, **qui** (utilisateur, porte d'entrée, adresse source,
-//! session), **quand** (horodatage UTC en millisecondes, fourni par l'appelant), **quoi** (genre,
-//! chemins touchés, résultat), et l'identifiant de transaction et de trace (`BRIEF-SIG-3`,
+//! The log keeps, for each operation, **who** (user, entry gate, source address,
+//! session), **when** (UTC timestamp in milliseconds, supplied by the caller), **what** (kind,
+//! paths touched, result), and the transaction and trace identifiers (`BRIEF-SIG-3`,
 //! `BRIEF-SIG-4`, `NSO-OPS-AUDIT-02`, `NSO-OPS-AUDIT-07`).
 //!
-//! # Rangement
+//! # Layout
 //!
-//! Les entrées sont des **annexes** du [`Magasin`] (préfixe `audit/`) : c'est ce qui permet
-//! d'écrire un commit de config et ses entrées d'audit dans **une seule** transaction `redb`
-//! ([`JournalAudit::valider_commit_audite`]). Clés publiques : [`cle_annexe_entree`],
-//! [`CLE_ANNEXE_TETE`], [`CLE_ANNEXE_ANCRE`]. Les index secondaires (sous `audit/index/`) sont
-//! libres pour WP711 et toujours dérivés des entrées.
+//! The entries are **annexes** of the [`Store`] (prefix `audit/`): this is what makes it possible to
+//! write a config commit and its audit entries in **a single** transaction `redb`
+//! ([`AuditLog::validate_commit_audited`]). Public keys: [`annex_entry_key`],
+//! [`ANNEX_HEADER_KEY`], [`ANNEX_ANCHOR_KEY`]. The secondary indexes (under `audit/index/`) are
+//! free for WP711 and always derived from the entries.
 //!
-//! # Chaînage
+//! # Chaining
 //!
-//! `empreinte(N) = SHA-256("nos-audit-v1" | empreinte(N-1) | octets de l'entrée N sans ses deux
-//! champs d'empreinte)`, avec `empreinte(0) =` [`Empreinte::ZERO`]. L'encodage d'une entrée est
-//! déterministe ([`EntreeAudit::empreinte_attendue`]).
+//! `fingerprint(N) = SHA-256("nos-audit-v1" | fingerprint(N-1) | bytes of entry N without its two
+//! fingerprint fields)`, with `fingerprint(0) =` [`Fingerprint::ZERO`]. The encoding of an entry is
+//! deterministic ([`AuditEntry::fingerprint_expected`]).
 //!
-//! # Masquage
+//! # Masking
 //!
-//! Fait **avant** l'encodage et le chaînage : aucun secret n'est jamais écrit
-//! ([`ReglesMasquage`], [`masquer_texte`] ; `NSO-OPS-AUDIT-06` pour les traces NED brutes).
-//! Les rendus `Debug` expurgent identités, chemins, valeurs, causes et textes libres ; les erreurs
-//! d'audit n'incluent pas les chaînes brutes reçues.
+//! Done **before** encoding and chaining: no secret is ever written
+//! ([`MaskingRules`], [`mask_text`]; `NSO-OPS-AUDIT-06` for raw NED traces).
+//! The `Debug` renderings redact identities, paths, values, causes and free texts; audit errors
+//! do not include the raw strings received.
 //!
-//! # Échec fermé
+//! # Fail closed
 //!
-//! Si l'audit ne peut pas être écrit, l'opération auditée est refusée.
+//! If the audit cannot be written, the audited operation is refused.
 //!
 //! ```
-//! use nos_store::audit::{cle_annexe_entree, CLE_ANNEXE_TETE};
+//! use nos_store::audit::{annex_entry_key, ANNEX_HEADER_KEY};
 //!
-//! assert_eq!(cle_annexe_entree(42), "audit/entree/00000000000000000042");
-//! assert_eq!(CLE_ANNEXE_TETE, "audit/tete");
+//! assert_eq!(annex_entry_key(42), "audit/entree/00000000000000000042");
+//! assert_eq!(ANNEX_HEADER_KEY, "audit/tete");
 //! ```
 
 use std::fmt;
@@ -43,348 +43,344 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::erreurs::ErreurAudit;
-use crate::moteur::{Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit};
+use crate::engine::{CommitNumber, DeviceId, NewCommit, Store, Timestamp};
+use crate::errors::AuditError;
 
-/// Clé d'annexe de la tête de chaîne (dernier index, empreinte de tête, octets utilisés).
-pub const CLE_ANNEXE_TETE: &str = "audit/tete";
+/// Annex key of the chain head (last index, head fingerprint, bytes used).
+pub const ANNEX_HEADER_KEY: &str = "audit/tete";
 
-/// Clé d'annexe de l'ancre laissée par la dernière purge.
-pub const CLE_ANNEXE_ANCRE: &str = "audit/ancre";
+/// Annex key of the anchor left by the last purge.
+pub const ANNEX_ANCHOR_KEY: &str = "audit/ancre";
 
-/// Préfixe de toutes les annexes d'audit.
-pub const PREFIXE_ANNEXE_AUDIT: &str = "audit/";
+/// Prefix of all audit annexes.
+pub const AUDIT_ANNEX_PREFIX: &str = "audit/";
 
-/// Étiquette de domaine du hachage d'une entrée.
-pub const ETIQUETTE_CHAINE: &str = "nos-audit-v1";
+/// Domain label of an entry's hash.
+pub const CHAIN_LABEL: &str = "nos-audit-v1";
 
-/// Taille maximale par défaut d'un événement encodé (1 Mio).
-pub const TAILLE_EVENEMENT_MAX: usize = 1024 * 1024;
+/// Default maximum size of an encoded event (1 MiB).
+pub const EVENT_SIZE_MAX: usize = 1024 * 1024;
 
-/// Nombre maximal d'entrées par page de [`JournalAudit::lister`] (défaut de [`ConfigAudit`]).
+/// Default maximum number of entries per page of [`AuditLog::list_entries`] (default of [`ConfigAudit`]).
 pub const PAGE_MAX: usize = 1000;
 
-/// Plafond absolu pour les pages d'audit et d'utilisateurs.
-pub const PAGE_ABSOLU_MAX: usize = 1000;
+/// Absolute ceiling for audit and user pages.
+pub const ABSOLUTE_PAGE_MAX: usize = 1000;
 
-/// Nombre maximal d'événements dans un lot.
-pub const LOT_MAX: usize = 10_000;
-/// Taille maximale totale, en octets encodés, d'un lot d'audit.
-pub const LOT_AUDIT_MAX_OCTETS: usize = 16 * 1024 * 1024;
+/// Maximum number of events in a batch.
+pub const BATCH_MAX: usize = 10_000;
+/// Maximum total size, in encoded bytes, of an audit batch.
+pub const AUDIT_BATCH_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-fn erreur_format(raison: &str) -> ErreurAudit {
-    ErreurAudit::FormatInvalide {
-        raison: raison.to_owned(),
+fn format_error(reason: &str) -> AuditError {
+    AuditError::InvalidFormat {
+        reason: reason.to_owned(),
     }
 }
 
-fn ecrire_chaine(sortie: &mut Vec<u8>, valeur: &str) -> Result<(), ErreurAudit> {
-    let n = u32::try_from(valeur.len()).map_err(|_| ErreurAudit::Encodage {
-        raison: "champ trop long".to_owned(),
+fn write_chain(output: &mut Vec<u8>, value: &str) -> Result<(), AuditError> {
+    let n = u32::try_from(value.len()).map_err(|_| AuditError::Encoding {
+        reason: "champ trop long".to_owned(),
     })?;
-    sortie.extend_from_slice(&n.to_le_bytes());
-    sortie.extend_from_slice(valeur.as_bytes());
+    output.extend_from_slice(&n.to_le_bytes());
+    output.extend_from_slice(value.as_bytes());
     Ok(())
 }
 
-fn lire_u32(entree: &[u8], position: &mut usize) -> Result<u32, ErreurAudit> {
-    let fin = position
+fn read_u32(entry: &[u8], position: &mut usize) -> Result<u32, AuditError> {
+    let end = position
         .checked_add(4)
-        .ok_or_else(|| erreur_format("décalage invalide"))?;
-    let octets = entree
-        .get(*position..fin)
-        .ok_or_else(|| erreur_format("champ tronqué"))?;
-    *position = fin;
-    Ok(u32::from_le_bytes([
-        octets[0], octets[1], octets[2], octets[3],
-    ]))
+        .ok_or_else(|| format_error("décalage invalide"))?;
+    let bytes = entry
+        .get(*position..end)
+        .ok_or_else(|| format_error("champ tronqué"))?;
+    *position = end;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-fn lire_u64(entree: &[u8], position: &mut usize) -> Result<u64, ErreurAudit> {
-    let fin = position
+fn read_u64(entry: &[u8], position: &mut usize) -> Result<u64, AuditError> {
+    let end = position
         .checked_add(8)
-        .ok_or_else(|| erreur_format("décalage invalide"))?;
-    let octets = entree
-        .get(*position..fin)
-        .ok_or_else(|| erreur_format("champ tronqué"))?;
-    *position = fin;
-    let mut brut = [0; 8];
-    brut.copy_from_slice(octets);
-    Ok(u64::from_le_bytes(brut))
+        .ok_or_else(|| format_error("décalage invalide"))?;
+    let bytes = entry
+        .get(*position..end)
+        .ok_or_else(|| format_error("champ tronqué"))?;
+    *position = end;
+    let mut raw = [0; 8];
+    raw.copy_from_slice(bytes);
+    Ok(u64::from_le_bytes(raw))
 }
 
-fn lire_chaine(entree: &[u8], position: &mut usize, maximum: usize) -> Result<String, ErreurAudit> {
-    let n = lire_u32(entree, position)? as usize;
+fn read_string(entry: &[u8], position: &mut usize, maximum: usize) -> Result<String, AuditError> {
+    let n = read_u32(entry, position)? as usize;
     if n > maximum {
-        return Err(erreur_format("longueur de texte supérieure à la limite"));
+        return Err(format_error("longueur de texte supérieure à la limite"));
     }
-    let fin = position
+    let end = position
         .checked_add(n)
-        .ok_or_else(|| erreur_format("décalage invalide"))?;
-    let octets = entree
-        .get(*position..fin)
-        .ok_or_else(|| erreur_format("texte tronqué"))?;
-    let texte = std::str::from_utf8(octets)
-        .map_err(|_| erreur_format("texte UTF-8 invalide"))?
+        .ok_or_else(|| format_error("décalage invalide"))?;
+    let bytes = entry
+        .get(*position..end)
+        .ok_or_else(|| format_error("texte tronqué"))?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| format_error("texte UTF-8 invalide"))?
         .to_owned();
-    *position = fin;
-    Ok(texte)
+    *position = end;
+    Ok(text)
 }
 
-fn encoder_entree(e: &EntreeAudit) -> Result<Vec<u8>, ErreurAudit> {
+fn encode_entry(e: &AuditEntry) -> Result<Vec<u8>, AuditError> {
     let mut b = Vec::new();
     b.extend_from_slice(&e.index.to_le_bytes());
-    b.extend_from_slice(&e.evenement.horodatage.0.to_le_bytes());
-    ecrire_chaine(&mut b, &e.evenement.acteur.utilisateur)?;
-    b.push(e.evenement.acteur.porte as u8);
-    match e.evenement.acteur.adresse_source {
+    b.extend_from_slice(&e.event.timestamp.0.to_le_bytes());
+    write_chain(&mut b, &e.event.actor.user)?;
+    b.push(e.event.actor.listener as u8);
+    match e.event.actor.source_address {
         Some(a) => {
             b.push(1);
-            ecrire_chaine(&mut b, &a.to_string())?;
+            write_chain(&mut b, &a.to_string())?;
         }
         None => b.push(0),
     }
-    match &e.evenement.acteur.session {
+    match &e.event.actor.session {
         Some(s) => {
             b.push(1);
-            ecrire_chaine(&mut b, s)?;
+            write_chain(&mut b, s)?;
         }
         None => b.push(0),
     }
-    b.push(e.evenement.genre as u8);
-    for option in [&e.evenement.transaction, &e.evenement.trace] {
+    b.push(e.event.kind as u8);
+    for option in [&e.event.transaction, &e.event.trace] {
         match option {
             Some(s) => {
                 b.push(1);
-                ecrire_chaine(&mut b, s)?;
+                write_chain(&mut b, s)?;
             }
             None => b.push(0),
         }
     }
-    match e.evenement.commit {
+    match e.event.commit {
         Some(c) => {
             b.push(1);
             b.extend_from_slice(&c.0.to_le_bytes());
         }
         None => b.push(0),
     }
-    let n =
-        u32::try_from(e.evenement.chemins.len()).map_err(|_| erreur_format("trop de chemins"))?;
+    let n = u32::try_from(e.event.paths.len()).map_err(|_| format_error("trop de chemins"))?;
     b.extend_from_slice(&n.to_le_bytes());
-    for c in &e.evenement.chemins {
-        match &c.equipement {
+    for c in &e.event.paths {
+        match &c.device {
             Some(id) => {
                 b.push(1);
-                ecrire_chaine(&mut b, id.as_str())?;
+                write_chain(&mut b, id.as_str())?;
             }
             None => b.push(0),
         };
-        ecrire_chaine(&mut b, &c.chemin)?;
+        write_chain(&mut b, &c.path)?;
         b.push(c.operation as u8);
-        match &c.valeur {
+        match &c.value {
             Some(v) => {
                 b.push(1);
-                ecrire_chaine(&mut b, v)?;
+                write_chain(&mut b, v)?;
             }
             None => b.push(0),
         }
     }
-    match &e.evenement.resultat {
-        Resultat::Succes => b.push(0),
-        Resultat::Echec { cause } => {
+    match &e.event.outcome {
+        Outcome::Success => b.push(0),
+        Outcome::Failure { cause } => {
             b.push(1);
-            ecrire_chaine(&mut b, cause)?;
+            write_chain(&mut b, cause)?;
         }
     }
-    let n =
-        u32::try_from(e.evenement.details.len()).map_err(|_| erreur_format("trop de détails"))?;
+    let n = u32::try_from(e.event.details.len()).map_err(|_| format_error("trop de détails"))?;
     b.extend_from_slice(&n.to_le_bytes());
-    for d in &e.evenement.details {
-        ecrire_chaine(&mut b, d)?;
+    for d in &e.event.details {
+        write_chain(&mut b, d)?;
     }
-    b.extend_from_slice(e.empreinte_precedente.octets());
-    b.extend_from_slice(e.empreinte.octets());
+    b.extend_from_slice(e.fingerprint_previous.bytes());
+    b.extend_from_slice(e.fingerprint.bytes());
     Ok(b)
 }
 
-fn hacher(
+fn compute_hash(
     index: u64,
-    evenement: &EvenementAudit,
-    precedente: Empreinte,
-) -> Result<Empreinte, ErreurAudit> {
-    let entree = EntreeAudit {
+    event: &AuditEvent,
+    previous_entry: Fingerprint,
+) -> Result<Fingerprint, AuditError> {
+    let entry = AuditEntry {
         index,
-        evenement: evenement.clone(),
-        empreinte_precedente: precedente,
-        empreinte: Empreinte::ZERO,
+        event: event.clone(),
+        fingerprint_previous: previous_entry,
+        fingerprint: Fingerprint::ZERO,
     };
-    let mut b = encoder_entree(&entree)?;
+    let mut b = encode_entry(&entry)?;
     b.truncate(b.len().saturating_sub(64));
     let mut h = Sha256::new();
-    h.update(ETIQUETTE_CHAINE.as_bytes());
-    h.update(precedente.octets());
+    h.update(CHAIN_LABEL.as_bytes());
+    h.update(previous_entry.bytes());
     h.update(&b);
-    let brut: [u8; 32] = h.finalize().into();
-    Ok(Empreinte(brut))
+    let raw: [u8; 32] = h.finalize().into();
+    Ok(Fingerprint(raw))
 }
 
-fn lire_octet(b: &[u8], p: &mut usize) -> Result<u8, ErreurAudit> {
-    let x = *b.get(*p).ok_or_else(|| erreur_format("champ tronqué"))?;
+fn read_byte(b: &[u8], p: &mut usize) -> Result<u8, AuditError> {
+    let x = *b.get(*p).ok_or_else(|| format_error("champ tronqué"))?;
     *p += 1;
     Ok(x)
 }
-fn lire_option_chaine(b: &[u8], p: &mut usize, max: usize) -> Result<Option<String>, ErreurAudit> {
-    if lire_octet(b, p)? == 0 {
+fn read_option_string(b: &[u8], p: &mut usize, max: usize) -> Result<Option<String>, AuditError> {
+    if read_byte(b, p)? == 0 {
         Ok(None)
     } else {
-        Ok(Some(lire_chaine(b, p, max)?))
+        Ok(Some(read_string(b, p, max)?))
     }
 }
-fn enum_porte(n: u8) -> Result<PorteEntree, ErreurAudit> {
+fn enum_listener(n: u8) -> Result<EntryListener, AuditError> {
     match n {
-        0 => Ok(PorteEntree::Netconf),
-        1 => Ok(PorteEntree::Restconf),
-        2 => Ok(PorteEntree::Cli),
-        3 => Ok(PorteEntree::JsonRpc),
-        4 => Ok(PorteEntree::Python),
-        5 => Ok(PorteEntree::Interne),
-        _ => Err(erreur_format("porte inconnue")),
+        0 => Ok(EntryListener::Netconf),
+        1 => Ok(EntryListener::Restconf),
+        2 => Ok(EntryListener::Cli),
+        3 => Ok(EntryListener::JsonRpc),
+        4 => Ok(EntryListener::Python),
+        5 => Ok(EntryListener::Internal),
+        _ => Err(format_error("porte inconnue")),
     }
 }
-fn enum_genre(n: u8) -> Result<GenreEvenement, ErreurAudit> {
+fn enum_kind(n: u8) -> Result<EventKind, AuditError> {
     match n {
-        0 => Ok(GenreEvenement::Commit),
-        1 => Ok(GenreEvenement::Connexion),
-        2 => Ok(GenreEvenement::Deconnexion),
-        3 => Ok(GenreEvenement::EchecAuthentification),
-        4 => Ok(GenreEvenement::Action),
-        5 => Ok(GenreEvenement::Derogation),
-        6 => Ok(GenreEvenement::Proposition),
-        7 => Ok(GenreEvenement::Vague),
-        8 => Ok(GenreEvenement::RetourArriere),
-        9 => Ok(GenreEvenement::Purge),
-        _ => Err(erreur_format("genre inconnu")),
+        0 => Ok(EventKind::Commit),
+        1 => Ok(EventKind::Connection),
+        2 => Ok(EventKind::Disconnection),
+        3 => Ok(EventKind::AuthenticationFailure),
+        4 => Ok(EventKind::Action),
+        5 => Ok(EventKind::Waiver),
+        6 => Ok(EventKind::Proposal),
+        7 => Ok(EventKind::Wave),
+        8 => Ok(EventKind::Rollback),
+        9 => Ok(EventKind::Purge),
+        _ => Err(format_error("genre inconnu")),
     }
 }
-fn decoder_entree(b: &[u8]) -> Result<EntreeAudit, ErreurAudit> {
+fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
     let mut p = 0;
-    let index = lire_u64(b, &mut p)?;
-    let horodatage = Horodatage(lire_u64(b, &mut p)?);
-    let utilisateur = lire_chaine(b, &mut p, 256)?;
-    let porte = enum_porte(lire_octet(b, &mut p)?)?;
-    let adresse = if lire_octet(b, &mut p)? == 0 {
+    let index = read_u64(b, &mut p)?;
+    let timestamp = Timestamp(read_u64(b, &mut p)?);
+    let user = read_string(b, &mut p, 256)?;
+    let listener = enum_listener(read_byte(b, &mut p)?)?;
+    let address = if read_byte(b, &mut p)? == 0 {
         None
     } else {
-        let s = lire_chaine(b, &mut p, 64)?;
-        Some(s.parse().map_err(|_| erreur_format("adresse invalide"))?)
+        let s = read_string(b, &mut p, 64)?;
+        Some(s.parse().map_err(|_| format_error("adresse invalide"))?)
     };
-    let session = lire_option_chaine(b, &mut p, 128)?;
-    let genre = enum_genre(lire_octet(b, &mut p)?)?;
-    let transaction = lire_option_chaine(b, &mut p, 128)?;
-    let trace = lire_option_chaine(b, &mut p, 32)?;
-    let commit = if lire_octet(b, &mut p)? == 0 {
+    let session = read_option_string(b, &mut p, 128)?;
+    let kind = enum_kind(read_byte(b, &mut p)?)?;
+    let transaction = read_option_string(b, &mut p, 128)?;
+    let trace = read_option_string(b, &mut p, 32)?;
+    let commit = if read_byte(b, &mut p)? == 0 {
         None
     } else {
-        Some(NumeroCommit(lire_u64(b, &mut p)?))
+        Some(CommitNumber(read_u64(b, &mut p)?))
     };
-    let n = lire_u32(b, &mut p)? as usize;
-    if n > CHEMINS_EVENEMENT_MAX {
-        return Err(erreur_format("trop de chemins"));
+    let n = read_u32(b, &mut p)? as usize;
+    if n > EVENT_PATHS_MAX {
+        return Err(format_error("trop de chemins"));
     }
-    let mut chemins = Vec::with_capacity(n);
+    let mut paths = Vec::with_capacity(n);
     for _ in 0..n {
-        let equipement = if lire_octet(b, &mut p)? == 0 {
+        let device = if read_byte(b, &mut p)? == 0 {
             None
         } else {
             Some(
-                IdEquipement::nouveau(&lire_chaine(b, &mut p, 64)?)
-                    .map_err(|_| erreur_format("identifiant invalide"))?,
+                DeviceId::new(&read_string(b, &mut p, 64)?)
+                    .map_err(|_| format_error("identifiant invalide"))?,
             )
         };
-        let chemin = lire_chaine(b, &mut p, 4096)?;
-        let operation = match lire_octet(b, &mut p)? {
-            0 => OperationChemin::Creer,
-            1 => OperationChemin::Modifier,
-            2 => OperationChemin::Supprimer,
-            3 => OperationChemin::Action,
-            _ => return Err(erreur_format("opération inconnue")),
+        let path = read_string(b, &mut p, 4096)?;
+        let operation = match read_byte(b, &mut p)? {
+            0 => OperationPath::Create,
+            1 => OperationPath::Modify,
+            2 => OperationPath::Delete,
+            3 => OperationPath::Action,
+            _ => return Err(format_error("opération inconnue")),
         };
-        let valeur = lire_option_chaine(b, &mut p, 16 * 1024)?;
-        chemins.push(CheminTouche {
-            equipement,
-            chemin,
+        let value = read_option_string(b, &mut p, 16 * 1024)?;
+        paths.push(TouchPath {
+            device,
+            path,
             operation,
-            valeur,
+            value,
         });
     }
-    let resultat = match lire_octet(b, &mut p)? {
-        0 => Resultat::Succes,
-        1 => Resultat::Echec {
-            cause: lire_chaine(b, &mut p, 1024)?,
+    let outcome = match read_byte(b, &mut p)? {
+        0 => Outcome::Success,
+        1 => Outcome::Failure {
+            cause: read_string(b, &mut p, 1024)?,
         },
-        _ => return Err(erreur_format("résultat inconnu")),
+        _ => return Err(format_error("résultat inconnu")),
     };
-    let n = lire_u32(b, &mut p)? as usize;
-    if n > DETAILS_EVENEMENT_MAX {
-        return Err(erreur_format("trop de détails"));
+    let n = read_u32(b, &mut p)? as usize;
+    if n > EVENT_DETAILS_MAX {
+        return Err(format_error("trop de détails"));
     }
     let mut details = Vec::with_capacity(n);
     for _ in 0..n {
-        details.push(lire_chaine(b, &mut p, 1024)?);
+        details.push(read_string(b, &mut p, 1024)?);
     }
-    let fin = p
+    let end = p
         .checked_add(64)
-        .ok_or_else(|| erreur_format("décalage invalide"))?;
+        .ok_or_else(|| format_error("décalage invalide"))?;
     let hashes = b
-        .get(p..fin)
-        .ok_or_else(|| erreur_format("empreintes tronquées"))?;
-    if fin != b.len() {
-        return Err(erreur_format("octets surnuméraires"));
+        .get(p..end)
+        .ok_or_else(|| format_error("empreintes tronquées"))?;
+    if end != b.len() {
+        return Err(format_error("octets surnuméraires"));
     }
-    let mut precedent = [0; 32];
-    precedent.copy_from_slice(&hashes[..32]);
-    let mut empreinte = [0; 32];
-    empreinte.copy_from_slice(&hashes[32..]);
-    Ok(EntreeAudit {
+    let mut previous = [0; 32];
+    previous.copy_from_slice(&hashes[..32]);
+    let mut fingerprint = [0; 32];
+    fingerprint.copy_from_slice(&hashes[32..]);
+    Ok(AuditEntry {
         index,
-        evenement: EvenementAudit {
-            horodatage,
-            acteur: IdentiteActeur {
-                utilisateur,
-                porte,
-                adresse_source: adresse,
+        event: AuditEvent {
+            timestamp,
+            actor: ActorIdentity {
+                user,
+                listener,
+                source_address: address,
                 session,
             },
-            genre,
+            kind,
             transaction,
             trace,
             commit,
-            chemins,
-            resultat,
+            paths,
+            outcome,
             details,
         },
-        empreinte_precedente: Empreinte(precedent),
-        empreinte: Empreinte(empreinte),
+        fingerprint_previous: Fingerprint(previous),
+        fingerprint: Fingerprint(fingerprint),
     })
 }
 
-fn encoder_tete(index: u64, empreinte: Empreinte, octets: u64) -> Vec<u8> {
+fn encode_header(index: u64, fingerprint: Fingerprint, bytes: u64) -> Vec<u8> {
     let mut b = Vec::with_capacity(48);
     b.extend_from_slice(&index.to_le_bytes());
-    b.extend_from_slice(empreinte.octets());
-    b.extend_from_slice(&octets.to_le_bytes());
+    b.extend_from_slice(fingerprint.bytes());
+    b.extend_from_slice(&bytes.to_le_bytes());
     b
 }
-fn decoder_tete(b: &[u8]) -> Result<(u64, Empreinte, u64), ErreurAudit> {
+fn decode_header(b: &[u8]) -> Result<(u64, Fingerprint, u64), AuditError> {
     if b.len() != 48 {
-        return Err(erreur_format("tête illisible"));
+        return Err(format_error("tête illisible"));
     }
     let mut p = 0;
-    let i = lire_u64(b, &mut p)?;
+    let i = read_u64(b, &mut p)?;
     let mut h = [0; 32];
     h.copy_from_slice(&b[8..40]);
-    let n = lire_u64(b, &mut p)?;
-    Ok((i, Empreinte(h), n))
+    let n = read_u64(b, &mut p)?;
+    Ok((i, Fingerprint(h), n))
 }
 fn hex(b: &[u8]) -> String {
     let mut s = String::with_capacity(b.len() * 2);
@@ -394,384 +390,373 @@ fn hex(b: &[u8]) -> String {
     }
     s
 }
-fn etiquette_utilisateur(utilisateur: &str) -> String {
-    let hash = Sha256::digest(utilisateur.as_bytes());
+fn user_label(user: &str) -> String {
+    let hash = Sha256::digest(user.as_bytes());
     hex(&hash)
 }
-fn cle_index_utilisateur(utilisateur: &str, index: u64) -> String {
-    cle_index_utilisateur_bloc(utilisateur, index.saturating_sub(1) / 16)
+fn user_index_key(user: &str, index: u64) -> String {
+    user_index_block_key(user, index.saturating_sub(1) / 16)
 }
-fn cle_index_utilisateur_bloc(utilisateur: &str, bloc: u64) -> String {
-    format!(
-        "audit/index/utilisateur/{}/{:020}",
-        etiquette_utilisateur(utilisateur),
-        bloc
-    )
+fn user_index_block_key(user: &str, block: u64) -> String {
+    format!("audit/index/utilisateur/{}/{:020}", user_label(user), block)
 }
-fn lire_index_utilisateur(m: &Magasin, cle: &str) -> Result<Vec<(u64, Vec<u8>)>, ErreurAudit> {
-    decoder_index(m.lire_annexe(cle).map_err(erreur_lecture)?)
+fn read_user_index(m: &Store, key: &str) -> Result<Vec<(u64, Vec<u8>)>, AuditError> {
+    decoder_index(m.read_annex(key).map_err(read_error)?)
 }
-fn decoder_index(raw: Option<Vec<u8>>) -> Result<Vec<(u64, Vec<u8>)>, ErreurAudit> {
+fn decoder_index(raw: Option<Vec<u8>>) -> Result<Vec<(u64, Vec<u8>)>, AuditError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
-    if raw.len() > LOT_AUDIT_MAX_OCTETS {
-        return Err(erreur_format("index utilisateur trop volumineux"));
+    if raw.len() > AUDIT_BATCH_MAX_BYTES {
+        return Err(format_error("index utilisateur trop volumineux"));
     }
     let mut p = 0;
-    let n = lire_u32(&raw, &mut p)? as usize;
+    let n = read_u32(&raw, &mut p)? as usize;
     if n > 16 {
-        return Err(erreur_format("trop d'entrées dans un bloc d'index"));
+        return Err(format_error("trop d'entrées dans un bloc d'index"));
     }
-    let mut valeurs = Vec::with_capacity(n);
+    let mut values = Vec::with_capacity(n);
     for _ in 0..n {
-        let index = lire_u64(&raw, &mut p)?;
-        let len = lire_u32(&raw, &mut p)? as usize;
-        if len > TAILLE_EVENEMENT_MAX.saturating_add(1024) {
-            return Err(erreur_format("entrée d'index trop longue"));
+        let index = read_u64(&raw, &mut p)?;
+        let len = read_u32(&raw, &mut p)? as usize;
+        if len > EVENT_SIZE_MAX.saturating_add(1024) {
+            return Err(format_error("entrée d'index trop longue"));
         }
-        let fin = p
+        let end = p
             .checked_add(len)
-            .ok_or_else(|| erreur_format("index tronqué"))?;
+            .ok_or_else(|| format_error("index tronqué"))?;
         let bytes = raw
-            .get(p..fin)
-            .ok_or_else(|| erreur_format("index tronqué"))?
+            .get(p..end)
+            .ok_or_else(|| format_error("index tronqué"))?
             .to_vec();
-        p = fin;
-        valeurs.push((index, bytes));
+        p = end;
+        values.push((index, bytes));
     }
     if p != raw.len() {
-        return Err(erreur_format("octets surnuméraires dans l'index"));
+        return Err(format_error("octets surnuméraires dans l'index"));
     }
-    Ok(valeurs)
+    Ok(values)
 }
-fn encoder_index(valeurs: &[(u64, Vec<u8>)]) -> Result<Vec<u8>, ErreurAudit> {
+fn encoder_index(values: &[(u64, Vec<u8>)]) -> Result<Vec<u8>, AuditError> {
     let mut raw = Vec::new();
     raw.extend_from_slice(
-        &u32::try_from(valeurs.len())
-            .map_err(|_| erreur_format("index trop long"))?
+        &u32::try_from(values.len())
+            .map_err(|_| format_error("index trop long"))?
             .to_le_bytes(),
     );
-    for (index, bytes) in valeurs {
+    for (index, bytes) in values {
         raw.extend_from_slice(&index.to_le_bytes());
         raw.extend_from_slice(
             &u32::try_from(bytes.len())
-                .map_err(|_| erreur_format("entrée d'index trop longue"))?
+                .map_err(|_| format_error("entrée d'index trop longue"))?
                 .to_le_bytes(),
         );
         raw.extend_from_slice(bytes);
     }
-    if raw.len() > LOT_AUDIT_MAX_OCTETS {
-        return Err(ErreurAudit::LimiteDepassee {
-            champ: "index".to_owned(),
-            maximum: LOT_AUDIT_MAX_OCTETS,
+    if raw.len() > AUDIT_BATCH_MAX_BYTES {
+        return Err(AuditError::LimitExceeded {
+            field: "index".to_owned(),
+            maximum: AUDIT_BATCH_MAX_BYTES,
         });
     }
     Ok(raw)
 }
-fn erreur_lecture(e: crate::erreurs::ErreurStockage) -> ErreurAudit {
-    ErreurAudit::Lecture {
+fn read_error(e: crate::errors::StorageError) -> AuditError {
+    AuditError::Read {
         message: e.to_string(),
     }
 }
-fn erreur_ecriture(e: crate::erreurs::ErreurStockage) -> ErreurAudit {
+fn write_failure(e: crate::errors::StorageError) -> AuditError {
     match e {
-        crate::erreurs::ErreurStockage::EspaceInsuffisant { .. } => ErreurAudit::DisquePlein {
+        crate::errors::StorageError::InsufficientSpace { .. } => AuditError::FullDisk {
             message: "stockage sans espace".to_owned(),
         },
-        crate::erreurs::ErreurStockage::Moteur { ref message }
-            if message.contains("déjà ouverte") =>
-        {
-            ErreurAudit::Verrouille
+        crate::errors::StorageError::Engine { ref message } if message.contains("déjà ouverte") => {
+            AuditError::Locked
         }
-        _ => ErreurAudit::Ecriture {
+        _ => AuditError::Write {
             message: e.to_string(),
         },
     }
 }
-fn prepares_auteur(events: &[EvenementAudit]) -> String {
+fn prepares_author(events: &[AuditEvent]) -> String {
     events
         .first()
-        .map(|e| e.acteur.utilisateur.clone())
+        .map(|e| e.actor.user.clone())
         .unwrap_or_else(|| "audit".to_owned())
 }
-fn preparer_evenements(
-    events: &[EvenementAudit],
+fn prepare_events(
+    events: &[AuditEvent],
     config: &ConfigAudit,
-) -> Result<Vec<EntreeAudit>, ErreurAudit> {
+) -> Result<Vec<AuditEntry>, AuditError> {
     let mut out = Vec::with_capacity(events.len());
     let mut total = 0usize;
     for e in events {
-        if e.acteur.utilisateur.is_empty()
-            || e.acteur.utilisateur.len() > 256
-            || e.acteur.utilisateur.chars().any(char::is_control)
+        if e.actor.user.is_empty()
+            || e.actor.user.len() > 256
+            || e.actor.user.chars().any(char::is_control)
         {
-            return Err(erreur_format("utilisateur invalide"));
+            return Err(format_error("utilisateur invalide"));
         }
-        if e.acteur
+        if e.actor
             .session
             .as_ref()
             .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
         {
-            return Err(erreur_format("session invalide"));
+            return Err(format_error("session invalide"));
         }
         if e.transaction.as_ref().is_some_and(|x| x.len() > 128)
-            || e.details.len() > DETAILS_EVENEMENT_MAX
-            || e.chemins.len() > CHEMINS_EVENEMENT_MAX
+            || e.details.len() > EVENT_DETAILS_MAX
+            || e.paths.len() > EVENT_PATHS_MAX
         {
-            return Err(erreur_format("limite de champs dépassée"));
+            return Err(format_error("limite de champs dépassée"));
         }
-        if matches!(&e.resultat, Resultat::Echec { cause } if cause.len() > 1024) {
-            return Err(erreur_format("cause trop longue"));
+        if matches!(&e.outcome, Outcome::Failure { cause } if cause.len() > 1024) {
+            return Err(format_error("cause trop longue"));
         }
         if e.trace
             .as_ref()
             .is_some_and(|t| t.len() != 32 || !t.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            return Err(erreur_format("trace invalide"));
+            return Err(format_error("trace invalide"));
         }
-        let mut ev = e.clone();
-        if let Resultat::Echec { cause } = &e.resultat {
-            ev.resultat = Resultat::Echec {
-                cause: masquer_texte(cause, &config.masquage),
+        let mut evnt = e.clone();
+        if let Outcome::Failure { cause } = &e.outcome {
+            evnt.outcome = Outcome::Failure {
+                cause: mask_text(cause, &config.masking),
             };
         }
-        for c in &mut ev.chemins {
-            if c.chemin.len() > 4096 || c.valeur.as_ref().is_some_and(|v| v.len() > 16 * 1024) {
-                return Err(erreur_format("chemin ou valeur trop long"));
+        for c in &mut evnt.paths {
+            if c.path.len() > 4096 || c.value.as_ref().is_some_and(|v| v.len() > 16 * 1024) {
+                return Err(format_error("chemin ou valeur trop long"));
             }
-            if !config.consigner_valeurs {
-                c.valeur = None;
-            } else if c.valeur.is_some() && config.masquage.est_sensible(&c.chemin) {
-                c.valeur = Some("***".to_owned());
+            if !config.record_values {
+                c.value = None;
+            } else if c.value.is_some() && config.masking.is_sensitive(&c.path) {
+                c.value = Some("***".to_owned());
             }
         }
-        for d in &mut ev.details {
+        for d in &mut evnt.details {
             if d.len() > 1024 {
-                return Err(erreur_format("détail trop long"));
+                return Err(format_error("détail trop long"));
             }
-            *d = masquer_texte(d, &config.masquage);
+            *d = mask_text(d, &config.masking);
         }
-        let ent = EntreeAudit {
+        let ent = AuditEntry {
             index: 0,
-            evenement: ev,
-            empreinte_precedente: Empreinte::ZERO,
-            empreinte: Empreinte::ZERO,
+            event: evnt,
+            fingerprint_previous: Fingerprint::ZERO,
+            fingerprint: Fingerprint::ZERO,
         };
-        let n = encoder_entree(&ent)?.len();
-        if n > config.taille_evenement_max {
-            return Err(erreur_format("événement au-delà de la taille configurée"));
+        let n = encode_entry(&ent)?.len();
+        if n > config.max_event_size {
+            return Err(format_error("événement au-delà de la taille configurée"));
         }
         total = total
             .checked_add(n)
-            .ok_or_else(|| ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+            .ok_or_else(|| AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             })?;
-        if total > LOT_AUDIT_MAX_OCTETS {
-            return Err(ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+        if total > AUDIT_BATCH_MAX_BYTES {
+            return Err(AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             });
         }
         out.push(ent);
     }
     Ok(out)
 }
-fn correspond(e: &EntreeAudit, f: &FiltreAudit) -> bool {
-    let ev = &e.evenement;
-    f.depuis.is_none_or(|x| ev.horodatage >= x)
-        && f.jusqu_a.is_none_or(|x| ev.horodatage <= x)
-        && f.utilisateur
-            .as_ref()
-            .is_none_or(|x| ev.acteur.utilisateur == *x)
-        && f.porte.is_none_or(|x| ev.acteur.porte == x)
-        && f.genre.is_none_or(|x| ev.genre == x)
+fn corresponds(e: &AuditEntry, f: &AuditFilter) -> bool {
+    let evnt = &e.event;
+    f.since.is_none_or(|x| evnt.timestamp >= x)
+        && f.until.is_none_or(|x| evnt.timestamp <= x)
+        && f.user.as_ref().is_none_or(|x| evnt.actor.user == *x)
+        && f.listener.is_none_or(|x| evnt.actor.listener == x)
+        && f.kind.is_none_or(|x| evnt.kind == x)
         && f.transaction
             .as_ref()
-            .is_none_or(|x| ev.transaction.as_ref() == Some(x))
-        && f.resultat_succes
-            .is_none_or(|x| matches!(ev.resultat, Resultat::Succes) == x)
-        && f.equipement
+            .is_none_or(|x| evnt.transaction.as_ref() == Some(x))
+        && f.success_result
+            .is_none_or(|x| matches!(evnt.outcome, Outcome::Success) == x)
+        && f.device
             .as_ref()
-            .is_none_or(|x| ev.chemins.iter().any(|c| c.equipement.as_ref() == Some(x)))
-        && f.prefixe_chemin
+            .is_none_or(|x| evnt.paths.iter().any(|c| c.device.as_ref() == Some(x)))
+        && f.path_prefix
             .as_ref()
-            .is_none_or(|x| ev.chemins.iter().any(|c| c.chemin.starts_with(x)))
+            .is_none_or(|x| evnt.paths.iter().any(|c| c.path.starts_with(x)))
 }
-fn charger_ancre(m: &Magasin) -> Result<Option<AncreIntegrite>, ErreurAudit> {
-    let Some(b) = m.lire_annexe(CLE_ANNEXE_ANCRE).map_err(erreur_lecture)? else {
+fn load_anchor(m: &Store) -> Result<Option<IntegrityAnchor>, AuditError> {
+    let Some(b) = m.read_annex(ANNEX_ANCHOR_KEY).map_err(read_error)? else {
         return Ok(None);
     };
     if b.len() != 48 {
-        return Err(erreur_format("ancre illisible"));
+        return Err(format_error("ancre illisible"));
     }
     let i = u64::from_le_bytes(
         b[..8]
             .try_into()
-            .map_err(|_| erreur_format("ancre tronquée"))?,
+            .map_err(|_| format_error("ancre tronquée"))?,
     );
     let t = u64::from_le_bytes(
         b[8..16]
             .try_into()
-            .map_err(|_| erreur_format("ancre tronquée"))?,
+            .map_err(|_| format_error("ancre tronquée"))?,
     );
     let mut h = [0; 32];
     h.copy_from_slice(&b[16..]);
-    Ok(Some(AncreIntegrite {
+    Ok(Some(IntegrityAnchor {
         index_purge: i,
-        horodatage: Horodatage(t),
-        empreinte_derniere_purgee: Empreinte(h),
+        timestamp: Timestamp(t),
+        fingerprint_last_purged: Fingerprint(h),
     }))
 }
 
-/// Nombre maximal de chemins touchés par événement, vérifié avant copie ou encodage.
-pub const CHEMINS_EVENEMENT_MAX: usize = 10_000;
+/// Maximum number of paths touched per event, checked before copy or encoding.
+pub const EVENT_PATHS_MAX: usize = 10_000;
 
-/// Nombre maximal de détails par événement, vérifié avant copie ou encodage.
-pub const DETAILS_EVENEMENT_MAX: usize = 256;
+/// Maximum number of details per event, checked before copy or encoding.
+pub const EVENT_DETAILS_MAX: usize = 256;
 
-/// Taille maximale d'un champ texte d'événement, en octets UTF-8.
-pub const TEXTE_EVENEMENT_MAX: usize = 16 * 1024;
+/// Maximum size of an event text field, in UTF-8 bytes.
+pub const EVENT_TEXT_MAX: usize = 16 * 1024;
 
-/// Clé d'annexe de l'entrée `index` : `audit/entree/` suivi de l'index sur 20 chiffres (l'ordre des
-/// clés est donc l'ordre des index).
+/// Annex key of entry `index`: `audit/entry/` followed by the index
+/// on 20 digits (key order is therefore index order).
 ///
 /// ```
-/// assert_eq!(nos_store::audit::cle_annexe_entree(1), "audit/entree/00000000000000000001");
+/// assert_eq!(nos_store::audit::annex_entry_key(1), "audit/entree/00000000000000000001");
 /// ```
-pub fn cle_annexe_entree(index: u64) -> String {
+pub fn annex_entry_key(index: u64) -> String {
     format!("audit/entree/{index:020}")
 }
 
-/// Porte d'entrée par laquelle l'acteur est arrivé.
+/// Entry gate through which the actor arrived.
 ///
 /// ```
-/// use nos_store::audit::PorteEntree;
-/// assert_eq!(PorteEntree::Restconf.to_string(), "restconf");
+/// use nos_store::audit::EntryListener;
+/// assert_eq!(EntryListener::Restconf.to_string(), "restconf");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum PorteEntree {
-    /// Serveur NETCONF.
+pub enum EntryListener {
+    /// NETCONF server.
     Netconf,
     /// RESTCONF.
     Restconf,
-    /// CLI interactive ou commande.
+    /// Interactive CLI or command.
     Cli,
     /// JSON-RPC.
     JsonRpc,
-    /// API Python (processus séparé).
+    /// Python API (separate process).
     Python,
-    /// Le serveur lui-même (reprise, retour automatique, purge planifiée).
-    Interne,
+    /// The server itself (resume, automatic rollback, scheduled purge).
+    Internal,
 }
 
-impl fmt::Display for PorteEntree {
+impl fmt::Display for EntryListener {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            PorteEntree::Netconf => "netconf",
-            PorteEntree::Restconf => "restconf",
-            PorteEntree::Cli => "cli",
-            PorteEntree::JsonRpc => "json-rpc",
-            PorteEntree::Python => "python",
-            PorteEntree::Interne => "interne",
+            EntryListener::Netconf => "netconf",
+            EntryListener::Restconf => "restconf",
+            EntryListener::Cli => "cli",
+            EntryListener::JsonRpc => "json-rpc",
+            EntryListener::Python => "python",
+            EntryListener::Internal => "interne",
         })
     }
 }
 
-/// Qui agit. **Aucun secret** : ni jeton, ni mot de passe.
+/// Who acts. **No secret**: neither token nor password.
 ///
-/// `utilisateur` : 1 à 256 octets UTF-8 sans caractère de contrôle ; `session` : au plus 128 octets
-/// sans caractère de contrôle (contrôlés par [`IdentiteActeur::nouvelle`] et
-/// [`IdentiteActeur::avec_session`]).
+/// `user`: 1 to 256 UTF-8 bytes with no control character; `session`: at most 128 bytes
+/// with no control character (checked by [`ActorIdentity::new_value`] and
+/// [`ActorIdentity::with_session`]).
 ///
 /// ```no_run
-/// use nos_store::audit::{IdentiteActeur, PorteEntree};
-/// # fn exemple() -> Result<(), nos_store::erreurs::ErreurAudit> {
-/// let alice = IdentiteActeur::nouvelle("alice", PorteEntree::Cli)?;
-/// assert_eq!(alice.utilisateur, "alice");
+/// use nos_store::audit::{ActorIdentity, EntryListener};
+/// # fn exemple() -> Result<(), nos_store::errors::AuditError> {
+/// let alice = ActorIdentity::new_value("alice", EntryListener::Cli)?;
+/// assert_eq!(alice.user, "alice");
 /// # Ok(()) }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct IdentiteActeur {
-    /// Nom de l'utilisateur authentifié.
-    pub utilisateur: String,
-    /// Porte d'entrée.
-    pub porte: PorteEntree,
-    /// Adresse IP source, si connue (`NSO-OPS-AUDIT-07`).
-    pub adresse_source: Option<IpAddr>,
-    /// Identifiant de session, si connu.
+pub struct ActorIdentity {
+    /// Name of the authenticated user.
+    pub user: String,
+    /// Entry gate.
+    pub listener: EntryListener,
+    /// Source IP address, if known (`NSO-OPS-AUDIT-07`).
+    pub source_address: Option<IpAddr>,
+    /// Session identifier, if known.
     pub session: Option<String>,
 }
 
-impl fmt::Debug for IdentiteActeur {
+impl fmt::Debug for ActorIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdentiteActeur")
             .field("utilisateur", &"[EXPURGE]")
-            .field("porte", &self.porte)
+            .field("porte", &self.listener)
             .field("adresse_source", &"[EXPURGEE]")
             .field("session_presente", &self.session.is_some())
             .finish()
     }
 }
 
-impl IdentiteActeur {
-    /// Valide et construit une identité sans adresse ni session.
+impl ActorIdentity {
+    /// Validates and builds an identity without address or session.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurAudit::FormatInvalide`] : utilisateur vide, de plus de 256 octets, ou avec un
-    /// caractère de contrôle.
+    /// [`AuditError::InvalidFormat`]: user empty, more than 256 bytes,
+    /// or with a control character.
     ///
     /// ```no_run
-    /// use nos_store::audit::{IdentiteActeur, PorteEntree};
-    /// assert!(IdentiteActeur::nouvelle("", PorteEntree::Cli).is_err());
+    /// use nos_store::audit::{ActorIdentity, EntryListener};
+    /// assert!(ActorIdentity::new_value("", EntryListener::Cli).is_err());
     /// ```
-    pub fn nouvelle(utilisateur: &str, porte: PorteEntree) -> Result<IdentiteActeur, ErreurAudit> {
-        if utilisateur.is_empty()
-            || utilisateur.len() > 256
-            || utilisateur.chars().any(char::is_control)
-        {
-            return Err(erreur_format(
+    pub fn new_value(user: &str, listener: EntryListener) -> Result<ActorIdentity, AuditError> {
+        if user.is_empty() || user.len() > 256 || user.chars().any(char::is_control) {
+            return Err(format_error(
                 "utilisateur invalide : longueur ou caractère de contrôle",
             ));
         }
-        Ok(IdentiteActeur {
-            utilisateur: utilisateur.to_owned(),
-            porte,
-            adresse_source: None,
+        Ok(ActorIdentity {
+            user: user.to_owned(),
+            listener,
+            source_address: None,
             session: None,
         })
     }
 
-    /// Ajoute l'adresse source.
+    /// Adds the source address.
     ///
     /// ```no_run
-    /// # use nos_store::audit::IdentiteActeur;
-    /// # fn exemple(a: IdentiteActeur) {
-    /// let a = a.avec_adresse("192.0.2.1".parse().ok());
+    /// # use nos_store::audit::ActorIdentity;
+    /// # fn exemple(a: ActorIdentity) {
+    /// let a = a.with_address("192.0.2.1".parse().ok());
     /// # }
     /// ```
-    pub fn avec_adresse(mut self, adresse: Option<IpAddr>) -> IdentiteActeur {
-        self.adresse_source = adresse;
+    pub fn with_address(mut self, address: Option<IpAddr>) -> ActorIdentity {
+        self.source_address = address;
         self
     }
 
-    /// Ajoute l'identifiant de session.
+    /// Adds the session identifier.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurAudit::FormatInvalide`] : plus de 128 octets ou caractère de contrôle.
+    /// [`AuditError::InvalidFormat`]: more than 128 bytes or a control character.
     ///
     /// ```no_run
-    /// # use nos_store::audit::IdentiteActeur;
-    /// # fn exemple(a: IdentiteActeur) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let _a = a.avec_session("s-42")?;
+    /// # use nos_store::audit::ActorIdentity;
+    /// # fn exemple(a: ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
+    /// let _a = a.with_session("s-42")?;
     /// # Ok(()) }
     /// ```
-    pub fn avec_session(mut self, session: &str) -> Result<IdentiteActeur, ErreurAudit> {
+    pub fn with_session(mut self, session: &str) -> Result<ActorIdentity, AuditError> {
         if session.len() > 128 || session.chars().any(char::is_control) {
-            return Err(erreur_format(
+            return Err(format_error(
                 "session invalide : longueur ou caractère de contrôle",
             ));
         }
@@ -780,186 +765,182 @@ impl IdentiteActeur {
     }
 }
 
-/// Genre d'un événement d'audit.
+/// Kind of an audit event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum GenreEvenement {
-    /// Commit de configuration.
+pub enum EventKind {
+    /// Configuration commit.
     Commit,
-    /// Connexion réussie.
-    Connexion,
-    /// Déconnexion.
-    Deconnexion,
-    /// Échec d'authentification.
-    EchecAuthentification,
-    /// Action (RPC, commande sans écriture de config).
+    /// Successful login.
+    Connection,
+    /// Logout.
+    Disconnection,
+    /// Authentication failure.
+    AuthenticationFailure,
+    /// Action (RPC, command without config write).
     Action,
-    /// Dérogation à une règle de sécurité.
-    Derogation,
-    /// Étape d'une proposition (création, commentaire, avis, déploiement, péremption).
-    Proposition,
-    /// Étape d'un déploiement par vagues.
-    Vague,
-    /// Retour en arrière.
-    RetourArriere,
-    /// Purge de l'audit.
+    /// Exception to a security rule.
+    Waiver,
+    /// Step of a proposal (creation, comment, review, deployment, expiry).
+    Proposal,
+    /// Step of a staged (wave) deployment.
+    Wave,
+    /// Rollback.
+    Rollback,
+    /// Audit purge.
     Purge,
 }
 
-/// Opération sur un chemin.
+/// Operation on a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum OperationChemin {
-    /// Création.
-    Creer,
-    /// Modification d'une valeur ou d'un déplacement.
-    Modifier,
-    /// Suppression.
-    Supprimer,
+pub enum OperationPath {
+    /// Creation.
+    Create,
+    /// Modification of a value or a move.
+    Modify,
+    /// Deletion.
+    Delete,
     /// Action YANG.
     Action,
 }
 
-/// Un chemin touché par l'opération auditée.
+/// A path touched by the audited operation.
 #[derive(Clone, PartialEq, Eq)]
-pub struct CheminTouche {
-    /// Équipement, ou `None` pour une donnée de service.
-    pub equipement: Option<IdEquipement>,
-    /// Forme texte du chemin (`CheminDonnees`).
-    pub chemin: String,
-    /// Opération.
-    pub operation: OperationChemin,
-    /// Nouvelle valeur d'une feuille, **masquée** si sensible ; `None` si
-    /// `ConfigAudit::consigner_valeurs` est faux ou s'il n'y a pas de valeur.
-    pub valeur: Option<String>,
+pub struct TouchPath {
+    /// Device, or `None` for service data.
+    pub device: Option<DeviceId>,
+    /// Text form of the path (`DataPath`).
+    pub path: String,
+    /// Operation.
+    pub operation: OperationPath,
+    /// New value of a leaf, **masked** if sensitive; `None` if
+    /// `ConfigAudit::record_values` is false or if there is no value.
+    pub value: Option<String>,
 }
 
-impl fmt::Debug for CheminTouche {
+impl fmt::Debug for TouchPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CheminTouche")
-            .field("equipement_present", &self.equipement.is_some())
-            .field("chemin_octets", &self.chemin.len())
+            .field("equipement_present", &self.device.is_some())
+            .field("chemin_octets", &self.path.len())
             .field("operation", &self.operation)
-            .field("valeur_presente", &self.valeur.is_some())
+            .field("valeur_presente", &self.value.is_some())
             .finish()
     }
 }
 
-/// Résultat de l'opération auditée.
+/// Result of the audited operation.
 #[derive(Clone, PartialEq, Eq)]
-pub enum Resultat {
-    /// Réussite.
-    Succes,
-    /// Échec ; `cause` est masquée et bornée à 1 024 octets à l'écriture.
-    Echec {
-        /// Cause avant masquage ; elle n'est jamais rendue par `Debug` ou `Display`.
+pub enum Outcome {
+    /// Success.
+    Success,
+    /// Failure; `cause` is masked and bounded to 1,024 bytes on write.
+    Failure {
+        /// Cause before masking; it is never returned by `Debug` or `Display`.
         cause: String,
     },
 }
 
-impl fmt::Debug for Resultat {
+impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Resultat::Succes => f.write_str("Succes"),
-            Resultat::Echec { .. } => f.write_str("Echec { cause: [EXPURGEE] }"),
+            Outcome::Success => f.write_str("Succes"),
+            Outcome::Failure { .. } => f.write_str("Echec { cause: [EXPURGEE] }"),
         }
     }
 }
 
-/// Ce que l'appelant demande d'auditer.
+/// What the caller asks to audit.
 #[derive(Clone, PartialEq, Eq)]
-pub struct EvenementAudit {
-    /// Heure UTC, millisecondes (fournie par l'appelant ; le journal ne lit pas l'horloge).
-    pub horodatage: Horodatage,
-    /// Qui.
-    pub acteur: IdentiteActeur,
-    /// Genre.
-    pub genre: GenreEvenement,
-    /// Identifiant de transaction (texte de `IdTransaction`), si l'opération en a un.
+pub struct AuditEvent {
+    /// UTC time, milliseconds (supplied by the caller; the log does not read the clock).
+    pub timestamp: Timestamp,
+    /// Who.
+    pub actor: ActorIdentity,
+    /// Kind.
+    pub kind: EventKind,
+    /// Transaction identifier (text of `IdTransaction`), if the operation has one.
     pub transaction: Option<String>,
-    /// Identifiant de trace OpenTelemetry (32 chiffres hexadécimaux), si connu.
+    /// OpenTelemetry trace identifier (32 hexadecimal digits), if known.
     pub trace: Option<String>,
-    /// Commit du magasin lié ; remplacé par le numéro du commit dans
-    /// [`JournalAudit::valider_commit_audite`].
-    pub commit: Option<NumeroCommit>,
-    /// Chemins touchés, dans l'ordre du plan.
-    pub chemins: Vec<CheminTouche>,
-    /// Résultat.
-    pub resultat: Resultat,
-    /// Textes libres (messages, trace NED) ; au plus 256 éléments de 1 Kio, masqués avant écriture.
+    /// Linked store commit; replaced by the commit number in
+    /// [`AuditLog::validate_commit_audited`].
+    pub commit: Option<CommitNumber>,
+    /// Paths touched, in plan order.
+    pub paths: Vec<TouchPath>,
+    /// Result.
+    pub outcome: Outcome,
+    /// Free texts (messages, NED trace); at most 256 items of 1 KiB, masked before write.
     pub details: Vec<String>,
 }
 
-impl fmt::Debug for EvenementAudit {
+impl fmt::Debug for AuditEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EvenementAudit")
-            .field("horodatage", &self.horodatage)
-            .field("genre", &self.genre)
+            .field("horodatage", &self.timestamp)
+            .field("genre", &self.kind)
             .field("acteur", &"[EXPURGE]")
             .field("transaction_presente", &self.transaction.is_some())
             .field("trace_presente", &self.trace.is_some())
             .field("commit_present", &self.commit.is_some())
-            .field("nombre_chemins", &self.chemins.len())
-            .field("resultat", &self.resultat)
+            .field("nombre_chemins", &self.paths.len())
+            .field("resultat", &self.outcome)
             .field("nombre_details", &self.details.len())
             .finish()
     }
 }
 
-impl EvenementAudit {
-    /// Événement minimal : aucun chemin, aucun détail, succès.
+impl AuditEvent {
+    /// Minimal event: no path, no detail, success.
     ///
     /// ```no_run
     /// # use nos_store::audit::*;
-    /// # use nos_store::moteur::Horodatage;
-    /// # fn exemple(a: IdentiteActeur) {
-    /// let e = EvenementAudit::nouveau(Horodatage(1), a, GenreEvenement::Connexion);
-    /// assert!(e.chemins.is_empty());
+    /// # use nos_store::engine::Timestamp;
+    /// # fn exemple(a: ActorIdentity) {
+    /// let e = AuditEvent::new(Timestamp(1), a, EventKind::Connection);
+    /// assert!(e.paths.is_empty());
     /// # }
     /// ```
-    pub fn nouveau(
-        horodatage: Horodatage,
-        acteur: IdentiteActeur,
-        genre: GenreEvenement,
-    ) -> EvenementAudit {
-        EvenementAudit {
-            horodatage,
-            acteur,
-            genre,
+    pub fn new(timestamp: Timestamp, actor: ActorIdentity, kind: EventKind) -> AuditEvent {
+        AuditEvent {
+            timestamp,
+            actor,
+            kind,
             transaction: None,
             trace: None,
             commit: None,
-            chemins: Vec::new(),
-            resultat: Resultat::Succes,
+            paths: Vec::new(),
+            outcome: Outcome::Success,
             details: Vec::new(),
         }
     }
 }
 
-/// Empreinte SHA-256 d'une entrée (32 octets). `Display` : 64 chiffres hexadécimaux minuscules.
+/// SHA-256 fingerprint of an entry (32 bytes). `Display`: 64 lowercase hexadecimal digits.
 ///
 /// ```
-/// use nos_store::audit::Empreinte;
-/// assert_eq!(Empreinte::ZERO.to_string(), "0".repeat(64));
-/// assert_eq!(Empreinte::depuis_octets([0xab; 32]).octets()[0], 0xab);
+/// use nos_store::audit::Fingerprint;
+/// assert_eq!(Fingerprint::ZERO.to_string(), "0".repeat(64));
+/// assert_eq!(Fingerprint::from_bytes([0xab; 32]).bytes()[0], 0xab);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Empreinte([u8; 32]);
+pub struct Fingerprint([u8; 32]);
 
-impl Empreinte {
-    /// Empreinte « précédente » de la toute première entrée.
-    pub const ZERO: Empreinte = Empreinte([0; 32]);
+impl Fingerprint {
+    /// "Previous" fingerprint of the very first entry.
+    pub const ZERO: Fingerprint = Fingerprint([0; 32]);
 
-    /// Construit depuis 32 octets.
-    pub fn depuis_octets(octets: [u8; 32]) -> Empreinte {
-        Empreinte(octets)
+    /// Built from 32 bytes.
+    pub fn from_bytes(bytes: [u8; 32]) -> Fingerprint {
+        Fingerprint(bytes)
     }
 
-    /// Les 32 octets.
-    pub fn octets(&self) -> &[u8; 32] {
+    /// The 32 bytes.
+    pub fn bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
-impl fmt::Display for Empreinte {
+impl fmt::Display for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for o in &self.0 {
             write!(f, "{o:02x}")?;
@@ -968,141 +949,144 @@ impl fmt::Display for Empreinte {
     }
 }
 
-/// Une entrée relue : l'événement **masqué**, son index et ses empreintes.
+/// A re-read entry: the **masked** event, its index and its fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntreeAudit {
-    /// Index (1, 2, 3… sans trou dans l'ordre d'écriture).
+pub struct AuditEntry {
+    /// Index (1, 2, 3… with no gaps in write order).
     pub index: u64,
-    /// Événement tel qu'écrit (masqué, `commit` rempli pour une écriture atomique).
-    pub evenement: EvenementAudit,
-    /// Empreinte de l'entrée précédente (ou de l'ancre, ou [`Empreinte::ZERO`]).
-    pub empreinte_precedente: Empreinte,
-    /// Empreinte de cette entrée.
-    pub empreinte: Empreinte,
+    /// Event as written (masked, `commit` filled in for an atomic write).
+    pub event: AuditEvent,
+    /// Fingerprint of the previous entry (or of the anchor, or [`Fingerprint::ZERO`]).
+    pub fingerprint_previous: Fingerprint,
+    /// Fingerprint of this entry.
+    pub fingerprint: Fingerprint,
 }
 
-impl EntreeAudit {
-    /// Recalcule l'empreinte que cette entrée doit avoir derrière `precedente` (fonction pure,
-    /// formule du module).
+impl AuditEntry {
+    /// Recomputes the fingerprint this entry must have behind `previous_entry` (pure function,
+    /// formula of the module).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurAudit::Encodage`] : un champ dépasse la taille encodable.
+    /// [`AuditError::Encoding`]: a field exceeds the encodable size.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::audit::EntreeAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// assert_eq!(e.empreinte_attendue(&e.empreinte_precedente)?, e.empreinte);
+    /// # fn exemple(e: &nos_store::audit::AuditEntry) -> Result<(), nos_store::errors::AuditError> {
+    /// assert_eq!(e.fingerprint_expected(&e.fingerprint_previous)?, e.fingerprint);
     /// # Ok(()) }
     /// ```
-    pub fn empreinte_attendue(&self, precedente: &Empreinte) -> Result<Empreinte, ErreurAudit> {
-        hacher(self.index, &self.evenement, *precedente)
+    pub fn fingerprint_expected(
+        &self,
+        previous_entry: &Fingerprint,
+    ) -> Result<Fingerprint, AuditError> {
+        compute_hash(self.index, &self.event, *previous_entry)
     }
 }
 
-/// Ce qui reste d'un segment purgé.
+/// What remains of a purged segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AncreIntegrite {
-    /// Dernier index purgé.
+pub struct IntegrityAnchor {
+    /// Last purged index.
     pub index_purge: u64,
-    /// Horodatage de cette entrée.
-    pub horodatage: Horodatage,
-    /// Empreinte de cette entrée : l'entrée suivante doit la porter comme précédente.
-    pub empreinte_derniere_purgee: Empreinte,
+    /// Timestamp of this entry.
+    pub timestamp: Timestamp,
+    /// Fingerprint of this entry: the next entry must carry it as its previous one.
+    pub fingerprint_last_purged: Fingerprint,
 }
 
-/// Preuve d'un segment de chaîne (une entrée écrite, ou un segment vérifié).
+/// Proof of a chain segment (one written entry, or a verified segment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreuveIntegrite {
-    /// Premier index du segment.
-    pub premier_index: u64,
-    /// Dernier index du segment.
-    pub dernier_index: u64,
-    /// Nombre d'entrées du segment.
-    pub nombre: u64,
-    /// Empreinte de la dernière entrée du segment.
-    pub empreinte_tete: Empreinte,
-    /// Ancre de départ, si le journal a été purgé.
-    pub ancre: Option<AncreIntegrite>,
+pub struct IntegrityProof {
+    /// First index of the segment.
+    pub first_index: u64,
+    /// Last index of the segment.
+    pub last_index: u64,
+    /// Number of entries in the segment.
+    pub count: u64,
+    /// Fingerprint of the last entry of the segment.
+    pub fingerprint_head: Fingerprint,
+    /// Starting anchor, if the log has been purged.
+    pub anchor: Option<IntegrityAnchor>,
 }
 
-/// Critères de recherche, combinés par **ET** ; sortie en ordre chronologique (index croissant).
+/// Search criteria, combined with **AND**; output in chronological order (ascending index).
 ///
 /// ```
-/// use nos_store::audit::FiltreAudit;
-/// let f = FiltreAudit::page(100);
-/// assert_eq!(f.limite, 100);
-/// assert!(f.utilisateur.is_none());
+/// use nos_store::audit::AuditFilter;
+/// let f = AuditFilter::page(100);
+/// assert_eq!(f.limit, 100);
+/// assert!(f.user.is_none());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FiltreAudit {
-    /// Horodatage minimal (inclus).
-    pub depuis: Option<Horodatage>,
-    /// Horodatage maximal (inclus).
-    pub jusqu_a: Option<Horodatage>,
-    /// Utilisateur exact.
-    pub utilisateur: Option<String>,
-    /// Équipement touché.
-    pub equipement: Option<IdEquipement>,
-    /// Préfixe de chemin (texte) d'au moins un chemin touché.
-    pub prefixe_chemin: Option<String>,
-    /// Porte d'entrée.
-    pub porte: Option<PorteEntree>,
-    /// Genre.
-    pub genre: Option<GenreEvenement>,
-    /// `Some(true)` : succès seulement ; `Some(false)` : échecs seulement.
-    pub resultat_succes: Option<bool>,
-    /// Identifiant de transaction exact.
+pub struct AuditFilter {
+    /// Minimum timestamp (inclusive).
+    pub since: Option<Timestamp>,
+    /// Maximum timestamp (inclusive).
+    pub until: Option<Timestamp>,
+    /// Exact user.
+    pub user: Option<String>,
+    /// Device affected.
+    pub device: Option<DeviceId>,
+    /// Path prefix (text) of at least one affected path.
+    pub path_prefix: Option<String>,
+    /// Entry listener.
+    pub listener: Option<EntryListener>,
+    /// Kind.
+    pub kind: Option<EventKind>,
+    /// `Some(true)`: successes only; `Some(false)`: failures only.
+    pub success_result: Option<bool>,
+    /// Exact transaction identifier.
     pub transaction: Option<String>,
-    /// Curseur : entrées d'index **strictement** supérieur.
-    pub apres_index: Option<u64>,
-    /// Nombre maximal d'entrées rendues (1 à `ConfigAudit::page_max`).
-    pub limite: usize,
+    /// Cursor: entries with an index **strictly** greater.
+    pub after_index: Option<u64>,
+    /// Maximum number of entries returned (1 to `ConfigAudit::page_max`).
+    pub limit: usize,
 }
 
-impl FiltreAudit {
-    /// Filtre sans critère, limité à `limite` entrées.
-    pub fn page(limite: usize) -> FiltreAudit {
-        FiltreAudit {
-            depuis: None,
-            jusqu_a: None,
-            utilisateur: None,
-            equipement: None,
-            prefixe_chemin: None,
-            porte: None,
-            genre: None,
-            resultat_succes: None,
+impl AuditFilter {
+    /// Filter with no criteria, limited to `limit` entries.
+    pub fn page(limit: usize) -> AuditFilter {
+        AuditFilter {
+            since: None,
+            until: None,
+            user: None,
+            device: None,
+            path_prefix: None,
+            listener: None,
+            kind: None,
+            success_result: None,
             transaction: None,
-            apres_index: None,
-            limite,
+            after_index: None,
+            limit,
         }
     }
 }
 
-/// Règles de masquage des valeurs sensibles.
+/// Masking rules for sensitive values.
 ///
-/// Une valeur est remplacée par `***` si le nom local d'une étape de son chemin contient un mot-clé
-/// (casse ignorée), ou si son chemin correspond à un motif (`*` : une étape, `**` : zéro ou
-/// plusieurs étapes).
+/// A value is replaced by `***` if the local name of a step in
+/// its path contains a keyword (case ignored), or if its path
+/// matches a pattern (`*`: one step, `**`: zero or more steps).
 ///
 /// ```
-/// use nos_store::audit::ReglesMasquage;
-/// let r = ReglesMasquage::par_defaut();
-/// assert!(r.mots_cles.iter().any(|m| m == "password"));
+/// use nos_store::audit::MaskingRules;
+/// let r = MaskingRules::by_default();
+/// assert!(r.keywords.iter().any(|m| m == "password"));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReglesMasquage {
-    /// Mots-clés (minuscules).
-    pub mots_cles: Vec<String>,
-    /// Motifs de chemins supplémentaires.
-    pub motifs_chemins: Vec<String>,
+pub struct MaskingRules {
+    /// Keywords (lowercase).
+    pub keywords: Vec<String>,
+    /// Additional path patterns.
+    pub path_patterns: Vec<String>,
 }
 
-impl ReglesMasquage {
-    /// Mots-clés `password`, `passwd`, `secret`, `key`, `community`, `token`, `psk`, `private`,
-    /// `credential`, `mot-de-passe` ; aucun motif.
-    pub fn par_defaut() -> ReglesMasquage {
-        ReglesMasquage {
-            mots_cles: [
+impl MaskingRules {
+    /// Keywords `password`, `passwd`, `secret`, `key`, `community`, `token`, `psk`, `private`,
+    /// `credential`, `word-de-password`; no pattern.
+    pub fn by_default() -> MaskingRules {
+        MaskingRules {
+            keywords: [
                 "password",
                 "passwd",
                 "secret",
@@ -1117,20 +1101,20 @@ impl ReglesMasquage {
             .iter()
             .map(|m| (*m).to_owned())
             .collect(),
-            motifs_chemins: Vec::new(),
+            path_patterns: Vec::new(),
         }
     }
 
-    /// `true` si la valeur au chemin `chemin` (forme texte) doit être masquée.
+    /// `true` if the value at path `path` (text form) must be masked.
     ///
     /// ```no_run
-    /// use nos_store::audit::ReglesMasquage;
-    /// let r = ReglesMasquage::par_defaut();
-    /// assert!(r.est_sensible("/sys:system/user[name='a']/password"));
-    /// assert!(!r.est_sensible("/if:interfaces/interface[name='e1']/mtu"));
+    /// use nos_store::audit::MaskingRules;
+    /// let r = MaskingRules::by_default();
+    /// assert!(r.is_sensitive("/sys:system/user[name='a']/password"));
+    /// assert!(!r.is_sensitive("/if:interfaces/interface[name='e1']/mtu"));
     /// ```
-    pub fn est_sensible(&self, chemin: &str) -> bool {
-        let segments: Vec<&str> = chemin.split('/').filter(|s| !s.is_empty()).collect();
+    pub fn is_sensitive(&self, path: &str) -> bool {
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         if segments.iter().any(|segment| {
             let local = segment
                 .split(':')
@@ -1140,160 +1124,159 @@ impl ReglesMasquage {
                 .next()
                 .unwrap_or(segment)
                 .to_lowercase();
-            self.mots_cles
+            self.keywords
                 .iter()
                 .any(|m| local.contains(&m.to_lowercase()))
         }) {
             return true;
         }
-        self.motifs_chemins.iter().any(|motif| {
-            let parts: Vec<&str> = motif.split('/').filter(|s| !s.is_empty()).collect();
-            motif_correspond(&parts, &segments)
+        self.path_patterns.iter().any(|pattern| {
+            let parts: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+            pattern_matches(&parts, &segments)
         })
     }
 }
 
-/// Masque un texte libre : sur chaque ligne, tout ce qui suit un mot-clé (casse ignorée) jusqu'à la
-/// fin de la ligne devient ` ***`. Pure et déterministe.
+/// Masks free text: on each line, everything after a keyword (case ignored)
+/// up to the end of the line becomes ` ***`. Pure and deterministic.
 ///
 /// ```no_run
-/// use nos_store::audit::{masquer_texte, ReglesMasquage};
-/// let t = masquer_texte("user admin password s3cr3t\nmtu 1500", &ReglesMasquage::par_defaut());
+/// use nos_store::audit::{mask_text, MaskingRules};
+/// let t = mask_text("user admin password s3cr3t\nmtu 1500", &MaskingRules::by_default());
 /// assert_eq!(t, "user admin password ***\nmtu 1500");
 /// ```
-pub fn masquer_texte(texte: &str, regles: &ReglesMasquage) -> String {
-    texte
-        .lines()
-        .map(|ligne| {
-            let lower = ligne.to_lowercase();
-            let trouve = regles
-                .mots_cles
+pub fn mask_text(text: &str, rules: &MaskingRules) -> String {
+    text.lines()
+        .map(|line| {
+            let lower = line.to_lowercase();
+            let found = rules
+                .keywords
                 .iter()
                 .filter_map(|m| lower.find(&m.to_lowercase()).map(|i| (i, m.len())))
                 .min_by_key(|(i, _)| *i);
-            match trouve {
-                Some((i, n)) => format!("{} ***", ligne.get(..i.saturating_add(n)).unwrap_or("")),
-                None => ligne.to_owned(),
+            match found {
+                Some((i, n)) => format!("{} ***", line.get(..i.saturating_add(n)).unwrap_or("")),
+                None => line.to_owned(),
             }
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn motif_correspond(motif: &[&str], chemin: &[&str]) -> bool {
-    if motif.is_empty() {
-        return chemin.is_empty();
+fn pattern_matches(pattern: &[&str], path: &[&str]) -> bool {
+    if pattern.is_empty() {
+        return path.is_empty();
     }
-    if motif[0] == "**" {
-        return motif_correspond(&motif[1..], chemin)
-            || (!chemin.is_empty() && motif_correspond(motif, &chemin[1..]));
+    if pattern[0] == "**" {
+        return pattern_matches(&pattern[1..], path)
+            || (!path.is_empty() && pattern_matches(pattern, &path[1..]));
     }
-    !chemin.is_empty()
-        && (motif[0] == "*" || motif[0] == chemin[0])
-        && motif_correspond(&motif[1..], &chemin[1..])
+    !path.is_empty()
+        && (pattern[0] == "*" || pattern[0] == path[0])
+        && pattern_matches(&pattern[1..], &path[1..])
 }
 
-/// Réglages du journal.
+/// Log settings.
 ///
 /// ```
 /// use nos_store::audit::ConfigAudit;
 /// let c = ConfigAudit::default();
-/// assert!(c.quota_octets.is_none() && c.consigner_valeurs);
+/// assert!(c.quota_bytes.is_none() && c.record_values);
 /// assert_eq!(c.page_max, 1000);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigAudit {
-    /// Règles de masquage.
-    pub masquage: ReglesMasquage,
-    /// Volume maximal des annexes d'audit, en octets ; dépassé : `DisquePlein` sans écriture.
-    pub quota_octets: Option<u64>,
-    /// Garder les valeurs (masquées) des chemins touchés (`NSO-OPS-AUDIT-04`).
-    pub consigner_valeurs: bool,
-    /// Limite maximale d'une page de `lister`.
+    /// Masking rules.
+    pub masking: MaskingRules,
+    /// Maximum volume of audit attachments, in bytes; exceeded: `FullDisk` without write.
+    pub quota_bytes: Option<u64>,
+    /// Keep the (masked) values of the affected paths (`NSO-OPS-AUDIT-04`).
+    pub record_values: bool,
+    /// Maximum limit of a page of `list_entries`.
     pub page_max: usize,
-    /// Taille maximale d'un événement encodé.
-    pub taille_evenement_max: usize,
+    /// Maximum size of an encoded event.
+    pub max_event_size: usize,
 }
 
 impl Default for ConfigAudit {
     fn default() -> ConfigAudit {
         ConfigAudit {
-            masquage: ReglesMasquage::par_defaut(),
-            quota_octets: None,
-            consigner_valeurs: true,
+            masking: MaskingRules::by_default(),
+            quota_bytes: None,
+            record_values: true,
             page_max: PAGE_MAX,
-            taille_evenement_max: TAILLE_EVENEMENT_MAX,
+            max_event_size: EVENT_SIZE_MAX,
         }
     }
 }
 
-/// Le journal d'audit. `Send + Sync` ; toutes les méthodes prennent `&self`.
+/// The audit log. `Send + Sync`; all methods take `&self`.
 ///
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_store::audit::*;
-/// use nos_store::moteur::{Horodatage, Magasin};
+/// use nos_store::engine::{Timestamp, Store};
 /// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
-/// let magasin = Arc::new(Magasin::en_memoire()?);
-/// let journal = JournalAudit::ouvrir(magasin, ConfigAudit::default())?;
-/// let alice = IdentiteActeur::nouvelle("alice", PorteEntree::Cli)?;
-/// let preuve = journal.enregistrer(&EvenementAudit::nouveau(Horodatage(1), alice, GenreEvenement::Connexion))?;
-/// assert_eq!(preuve.dernier_index, 1);
-/// journal.verifier_chaine(None)?;
+/// let store = Arc::new(Store::in_memory()?);
+/// let log = AuditLog::open(store, ConfigAudit::default())?;
+/// let alice = ActorIdentity::new_value("alice", EntryListener::Cli)?;
+/// let proof = log.record(&AuditEvent::new(Timestamp(1), alice, EventKind::Connection))?;
+/// assert_eq!(proof.last_index, 1);
+/// log.verify_chain(None)?;
 /// # Ok(()) }
 /// ```
 #[derive(Debug)]
-pub struct JournalAudit {
-    _magasin: Arc<Magasin>,
+pub struct AuditLog {
+    _store: Arc<Store>,
     _config: ConfigAudit,
 }
 
 const _: fn() = || {
-    fn exige_send_sync<T: Send + Sync>() {}
-    exige_send_sync::<JournalAudit>();
+    fn requires_send_sync<T: Send + Sync>() {}
+    requires_send_sync::<AuditLog>();
 };
 
-impl JournalAudit {
-    /// Ouvre le journal rangé dans `magasin` (tête absente : journal vide). Ne modifie rien.
-    /// Refuse `config.page_max` hors de `[1, PAGE_ABSOLU_MAX]` par `FiltreInvalide` avant toute
-    /// allocation dépendant de la configuration.
+impl AuditLog {
+    /// Opens the log stored in `store` (absent head: empty log).
+    /// Modifies nothing. Refuses `config.page_max` outside `[1, ABSOLUTE_PAGE_MAX]` by `InvalidFilter` before
+    /// any allocation that depends on the configuration.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Ouverture` (lecture refusée), `FormatInvalide` (tête illisible), `FiltreInvalide` (page
-    /// configurée hors bornes).
+    /// `Opening` (read refused), `InvalidFormat` (unreadable head),
+    /// `InvalidFilter` (page configured out of bounds).
     ///
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_store::audit::*;
-    /// # fn exemple(m: Arc<nos_store::moteur::Magasin>) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let _j = JournalAudit::ouvrir(m, ConfigAudit::default())?;
+    /// # fn exemple(m: Arc<nos_store::engine::Store>) -> Result<(), nos_store::errors::AuditError> {
+    /// let _j = AuditLog::open(m, ConfigAudit::default())?;
     /// # Ok(()) }
     /// ```
-    pub fn ouvrir(magasin: Arc<Magasin>, config: ConfigAudit) -> Result<JournalAudit, ErreurAudit> {
-        if !(1..=PAGE_ABSOLU_MAX).contains(&config.page_max) {
-            return Err(ErreurAudit::FiltreInvalide {
-                raison: "page maximale configurée hors bornes".to_owned(),
+    pub fn open(store: Arc<Store>, config: ConfigAudit) -> Result<AuditLog, AuditError> {
+        if !(1..=ABSOLUTE_PAGE_MAX).contains(&config.page_max) {
+            return Err(AuditError::InvalidFilter {
+                reason: "page maximale configurée hors bornes".to_owned(),
             });
         }
-        let octets = magasin
-            .lire_annexe(CLE_ANNEXE_TETE)
-            .map_err(|e| ErreurAudit::Ouverture {
+        let bytes = store
+            .read_annex(ANNEX_HEADER_KEY)
+            .map_err(|e| AuditError::Opening {
                 message: e.to_string(),
             })?;
-        if let Some(b) = octets {
-            decoder_tete(&b)?;
+        if let Some(b) = bytes {
+            decode_header(&b)?;
         }
-        Ok(JournalAudit {
-            _magasin: magasin,
+        Ok(AuditLog {
+            _store: store,
             _config: config,
         })
     }
 
-    /// Les réglages.
+    /// The settings.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit) {
+    /// # fn exemple(j: &nos_store::audit::AuditLog) {
     /// let _ = j.config().page_max;
     /// # }
     /// ```
@@ -1301,342 +1284,336 @@ impl JournalAudit {
         &self._config
     }
 
-    /// Masque, chaîne et écrit un événement dans **un** commit du magasin (annexes seules).
+    /// Masks, chains and writes an event in **one** store commit (attachments only).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Ecriture`, `DisquePlein` (disque ou quota), `Verrouille`, `FormatInvalide`, `Encodage`.
+    /// `Write`, `FullDisk` (disk or quota), `Locked`, `InvalidFormat`, `Encoding`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit, e: &nos_store::audit::EvenementAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let preuve = j.enregistrer(e)?;
-    /// println!("entrée {} : {}", preuve.dernier_index, preuve.empreinte_tete);
+    /// # fn exemple(j: &nos_store::audit::AuditLog, e: &nos_store::audit::AuditEvent) -> Result<(), nos_store::errors::AuditError> {
+    /// let proof = j.record(e)?;
+    /// println!("entrée {} : {}", proof.last_index, proof.fingerprint_head);
     /// # Ok(()) }
     /// ```
-    pub fn enregistrer(&self, evenement: &EvenementAudit) -> Result<PreuveIntegrite, ErreurAudit> {
-        let mut r = self.enregistrer_lot(std::slice::from_ref(evenement))?;
-        r.pop().ok_or_else(|| erreur_format("preuve absente"))
+    pub fn record(&self, event: &AuditEvent) -> Result<IntegrityProof, AuditError> {
+        let mut r = self.record_batch(std::slice::from_ref(event))?;
+        r.pop().ok_or_else(|| format_error("preuve absente"))
     }
 
-    /// Comme [`JournalAudit::enregistrer`], un seul commit pour tout le lot (chaîné dans l'ordre) ;
-    /// lot vide : aucun commit ; plus de [`LOT_MAX`] événements ou de [`LOT_AUDIT_MAX_OCTETS`]
-    /// octets encodés : `LimiteDepassee`. Le total est vérifié avant copie, sérialisation et écriture.
+    /// As [`AuditLog::record`], a single commit for the whole batch (chained in order);
+    /// empty batch: no commit; more than [`BATCH_MAX`] events or [`AUDIT_BATCH_MAX_BYTES`] encoded bytes: `LimitExceeded`.
+    /// The total is checked before copying, serialization and writing.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Celles d'`enregistrer`.
+    /// Those of `record`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit, e: Vec<nos_store::audit::EvenementAudit>) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let preuves = j.enregistrer_lot(&e)?;
-    /// assert_eq!(preuves.len(), e.len());
+    /// # fn exemple(j: &nos_store::audit::AuditLog, e: Vec<nos_store::audit::AuditEvent>) -> Result<(), nos_store::errors::AuditError> {
+    /// let proofs = j.record_batch(&e)?;
+    /// assert_eq!(proofs.len(), e.len());
     /// # Ok(()) }
     /// ```
-    pub fn enregistrer_lot(
-        &self,
-        evenements: &[EvenementAudit],
-    ) -> Result<Vec<PreuveIntegrite>, ErreurAudit> {
-        if evenements.is_empty() {
+    pub fn record_batch(&self, events: &[AuditEvent]) -> Result<Vec<IntegrityProof>, AuditError> {
+        if events.is_empty() {
             return Ok(Vec::new());
         }
-        if evenements.len() > LOT_MAX {
-            return Err(ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_MAX,
+        if events.len() > BATCH_MAX {
+            return Err(AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: BATCH_MAX,
             });
         }
-        let prepares = preparer_evenements(evenements, &self._config)?;
-        let octets_prepares = prepares
+        let prepared_list = prepare_events(events, &self._config)?;
+        let prepared_bytes = prepared_list
             .iter()
-            .try_fold(0usize, |s, e| s.checked_add(encoder_entree(e).ok()?.len()))
-            .ok_or_else(|| ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+            .try_fold(0usize, |s, e| s.checked_add(encode_entry(e).ok()?.len()))
+            .ok_or_else(|| AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             })?;
-        if octets_prepares > LOT_AUDIT_MAX_OCTETS {
-            return Err(ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+        if prepared_bytes > AUDIT_BATCH_MAX_BYTES {
+            return Err(AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             });
         }
-        let mut tx = self._magasin.ecriture().map_err(erreur_ecriture)?;
-        let courant = self
-            ._magasin
-            .lire_annexe(CLE_ANNEXE_TETE)
-            .map_err(erreur_lecture)?;
-        let (mut index, mut precedent, mut octets) = match courant {
-            Some(b) => decoder_tete(&b)?,
-            None => (0, Empreinte::ZERO, 0),
+        let mut tx = self._store.writing().map_err(write_failure)?;
+        let current = self
+            ._store
+            .read_annex(ANNEX_HEADER_KEY)
+            .map_err(read_error)?;
+        let (mut index, mut previous, mut bytes) = match current {
+            Some(b) => decode_header(&b)?,
+            None => (0, Fingerprint::ZERO, 0),
         };
-        if let Some(q) = self._config.quota_octets
-            && octets.saturating_add(octets_prepares as u64) > q
+        if let Some(q) = self._config.quota_bytes
+            && bytes.saturating_add(prepared_bytes as u64) > q
         {
-            return Err(ErreurAudit::DisquePlein {
+            return Err(AuditError::FullDisk {
                 message: "quota d'audit atteint".to_owned(),
             });
         }
-        let mut preuves = Vec::with_capacity(prepares.len());
-        let mut index_utilisateurs: std::collections::BTreeMap<String, Vec<(u64, Vec<u8>)>> =
+        let mut proofs = Vec::with_capacity(prepared_list.len());
+        let mut index_users: std::collections::BTreeMap<String, Vec<(u64, Vec<u8>)>> =
             std::collections::BTreeMap::new();
-        for mut e in prepares {
+        for mut e in prepared_list {
             index = index
                 .checked_add(1)
-                .ok_or_else(|| erreur_format("index épuisé"))?;
+                .ok_or_else(|| format_error("index épuisé"))?;
             e.index = index;
-            e.empreinte_precedente = precedent;
-            e.empreinte = hacher(index, &e.evenement, precedent)?;
-            let raw = encoder_entree(&e)?;
-            octets = octets.saturating_add(raw.len() as u64);
-            precedent = e.empreinte;
-            let cle_index = cle_index_utilisateur(&e.evenement.acteur.utilisateur, index);
-            if !index_utilisateurs.contains_key(&cle_index) {
-                index_utilisateurs.insert(
-                    cle_index.clone(),
-                    lire_index_utilisateur(&self._magasin, &cle_index)?,
+            e.fingerprint_previous = previous;
+            e.fingerprint = compute_hash(index, &e.event, previous)?;
+            let raw = encode_entry(&e)?;
+            bytes = bytes.saturating_add(raw.len() as u64);
+            previous = e.fingerprint;
+            let index_key = user_index_key(&e.event.actor.user, index);
+            if !index_users.contains_key(&index_key) {
+                index_users.insert(
+                    index_key.clone(),
+                    read_user_index(&self._store, &index_key)?,
                 );
             }
-            if let Some(indices) = index_utilisateurs.get_mut(&cle_index) {
+            if let Some(indices) = index_users.get_mut(&index_key) {
                 indices.push((index, raw.clone()));
             }
-            tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-                cle: cle_annexe_entree(index),
-                octets: Some(raw),
+            tx.add(crate::engine::DeviceChange::Annex {
+                key: annex_entry_key(index),
+                bytes: Some(raw),
             })
-            .map_err(erreur_ecriture)?;
-            preuves.push(PreuveIntegrite {
-                premier_index: index,
-                dernier_index: index,
-                nombre: 1,
-                empreinte_tete: precedent,
-                ancre: None,
+            .map_err(write_failure)?;
+            proofs.push(IntegrityProof {
+                first_index: index,
+                last_index: index,
+                count: 1,
+                fingerprint_head: previous,
+                anchor: None,
             });
         }
-        for (cle, indices) in index_utilisateurs {
+        for (key, indices) in index_users {
             let raw = encoder_index(&indices)?;
-            tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-                cle,
-                octets: Some(raw),
+            tx.add(crate::engine::DeviceChange::Annex {
+                key,
+                bytes: Some(raw),
             })
-            .map_err(erreur_ecriture)?;
+            .map_err(write_failure)?;
         }
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: CLE_ANNEXE_TETE.to_owned(),
-            octets: Some(encoder_tete(index, precedent, octets)),
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: ANNEX_HEADER_KEY.to_owned(),
+            bytes: Some(encode_header(index, previous, bytes)),
         })
-        .map_err(erreur_ecriture)?;
-        let auteur = prepares_auteur(evenements);
-        tx.valider(
-            auteur,
-            format!("audit {:?}", evenements[0].genre),
-            evenements[0].horodatage,
+        .map_err(write_failure)?;
+        let author = prepares_author(events);
+        tx.validate(
+            author,
+            format!("audit {:?}", events[0].kind),
+            events[0].timestamp,
         )
-        .map_err(erreur_ecriture)?;
-        Ok(preuves)
+        .map_err(write_failure)?;
+        Ok(proofs)
     }
 
-    /// Écrit `commit` **et** les entrées d'audit dans une seule transaction du magasin : tout ou
-    /// rien. Le champ `commit` de chaque entrée reçoit le numéro du commit.
+    /// Writes `commit` **and** the audit entries in a single store transaction: all or nothing.
+    /// The `commit` field of each entry receives the commit number.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `LotVide` si aucun événement n'est fourni ; `Stockage` (un changement du commit est refusé :
-    /// rien n'est écrit), puis celles d'`enregistrer` (le commit n'est pas écrit). Le total du lot
-    /// est vérifié avant toute copie/sérialisation ou ouverture d'écriture.
+    /// `EmptyBatch` if no event is provided; `Storage` (a change of the commit is refused: nothing is written),
+    /// then those of `record` (the commit is not written). The batch total is checked before any copy,
+    /// serialization or write opening.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit, c: nos_store::moteur::NouveauCommit, e: &[nos_store::audit::EvenementAudit]) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let (numero, _preuves) = j.valider_commit_audite(c, e)?;
-    /// println!("commit {numero}");
+    /// # fn exemple(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
+    /// let (number_value, _preuves) = j.validate_commit_audited(c, e)?;
+    /// println!("commit {number_value}");
     /// # Ok(()) }
     /// ```
-    pub fn valider_commit_audite(
+    pub fn validate_commit_audited(
         &self,
-        commit: NouveauCommit,
-        evenements: &[EvenementAudit],
-    ) -> Result<(NumeroCommit, Vec<PreuveIntegrite>), ErreurAudit> {
-        if evenements.is_empty() {
-            return Err(ErreurAudit::LotVide);
+        commit: NewCommit,
+        events: &[AuditEvent],
+    ) -> Result<(CommitNumber, Vec<IntegrityProof>), AuditError> {
+        if events.is_empty() {
+            return Err(AuditError::EmptyBatch);
         }
-        if evenements.len() > LOT_MAX {
-            return Err(ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_MAX,
+        if events.len() > BATCH_MAX {
+            return Err(AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: BATCH_MAX,
             });
         }
-        let prepares = preparer_evenements(evenements, &self._config)?;
-        let estimation = prepares
+        let prepared_list = prepare_events(events, &self._config)?;
+        let estimation = prepared_list
             .iter()
-            .try_fold(0usize, |s, e| s.checked_add(encoder_entree(e).ok()?.len()))
-            .ok_or_else(|| ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+            .try_fold(0usize, |s, e| s.checked_add(encode_entry(e).ok()?.len()))
+            .ok_or_else(|| AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             })?;
-        if estimation > LOT_AUDIT_MAX_OCTETS {
-            return Err(ErreurAudit::LimiteDepassee {
-                champ: "lot".to_owned(),
-                maximum: LOT_AUDIT_MAX_OCTETS,
+        if estimation > AUDIT_BATCH_MAX_BYTES {
+            return Err(AuditError::LimitExceeded {
+                field: "lot".to_owned(),
+                maximum: AUDIT_BATCH_MAX_BYTES,
             });
         }
-        let mut tx = self._magasin.ecriture().map_err(erreur_ecriture)?;
-        let courant = self
-            ._magasin
-            .lire_annexe(CLE_ANNEXE_TETE)
-            .map_err(erreur_lecture)?;
-        let (mut index, mut precedent, mut octets) = match courant {
-            Some(b) => decoder_tete(&b)?,
-            None => (0, Empreinte::ZERO, 0),
+        let mut tx = self._store.writing().map_err(write_failure)?;
+        let current = self
+            ._store
+            .read_annex(ANNEX_HEADER_KEY)
+            .map_err(read_error)?;
+        let (mut index, mut previous, mut bytes) = match current {
+            Some(b) => decode_header(&b)?,
+            None => (0, Fingerprint::ZERO, 0),
         };
         if self
             ._config
-            .quota_octets
-            .is_some_and(|q| octets.saturating_add(estimation as u64) > q)
+            .quota_bytes
+            .is_some_and(|q| bytes.saturating_add(estimation as u64) > q)
         {
-            return Err(ErreurAudit::DisquePlein {
+            return Err(AuditError::FullDisk {
                 message: "quota d'audit atteint".to_owned(),
             });
         }
-        let numero = tx.numero();
-        for changement in commit.changements {
-            tx.ajouter(changement).map_err(ErreurAudit::Stockage)?;
+        let number_value = tx.number_value();
+        for change in commit.changes {
+            tx.add(change).map_err(AuditError::Storage)?;
         }
-        let mut preuves = Vec::with_capacity(prepares.len());
-        let mut index_utilisateurs: std::collections::BTreeMap<String, Vec<(u64, Vec<u8>)>> =
+        let mut proofs = Vec::with_capacity(prepared_list.len());
+        let mut index_users: std::collections::BTreeMap<String, Vec<(u64, Vec<u8>)>> =
             std::collections::BTreeMap::new();
-        for mut e in prepares {
-            e.evenement.commit = Some(numero);
+        for mut e in prepared_list {
+            e.event.commit = Some(number_value);
             index = index
                 .checked_add(1)
-                .ok_or_else(|| erreur_format("index épuisé"))?;
+                .ok_or_else(|| format_error("index épuisé"))?;
             e.index = index;
-            e.empreinte_precedente = precedent;
-            e.empreinte = hacher(index, &e.evenement, precedent)?;
-            let raw = encoder_entree(&e)?;
-            octets = octets.saturating_add(raw.len() as u64);
-            precedent = e.empreinte;
-            let cle_index = cle_index_utilisateur(&e.evenement.acteur.utilisateur, index);
-            if !index_utilisateurs.contains_key(&cle_index) {
-                index_utilisateurs.insert(
-                    cle_index.clone(),
-                    lire_index_utilisateur(&self._magasin, &cle_index)?,
+            e.fingerprint_previous = previous;
+            e.fingerprint = compute_hash(index, &e.event, previous)?;
+            let raw = encode_entry(&e)?;
+            bytes = bytes.saturating_add(raw.len() as u64);
+            previous = e.fingerprint;
+            let index_key = user_index_key(&e.event.actor.user, index);
+            if !index_users.contains_key(&index_key) {
+                index_users.insert(
+                    index_key.clone(),
+                    read_user_index(&self._store, &index_key)?,
                 );
             }
-            if let Some(indices) = index_utilisateurs.get_mut(&cle_index) {
+            if let Some(indices) = index_users.get_mut(&index_key) {
                 indices.push((index, raw.clone()));
             }
-            tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-                cle: cle_annexe_entree(index),
-                octets: Some(raw),
+            tx.add(crate::engine::DeviceChange::Annex {
+                key: annex_entry_key(index),
+                bytes: Some(raw),
             })
-            .map_err(erreur_ecriture)?;
-            preuves.push(PreuveIntegrite {
-                premier_index: index,
-                dernier_index: index,
-                nombre: 1,
-                empreinte_tete: precedent,
-                ancre: None,
+            .map_err(write_failure)?;
+            proofs.push(IntegrityProof {
+                first_index: index,
+                last_index: index,
+                count: 1,
+                fingerprint_head: previous,
+                anchor: None,
             });
         }
-        for (cle, indices) in index_utilisateurs {
+        for (key, indices) in index_users {
             let raw = encoder_index(&indices)?;
-            tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-                cle,
-                octets: Some(raw),
+            tx.add(crate::engine::DeviceChange::Annex {
+                key,
+                bytes: Some(raw),
             })
-            .map_err(erreur_ecriture)?;
+            .map_err(write_failure)?;
         }
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: CLE_ANNEXE_TETE.to_owned(),
-            octets: Some(encoder_tete(index, precedent, octets)),
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: ANNEX_HEADER_KEY.to_owned(),
+            bytes: Some(encode_header(index, previous, bytes)),
         })
-        .map_err(erreur_ecriture)?;
-        let num = tx
-            .valider(commit.auteur, commit.message, commit.horodatage)
-            .map_err(ErreurAudit::Stockage)?;
-        Ok((num, preuves))
+        .map_err(write_failure)?;
+        let number = tx
+            .validate(commit.author, commit.message, commit.timestamp)
+            .map_err(AuditError::Storage)?;
+        Ok((number, proofs))
     }
 
-    /// Une page d'entrées, ordre chronologique, mémoire bornée par `filtre.limite`.
+    /// A page of entries, chronological order, memory bounded by `filter.limit`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Lecture`, `FiltreInvalide`.
+    /// `Read`, `InvalidFilter`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let mut filtre = nos_store::audit::FiltreAudit::page(100);
-    /// filtre.utilisateur = Some("alice".to_owned());
-    /// for e in j.lister(&filtre)? {
-    ///     println!("{} {}", e.index, e.evenement.acteur.utilisateur);
+    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// let mut filter = nos_store::audit::AuditFilter::page(100);
+    /// filter.user = Some("alice".to_owned());
+    /// for e in j.list_entries(&filter)? {
+    ///     println!("{} {}", e.index, e.event.actor.user);
     /// }
     /// # Ok(()) }
     /// ```
-    pub fn lister(&self, filtre: &FiltreAudit) -> Result<Vec<EntreeAudit>, ErreurAudit> {
-        if filtre.limite == 0
-            || filtre.limite > self._config.page_max
-            || filtre
-                .depuis
-                .zip(filtre.jusqu_a)
-                .is_some_and(|(a, b)| a > b)
+    pub fn list_entries(&self, filter: &AuditFilter) -> Result<Vec<AuditEntry>, AuditError> {
+        if filter.limit == 0
+            || filter.limit > self._config.page_max
+            || filter.since.zip(filter.until).is_some_and(|(a, b)| a > b)
         {
-            return Err(ErreurAudit::FiltreInvalide {
-                raison: "limite ou intervalle temporel invalide".to_owned(),
+            return Err(AuditError::InvalidFilter {
+                reason: "limite ou intervalle temporel invalide".to_owned(),
             });
         }
-        let vue = self._magasin.lecture().map_err(erreur_lecture)?;
-        let index_ancre = match vue.lire_annexe(CLE_ANNEXE_ANCRE).map_err(erreur_lecture)? {
+        let view = self._store.reading().map_err(read_error)?;
+        let index_anchor = match view.read_annex(ANNEX_ANCHOR_KEY).map_err(read_error)? {
             Some(raw) if raw.len() >= 8 => {
                 let mut b = [0; 8];
                 b.copy_from_slice(&raw[..8]);
                 u64::from_le_bytes(b)
             }
-            Some(_) => return Err(erreur_format("ancre illisible")),
+            Some(_) => return Err(format_error("ancre illisible")),
             None => 0,
         };
-        let mut out = Vec::with_capacity(filtre.limite);
-        let tete = match vue.lire_annexe(CLE_ANNEXE_TETE).map_err(erreur_lecture)? {
-            Some(b) => decoder_tete(&b)?.0,
+        let mut out = Vec::with_capacity(filter.limit);
+        let head = match view.read_annex(ANNEX_HEADER_KEY).map_err(read_error)? {
+            Some(b) => decode_header(&b)?.0,
             None => 0,
         };
-        if let Some(utilisateur) = &filtre.utilisateur {
-            let premier_bloc = filtre.apres_index.map(|i| i / 16).unwrap_or(0);
-            let dernier_bloc = tete.saturating_sub(1) / 16;
-            for bloc in premier_bloc..=dernier_bloc {
-                let cle = cle_index_utilisateur_bloc(utilisateur, bloc);
-                let candidats = decoder_index(vue.lire_annexe(&cle).map_err(erreur_lecture)?)?;
-                for (index, raw) in candidats {
-                    if filtre.apres_index.is_some_and(|x| index <= x) || index <= index_ancre {
+        if let Some(user) = &filter.user {
+            let first_block = filter.after_index.map(|i| i / 16).unwrap_or(0);
+            let last_block = head.saturating_sub(1) / 16;
+            for block in first_block..=last_block {
+                let key = user_index_block_key(user, block);
+                let candidates = decoder_index(view.read_annex(&key).map_err(read_error)?)?;
+                for (index, raw) in candidates {
+                    if filter.after_index.is_some_and(|x| index <= x) || index <= index_anchor {
                         continue;
                     }
-                    let e = decoder_entree(&raw)?;
-                    if correspond(&e, filtre) {
+                    let e = decode_entry(&raw)?;
+                    if corresponds(&e, filter) {
                         out.push(e);
-                        if out.len() >= filtre.limite {
+                        if out.len() >= filter.limit {
                             return Ok(out);
                         }
                     }
                 }
             }
         } else {
-            let keys = vue.cles_annexes("audit/entree/").map_err(erreur_lecture)?;
+            let keys = view.annex_keys("audit/entree/").map_err(read_error)?;
             for key in keys {
                 let index = key
                     .rsplit('/')
                     .next()
                     .and_then(|s| s.parse::<u64>().ok())
-                    .ok_or_else(|| erreur_format("clé d'entrée invalide"))?;
-                if filtre.apres_index.is_some_and(|x| index <= x) || index <= index_ancre {
+                    .ok_or_else(|| format_error("clé d'entrée invalide"))?;
+                if filter.after_index.is_some_and(|x| index <= x) || index <= index_anchor {
                     continue;
                 }
-                let Some(raw) = vue
-                    .lire_annexe(&cle_annexe_entree(index))
-                    .map_err(erreur_lecture)?
+                let Some(raw) = view
+                    .read_annex(&annex_entry_key(index))
+                    .map_err(read_error)?
                 else {
-                    return Err(erreur_format("index sans entrée correspondante"));
+                    return Err(format_error("index sans entrée correspondante"));
                 };
-                let e = decoder_entree(&raw)?;
-                if correspond(&e, filtre) {
+                let e = decode_entry(&raw)?;
+                if corresponds(&e, filter) {
                     out.push(e);
-                    if out.len() >= filtre.limite {
+                    if out.len() >= filter.limit {
                         return Ok(out);
                     }
                 }
@@ -1645,286 +1622,278 @@ impl JournalAudit {
         Ok(out)
     }
 
-    /// Vérifie la chaîne depuis `depuis` (sinon depuis l'ancre ou la première entrée) jusqu'à la
-    /// tête, par pages bornées.
+    /// Verifies the chain from `since` (otherwise from the anchor or the first entry) to the head,
+    /// by bounded pages.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Lecture`, `ChaineAlteree { index }` (première entrée compromise), `EntreeAbsente`.
+    /// `Read`, `AlteredChain { index }` (first entry compromised), `AbsentEntry`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let preuve = j.verifier_chaine(None)?;
-    /// println!("{} entrées intègres", preuve.nombre);
+    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// let proof = j.verify_chain(None)?;
+    /// println!("{} entrées intègres", proof.count);
     /// # Ok(()) }
     /// ```
-    pub fn verifier_chaine(&self, depuis: Option<u64>) -> Result<PreuveIntegrite, ErreurAudit> {
-        let ancre = charger_ancre(&self._magasin)?;
-        let (tete, empreinte_tete, _) = match self
-            ._magasin
-            .lire_annexe(CLE_ANNEXE_TETE)
-            .map_err(erreur_lecture)?
+    pub fn verify_chain(&self, since: Option<u64>) -> Result<IntegrityProof, AuditError> {
+        let anchor = load_anchor(&self._store)?;
+        let (head, fingerprint_head, _) = match self
+            ._store
+            .read_annex(ANNEX_HEADER_KEY)
+            .map_err(read_error)?
         {
-            Some(b) => decoder_tete(&b)?,
-            None => (0, Empreinte::ZERO, 0),
+            Some(b) => decode_header(&b)?,
+            None => (0, Fingerprint::ZERO, 0),
         };
-        let debut =
-            depuis.unwrap_or_else(|| ancre.map(|a| a.index_purge.saturating_add(1)).unwrap_or(1));
-        let mut precedent = if debut == 1 {
-            Empreinte::ZERO
-        } else if let Some(a) = ancre {
-            a.empreinte_derniere_purgee
+        let start =
+            since.unwrap_or_else(|| anchor.map(|a| a.index_purge.saturating_add(1)).unwrap_or(1));
+        let mut previous = if start == 1 {
+            Fingerprint::ZERO
+        } else if let Some(a) = anchor {
+            a.fingerprint_last_purged
         } else {
             let raw = self
-                ._magasin
-                .lire_annexe(&cle_annexe_entree(debut.saturating_sub(1)))
-                .map_err(erreur_lecture)?
-                .ok_or(ErreurAudit::EntreeAbsente {
-                    index: debut.saturating_sub(1),
+                ._store
+                .read_annex(&annex_entry_key(start.saturating_sub(1)))
+                .map_err(read_error)?
+                .ok_or(AuditError::AbsentEntry {
+                    index: start.saturating_sub(1),
                 })?;
-            decoder_entree(&raw)?.empreinte
+            decode_entry(&raw)?.fingerprint
         };
-        let mut premier = 0;
-        let mut dernier = 0;
-        let mut nombre = 0;
-        for idx in debut..=tete {
-            let cle = cle_annexe_entree(idx);
+        let mut first = 0;
+        let mut last = 0;
+        let mut count = 0;
+        for idx in start..=head {
+            let key = annex_entry_key(idx);
             let raw = self
-                ._magasin
-                .lire_annexe(&cle)
-                .map_err(erreur_lecture)?
-                .ok_or_else(|| ErreurAudit::ChaineAlteree {
+                ._store
+                .read_annex(&key)
+                .map_err(read_error)?
+                .ok_or_else(|| AuditError::AlteredChain {
                     index: idx,
-                    raison: "entrée absente".to_owned(),
+                    reason: "entrée absente".to_owned(),
                 })?;
-            let e = decoder_entree(&raw).map_err(|_| ErreurAudit::ChaineAlteree {
+            let e = decode_entry(&raw).map_err(|_| AuditError::AlteredChain {
                 index: idx,
-                raison: "entrée illisible".to_owned(),
+                reason: "entrée illisible".to_owned(),
             })?;
             if e.index != idx
-                || e.empreinte_precedente != precedent
-                || e.empreinte_attendue(&precedent)? != e.empreinte
+                || e.fingerprint_previous != previous
+                || e.fingerprint_expected(&previous)? != e.fingerprint
             {
-                return Err(ErreurAudit::ChaineAlteree {
+                return Err(AuditError::AlteredChain {
                     index: idx,
-                    raison: "empreinte incohérente".to_owned(),
+                    reason: "empreinte incohérente".to_owned(),
                 });
             }
-            if premier == 0 {
-                premier = idx;
+            if first == 0 {
+                first = idx;
             }
-            dernier = idx;
-            nombre += 1;
-            precedent = e.empreinte;
+            last = idx;
+            count += 1;
+            previous = e.fingerprint;
         }
-        if dernier == tete && precedent != empreinte_tete {
-            return Err(ErreurAudit::ChaineAlteree {
-                index: tete,
-                raison: "tête incohérente".to_owned(),
+        if last == head && previous != fingerprint_head {
+            return Err(AuditError::AlteredChain {
+                index: head,
+                reason: "tête incohérente".to_owned(),
             });
         }
-        Ok(PreuveIntegrite {
-            premier_index: premier,
-            dernier_index: dernier,
-            nombre,
-            empreinte_tete: precedent,
-            ancre,
+        Ok(IntegrityProof {
+            first_index: first,
+            last_index: last,
+            count,
+            fingerprint_head: previous,
+            anchor,
         })
     }
 
-    /// Vérifie une entrée contre sa précédente.
+    /// Verifies an entry against its previous one.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Lecture`, `ChaineAlteree`, `EntreeAbsente`.
+    /// `Read`, `AlteredChain`, `AbsentEntry`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// j.verifier_entree(&3)?;
+    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// j.verify_entry(&3)?;
     /// # Ok(()) }
     /// ```
-    pub fn verifier_entree(&self, index: &u64) -> Result<PreuveIntegrite, ErreurAudit> {
+    pub fn verify_entry(&self, index: &u64) -> Result<IntegrityProof, AuditError> {
         let raw = self
-            ._magasin
-            .lire_annexe(&cle_annexe_entree(*index))
-            .map_err(erreur_lecture)?
-            .ok_or(ErreurAudit::EntreeAbsente { index: *index })?;
-        let e = decoder_entree(&raw)?;
+            ._store
+            .read_annex(&annex_entry_key(*index))
+            .map_err(read_error)?
+            .ok_or(AuditError::AbsentEntry { index: *index })?;
+        let e = decode_entry(&raw)?;
         let prev = if *index == 1 {
-            Empreinte::ZERO
+            Fingerprint::ZERO
         } else {
             let r = self
-                ._magasin
-                .lire_annexe(&cle_annexe_entree(index - 1))
-                .map_err(erreur_lecture)?
-                .ok_or(ErreurAudit::EntreeAbsente { index: index - 1 })?;
-            decoder_entree(&r)?.empreinte
+                ._store
+                .read_annex(&annex_entry_key(index - 1))
+                .map_err(read_error)?
+                .ok_or(AuditError::AbsentEntry { index: index - 1 })?;
+            decode_entry(&r)?.fingerprint
         };
-        if e.empreinte_precedente != prev || e.empreinte_attendue(&prev)? != e.empreinte {
-            return Err(ErreurAudit::ChaineAlteree {
+        if e.fingerprint_previous != prev || e.fingerprint_expected(&prev)? != e.fingerprint {
+            return Err(AuditError::AlteredChain {
                 index: *index,
-                raison: "empreinte incohérente".to_owned(),
+                reason: "empreinte incohérente".to_owned(),
             });
         }
-        Ok(PreuveIntegrite {
-            premier_index: *index,
-            dernier_index: *index,
-            nombre: 1,
-            empreinte_tete: e.empreinte,
-            ancre: None,
+        Ok(IntegrityProof {
+            first_index: *index,
+            last_index: *index,
+            count: 1,
+            fingerprint_head: e.fingerprint,
+            anchor: None,
         })
     }
 
-    /// Retire les entrées plus anciennes que `instant` (préfixe continu), écrit l'ancre, puis une
-    /// entrée `Purge`. Rend le nombre d'entrées retirées. Les octets restent dans le journal du
-    /// magasin (en ajout seul) ; seul l'état consultable est purgé.
+    /// Removes the entries older than `instant` (continuous prefix), writes the anchor, then
+    /// an `Purge` entry. Returns the number of entries removed. The bytes remain in the store log
+    /// (append-only); only the queryable state is purged.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Ecriture`, `DisquePlein`, `Verrouille`, `Lecture`.
+    /// `Write`, `FullDisk`, `Locked`, `Read`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit, a: nos_store::audit::IdentiteActeur) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let n = j.purger_avant(nos_store::moteur::Horodatage(1_700_000_000_000), &a)?;
+    /// # fn exemple(j: &nos_store::audit::AuditLog, a: nos_store::audit::ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
+    /// let n = j.purge_before(nos_store::engine::Timestamp(1_700_000_000_000), &a)?;
     /// println!("{n} entrées purgées");
     /// # Ok(()) }
     /// ```
-    pub fn purger_avant(
+    pub fn purge_before(
         &self,
-        instant: Horodatage,
-        acteur: &IdentiteActeur,
-    ) -> Result<u64, ErreurAudit> {
-        let mut apres = None;
-        let mut dernier: Option<(u64, Horodatage, Empreinte)> = None;
-        let mut nombre = 0u64;
+        instant: Timestamp,
+        actor: &ActorIdentity,
+    ) -> Result<u64, AuditError> {
+        let mut after = None;
+        let mut last: Option<(u64, Timestamp, Fingerprint)> = None;
+        let mut count = 0u64;
         loop {
-            let mut filtre = FiltreAudit::page(self._config.page_max);
-            filtre.apres_index = apres;
-            let page = self.lister(&filtre)?;
+            let mut filter = AuditFilter::page(self._config.page_max);
+            filter.after_index = after;
+            let page = self.list_entries(&filter)?;
             if page.is_empty() {
                 break;
             }
-            let mut arret = false;
+            let mut stopping = false;
             for e in &page {
-                if e.evenement.horodatage >= instant {
-                    arret = true;
+                if e.event.timestamp >= instant {
+                    stopping = true;
                     break;
                 }
-                dernier = Some((e.index, e.evenement.horodatage, e.empreinte));
-                nombre = nombre.saturating_add(1);
-                apres = Some(e.index);
+                last = Some((e.index, e.event.timestamp, e.fingerprint));
+                count = count.saturating_add(1);
+                after = Some(e.index);
             }
-            if arret || page.len() < self._config.page_max {
+            if stopping || page.len() < self._config.page_max {
                 break;
             }
         }
-        let Some((index_purge, horodatage, empreinte)) = dernier else {
+        let Some((index_purge, timestamp, fingerprint)) = last else {
             return Ok(0);
         };
-        let anchor = AncreIntegrite {
+        let anchor = IntegrityAnchor {
             index_purge,
-            horodatage,
-            empreinte_derniere_purgee: empreinte,
+            timestamp,
+            fingerprint_last_purged: fingerprint,
         };
         let mut b = Vec::new();
         b.extend_from_slice(&anchor.index_purge.to_le_bytes());
-        b.extend_from_slice(&anchor.horodatage.0.to_le_bytes());
-        b.extend_from_slice(anchor.empreinte_derniere_purgee.octets());
-        let event = EvenementAudit::nouveau(instant, acteur.clone(), GenreEvenement::Purge);
-        let mut prepared = preparer_evenements(std::slice::from_ref(&event), &self._config)?;
-        let mut tx = self._magasin.ecriture().map_err(erreur_ecriture)?;
+        b.extend_from_slice(&anchor.timestamp.0.to_le_bytes());
+        b.extend_from_slice(anchor.fingerprint_last_purged.bytes());
+        let event = AuditEvent::new(instant, actor.clone(), EventKind::Purge);
+        let mut prepared = prepare_events(std::slice::from_ref(&event), &self._config)?;
+        let mut tx = self._store.writing().map_err(write_failure)?;
         let head = self
-            ._magasin
-            .lire_annexe(CLE_ANNEXE_TETE)
-            .map_err(erreur_lecture)?;
-        let (mut index, mut precedent, mut octets) = match head {
-            Some(raw) => decoder_tete(&raw)?,
-            None => (0, Empreinte::ZERO, 0),
+            ._store
+            .read_annex(ANNEX_HEADER_KEY)
+            .map_err(read_error)?;
+        let (mut index, mut previous, mut bytes) = match head {
+            Some(raw) => decode_header(&raw)?,
+            None => (0, Fingerprint::ZERO, 0),
         };
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: CLE_ANNEXE_ANCRE.to_owned(),
-            octets: Some(b),
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: ANNEX_ANCHOR_KEY.to_owned(),
+            bytes: Some(b),
         })
-        .map_err(erreur_ecriture)?;
-        let mut entree = prepared
+        .map_err(write_failure)?;
+        let mut entry = prepared
             .pop()
-            .ok_or_else(|| erreur_format("événement de purge absent"))?;
+            .ok_or_else(|| format_error("événement de purge absent"))?;
         index = index
             .checked_add(1)
-            .ok_or_else(|| erreur_format("index épuisé"))?;
-        entree.index = index;
-        entree.empreinte_precedente = precedent;
-        entree.empreinte = hacher(index, &entree.evenement, precedent)?;
-        let raw = encoder_entree(&entree)?;
-        octets = octets.saturating_add(raw.len() as u64);
-        precedent = entree.empreinte;
+            .ok_or_else(|| format_error("index épuisé"))?;
+        entry.index = index;
+        entry.fingerprint_previous = previous;
+        entry.fingerprint = compute_hash(index, &entry.event, previous)?;
+        let raw = encode_entry(&entry)?;
+        bytes = bytes.saturating_add(raw.len() as u64);
+        previous = entry.fingerprint;
         let index_copy = raw.clone();
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: cle_annexe_entree(index),
-            octets: Some(raw),
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: annex_entry_key(index),
+            bytes: Some(raw),
         })
-        .map_err(erreur_ecriture)?;
-        let cle_index = cle_index_utilisateur(&acteur.utilisateur, index);
-        let mut indices = lire_index_utilisateur(&self._magasin, &cle_index)?;
+        .map_err(write_failure)?;
+        let index_key = user_index_key(&actor.user, index);
+        let mut indices = read_user_index(&self._store, &index_key)?;
         indices.push((index, index_copy));
         let index_raw = encoder_index(&indices)?;
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: cle_index,
-            octets: Some(index_raw),
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: index_key,
+            bytes: Some(index_raw),
         })
-        .map_err(erreur_ecriture)?;
-        tx.ajouter(crate::moteur::ChangementEquipement::Annexe {
-            cle: CLE_ANNEXE_TETE.to_owned(),
-            octets: Some(encoder_tete(index, precedent, octets)),
+        .map_err(write_failure)?;
+        tx.add(crate::engine::DeviceChange::Annex {
+            key: ANNEX_HEADER_KEY.to_owned(),
+            bytes: Some(encode_header(index, previous, bytes)),
         })
-        .map_err(erreur_ecriture)?;
-        tx.valider(
-            acteur.utilisateur.clone(),
-            "audit purge".to_owned(),
-            instant,
-        )
-        .map_err(erreur_ecriture)?;
-        Ok(nombre)
+        .map_err(write_failure)?;
+        tx.validate(actor.user.clone(), "audit purge".to_owned(), instant)
+            .map_err(write_failure)?;
+        Ok(count)
     }
 
-    /// Page d'utilisateurs distincts présents dans le journal, triés lexicalement.
+    /// Page of distinct users present in the log, sorted lexically.
     ///
-    /// `apres` est un curseur exclusif. `limite` doit être dans `[1, PAGE_ABSOLU_MAX]` ;
-    /// cette vérification précède la construction de la page.
+    /// `after` is an exclusive cursor. `limit` must be within `[1, ABSOLUTE_PAGE_MAX]`;
+    /// this check precedes building the page.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `Lecture`, `FiltreInvalide`.
+    /// `Read`, `InvalidFilter`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::JournalAudit) -> Result<(), nos_store::erreurs::ErreurAudit> {
-    /// let _u = j.utilisateurs(None, 100)?;
+    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// let _u = j.users(None, 100)?;
     /// # Ok(()) }
     /// ```
-    pub fn utilisateurs(
-        &self,
-        apres: Option<&str>,
-        limite: usize,
-    ) -> Result<Vec<String>, ErreurAudit> {
-        if !(1..=PAGE_ABSOLU_MAX).contains(&limite) {
-            return Err(ErreurAudit::FiltreInvalide {
-                raison: "limite d'utilisateurs hors bornes".to_owned(),
+    pub fn users(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>, AuditError> {
+        if !(1..=ABSOLUTE_PAGE_MAX).contains(&limit) {
+            return Err(AuditError::InvalidFilter {
+                reason: "limite d'utilisateurs hors bornes".to_owned(),
             });
         }
         let keys = self
-            ._magasin
-            .cles_annexes("audit/entree/")
-            .map_err(erreur_lecture)?;
-        let mut utilisateurs = std::collections::BTreeSet::new();
+            ._store
+            .annex_keys("audit/entree/")
+            .map_err(read_error)?;
+        let mut users = std::collections::BTreeSet::new();
         for k in keys {
-            if let Some(raw) = self._magasin.lire_annexe(&k).map_err(erreur_lecture)? {
-                utilisateurs.insert(decoder_entree(&raw)?.evenement.acteur.utilisateur);
+            if let Some(raw) = self._store.read_annex(&k).map_err(read_error)? {
+                users.insert(decode_entry(&raw)?.event.actor.user);
             }
         }
-        Ok(utilisateurs
+        Ok(users
             .into_iter()
-            .filter(|utilisateur| apres.is_none_or(|curseur| utilisateur.as_str() > curseur))
-            .take(limite)
+            .filter(|user| after.is_none_or(|cursor| user.as_str() > cursor))
+            .take(limit)
             .collect())
     }
 }
@@ -1934,48 +1903,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codage_entree_preserve_les_champs_et_hashes() {
-        let acteur = IdentiteActeur::nouvelle("robot", PorteEntree::Interne).unwrap_or_else(|_| {
-            IdentiteActeur {
-                utilisateur: "robot".to_owned(),
-                porte: PorteEntree::Interne,
-                adresse_source: None,
-                session: None,
-            }
-        });
-        let event = EvenementAudit::nouveau(Horodatage(u64::MAX), acteur, GenreEvenement::Action);
-        let entree = EntreeAudit {
+    fn encoding_entry_preserves_fields_and_hashes() {
+        let actor =
+            ActorIdentity::new_value("robot", EntryListener::Internal).unwrap_or_else(|_| {
+                ActorIdentity {
+                    user: "robot".to_owned(),
+                    listener: EntryListener::Internal,
+                    source_address: None,
+                    session: None,
+                }
+            });
+        let event = AuditEvent::new(Timestamp(u64::MAX), actor, EventKind::Action);
+        let entry = AuditEntry {
             index: u64::MAX,
-            evenement: event,
-            empreinte_precedente: Empreinte::ZERO,
-            empreinte: Empreinte::depuis_octets([7; 32]),
+            event,
+            fingerprint_previous: Fingerprint::ZERO,
+            fingerprint: Fingerprint::from_bytes([7; 32]),
         };
-        let bytes = encoder_entree(&entree).unwrap_or_default();
-        let decoded = decoder_entree(&bytes);
-        assert!(
-            decoded.is_ok_and(
-                |e| e.index == u64::MAX && e.empreinte == Empreinte::depuis_octets([7; 32])
-            )
-        );
+        let bytes = encode_entry(&entry).unwrap_or_default();
+        let decoded = decode_entry(&bytes);
+        assert!(decoded.is_ok_and(
+            |e| e.index == u64::MAX && e.fingerprint == Fingerprint::from_bytes([7; 32])
+        ));
     }
 
     #[test]
-    fn masquage_reconnait_motifs_et_noms_locaux() {
-        let mut rules = ReglesMasquage::par_defaut();
+    fn masking_recognizes_patterns_and_local_names() {
+        let mut rules = MaskingRules::by_default();
         rules
-            .motifs_chemins
+            .path_patterns
             .push("/system/user/*/credential".to_owned());
-        assert!(rules.est_sensible("/system/user/alice/credential"));
-        assert!(rules.est_sensible("/sys:system/user[name='alice']/password"));
-        assert!(!rules.est_sensible("/interfaces/interface[name='eth0']/mtu"));
+        assert!(rules.is_sensitive("/system/user/alice/credential"));
+        assert!(rules.is_sensitive("/sys:system/user[name='alice']/password"));
+        assert!(!rules.is_sensitive("/interfaces/interface[name='eth0']/mtu"));
         assert_eq!(
-            masquer_texte("mtu 1500\npassword abc", &rules),
+            mask_text("mtu 1500\npassword abc", &rules),
             "mtu 1500\npassword ***"
         );
     }
 
     #[test]
-    fn index_desynchronise_est_refuse() {
+    fn index_desynchronized_is_refused() {
         let mut index = Vec::new();
         index.extend_from_slice(&1u32.to_le_bytes());
         index.extend_from_slice(&9u64.to_le_bytes());
@@ -1985,68 +1953,66 @@ mod tests {
     }
 
     #[test]
-    fn utilisateurs_page_par_curseur_et_refuse_limites_invalides()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let magasin = Arc::new(Magasin::en_memoire()?);
-        let journal = JournalAudit::ouvrir(magasin, ConfigAudit::default())?;
-        for utilisateur in ["alice", "zoe", "alice"] {
-            let acteur = IdentiteActeur::nouvelle(utilisateur, PorteEntree::Cli)?;
-            let evenement =
-                EvenementAudit::nouveau(Horodatage(1), acteur, GenreEvenement::Connexion);
-            journal.enregistrer(&evenement)?;
+    fn users_page_by_cursor_and_refuses_invalid_limits() -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(Store::in_memory()?);
+        let log = AuditLog::open(store, ConfigAudit::default())?;
+        for user in ["alice", "zoe", "alice"] {
+            let actor = ActorIdentity::new_value(user, EntryListener::Cli)?;
+            let event = AuditEvent::new(Timestamp(1), actor, EventKind::Connection);
+            log.record(&event)?;
         }
 
-        let premiere = journal.utilisateurs(None, 1);
-        assert!(premiere.is_ok(), "première page valide");
-        assert_eq!(premiere.unwrap_or_default(), vec!["alice"]);
-        let suite = journal.utilisateurs(Some("alice"), PAGE_ABSOLU_MAX);
-        assert!(suite.is_ok(), "suite valide");
-        assert_eq!(suite.unwrap_or_default(), vec!["zoe"]);
+        let first_one = log.users(None, 1);
+        assert!(first_one.is_ok(), "première page valide");
+        assert_eq!(first_one.unwrap_or_default(), vec!["alice"]);
+        let sequence = log.users(Some("alice"), ABSOLUTE_PAGE_MAX);
+        assert!(sequence.is_ok(), "suite valide");
+        assert_eq!(sequence.unwrap_or_default(), vec!["zoe"]);
         assert!(matches!(
-            journal.utilisateurs(None, 0),
-            Err(ErreurAudit::FiltreInvalide { .. })
+            log.users(None, 0),
+            Err(AuditError::InvalidFilter { .. })
         ));
         assert!(matches!(
-            journal.utilisateurs(None, PAGE_ABSOLU_MAX + 1),
-            Err(ErreurAudit::FiltreInvalide { .. })
+            log.users(None, ABSOLUTE_PAGE_MAX + 1),
+            Err(AuditError::InvalidFilter { .. })
         ));
         let configuration = ConfigAudit {
-            page_max: PAGE_ABSOLU_MAX + 1,
+            page_max: ABSOLUTE_PAGE_MAX + 1,
             ..ConfigAudit::default()
         };
-        let magasin_invalide = Arc::new(Magasin::en_memoire()?);
+        let store_invalid = Arc::new(Store::in_memory()?);
         assert!(matches!(
-            JournalAudit::ouvrir(magasin_invalide, configuration),
-            Err(ErreurAudit::FiltreInvalide { .. })
+            AuditLog::open(store_invalid, configuration),
+            Err(AuditError::InvalidFilter { .. })
         ));
         Ok(())
     }
 
     #[test]
-    fn mesure_release_page_audit_sur_100000_entrees() -> Result<(), Box<dyn std::error::Error>> {
-        let magasin = Arc::new(Magasin::en_memoire()?);
-        let journal = JournalAudit::ouvrir(magasin, ConfigAudit::default())?;
-        for lot in 0..10 {
-            let evenements = (0..10_000)
+    fn measure_release_audit_page_100000_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(Store::in_memory()?);
+        let log = AuditLog::open(store, ConfigAudit::default())?;
+        for batch in 0..10 {
+            let events = (0..10_000)
                 .map(|i| {
-                    Ok(EvenementAudit::nouveau(
-                        Horodatage(lot * 10_000 + i),
-                        IdentiteActeur::nouvelle("robot", PorteEntree::Interne)?,
-                        GenreEvenement::Action,
+                    Ok(AuditEvent::new(
+                        Timestamp(batch * 10_000 + i),
+                        ActorIdentity::new_value("robot", EntryListener::Internal)?,
+                        EventKind::Action,
                     ))
                 })
-                .collect::<Result<Vec<_>, ErreurAudit>>()?;
-            journal.enregistrer_lot(&evenements)?;
+                .collect::<Result<Vec<_>, AuditError>>()?;
+            log.record_batch(&events)?;
         }
 
-        let mut filtre = FiltreAudit::page(100);
-        filtre.utilisateur = Some("robot".to_owned());
-        let debut = std::time::Instant::now();
-        let page = journal.lister(&filtre)?;
-        let duree = debut.elapsed();
-        println!("PERF audit page utilisateur=robot entrées=100000 page=100 durée={duree:?}");
+        let mut filter = AuditFilter::page(100);
+        filter.user = Some("robot".to_owned());
+        let start = std::time::Instant::now();
+        let page = log.list_entries(&filter)?;
+        let duration = start.elapsed();
+        println!("PERF audit page utilisateur=robot entrées=100000 page=100 durée={duration:?}");
         assert_eq!(page.len(), 100);
-        assert!(duree < std::time::Duration::from_millis(200));
+        assert!(duration < std::time::Duration::from_millis(200));
         Ok(())
     }
 }

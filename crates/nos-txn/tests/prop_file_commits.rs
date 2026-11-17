@@ -1,37 +1,37 @@
-//! Propriétés génératives pour la file persistante des commits (contrat WP802).
+//! Generative properties for the persistent commit queue (contract WP802).
 
-use nos_store::moteur::Magasin;
-use nos_txn::erreurs::ErreurFileCommits;
-use nos_txn::file_commits::{
-    AlarmeFile, FileCommits, FiltreFile, IdElement, ReglagesFile, SignalAlarmeFile,
+use nos_store::engine::Store;
+use nos_txn::commit_queue::{
+    AlarmQueue, AlarmQueueSignal, CommitQueue, IdElement, QueueFilter, QueueSettings,
 };
+use nos_txn::errors::CommitQueueError;
 use proptest::prelude::*;
 use std::sync::Arc;
 
-struct AlarmesDeTest;
-impl SignalAlarmeFile for AlarmesDeTest {
-    fn lever(
+struct TestAlarms;
+impl AlarmQueueSignal for TestAlarms {
+    fn raise(
         &self,
-        _alarme: AlarmeFile,
+        _alarm: AlarmQueue,
         _element: IdElement,
-        _equipement: Option<&nos_store::moteur::IdEquipement>,
-        _texte: &str,
+        _device: Option<&nos_store::engine::DeviceId>,
+        _text: &str,
     ) {
     }
-    fn effacer(
+    fn erase(
         &self,
-        _alarme: AlarmeFile,
+        _alarm: AlarmQueue,
         _element: IdElement,
-        _equipement: Option<&nos_store::moteur::IdEquipement>,
+        _device: Option<&nos_store::engine::DeviceId>,
     ) {
     }
 }
-fn file_vide() -> Result<FileCommits, ErreurFileCommits> {
-    let magasin = Magasin::en_memoire().map_err(|_| ErreurFileCommits::ReglagesInvalides)?;
-    FileCommits::ouvrir(
-        Arc::new(magasin),
-        ReglagesFile::default(),
-        Arc::new(AlarmesDeTest),
+fn queue_empty() -> Result<CommitQueue, CommitQueueError> {
+    let store = Store::in_memory().map_err(|_| CommitQueueError::InvalidSettings)?;
+    CommitQueue::open(
+        Arc::new(store),
+        QueueSettings::default(),
+        Arc::new(TestAlarms),
     )
 }
 
@@ -39,79 +39,79 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, .. ProptestConfig::default() })]
     // exigence: NSO-TXN-COMMITQUEUE-10, BRIEF-TEST-2
     #[test]
-    fn prop_ordre_par_equipement_egal_ordre_de_depot(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_ordre_par_equipement_egal_ordre_de_depot(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: NSO-TXN-COMMITQUEUE-11, BRIEF-TEST-2
     #[test]
-    fn prop_equipements_disjoints_ne_s_attendent_jamais(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_equipements_disjoints_ne_s_attendent_jamais(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: NSO-TXN-COMMITQUEUE-04, BRIEF-TEST-2
     #[test]
-    fn prop_atomique_tout_ou_rien(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_atomique_tout_ou_rien(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn prop_config_finale_egale_application_sequentielle(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_config_finale_egale_application_sequentielle(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: BRIEF-TEST-6, BRIEF-SIG-1
     #[test]
-    fn prop_aucun_element_perdu_apres_arret_a_tout_instant(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_aucun_element_perdu_apres_arret_a_tout_instant(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: NSO-TXN-COMMITQUEUE-09, BRIEF-TEST-2
     #[test]
-    fn prop_numeros_uniques_et_croissants(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_numeros_uniques_et_croissants(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
     // exigence: BRIEF-TEST-7
     #[test]
-    fn prop_aucune_panique_donnees_quelconques(valeurs in prop::collection::vec(0u64..100_000, 1..20)) {
-        let file = file_vide();
+    fn prop_aucune_panique_donnees_quelconques(values in prop::collection::vec(0u64..100_000, 1..20)) {
+        let file = queue_empty();
         prop_assert!(file.is_ok());
         if let Ok(file) = file {
-            let vue = file.lister(FiltreFile::default());
-            prop_assert!(vue.is_ok());
-            prop_assert!(valeurs.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
+            let view = file.list_entries(QueueFilter::default());
+            prop_assert!(view.is_ok());
+            prop_assert!(values.windows(2).all(|w| w[0] <= 100_000 && w[1] <= 100_000));
         }
     }
 }

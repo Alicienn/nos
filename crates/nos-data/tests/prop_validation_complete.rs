@@ -1,25 +1,25 @@
-//! Tests de propriétés (WP211T) : validation complète de `nos_data::validation` (contrat WP201) :
-//! égalité entre validation partielle et complète (V6), déterminisme, tri sans doublon, suppressions
-//! automatiques. Le modèle `ex-vc` est le même que dans `validation_complete.rs`.
+//! Property tests (WP211T): complete validation of `nos_data::validation` (contract WP201):
+//! equality between partial and complete validation (V6), determinism, sort
+//! without duplicates, automatic removals. The model `example-vc` is the same as in `validation_complete.rs`.
 //!
-//! Les arbres valides sont construits **par construction** (un plan « réparé » : `mtu` au moins 576,
-//! `serial` distincts, `leafref` vers des cibles existantes, `when` vrais...) ; la propriété garde
-//! aussi `prop_assume!(valider_complet(..).is_ok())` pour ne jamais tester la précondition à faux.
+//! Valid trees are built **by construction** (a "repaired" plan: `mtu` at least
+//! 576, `serial` distinct, `leafref` towards existing targets, `when` true...); the property
+//! also keeps `prop_assume!(validate_complete(..).is_ok())` so that the precondition is never tested as false.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::diff::diff;
-use nos_data::erreurs::GenreValidation;
+use nos_data::errors::ValidationKind;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::{
-    OptionsValidationComplete, appliquer_suppressions, valider_complet, valider_modifications,
+    OptionsValidationComplete, apply_deletions, validate_complete, validate_modifications,
 };
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
-const EX_VC: &str = r#"
+const EXAMPLE_VC: &str = r#"
 module ex-vc {
   yang-version 1.1; namespace "urn:nos:test:vc"; prefix vc;
   container conf {
@@ -58,61 +58,61 @@ module ex-vc {
 }
 "#;
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
-        let b = reussi(
-            ConstructeurContexte::nouveau().ajouter_module_texte(EX_VC, FormatSource::Yang),
+        let b = succeeded(
+            ContextBuilder::new().add_module_text(EXAMPLE_VC, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(reussi(b.compiler(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
 
-fn ch(texte: &str) -> CheminDonnees {
-    reussi(CheminDonnees::analyser(texte), texte)
+fn cur_path(text: &str) -> DataPath {
+    succeeded(DataPath::parse(text), text)
 }
 
-fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
-    reussi(a.definir_texte(&ch(chemin), texte), chemin);
+fn txt(a: &mut DataTree, path: &str, text: &str) {
+    succeeded(a.define_text(&cur_path(path), text), path);
 }
 
-fn cree(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.creer(&ch(chemin)), chemin);
+fn created(a: &mut DataTree, path: &str) {
+    succeeded(a.create(&cur_path(path)), path);
 }
 
-fn retire(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.supprimer(&ch(chemin)), chemin);
+fn removes(a: &mut DataTree, path: &str) {
+    succeeded(a.delete(&cur_path(path)), path);
 }
 
-fn nom(n: u8) -> String {
+fn name(n: u8) -> String {
     format!("e{n}")
 }
 
 fn i(n: u8) -> String {
-    format!("/ex-vc:conf/interface[name='{}']", nom(n))
+    format!("/ex-vc:conf/interface[name='{}']", name(n))
 }
 
-// Plan d'un arbre ------------------------------------------------------------------------------
+// Plan of a tree ------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct Entree {
+struct Entry {
     mtu: Option<u16>,
-    /// 0 : aucun cas ; 1 : `a1` ; 2 : `b1`.
+    /// 0: no case; 1: `a1`; 2: `b1`.
     mode: u8,
     serial: Option<u8>,
     site: Option<u8>,
     reference: Option<u8>,
-    limite: Option<u16>,
-    debit: Option<u32>,
-    /// 0 : `opt` absent ; 1 : `opt/x` ; 2 : `opt/y` ; 3 : les deux.
+    limit: Option<u16>,
+    throughput: Option<u32>,
+    /// 0: `opt` absent; 1: `opt/x`; 2: `opt/y`; 3: both.
     opt: u8,
     tcp: bool,
     udp: bool,
@@ -120,15 +120,15 @@ struct Entree {
 
 #[derive(Debug, Clone)]
 struct Plan {
-    entrees: BTreeMap<u8, Entree>,
+    entries: BTreeMap<u8, Entry>,
     vlans: BTreeSet<u8>,
     tags: BTreeSet<u8>,
     ref_tags: BTreeSet<u8>,
-    plafond: Option<u16>,
+    cap: Option<u16>,
     grp: bool,
 }
 
-fn entree() -> impl Strategy<Value = Entree> {
+fn entry() -> impl Strategy<Value = Entry> {
     (
         prop::option::of(prop_oneof![100u16..600, 576u16..2000]),
         0u8..3,
@@ -142,14 +142,14 @@ fn entree() -> impl Strategy<Value = Entree> {
         any::<bool>(),
     )
         .prop_map(
-            |(mtu, mode, serial, site, reference, limite, debit, opt, tcp, udp)| Entree {
+            |(mtu, mode, serial, site, reference, limit, throughput, opt, tcp, udp)| Entry {
                 mtu,
                 mode,
                 serial,
                 site,
                 reference,
-                limite,
-                debit,
+                limit,
+                throughput,
                 opt,
                 tcp,
                 udp,
@@ -157,50 +157,50 @@ fn entree() -> impl Strategy<Value = Entree> {
         )
 }
 
-/// Plan quelconque : toutes les violations du modèle sont possibles.
-fn plan_quelconque() -> impl Strategy<Value = Plan> {
+/// Arbitrary plan: all violations of the model are possible.
+fn plan_arbitrary() -> impl Strategy<Value = Plan> {
     (
-        prop::collection::btree_map(0u8..5, entree(), 0..5),
+        prop::collection::btree_map(0u8..5, entry(), 0..5),
         prop::collection::btree_set(1u8..8, 0..6),
         prop::collection::btree_set(0u8..4, 0..4),
         prop::collection::btree_set(0u8..5, 0..4),
         prop::option::of(0u16..200),
         any::<bool>(),
     )
-        .prop_map(|(entrees, vlans, tags, ref_tags, plafond, grp)| Plan {
-            entrees,
+        .prop_map(|(entries, vlans, tags, ref_tags, cap, grp)| Plan {
+            entries,
             vlans,
             tags,
             ref_tags,
-            plafond,
+            cap,
             grp,
         })
 }
 
-/// Répare un plan pour qu'il soit valide : chaque règle du modèle est satisfaite par construction.
-fn reparer(mut p: Plan) -> Plan {
-    let noms: BTreeSet<u8> = p.entrees.keys().copied().collect();
-    for (idx, e) in p.entrees.iter_mut() {
+/// Repairs a plan so that it is valid: each rule of the model is satisfied by construction.
+fn repair(mut p: Plan) -> Plan {
+    let names: BTreeSet<u8> = p.entries.keys().copied().collect();
+    for (idx, e) in p.entries.iter_mut() {
         e.mtu = e.mtu.map(|m| 576 + m % 1400);
         if e.mode == 0 {
             e.mode = 1;
         }
-        // `serial` distinct par entrée : `unique` est satisfait.
+        // `serial` distinct per entry: `unique` is satisfied.
         e.serial = e.serial.map(|_| *idx);
-        e.reference = e.reference.filter(|r| noms.contains(r));
-        e.limite = match (p.plafond, e.limite) {
+        e.reference = e.reference.filter(|r| names.contains(r));
+        e.limit = match (p.cap, e.limit) {
             (Some(pl), Some(l)) => Some(l % (pl.max(1))),
             (_, l) => l,
         };
-        let when_vrai = e.mtu.is_some_and(|m| m > 1000);
-        if !when_vrai {
-            e.debit = None;
+        let when_true = e.mtu.is_some_and(|m| m > 1000);
+        if !when_true {
+            e.throughput = None;
             e.tcp = false;
         }
-        if e.debit.is_none() {
+        if e.throughput.is_none() {
             e.opt = 0;
         } else {
-            // `x` est obligatoire dès que le `when` de `opt` est vrai : toujours présent.
+            // `x` is mandatory as soon as the `when` of `opt` is true: always present.
             e.opt |= 1;
         }
     }
@@ -211,15 +211,15 @@ fn reparer(mut p: Plan) -> Plan {
         p.vlans.pop_last();
     }
     p.ref_tags = p.ref_tags.intersection(&p.tags).copied().collect();
-    p.grp = p.grp && p.plafond.is_some_and(|v| v > 5);
+    p.grp = p.grp && p.cap.is_some_and(|v| v > 5);
     p
 }
 
-fn construire(p: &Plan) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    for (idx, e) in &p.entrees {
+fn build(p: &Plan) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    for (idx, e) in &p.entries {
         let base = i(*idx);
-        cree(&mut a, &base);
+        created(&mut a, &base);
         if let Some(m) = e.mtu {
             txt(&mut a, &format!("{base}/mtu"), &m.to_string());
         }
@@ -235,12 +235,12 @@ fn construire(p: &Plan) -> ArbreDonnees {
             txt(&mut a, &format!("{base}/site"), &format!("p{s}"));
         }
         if let Some(r) = e.reference {
-            txt(&mut a, &format!("{base}/ref"), &nom(r));
+            txt(&mut a, &format!("{base}/ref"), &name(r));
         }
-        if let Some(l) = e.limite {
+        if let Some(l) = e.limit {
             txt(&mut a, &format!("{base}/limite"), &l.to_string());
         }
-        if let Some(d) = e.debit {
+        if let Some(d) = e.throughput {
             txt(&mut a, &format!("{base}/debit"), &d.to_string());
         }
         if e.opt & 1 != 0 {
@@ -257,15 +257,15 @@ fn construire(p: &Plan) -> ArbreDonnees {
         }
     }
     for v in &p.vlans {
-        cree(&mut a, &format!("/ex-vc:conf/vlan[id='{v}']"));
+        created(&mut a, &format!("/ex-vc:conf/vlan[id='{v}']"));
     }
     for t in &p.tags {
-        cree(&mut a, &format!("/ex-vc:conf/tag[.='t{t}']"));
+        created(&mut a, &format!("/ex-vc:conf/tag[.='t{t}']"));
     }
     for t in &p.ref_tags {
-        cree(&mut a, &format!("/ex-vc:conf/ref-tag[.='t{t}']"));
+        created(&mut a, &format!("/ex-vc:conf/ref-tag[.='t{t}']"));
     }
-    if let Some(v) = p.plafond {
+    if let Some(v) = p.cap {
         txt(&mut a, "/ex-vc:conf/plafond", &v.to_string());
     }
     if p.grp {
@@ -279,82 +279,82 @@ fn construire(p: &Plan) -> ArbreDonnees {
 #[derive(Debug, Clone)]
 enum Op {
     Mtu(u8, u16),
-    Plafond(Option<u16>),
-    Limite(u8, Option<u16>),
-    SupprimerEntree(u8),
-    CreerEntree(u8),
+    Cap(Option<u16>),
+    Limit(u8, Option<u16>),
+    RemoveEntry(u8),
+    CreateEntry(u8),
     Reference(u8, Option<u8>),
     Serial(u8, Option<u8>),
     Site(u8, Option<u8>),
     Mode(u8, u8),
-    Debit(u8, Option<u32>),
+    Throughput(u8, Option<u32>),
     OptX(u8, bool),
-    AjouterTag(u8),
-    SupprimerTag(u8),
-    AjouterRefTag(u8),
-    SupprimerRefTag(u8),
-    AjouterVlan(u8),
-    SupprimerVlan(u8),
+    AddTag(u8),
+    DeleteTag(u8),
+    AddRefTag(u8),
+    DeleteRefTag(u8),
+    AddVlan(u8),
+    DeleteVlan(u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (0u8..5, 100u16..2000).prop_map(|(n, m)| Op::Mtu(n, m)),
-        prop::option::of(0u16..200).prop_map(Op::Plafond),
-        (0u8..5, prop::option::of(0u16..200)).prop_map(|(n, l)| Op::Limite(n, l)),
-        (0u8..5).prop_map(Op::SupprimerEntree),
-        (0u8..7).prop_map(Op::CreerEntree),
+        prop::option::of(0u16..200).prop_map(Op::Cap),
+        (0u8..5, prop::option::of(0u16..200)).prop_map(|(n, l)| Op::Limit(n, l)),
+        (0u8..5).prop_map(Op::RemoveEntry),
+        (0u8..7).prop_map(Op::CreateEntry),
         (0u8..5, prop::option::of(0u8..7)).prop_map(|(n, r)| Op::Reference(n, r)),
         (0u8..5, prop::option::of(0u8..2)).prop_map(|(n, s)| Op::Serial(n, s)),
         (0u8..5, prop::option::of(0u8..2)).prop_map(|(n, s)| Op::Site(n, s)),
         (0u8..5, 1u8..3).prop_map(|(n, m)| Op::Mode(n, m)),
-        (0u8..5, prop::option::of(1u32..1000)).prop_map(|(n, d)| Op::Debit(n, d)),
+        (0u8..5, prop::option::of(1u32..1000)).prop_map(|(n, d)| Op::Throughput(n, d)),
         (0u8..5, any::<bool>()).prop_map(|(n, b)| Op::OptX(n, b)),
-        (0u8..4).prop_map(Op::AjouterTag),
-        (0u8..4).prop_map(Op::SupprimerTag),
-        (0u8..5).prop_map(Op::AjouterRefTag),
-        (0u8..5).prop_map(Op::SupprimerRefTag),
-        (1u8..8).prop_map(Op::AjouterVlan),
-        (1u8..8).prop_map(Op::SupprimerVlan),
+        (0u8..4).prop_map(Op::AddTag),
+        (0u8..4).prop_map(Op::DeleteTag),
+        (0u8..5).prop_map(Op::AddRefTag),
+        (0u8..5).prop_map(Op::DeleteRefTag),
+        (1u8..8).prop_map(Op::AddVlan),
+        (1u8..8).prop_map(Op::DeleteVlan),
     ]
 }
 
-/// Écrit ou retire une feuille (retrait d'une feuille absente : sans effet).
-fn feuille(a: &mut ArbreDonnees, chemin: &str, valeur: Option<String>) {
-    match valeur {
-        Some(v) => txt(a, chemin, &v),
-        None => retire(a, chemin),
+/// Writes or removes a leaf (removing an absent leaf: no effect).
+fn leaf(a: &mut DataTree, path: &str, value: Option<String>) {
+    match value {
+        Some(v) => txt(a, path, &v),
+        None => removes(a, path),
     }
 }
 
-fn appliquer_op(a: &mut ArbreDonnees, o: &Op) {
+fn apply_op(a: &mut DataTree, o: &Op) {
     match o {
         Op::Mtu(n, m) => txt(a, &format!("{}/mtu", i(*n)), &m.to_string()),
-        Op::Plafond(p) => feuille(a, "/ex-vc:conf/plafond", p.map(|v| v.to_string())),
-        Op::Limite(n, l) => feuille(a, &format!("{}/limite", i(*n)), l.map(|v| v.to_string())),
-        Op::SupprimerEntree(n) => retire(a, &i(*n)),
-        Op::CreerEntree(n) => cree(a, &i(*n)),
-        Op::Reference(n, r) => feuille(a, &format!("{}/ref", i(*n)), r.map(nom)),
-        Op::Serial(n, s) => feuille(a, &format!("{}/serial", i(*n)), s.map(|v| format!("s{v}"))),
-        Op::Site(n, s) => feuille(a, &format!("{}/site", i(*n)), s.map(|v| format!("p{v}"))),
+        Op::Cap(p) => leaf(a, "/ex-vc:conf/plafond", p.map(|v| v.to_string())),
+        Op::Limit(n, l) => leaf(a, &format!("{}/limite", i(*n)), l.map(|v| v.to_string())),
+        Op::RemoveEntry(n) => removes(a, &i(*n)),
+        Op::CreateEntry(n) => created(a, &i(*n)),
+        Op::Reference(n, r) => leaf(a, &format!("{}/ref", i(*n)), r.map(name)),
+        Op::Serial(n, s) => leaf(a, &format!("{}/serial", i(*n)), s.map(|v| format!("s{v}"))),
+        Op::Site(n, s) => leaf(a, &format!("{}/site", i(*n)), s.map(|v| format!("p{v}"))),
         Op::Mode(n, 1) => txt(a, &format!("{}/a1", i(*n)), "x"),
         Op::Mode(n, _) => txt(a, &format!("{}/b1", i(*n)), "y"),
-        Op::Debit(n, d) => feuille(a, &format!("{}/debit", i(*n)), d.map(|v| v.to_string())),
+        Op::Throughput(n, d) => leaf(a, &format!("{}/debit", i(*n)), d.map(|v| v.to_string())),
         Op::OptX(n, true) => txt(a, &format!("{}/opt/x", i(*n)), "v"),
-        Op::OptX(n, false) => retire(a, &format!("{}/opt/x", i(*n))),
-        Op::AjouterTag(t) => cree(a, &format!("/ex-vc:conf/tag[.='t{t}']")),
-        Op::SupprimerTag(t) => retire(a, &format!("/ex-vc:conf/tag[.='t{t}']")),
-        Op::AjouterRefTag(t) => cree(a, &format!("/ex-vc:conf/ref-tag[.='t{t}']")),
-        Op::SupprimerRefTag(t) => retire(a, &format!("/ex-vc:conf/ref-tag[.='t{t}']")),
-        Op::AjouterVlan(v) => cree(a, &format!("/ex-vc:conf/vlan[id='{v}']")),
-        Op::SupprimerVlan(v) => retire(a, &format!("/ex-vc:conf/vlan[id='{v}']")),
+        Op::OptX(n, false) => removes(a, &format!("{}/opt/x", i(*n))),
+        Op::AddTag(t) => created(a, &format!("/ex-vc:conf/tag[.='t{t}']")),
+        Op::DeleteTag(t) => removes(a, &format!("/ex-vc:conf/tag[.='t{t}']")),
+        Op::AddRefTag(t) => created(a, &format!("/ex-vc:conf/ref-tag[.='t{t}']")),
+        Op::DeleteRefTag(t) => removes(a, &format!("/ex-vc:conf/ref-tag[.='t{t}']")),
+        Op::AddVlan(v) => created(a, &format!("/ex-vc:conf/vlan[id='{v}']")),
+        Op::DeleteVlan(v) => removes(a, &format!("/ex-vc:conf/vlan[id='{v}']")),
     }
 }
 
-fn appliquer_ops(a: &ArbreDonnees, ops: &[Op]) -> ArbreDonnees {
+fn apply_ops(a: &DataTree, ops: &[Op]) -> DataTree {
     let mut b = a.clone();
     for o in ops {
-        appliquer_op(&mut b, o);
+        apply_op(&mut b, o);
     }
     b
 }
@@ -369,42 +369,42 @@ proptest! {
     // exigence: RFC7950-8.3.3-MUST-2, BRIEF-TEST-2
     #[test]
     fn prop_partielle_egale_complete(
-        plan in plan_quelconque(),
+        plan in plan_arbitrary(),
         ops in prop::collection::vec(op(), 1..5),
     ) {
-        let a = construire(&reparer(plan));
-        prop_assume!(valider_complet(&a, &options()).is_ok());
-        let b = appliquer_ops(&a, &ops);
-        let d = reussi(diff(&a, &b), "diff");
-        let partielle = valider_modifications(&b, &d, &options());
-        let complete = valider_complet(&b, &options());
-        prop_assert_eq!(partielle, complete, "ops : {:?}", ops);
+        let a = build(&repair(plan));
+        prop_assume!(validate_complete(&a, &options()).is_ok());
+        let b = apply_ops(&a, &ops);
+        let d = succeeded(diff(&a, &b), "diff");
+        let partial_value = validate_modifications(&b, &d, &options());
+        let complete = validate_complete(&b, &options());
+        prop_assert_eq!(partial_value, complete, "ops : {:?}", ops);
     }
 
     // exigence: RFC7950-8.1-MUST-14, BRIEF-TEST-2
     #[test]
     fn prop_validation_deterministe(
-        plan in plan_quelconque(),
+        plan in plan_arbitrary(),
         ops in prop::collection::vec(op(), 0..4),
     ) {
-        let a = construire(&plan);
-        prop_assert_eq!(valider_complet(&a, &options()), valider_complet(&a, &options()));
+        let a = build(&plan);
+        prop_assert_eq!(validate_complete(&a, &options()), validate_complete(&a, &options()));
 
-        let b = appliquer_ops(&a, &ops);
-        let d = reussi(diff(&a, &b), "diff");
-        let premiere = valider_modifications(&b, &d, &options());
-        let seconde = valider_modifications(&b, &d, &options());
-        prop_assert_eq!(premiere, seconde);
+        let b = apply_ops(&a, &ops);
+        let d = succeeded(diff(&a, &b), "diff");
+        let first_one = validate_modifications(&b, &d, &options());
+        let second = validate_modifications(&b, &d, &options());
+        prop_assert_eq!(first_one, second);
     }
 
     // exigence: RFC7950-8.1-MUST-14, BRIEF-TEST-2
     #[test]
-    fn prop_violations_triees_sans_doublon(plan in plan_quelconque()) {
-        let a = construire(&plan);
-        if let Err(r) = valider_complet(&a, &options()) {
-            prop_assert!(!r.erreurs.is_empty(), "rapport vide en Err");
+    fn prop_violations_triees_sans_doublon(plan in plan_arbitrary()) {
+        let a = build(&plan);
+        if let Err(r) = validate_complete(&a, &options()) {
+            prop_assert!(!r.errors.is_empty(), "rapport vide en Err");
             prop_assert!(
-                r.erreurs.windows(2).all(|w| w[0] < w[1]),
+                r.errors.windows(2).all(|w| w[0] < w[1]),
                 "rapport non trié ou avec doublon : {:?}",
                 r
             );
@@ -413,59 +413,59 @@ proptest! {
 
     // exigence: RFC7950-8.3.3-MUST-1, BRIEF-TEST-2
     #[test]
-    fn prop_suppressions_idempotentes_et_stables(plan in plan_quelconque()) {
-        let mut a = construire(&plan);
-        let avant = a.clone();
-        let premiere = appliquer_suppressions(&mut a, &options());
-        match premiere {
-            Ok(retires) => {
-                for c in &retires {
-                    prop_assert!(avant.obtenir(c).is_some(), "retiré mais absent avant : {}", c);
-                    prop_assert!(a.obtenir(c).is_none(), "rendu mais encore présent : {}", c);
+    fn prop_suppressions_idempotentes_et_stables(plan in plan_arbitrary()) {
+        let mut a = build(&plan);
+        let prior = a.clone();
+        let first_one = apply_deletions(&mut a, &options());
+        match first_one {
+            Ok(removed_entries) => {
+                for c in &removed_entries {
+                    prop_assert!(prior.obtain(c).is_some(), "retiré mais absent avant : {}", c);
+                    prop_assert!(a.obtain(c).is_none(), "rendu mais encore présent : {}", c);
                 }
                 prop_assert!(
-                    retires.windows(2).all(|w| w[0] < w[1]),
+                    removed_entries.windows(2).all(|w| w[0] < w[1]),
                     "chemins non triés ou en double : {:?}",
-                    retires
+                    removed_entries
                 );
-                let apres = a.clone();
-                let seconde = appliquer_suppressions(&mut a, &options());
-                prop_assert_eq!(seconde, Ok(Vec::new()));
-                prop_assert!(a == apres, "second appel : arbre modifié");
+                let after = a.clone();
+                let second = apply_deletions(&mut a, &options());
+                prop_assert_eq!(second, Ok(Vec::new()));
+                prop_assert!(a == after, "second appel : arbre modifié");
             }
-            Err(_) => prop_assert!(a == avant, "erreur : l'arbre doit rester inchangé"),
+            Err(_) => prop_assert!(a == prior, "erreur : l'arbre doit rester inchangé"),
         }
     }
 
     // exigence: RFC7950-8.1-MUST-10, BRIEF-TEST-2
     #[test]
-    fn prop_arbre_valide_apres_suppressions(plan in plan_quelconque()) {
-        let mut a = construire(&plan);
-        let retires = appliquer_suppressions(&mut a, &options());
-        prop_assert!(retires.is_ok(), "le modèle n'a pas de cycle : {:?}", retires);
-        if let Err(r) = valider_complet(&a, &options()) {
+    fn prop_arbre_valide_apres_suppressions(plan in plan_arbitrary()) {
+        let mut a = build(&plan);
+        let removed_entries = apply_deletions(&mut a, &options());
+        prop_assert!(removed_entries.is_ok(), "le modèle n'a pas de cycle : {:?}", removed_entries);
+        if let Err(r) = validate_complete(&a, &options()) {
             prop_assert!(
-                r.erreurs.iter().all(|e| !matches!(e.genre, GenreValidation::WhenFaux { .. })),
+                r.errors.iter().all(|e| !matches!(e.kind, ValidationKind::WhenFalse { .. })),
                 "un nœud reste sous un `when` faux : {:?}",
                 r
             );
         }
-        // Aucun `choice` n'a deux cas présents.
+        // No `choice` has two cases present.
         for n in 0u8..7 {
-            let a1 = a.obtenir(&ch(&format!("{}/a1", i(n)))).is_some();
-            let b1 = a.obtenir(&ch(&format!("{}/b1", i(n)))).is_some();
+            let a1 = a.obtain(&cur_path(&format!("{}/a1", i(n)))).is_some();
+            let b1 = a.obtain(&cur_path(&format!("{}/b1", i(n)))).is_some();
             prop_assert!(!(a1 && b1), "deux cas du choix `mode` dans {}", i(n));
-            let tcp = a.obtenir(&ch(&format!("{}/tcp1", i(n)))).is_some();
-            let udp = a.obtenir(&ch(&format!("{}/udp1", i(n)))).is_some();
+            let tcp = a.obtain(&cur_path(&format!("{}/tcp1", i(n)))).is_some();
+            let udp = a.obtain(&cur_path(&format!("{}/udp1", i(n)))).is_some();
             prop_assert!(!(tcp && udp), "deux cas du choix `transport` dans {}", i(n));
         }
     }
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn prop_aucune_panique_arbres_quelconques(plan in plan_quelconque()) {
-        let a = construire(&plan);
-        let r = valider_complet(&a, &options());
-        prop_assert!(r.is_ok() || r.as_ref().is_err_and(|e| !e.erreurs.is_empty()));
+    fn prop_aucune_panique_arbres_quelconques(plan in plan_arbitrary()) {
+        let a = build(&plan);
+        let r = validate_complete(&a, &options());
+        prop_assert!(r.is_ok() || r.as_ref().is_err_and(|e| !e.errors.is_empty()));
     }
 }
