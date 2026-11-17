@@ -170,6 +170,8 @@ pub struct ServerCore {
     schema_server: Arc<YangContext>,
     nacm_equipements: Option<crate::nacm_equipements::NacmEquipements>,
     sources_yang: HashMap<(String, Option<String>), String>,
+    /// Names of the schema modules that come from service packages (announced in the `<hello>`).
+    package_modules: Vec<String>,
     northbound_locks: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::NorthboundLock>>,
     confirmations_session: Mutex<HashMap<u32, (nos_txn::tracked::IdTransaction, String)>>,
     stop_progress: std::sync::atomic::AtomicBool,
@@ -211,6 +213,7 @@ impl ServerCore {
             schema_server,
             nacm_equipements: None,
             sources_yang,
+            package_modules: Vec::new(),
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
             stop_progress: std::sync::atomic::AtomicBool::new(false),
@@ -222,6 +225,13 @@ impl ServerCore {
             cluster_node: Mutex::new(None),
             lower_queue: Mutex::new(None),
         }
+    }
+
+    /// Names the modules of the schema that the service packages brought: they are announced in the
+    /// NETCONF `<hello>`.
+    pub fn with_package_modules(mut self, modules: Vec<String>) -> Self {
+        self.package_modules = modules;
+        self
     }
 
     /// Attaches the NACM policy of the device commands.
@@ -476,6 +486,21 @@ fn action_result_compares(
 }
 
 impl nos_north::tls::Core for ServerCore {
+    fn package_module_capabilities(&self) -> Vec<String> {
+        self.package_modules
+            .iter()
+            .filter_map(|name| self.schema_server.module_ref(name))
+            .map(|module| {
+                let mut uri = format!("{}?module={}", module.namespace, module.name);
+                if let Some(revision) = &module.revision {
+                    uri.push_str("&revision=");
+                    uri.push_str(revision);
+                }
+                uri
+            })
+            .collect()
+    }
+
     fn schema_server(&self) -> Arc<YangContext> {
         Arc::clone(&self.schema_server)
     }
@@ -7254,6 +7279,32 @@ impl Server {
             .bridge_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
+    }
+
+    /// The YANG files of the active J6 packages, in loading order (empty before the packages are
+    /// loaded): what the served schema must hold besides the `ncs` models.
+    pub fn package_yang_files(&self) -> Vec<crate::server_schema::PackageYang> {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(set) = loader.and_then(|loader| loader.set()) else {
+            return Vec::new();
+        };
+        set.packages
+            .iter()
+            .filter(|loaded| loaded.state.status == nos_compat::loader::PackageStatus::Active)
+            .filter_map(|loaded| {
+                loaded
+                    .package
+                    .as_ref()
+                    .map(|package| crate::server_schema::PackageYang {
+                        package: loaded.state.name.clone(),
+                        files: package.yang_models().to_vec(),
+                    })
+            })
+            .collect()
     }
 
     async fn cancel_transaction_with_message(
