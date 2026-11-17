@@ -1,0 +1,132 @@
+# Entry points
+
+The `nos-server servir` daemon opens four entry points. They all go through the same core: the same request
+gives the same result whichever entry point is used (scenario `05_quatre_portes_meme_resultat`).
+
+| Entry point | Transport | Default port | Code |
+|---|---|---|---|
+| RESTCONF | HTTPS | 8888 | `crates/nos-north/src/restconf/` |
+| JSON-RPC | HTTPS, path `/jsonrpc` | 8888 | `crates/nos-north/src/jsonrpc.rs` |
+| NETCONF | SSH | 830 | `crates/nos-north/src/netconf_server/` |
+| Interactive CLI | SSH | 2024 | `crates/nos-north/src/cli_interactive/` |
+
+> These entry points are integrated (v0.5) and tested locally. Their validation on the testbed, against the
+> SR OS, Netopeer2 and NSO, is still to be done.
+
+## Authentication
+
+- **Password**: users are created with `nos-server utilisateur ajouter`. HTTPS uses `Basic` authentication.
+- **SSH key**: `nos-server utilisateur ajouter-cle <name> --fichier <public-key>`.
+- **TLS client certificate**: `listeners.restconf.client_certificate: exiger` (or `accepter`), with
+  `client_authority` and `certificate_rules` that map a certificate to a user.
+
+The rights of each user are set by NACM (see [Operations](operations.md)).
+
+## RESTCONF (RFC 8040)
+
+### Discovery
+
+| Resource | Content |
+|---|---|
+| `GET /.well-known/host-meta` | The link to the RESTCONF root. Public |
+| `GET /restconf` | The root of the API |
+| `GET /restconf/yang-library-version` | The version of the YANG library |
+| `GET /restconf/data/ietf-yang-library:yang-library` | The loaded modules |
+| `GET /restconf/yang/<module>[@<revision>]` | The text of a YANG module |
+| `GET /restconf/data/ietf-restconf-monitoring:restconf-state` | The capabilities of the server |
+
+### Data and operations
+
+| Resource | Use |
+|---|---|
+| `/restconf/data/...` | Read and write the data (`GET`, `PUT`, `POST`, `PATCH`, `DELETE`) |
+| `/restconf/operations/...` | Call an operation |
+
+The configuration of a device is under `ncs:devices/device=<id>/config/`.
+
+```sh
+# Read an interface of the sros device
+curl --cacert ca.pem -u admin \
+  "https://127.0.0.1:8888/restconf/data/ncs:devices/device=sros/config/nokia-conf:configure/router=Base/interface=lo1"
+
+# Create or replace it
+curl --cacert ca.pem -u admin -X PUT \
+  -H "Content-Type: application/yang-data+json" \
+  --data @lo1.json \
+  "https://127.0.0.1:8888/restconf/data/ncs:devices/device=sros/config/nokia-conf:configure/router=Base/interface=lo1"
+```
+
+- A creation answers `201` with the `Location` header. A change by `PATCH` answers `204`.
+- Every write returns the **`Nos-Transaction-Id`** header. That identifier is found again in the history and in
+  the traces.
+- The `with-defaults` parameter is supported (`report-all`, for example).
+
+## JSON-RPC
+
+The entry point is `POST /jsonrpc`. Work happens inside a session and a transaction:
+
+1. `login`, then `new_trans` to open a read or write transaction;
+2. `get_value`, `get_values`, `exists`, `show_config`, `get_schema` to read;
+3. `set_value` and the other edit methods to change;
+4. `validate_commit`, then `commit`;
+5. `delete_trans`, then `logout`.
+
+The query methods (`query`, `start_query`, `run_query`, `stop_query`) and `run_action` exist too. The exact
+list is in `crates/nos-north/src/jsonrpc.rs`. An idle session is closed after `jsonrpc_session_timeout_s`
+seconds.
+
+## NETCONF server (RFC 6241)
+
+```sh
+ssh -s -p 830 admin@127.0.0.1 netconf
+```
+
+Operations: `get`, `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `validate`,
+`commit`, `cancel-commit`, `discard-changes`, `get-schema`, `close-session`, `kill-session`. The `subtree` and
+`xpath` filters are accepted.
+
+Announced capabilities: `candidate`, `confirmed-commit`, `rollback-on-error`, `validate`, `with-defaults`,
+`writable-running`, `xpath`, `yang-library`.
+
+The server announces `candidate` and `confirmed-commit` even where NSO does not: being compatible means doing at
+least as much, never less. Each deliberate difference of this kind is noted in `agentwork/state/DECISIONS.md`.
+
+A node that runs with `lsa.role: lower` also serves the `nos-lsa` module over NETCONF, which its top node uses
+(see [Layered architecture](lsa.md)).
+
+## Interactive CLI
+
+```sh
+ssh -p 2024 admin@127.0.0.1
+```
+
+The CLI has two modes.
+
+| Mode | Commands |
+|---|---|
+| Operational | `show`, `configure`, `help`, `exit`, `quit` |
+| Configuration | edit by path (`devices device <id> config ...`), `no ...` to delete, `show`, `do show`, `top`, `validate`, `commit`, `abort`, `revert`, `rollback configuration <n>`, `end`, `exit` |
+
+`commit` accepts `dry-run` to see the plan without applying it, and `confirmed` for a confirmed commit.
+
+```text
+nos# configure
+nos(config)# devices device r1 config ...
+nos(config)# commit dry-run
+nos(config)# commit
+```
+
+The CLI also manages the device inventory: `devices device <id> address|port|profile|identifiers ...` (applied
+at `commit`), `no devices device <id>`, and the immediate actions
+`devices device <id> ssh fetch-host-keys|sync-from|check-sync|compare-config`. Credentials are given as the
+**names** of environment variables, never as values.
+
+## Notifications
+
+The RESTCONF event streams and the NETCONF notifications are in `crates/nos-north/src/restconf/events.rs` and
+`crates/nos-north/src/notifications.rs` (milestone J7).
+
+## Limits
+
+The limits shared by the entry points (message size, number of sessions, requests per session) are set in the
+`limits` section of the [configuration](configuration.md) file.
