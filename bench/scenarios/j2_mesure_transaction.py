@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mesure 20 applications CLI nos-server sur 1 puis 10 nos-sim locaux."""
+"""Measures 20 nos-server CLI applications on 1 then 10 local nos-sim."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def run(args: list[str], *, env: dict[str, str] | None = None, timeout: int = 18
                             check=False, timeout=timeout)
     if result.returncode:
         raise RuntimeError(
-            f"commande en échec ({result.returncode}): {' '.join(args)}\n"
+            f"command failed ({result.returncode}): {' '.join(args)}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return result.stdout
@@ -128,7 +128,7 @@ def lancer_simulateurs(binary: pathlib.Path, count: int) -> tuple[subprocess.Pop
     while len(records) < count and time.monotonic() < deadline:
         if process.poll() is not None:
             out, err = process.communicate()
-            raise RuntimeError(f"simulateur local arrêté au démarrage\n{out}\n{err}")
+            raise RuntimeError(f"local simulator stopped at startup\n{out}\n{err}")
         import selectors
         selector = selectors.DefaultSelector()
         selector.register(process.stdout, selectors.EVENT_READ)
@@ -141,7 +141,7 @@ def lancer_simulateurs(binary: pathlib.Path, count: int) -> tuple[subprocess.Pop
         selector.close()
     if len(records) != count:
         process.terminate()
-        raise RuntimeError(f"démarrage incomplet des simulateurs : {len(records)}/{count}")
+        raise RuntimeError(f"incomplete simulator startup: {len(records)}/{count}")
     return process, records
 
 

@@ -47,7 +47,7 @@ for nom in pe-paris pe-lyon pe-lille; do
     pe-lille) reseau=192.0.2.128/25; passerelle=192.0.2.10; loopback=192.0.2.9 ;;
   esac
   cat >"$dossier/$nom.xml" <<XML
-<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - loopback de gestion</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Acces au coeur IP</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Reseau du site distant</description></route-statique></routage></data>
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - management loopback</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Access to the IP core</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Remote site network</description></route-statique></routage></data>
 XML
   setsid "$cible/nos-sim" --ecoute 127.0.0.1:0 --nom "$nom" --schema "$dossier/schema.yaml" --config-initiale "$dossier/$nom.xml" --capacite 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$racine/demo/yang/demo-routeur.yang" </dev/null >"$dossier/$nom.out" 2>"$dossier/$nom.err" &
   echo "$!" >"$dossier/$nom.pid"
@@ -135,9 +135,9 @@ for _ in $(seq 1 200); do
   if ! kill -0 "$(<"$dossier/serveur.pid")" 2>/dev/null; then cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; exit 1; fi
   sleep 0.1
 done
-[[ "$pret" == 1 ]] || { cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; echo "Les portes NOS ne répondent pas dans le délai." >&2; exit 1; }
+[[ "$pret" == 1 ]] || { cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; echo "The NOS doors do not answer within the timeout." >&2; exit 1; }
 for port in 18888 1830 12024; do timeout 1 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$port" 2>/dev/null || { cat "$dossier/serveur.log" >&2; "$racine/demo/arreter.sh"; exit 1; }; done
-for port in 1830 12024; do timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 3 banner <&3; [[ "$banner" == SSH-* ]]' _ "$port" || { echo "Pas de bannière SSH sur $port" >&2; "$racine/demo/arreter.sh"; exit 1; }; done
+for port in 1830 12024; do timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 3 banner <&3; [[ "$banner" == SSH-* ]]' _ "$port" || { echo "No SSH banner on $port" >&2; "$racine/demo/arreter.sh"; exit 1; }; done
 echo "NOS is ready."
 echo "CLI SSH      : 127.0.0.1:12024"
 echo "RESTCONF TLS : https://127.0.0.1:18888 (CA : $dossier/ca.pem)"

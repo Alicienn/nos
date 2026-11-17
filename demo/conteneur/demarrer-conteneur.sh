@@ -33,7 +33,7 @@ for nom in pe-paris pe-lyon pe-lille; do
     pe-lille) reseau=192.0.2.128/25; passerelle=192.0.2.10; loopback=192.0.2.9 ;;
   esac
   cat >"$d/$nom.xml" <<XML
-<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - loopback de gestion</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Acces au coeur IP</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Reseau du site distant</description></route-statique></routage></data>
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - management loopback</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Access to the IP core</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Remote site network</description></route-statique></routage></data>
 XML
   nos-sim --ecoute 127.0.0.1:0 --nom "$nom" --schema "$d/schema.yaml" --config-initiale "$d/$nom.xml" \
     --capacite 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$o/demo-routeur.yang" \
@@ -93,12 +93,12 @@ YAML
 cat <<'FIN'
 
 ==================================================================
- NOS est prêt (3 routeurs simulés : pe-paris, pe-lyon, pe-lille)
+ NOS is ready (3 simulated routers: pe-paris, pe-lyon, pe-lille)
  Identifiant : demo   Mot de passe : demo
 
  CLI      : ssh -o PubkeyAuthentication=no -p 2024 demo@localhost
  RESTCONF : curl -k -u demo:demo https://localhost:8888/restconf/data/nos-server:system-state/status
- (si vous avez choisi d'autres ports avec -p, remplacez 2024 / 8888)
+ (if you chose other ports with -p, replace 2024 / 8888)
 ==================================================================
 
 FIN

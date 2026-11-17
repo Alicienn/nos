@@ -3,7 +3,7 @@ module ex-extension {
   namespace "urn:exemple:extension";
   prefix ext;
 
-  description "Module de test avec une extension (contenu inventé).";
+  description "Test module with an extension (invented content).";
 
   revision 2024-03-01 {
     description "Révision de test.";
@@ -11,7 +11,7 @@ module ex-extension {
 
   extension immuable {
     argument raison;
-    description "Marque informative sans effet sur le schéma.";
+    description "Informative mark with no effect on the schema.";
   }
 
   container zone {

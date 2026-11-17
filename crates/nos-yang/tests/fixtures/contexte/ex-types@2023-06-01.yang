@@ -3,11 +3,11 @@ module ex-types {
   namespace "urn:exemple:types";
   prefix et;
 
-  organization "Modules d'exemple inventés pour les tests de nos-yang";
-  description "Types et identités de test, révision ancienne (contenu inventé).";
+  organization "Example modules invented for the nos-yang tests";
+  description "Test types and identities, old revision (invented content).";
 
   revision 2023-06-01 {
-    description "Première révision, sans l'identité ethernet-rapide.";
+    description "First revision, without the ethernet-rapide identity.";
   }
 
   typedef nom-court {
