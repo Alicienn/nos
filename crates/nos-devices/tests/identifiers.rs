@@ -724,7 +724,7 @@ fn id_debug_and_display_without_secret() {
     );
     assert_eq!(
         format!("{plain:?}"),
-        "IdentifiantsEnClair { user: \"***\", mot_de_passe: \"***\" }"
+        "IdentifiantsEnClair { utilisateur: \"***\", mot_de_passe: \"***\" }"
     );
     assert_eq!(
         CredentialsSource::Digits(digits.clone()).to_string(),

@@ -27,5 +27,5 @@ steps:
     target: autre
     connecter: {}
   - name: patienter
-    attendre:
+    wait:
       secondes: "${NOS_X_SECONDES}"

@@ -1279,7 +1279,7 @@ fn read_scenario(value: &Value, folder: &Path, reading: &mut Read) -> Option<Sce
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     {
-        reading.problem(format!("nom « {name} » : seuls a-z, 0-9 et _ sont permis"));
+        reading.problem(format!("name « {name} » : seuls a-z, 0-9 et _ sont permis"));
     }
     let description = reading
         .text(root, "description", "scénario", false)
@@ -1521,11 +1521,11 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
 fn read_steps(root: &Mapping, reading: &mut Read) -> Vec<Step> {
     let mut steps = Vec::new();
     let Some(list) = root.get("steps").and_then(Value::as_sequence) else {
-        reading.problem("etapes : une liste d'étapes est obligatoire".to_string());
+        reading.problem("steps : une liste d'étapes est obligatoire".to_string());
         return steps;
     };
     if list.is_empty() {
-        reading.problem("etapes : au moins une étape est obligatoire".to_string());
+        reading.problem("steps : au moins une étape est obligatoire".to_string());
     }
     for (rank, value) in list.iter().enumerate() {
         reading.step = None;
@@ -1545,7 +1545,7 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
     let name = match table.get("name").and_then(text_of) {
         Some(name) if !name.is_empty() => name,
         _ => {
-            reading.problem(format!("étape n° {rank} : « nom » est obligatoire"));
+            reading.problem(format!("étape n° {rank} : « name » est obligatoire"));
             return None;
         }
     };
@@ -1629,7 +1629,7 @@ fn read_expected(
         "ok",
         "erreur",
         "contient_xml",
-        "egal_xml",
+        "equal_xml",
         "capacites_contiennent",
         "echec_connexion",
         "identique",
@@ -1640,7 +1640,7 @@ fn read_expected(
         "en_tetes_contiennent",
         "corps_json_contient",
         "corps_json_egal",
-        "egal_xml",
+        "equal_xml",
         "corps_vide",
         "resultat_contient",
         "erreur_type",
@@ -1657,7 +1657,7 @@ fn read_expected(
             "en_tetes_contiennent",
             "corps_json_contient",
             "corps_json_egal",
-            "egal_xml",
+            "equal_xml",
             "corps_vide",
             "duree_max_ms",
         ]),
@@ -1691,7 +1691,7 @@ fn read_expected(
         ]),
         Some("kit") => keys.extend(["verdicts_kit", "niveau_atteint", "duree_max_ms"]),
         Some("rpc") | Some("get-config") | Some("get") => {
-            keys.extend(["ok", "erreur", "contient_xml", "egal_xml", "duree_max_ms"])
+            keys.extend(["ok", "erreur", "contient_xml", "equal_xml", "duree_max_ms"])
         }
         Some("edit-config")
         | Some("copy-config")
@@ -1716,7 +1716,7 @@ fn read_expected(
         ..Expected::default()
     };
     expected.contains_xml = reading.source_xml_optional(table, "contient_xml", &context);
-    expected.equal_xml = reading.source_xml_optional(table, "egal_xml", &context);
+    expected.equal_xml = reading.source_xml_optional(table, "equal_xml", &context);
     if let Some(value) = table.get("capacites_contiennent") {
         expected.capabilities_contain = reading.list_texts(value, &context);
     }
@@ -1815,7 +1815,7 @@ fn read_expected(
         .get("corps_json_contient")
         .and_then(|v| serde_json::to_value(v).ok());
     expected.json_body_equal = table.get("corps_json_egal").and_then(text_of);
-    expected.xml_body_equal = table.get("egal_xml").and_then(text_of);
+    expected.xml_body_equal = table.get("equal_xml").and_then(text_of);
     expected.empty_body = reading
         .boolean(table, "corps_vide", &context)
         .unwrap_or(false);
@@ -2215,15 +2215,15 @@ fn read_option_error(table: &Mapping, context: &str, reading: &mut Read) -> Opti
 }
 
 fn read_capture(table: &Mapping, context: &str, reading: &mut Read) -> Option<Action> {
-    reading.unknown_keys(table, &["config", "reponse", "journal", "to"], context);
+    reading.unknown_keys(table, &["config", "reponse", "log", "to"], context);
     let to = reading.text(table, "to", context, true);
-    let present_entries: Vec<&str> = ["config", "reponse", "journal"]
+    let present_entries: Vec<&str> = ["config", "reponse", "log"]
         .into_iter()
         .filter(|c| table.contains_key(*c))
         .collect();
     if present_entries.len() != 1 {
         reading.problem(format!(
-            "{context} : exactement un de « config », « reponse » et « journal »"
+            "{context} : exactement un de « config », « reponse » et « log »"
         ));
         return None;
     }
@@ -2625,7 +2625,7 @@ impl Scenario {
         let Some(target) = &step.target else {
             problem(
                 name,
-                "la cible de l'étape est obligatoire pour cette action".to_string(),
+                "target : la cible de l'étape est obligatoire pour cette action".to_string(),
             );
             return;
         };
@@ -2825,7 +2825,7 @@ impl Scenario {
                 self.verify_source(name, "contient_xml", source, true, captures, problem);
             }
             if let Some(source) = &expected.equal_xml {
-                self.verify_source(name, "egal_xml", source, true, captures, problem);
+                self.verify_source(name, "equal_xml", source, true, captures, problem);
             }
         }
         match &step.action {
@@ -3996,10 +3996,10 @@ impl<'a> Engine<'a> {
                 }
             }
             if let Some(source) = &expected.equal_xml {
-                let expected_xml = self.xml_expected(source, "egal_xml", step)?;
+                let expected_xml = self.xml_expected(source, "equal_xml", step)?;
                 if !equal_xml(&observed_items, &expected_xml) {
                     return Err(waiting(format!(
-                        "egal_xml non satisfait : attendu {} ; observé {}",
+                        "equal_xml non satisfait : attendu {} ; observé {}",
                         truncate(&expected_xml.serialize()),
                         truncate(&serialize_nodes(&observed_items))
                     )));
@@ -4909,7 +4909,7 @@ mod tests {
                 "tag inconnu",
             ),
             (
-                "- name: a\n    commit: {}\n    expected: {egal_xml: 3}",
+                "- name: a\n    commit: {}\n    expected: {equal_xml: 3}",
                 "XML",
             ),
             ("- name: a\n    commit: {}\n    timeout_s: abc", "entier"),
@@ -5058,7 +5058,7 @@ mod tests {
     #[test]
     fn parse_all_actions() {
         let s = scenario(&with(
-            "  - {name: a1, target: sim, copy-config: {target: candidate, source: '<running/>'}}\n  - {name: a2, target: sim, delete-config: {datastore: candidate}}\n  - {name: a3, target: sim, unlock: {datastore: running}}\n  - {name: a4, target: sim, get: {filtre: f.xml}}\n  - {name: a5, target: sim, kill-session: {session_de: s2}}\n  - {name: a6, target: sim, capturer: {journal: {}, to: j.yaml}}\n  - {name: a7, capturer: {reponse: {etape: a1, selecteur: /d, texte_xml: true}, to: r.xml}}\n  - {name: a8, programme: {name: nos-sim, arguments: [x, 3]}}\n  - {name: a9, target: sim, discard-changes: {}}\n  - {name: a10, target: sim, edit-config: {target: running, config: '<a/>', operation_defaut: none, option_erreur: rollback-on-error}}\n  - {name: a11, comparer: {a: x, b: y, aspects: [plan, echanges], rules: r.yaml}}\n",
+            "  - {name: a1, target: sim, copy-config: {target: candidate, source: '<running/>'}}\n  - {name: a2, target: sim, delete-config: {datastore: candidate}}\n  - {name: a3, target: sim, unlock: {datastore: running}}\n  - {name: a4, target: sim, get: {filtre: f.xml}}\n  - {name: a5, target: sim, kill-session: {session_de: s2}}\n  - {name: a6, target: sim, capturer: {log: {}, to: j.yaml}}\n  - {name: a7, capturer: {reponse: {etape: a1, selecteur: /d, texte_xml: true}, to: r.xml}}\n  - {name: a8, programme: {name: nos-sim, arguments: [x, 3]}}\n  - {name: a9, target: sim, discard-changes: {}}\n  - {name: a10, target: sim, edit-config: {target: running, config: '<a/>', operation_defaut: none, option_erreur: rollback-on-error}}\n  - {name: a11, comparer: {a: x, b: y, aspects: [plan, echanges], rules: r.yaml}}\n",
         ))
         .unwrap();
         assert_eq!(s.steps.len(), 11);
@@ -5110,7 +5110,7 @@ mod tests {
                 "à tuer",
             ),
             (
-                "  - {name: a, target: sim, capturer: {journal: {}, to: j}}",
+                "  - {name: a, target: sim, capturer: {log: {}, to: j}}",
                 "avant son",
             ),
             ("  - {name: a, programme: {name: ls}}", "nos-"),
@@ -5137,7 +5137,7 @@ mod tests {
             ),
             ("  - {name: a, comparer: {a: x, b: y}}", "aucune étape"),
             (
-                "  - {name: a, rpc: {xml: '<get/>'}, expected: {egal_xml: '<a'}}",
+                "  - {name: a, rpc: {xml: '<get/>'}, expected: {equal_xml: '<a'}}",
                 "XML invalide",
             ),
             (
@@ -5162,7 +5162,7 @@ mod tests {
 
     #[test]
     fn verification_accepted() {
-        let steps = "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, session: s2, connecter: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_de: principale}}\n  - {name: d, target: sim, capturer: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capturer: {journal: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {name: g, comparer: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capturer: {journal: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capturer: {reponse: {etape: f, selecteur: '/data'}, to: 'y/${Z}'}}\n  - {name: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
+        let steps = "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, session: s2, connecter: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_de: principale}}\n  - {name: d, target: sim, capturer: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capturer: {log: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capturer_sous: x/r.xml}\n  - {name: g, comparer: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capturer: {log: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capturer: {reponse: {etape: f, selecteur: '/data'}, to: 'y/${Z}'}}\n  - {name: m, comparer: {a: 'dyn/${Q}', b: y}}\n";
         let p = problems_of(&with(&format!("{steps}\n")));
         // h closes the main session, but 'i' only reads its log; k uses s2
         assert!(p.is_empty(), "{}", messages(&p));
@@ -5567,7 +5567,7 @@ echo ok
         );
         // capture path outside the directory
         let s = scenario(&with(
-            "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, capturer: {journal: {}, to: '../x'}}\n",
+            "  - {name: a, target: sim, connecter: {}}\n  - {name: b, target: sim, capturer: {log: {}, to: '../x'}}\n",
         ))
         .unwrap();
         assert!(

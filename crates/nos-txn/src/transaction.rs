@@ -167,8 +167,8 @@ impl Drop for TransactionInterruptionGuard {
         if self.active {
             tracing::error!(
                 transaction_id = %self.id,
-                devices = self.devices.len(),
-                effect = "incertain",
+                equipements = self.devices.len(),
+                effet = "incertain",
                 "transaction interrompue avant sa clôture"
             );
         }
@@ -916,7 +916,7 @@ impl PlanTransaction {
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
     /// for (key, size) in p.annexes() {
-    ///     println!("{cle} : {taille:?}");
+    ///     println!("{key} : {size:?}");
     /// }
     /// # }
     /// ```
@@ -1738,7 +1738,7 @@ impl Transaction {
             ids.insert(id.clone());
             lines.push((pe.clone(), eq, target, copy, schema, settings));
         }
-        let span_root = tracing::info_span!("transaction", transaction_id = %plan.id, fingerprint_plan = %plan.fingerprint);
+        let span_root = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.fingerprint);
         let _guard = ctx
             .locks
             .acquire(&ids, plan.id, ctx.settings.lock_timeout)
@@ -1895,10 +1895,10 @@ impl Transaction {
                   let token = plan.token.clone();
                   let sync_control = Arc::clone(&sync_control);
                   async move {
-                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, device = %pe.plan.device);
-                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, device = %pe.plan.device);
-                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, device = %pe.plan.device);
-                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, device = %pe.plan.device);
+                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.device);
                     let params = DeviceParameters {
                         device: eq,
                         target,
@@ -3346,7 +3346,7 @@ mod tests {
                 .display()
                 .contains("transaction : 1 équipement(s)")
         );
-        assert!(format!("{plan_transaction:?}").contains("devices: 1"));
+        assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
 
         let report = TransactionReport {
             id: IdTransaction::from_value(1),

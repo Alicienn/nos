@@ -32,19 +32,19 @@
 //! test double or the simulator of `nos-testkit`.
 //!
 //! ```no_run
-//! use nos_connect::netconf_client::{Connecteur, ConnecteurNetconf, SessionEquipement};
-//! use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
-//! use nos_data::arbre::IdDatastore;
-//! # async fn exemple() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
-//! let cible = CibleSsh::nouvelle(
+//! use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
+//! use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
+//! use nos_data::tree::IdDatastore;
+//! # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+//! let target = SshTarget::new_value(
 //!     "198.51.100.7",
 //!     "admin",
-//!     Authentification::MotDePasse(Secret::depuis_env("NOS_MDP_EXEMPLE")?),
-//!     VerificationHote::Empreinte("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
+//!     Authentication::Password(Secret::from_env("NOS_MDP_EXEMPLE")?),
+//!     HostVerification::Fingerprint("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
 //! );
-//! let mut session = ConnecteurNetconf::nouveau().ouvrir(&cible, None).await?;
-//! let _config = session.lire_config(IdDatastore::Running, None).await?;
-//! session.fermer().await?;
+//! let mut session = NetconfConnector::new().open(&target, None).await?;
+//! let _config = session.read_config(IdDatastore::Running, None).await?;
+//! session.close().await?;
 //! # Ok(()) }
 //! ```
 

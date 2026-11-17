@@ -1746,7 +1746,7 @@ async fn step_max_duration_ms() {
             "durée mesurée plausible (serveur lent de 300 ms) : {duration} ms"
         );
         let yaml = ok(large.as_ref(), "rapport").to_yaml();
-        assert!(yaml.contains("duree_ms"), "durée écrite dans le rapport : {yaml}");
+        assert!(yaml.contains("duration_ms"), "durée écrite dans le rapport : {yaml}");
 
         // parallel group: the timeout applies to the whole group
         let branch = format!(
@@ -2675,7 +2675,7 @@ fn verify_valid_scenario_accepted() {
 const INVALID_ONES: &[(&str, Option<&str>, &[&str])] = &[
     ("etape_type_inconnu.yaml", Some("appeler"), &["ftp"]),
     ("restconf_sans_methode.yaml", Some("lire"), &["methode"]),
-    ("restconf_sans_chemin.yaml", Some("lire"), &["chemin"]),
+    ("restconf_sans_chemin.yaml", Some("lire"), &["path"]),
     ("cli_ssh_sans_lignes.yaml", Some("configurer"), &["lignes"]),
     ("mot_de_passe_litteral_http.yaml", None, &["mot_de_passe"]),
     ("mot_de_passe_litteral_ssh.yaml", None, &["mot_de_passe"]),

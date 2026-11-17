@@ -1,4 +1,4 @@
-"""Client prive du pont gRPC entre la VM Python et le serveur."""
+"""Private client of the gRPC bridge between the Python VM and the server."""
 
 import os as _os
 import threading as _threading
@@ -20,12 +20,12 @@ _process_trace = None
 
 
 def unsupported(name):
-    """Construit l'erreur normalisee pour une API hors perimetre."""
+    """Builds the normalized error for an API outside the scope."""
     return NotImplementedError("%s : %s" % (name, SUFFIX_UNSUPPORTED))
 
 
 class ErreurPont(Exception):
-    """Erreur metier privee retournee par le serveur."""
+    """Private business error returned by the server."""
 
     CODE_UNKNOWN = 0
     CODE_DATA = 1
@@ -47,7 +47,7 @@ class ErreurPont(Exception):
 
 
 def bridge_address():
-    """Lit et normalise l'adresse de socket definie par le serveur."""
+    """Reads and normalizes the socket address defined by the server."""
     address = _os.environ.get(VARIABLE_ADDRESS)
     if not address:
         from ncs.maagic import Error
@@ -56,7 +56,7 @@ def bridge_address():
 
 
 def read_token():
-    """Lit le jeton une fois, le retire de l'environnement et le garde prive."""
+    """Reads the token once, removes it from the environment and keeps it private."""
     global _token
     with _lock:
         if _token is None:
@@ -69,7 +69,7 @@ def read_token():
 
 
 def watch_parent(period_ms, at_exit):
-    """Surveille le processus parent ; une periode nulle desactive le fil."""
+    """Watches the parent process; a zero period disables the thread."""
     stop = _threading.Event()
     if not period_ms:
         return stop
@@ -86,7 +86,7 @@ def watch_parent(period_ms, at_exit):
 
 
 def traceparent():
-    """Rend la trace du fil ou une trace W3C stable pour le processus."""
+    """Returns the trace of the thread or a stable W3C trace for the process."""
     local = getattr(_trace, "value", None)
     if local:
         return local
@@ -100,7 +100,7 @@ def traceparent():
 
 
 def set_traceparent(value):
-    """Pose le contexte de trace du fil courant ; None retire le contexte local."""
+    """Sets the trace context of the current thread; None removes the local context."""
     if value is None:
         if hasattr(_trace, "value"):
             del _trace.value
@@ -109,7 +109,7 @@ def set_traceparent(value):
 
 
 def convert_error(error):
-    """Convertit une erreur metier en exception de l'API Python."""
+    """Converts a business error into an exception of the Python API."""
     if error is None:
         return None
     code = getattr(error, "code", 0)
@@ -135,7 +135,7 @@ def convert_error(error):
 
 
 class ClientPont(object):
-    """Canal gRPC singleton avec metadonnees privees et conversion des erreurs."""
+    """Singleton gRPC channel with private metadata and error conversion."""
 
     def __init__(self, address, jeton, vm):
         import grpc
@@ -149,12 +149,12 @@ class ClientPont(object):
         self._vm = vm
 
     def context(self, transaction=0):
-        """Construit le contexte lie a la VM et a la transaction courante."""
+        """Builds the context bound to the VM and the current transaction."""
         from ncs._proto import pont_python_pb2 as problem
         return problem.Context(vm=self._vm, transaction=transaction, traceparent=traceparent())
 
     def call(self, rpc, request):
-        """Envoie un RPC avec delai borne et sans exposer le jeton dans les erreurs."""
+        """Sends an RPC with a bounded timeout, without exposing the token in the errors."""
         appel = getattr(self._stub, rpc)
         try:
             timeout = 30 if rpc == "OpenSession" else 120
@@ -176,16 +176,16 @@ class ClientPont(object):
         return response
 
     def open_callbacks(self, messages_vm):
-        """Ouvre le flux bidirectionnel de rappels."""
+        """Opens the bidirectional callback stream."""
         return self._stub.Callbacks(messages_vm, metadata=((TOKEN_METADATA, self._token),))
 
     def close(self):
-        """Ferme le canal gRPC."""
+        """Closes the gRPC channel."""
         self._channel.close()
 
 
 def client():
-    """Rend l'unique client du processus et retire le jeton de l'environnement."""
+    """Returns the single client of the process and removes the token from the environment."""
     global _instance
     with _lock:
         if _instance is None:
@@ -197,7 +197,7 @@ def client():
 
 
 def reset():
-    """Ferme et oublie le client et les valeurs privees pour les tests."""
+    """Closes and forgets the client and the private values, for tests."""
     global _instance, _token, _process_trace
     with _lock:
         if _instance is not None:

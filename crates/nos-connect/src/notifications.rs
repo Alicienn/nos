@@ -676,7 +676,7 @@ impl NotificationNetconf {
             flow: cap(flow, FLOW_NAME_LENGTH_MAX),
             event_time: time,
             namespace_names: ns,
-            name: name,
+            name,
             content: payload.to_vec(),
         })
     }
@@ -784,7 +784,7 @@ pub enum SubscriptionState {
 /// let session = SessionNotifications::open(transport, NotificationLimits::by_default()).await?;
 /// let mut subscribed = session.subscribe(SubscriptionRequest5277::default_value()).await?;
 /// while let Some(event) = subscribed.receive().await {
-///     println!("{evenement:?}");
+///     println!("{event:?}");
 /// }
 /// # Ok(()) }
 /// ```

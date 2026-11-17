@@ -239,7 +239,7 @@ impl LockManager {
     ///
     /// - [`TxnError::LockNotObtained`]: `timeout` elapsed (clock `tokio`); names the first key (name order)
     ///   that blocks, its holder and the request ahead in the queue;
-    /// - [`TxnError::LockAlreadyHeld`]: re-entrance.
+    /// - [`TxnError::LockAlreadyHeld`][]: re-entrance.
     ///
     /// ```no_run
     /// use std::collections::BTreeSet;
@@ -416,7 +416,7 @@ impl LockManager {
     /// ```no_run
     /// # fn exemple(v: &nos_txn::locks::LockManager) {
     /// for (device, transaction) in &v.state().holders {
-    ///     println!("{equipement} tenu par {transaction}");
+    ///     println!("{device} tenu par {transaction}");
     /// }
     /// # }
     /// ```

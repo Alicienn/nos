@@ -471,11 +471,11 @@ fn value_static_typed() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 1500",
-            "r1 Fusion /ex-dev:interface[name='eth0']/actif = true",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = ",
-            "r1 Fusion /ex-dev:interface[name='eth0']/boucle = ",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/mtu = 1500",
+            "r1 Merge /ex-dev:interface[name='eth0']/actif = true",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = ",
+            "r1 Merge /ex-dev:interface[name='eth0']/boucle = ",
         ]
     );
     assert_eq!(
@@ -560,11 +560,11 @@ fn variable_and_xpath_substitutions() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='nom']",
-            "r1 Fusion /ex-dev:interface[name='nom']/description = nom-x-65000",
-            "r1 Fusion /ex-dev:interface[name='nom']/mtu = 1400",
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/description = 65000/nom!",
+            "r1 Merge /ex-dev:interface[name='nom']",
+            "r1 Merge /ex-dev:interface[name='nom']/description = nom-x-65000",
+            "r1 Merge /ex-dev:interface[name='nom']/mtu = 1400",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/description = 65000/nom!",
         ]
     );
     assert_eq!(
@@ -588,7 +588,7 @@ fn variable_empty_string_ignored() {
         "</interface>",
     ]);
     let e = success(launch(&t, &d, None, &empty));
-    assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
+    assert_eq!(summary(&e), ["r1 Merge /ex-dev:interface[name='eth0']"]);
 
     // string('') really sets the empty string.
     let t = read_on(&[
@@ -601,8 +601,8 @@ fn variable_empty_string_ignored() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = ",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = ",
         ]
     );
     assert_eq!(values(&e)[1], Some(DataValue::Chain(String::new())));
@@ -618,8 +618,8 @@ fn variable_empty_string_ignored() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = x",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = x",
         ]
     );
 
@@ -644,7 +644,7 @@ fn predefined_variables() {
             DEVICES,
             FOREACH_EP,
             "<device>",
-            "<name>{device}</name>",
+            "<name>{equipement}</name>",
             "<config>",
             IF,
             "<name>eth0</name>",
@@ -667,10 +667,10 @@ fn predefined_variables() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = r1/vpn-pe",
-            "r2 Fusion /ex-dev:interface[name='eth0']",
-            "r2 Fusion /ex-dev:interface[name='eth0']/description = r2/vpn-pe",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = r1/vpn-pe",
+            "r2 Merge /ex-dev:interface[name='eth0']",
+            "r2 Merge /ex-dev:interface[name='eth0']/description = r2/vpn-pe",
         ]
     );
 
@@ -699,7 +699,7 @@ fn empty_set_sets_nothing() {
         ],
         &[],
     ));
-    assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
+    assert_eq!(summary(&e), ["r1 Merge /ex-dev:interface[name='eth0']"]);
 
     // List entry absent.
     let e = success(render(
@@ -711,7 +711,7 @@ fn empty_set_sets_nothing() {
         ],
         &[],
     ));
-    assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='eth0']"]);
+    assert_eq!(summary(&e), ["r1 Merge /ex-dev:interface[name='eth0']"]);
 
     // List key that yields an empty set: the entry is ignored, without error.
     let e = success(render(
@@ -742,9 +742,9 @@ fn set_of_multiple_nodes_leaf_list() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:dns[.='a'] = a",
-            "r1 Fusion /ex-dev:dns[.='b'] = b",
-            "r1 Fusion /ex-dev:dns[.='c'] = c",
+            "r1 Merge /ex-dev:dns[.='a'] = a",
+            "r1 Merge /ex-dev:dns[.='b'] = b",
+            "r1 Merge /ex-dev:dns[.='c'] = c",
         ]
     );
 
@@ -761,8 +761,8 @@ fn set_of_multiple_nodes_leaf_list() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = a",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = a",
         ]
     );
 }
@@ -792,10 +792,10 @@ fn absolute_and_relative_paths() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/description = central:central:10.1.1.1",
-            "r1 Fusion /ex-dev:interface[name='eth2']",
-            "r1 Fusion /ex-dev:interface[name='eth2']/description = central:central:10.2.2.2",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/description = central:central:10.1.1.1",
+            "r1 Merge /ex-dev:interface[name='eth2']",
+            "r1 Merge /ex-dev:interface[name='eth2']/description = central:central:10.2.2.2",
         ]
     );
 
@@ -911,12 +911,12 @@ fn foreach_set_and_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/description = 1",
-            "r1 Fusion /ex-dev:interface[name='eth2']",
-            "r1 Fusion /ex-dev:interface[name='eth2']/description = 2",
-            "r1 Fusion /ex-dev:interface[name='eth3']",
-            "r1 Fusion /ex-dev:interface[name='eth3']/description = 3",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/description = 1",
+            "r1 Merge /ex-dev:interface[name='eth2']",
+            "r1 Merge /ex-dev:interface[name='eth2']/description = 2",
+            "r1 Merge /ex-dev:interface[name='eth3']",
+            "r1 Merge /ex-dev:interface[name='eth3']/description = 3",
         ]
     );
 
@@ -955,8 +955,8 @@ fn foreach_union_and_refused_value() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth2']",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth2']",
         ]
     );
 
@@ -1084,8 +1084,8 @@ fn set_variable_scope() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = un-set",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = un-set",
         ]
     );
 
@@ -1129,10 +1129,10 @@ fn set_variable_scope() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/description = deux",
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/description = deux",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = deux",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/description = deux",
         ]
     );
 }
@@ -1165,9 +1165,9 @@ fn change_root() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 1500",
-            "r1 Fusion /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/mtu = 1500",
+            "r1 Merge /ex-dev:interface[name='eth1']",
         ]
     );
 
@@ -1196,20 +1196,20 @@ fn change_context() {
             "<?foreach {/ep[id='1']}?>",
             "<?set-context-node {..}?>",
             IF,
-            "<name>{name}</name>",
+            "<name>{nom}</name>",
             "</interface>",
             "<?end?>",
         ],
         &params,
     ));
-    assert_eq!(summary(&e), ["r1 Fusion /ex-dev:interface[name='central']"]);
+    assert_eq!(summary(&e), ["r1 Merge /ex-dev:interface[name='central']"]);
 
     // Without the instruction, `name` is looked up in entry `ep`: nothing.
     let e = success(render(
         &[
             "<?foreach {/ep[id='1']}?>",
             IF,
-            "<name>{name}</name>",
+            "<name>{nom}</name>",
             "</interface>",
             "<?end?>",
         ],
@@ -1245,7 +1245,7 @@ fn save_and_switch_context() {
             "</interface>",
             "<?switch-context a?>",
             IF,
-            "<name>{name}</name>",
+            "<name>{nom}</name>",
             "</interface>",
         ],
         &params,
@@ -1253,8 +1253,8 @@ fn save_and_switch_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='central']",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='central']",
         ]
     );
 
@@ -1285,11 +1285,11 @@ fn save_and_switch_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='x1']",
-            "r1 Fusion /ex-dev:interface[name='x1']/description = central",
-            "r1 Fusion /ex-dev:interface[name='x2']",
-            "r1 Fusion /ex-dev:interface[name='x2']/description = central",
-            "r1 Fusion /ex-dev:interface[name='x3']",
+            "r1 Merge /ex-dev:interface[name='x1']",
+            "r1 Merge /ex-dev:interface[name='x1']/description = central",
+            "r1 Merge /ex-dev:interface[name='x2']",
+            "r1 Merge /ex-dev:interface[name='x2']/description = central",
+            "r1 Merge /ex-dev:interface[name='x3']",
         ]
     );
 
@@ -1326,8 +1326,8 @@ fn list_key_set_changes_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/mtu = 1400",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/mtu = 1400",
         ]
     );
     // Three nodes: one entry per node, each with its own context (as in a loop).
@@ -1343,12 +1343,12 @@ fn list_key_set_changes_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/mtu = 1400",
-            "r1 Fusion /ex-dev:interface[name='eth2']",
-            "r1 Fusion /ex-dev:interface[name='eth2']/mtu = 9000",
-            "r1 Fusion /ex-dev:interface[name='eth3']",
-            "r1 Fusion /ex-dev:interface[name='eth3']/mtu = 1500",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/mtu = 1400",
+            "r1 Merge /ex-dev:interface[name='eth2']",
+            "r1 Merge /ex-dev:interface[name='eth2']/mtu = 9000",
+            "r1 Merge /ex-dev:interface[name='eth3']",
+            "r1 Merge /ex-dev:interface[name='eth3']/mtu = 1500",
         ]
     );
     // A value (string): the context does not change, `mtu` is the instance's.
@@ -1364,8 +1364,8 @@ fn list_key_set_changes_context() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth1']",
-            "r1 Fusion /ex-dev:interface[name='eth1']/mtu = 1450",
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth1']/mtu = 1450",
         ]
     );
 }
@@ -1396,8 +1396,8 @@ fn lists_with_multiple_keys() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']",
-            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']/texte = permit",
+            "r1 Merge /ex-dev:acl[groupe='g1'][seq='10']",
+            "r1 Merge /ex-dev:acl[groupe='g1'][seq='10']/texte = permit",
         ]
     );
     // Missing key.
@@ -1417,12 +1417,12 @@ fn lists_with_multiple_keys() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:acl[groupe='a'][seq='5']",
-            "r1 Fusion /ex-dev:acl[groupe='a'][seq='5']/texte = x",
-            "r1 Fusion /ex-dev:acl[groupe='b'][seq='5']",
-            "r1 Fusion /ex-dev:acl[groupe='b'][seq='5']/texte = y",
-            "r1 Fusion /ex-dev:acl[groupe='c'][seq='5']",
-            "r1 Fusion /ex-dev:acl[groupe='c'][seq='5']/texte = z",
+            "r1 Merge /ex-dev:acl[groupe='a'][seq='5']",
+            "r1 Merge /ex-dev:acl[groupe='a'][seq='5']/texte = x",
+            "r1 Merge /ex-dev:acl[groupe='b'][seq='5']",
+            "r1 Merge /ex-dev:acl[groupe='b'][seq='5']/texte = y",
+            "r1 Merge /ex-dev:acl[groupe='c'][seq='5']",
+            "r1 Merge /ex-dev:acl[groupe='c'][seq='5']/texte = z",
         ]
     );
     // Two keys with several nodes: refused (no cartesian product).
@@ -1461,11 +1461,11 @@ fn copy_tree() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='modele']",
-            "r1 Fusion /ex-dev:interface[name='modele']/mtu = 1400",
-            "r1 Fusion /ex-dev:interface[name='modele']/description = copie",
-            "r1 Fusion /ex-dev:interface[name='modele']/etiquette[.='a'] = a",
-            "r1 Fusion /ex-dev:interface[name='modele']/etiquette[.='b'] = b",
+            "r1 Merge /ex-dev:interface[name='modele']",
+            "r1 Merge /ex-dev:interface[name='modele']/mtu = 1400",
+            "r1 Merge /ex-dev:interface[name='modele']/description = copie",
+            "r1 Merge /ex-dev:interface[name='modele']/etiquette[.='a'] = a",
+            "r1 Merge /ex-dev:interface[name='modele']/etiquette[.='b'] = b",
         ]
     );
     assert_eq!(values(&e)[1], Some(DataValue::Uint16(1400)));
@@ -1474,14 +1474,14 @@ fn copy_tree() {
     let e = success(do_copy("/d:bfd"));
     assert_eq!(
         summary(&e),
-        ["r1 Fusion /ex-dev:bfd", "r1 Fusion /ex-dev:bfd/delai = 300"]
+        ["r1 Merge /ex-dev:bfd", "r1 Merge /ex-dev:bfd/delai = 300"]
     );
     let e = success(do_copy("/d:systeme"));
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:systeme/hostname = srv",
-            "r1 Fusion /ex-dev:systeme/niveau = 3",
+            "r1 Merge /ex-dev:systeme/hostname = srv",
+            "r1 Merge /ex-dev:systeme/niveau = 3",
         ]
     );
     // List `ordered-by user`: inserted last.
@@ -1489,8 +1489,8 @@ fn copy_tree() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:regle[nom='x'] @dernier",
-            "r1 Fusion /ex-dev:regle[nom='x']/action = permit",
+            "r1 Merge /ex-dev:regle[nom='x'] @dernier",
+            "r1 Merge /ex-dev:regle[nom='x']/action = permit",
         ]
     );
     // Two nodes, then zero.
@@ -1536,15 +1536,15 @@ fn operations_merge_replacement_creation_deletion() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 9000",
-            "r1 Fusion /ex-dev:interface[name='eth0']/actif = true",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/mtu = 9000",
+            "r1 Merge /ex-dev:interface[name='eth0']/actif = true",
         ]
     );
     // merge on an empty config: creates.
     let e = success(render(&refs(&l), &[]));
     assert_eq!(summary(&e).len(), 3);
-    assert_eq!(summary(&e)[0], "r1 Fusion /ex-dev:interface[name='eth0']");
+    assert_eq!(summary(&e)[0], "r1 Merge /ex-dev:interface[name='eth0']");
 
     // replace: the entry is replaced, its children behave as with merge.
     let l = entry("replace", "eth0");
@@ -1552,9 +1552,9 @@ fn operations_merge_replacement_creation_deletion() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Remplacement /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 9000",
-            "r1 Fusion /ex-dev:interface[name='eth0']/actif = true",
+            "r1 Replacement /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/mtu = 9000",
+            "r1 Merge /ex-dev:interface[name='eth0']/actif = true",
         ]
     );
     // replace of an absent node: created (the operation of the effect is free).
@@ -1562,8 +1562,8 @@ fn operations_merge_replacement_creation_deletion() {
     let lines = summary(&e);
     assert_eq!(lines.len(), 3);
     assert!(
-        lines[0] == "r1 Remplacement /ex-dev:interface[name='eth0']"
-            || lines[0] == "r1 Fusion /ex-dev:interface[name='eth0']",
+        lines[0] == "r1 Replacement /ex-dev:interface[name='eth0']"
+            || lines[0] == "r1 Merge /ex-dev:interface[name='eth0']",
         "{lines:?}"
     );
 
@@ -1574,8 +1574,8 @@ fn operations_merge_replacement_creation_deletion() {
         summary(&e),
         [
             "r1 Creation /ex-dev:interface[name='eth9']",
-            "r1 Fusion /ex-dev:interface[name='eth9']/mtu = 9000",
-            "r1 Fusion /ex-dev:interface[name='eth9']/actif = true",
+            "r1 Merge /ex-dev:interface[name='eth9']/mtu = 9000",
+            "r1 Merge /ex-dev:interface[name='eth9']/actif = true",
         ]
     );
 
@@ -1585,8 +1585,8 @@ fn operations_merge_replacement_creation_deletion() {
     assert_eq!(
         summary(&e),
         [
-            "r1 SansCreation /ex-dev:interface[name='eth0']",
-            "r1 SansCreation /ex-dev:interface[name='eth0']/mtu = 9000",
+            "r1 WithoutCreation /ex-dev:interface[name='eth0']",
+            "r1 WithoutCreation /ex-dev:interface[name='eth0']/mtu = 9000",
         ]
     );
     // nocreate of an absent node: no effect.
@@ -1607,10 +1607,7 @@ fn operations_merge_replacement_creation_deletion() {
         &[],
         &existing_entry,
     ));
-    assert_eq!(
-        summary(&e),
-        ["r1 Suppression /ex-dev:interface[name='eth0']"]
-    );
+    assert_eq!(summary(&e), ["r1 Deletion /ex-dev:interface[name='eth0']"]);
     // delete of a leaf.
     let e = success(render_with(
         &[
@@ -1625,8 +1622,8 @@ fn operations_merge_replacement_creation_deletion() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Suppression /ex-dev:interface[name='eth0']/description",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Deletion /ex-dev:interface[name='eth0']/description",
         ]
     );
     assert_eq!(values(&e)[1], None);
@@ -1718,9 +1715,9 @@ fn overlay_view_create_and_nocreate() {
         summary(&e),
         [
             "r1 Creation /ex-dev:interface[name='eth7']",
-            "r1 Fusion /ex-dev:interface[name='eth7']/mtu = 1400",
-            "r1 SansCreation /ex-dev:interface[name='eth7']",
-            "r1 SansCreation /ex-dev:interface[name='eth7']/mtu = 1500",
+            "r1 Merge /ex-dev:interface[name='eth7']/mtu = 1400",
+            "r1 WithoutCreation /ex-dev:interface[name='eth7']",
+            "r1 WithoutCreation /ex-dev:interface[name='eth7']/mtu = 1500",
         ]
     );
 
@@ -1739,10 +1736,7 @@ fn overlay_view_create_and_nocreate() {
         &[],
         &existing_entry,
     ));
-    assert_eq!(
-        summary(&e),
-        ["r1 Suppression /ex-dev:interface[name='eth0']"]
-    );
+    assert_eq!(summary(&e), ["r1 Deletion /ex-dev:interface[name='eth0']"]);
     let e = success(render_with(
         &[
             DELETE,
@@ -1758,7 +1752,7 @@ fn overlay_view_create_and_nocreate() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Suppression /ex-dev:interface[name='eth0']",
+            "r1 Deletion /ex-dev:interface[name='eth0']",
             "r1 Creation /ex-dev:interface[name='eth0']",
         ]
     );
@@ -1806,7 +1800,7 @@ fn inheritance_of_operations() {
         ("r1", "/ex-dev:bfd/delai", Some("100")),
         ("r1", "/ex-dev:bfd/reglage/pas", Some("5")),
     ]);
-    let (f, r, s) = (Some("Fusion"), Some("Remplacement"), Some("SansCreation"));
+    let (f, r, s) = (Some("Merge"), Some("Replacement"), Some("WithoutCreation"));
     let case: [(&str, [Option<&str>; 5]); 8] = [
         // nocreate is inherited at all levels and does not create `mode`.
         (r#"tags="nocreate""#, [s, s, None, s, s]),
@@ -1859,8 +1853,8 @@ fn inheritance_of_operations() {
         summary(&e),
         [
             "r1 Creation /ex-dev:bfd",
-            "r1 Fusion /ex-dev:bfd/reglage",
-            "r1 Fusion /ex-dev:bfd/reglage/pas = 6",
+            "r1 Merge /ex-dev:bfd/reglage",
+            "r1 Merge /ex-dev:bfd/reglage/pas = 6",
         ]
     );
 
@@ -1879,9 +1873,9 @@ fn inheritance_of_operations() {
     assert_eq!(
         summary(&e),
         [
-            "r1 SansCreation /ex-dev:bfd",
-            "r1 SansCreation /ex-dev:bfd/reglage",
-            "r1 Fusion /ex-dev:bfd/reglage/pas = 6",
+            "r1 WithoutCreation /ex-dev:bfd",
+            "r1 WithoutCreation /ex-dev:bfd/reglage",
+            "r1 Merge /ex-dev:bfd/reglage/pas = 6",
         ]
     );
 }
@@ -1916,70 +1910,70 @@ fn order_insert_and_guard() {
 
     assert_eq!(
         rule(r#"insert="first""#, "z"),
-        ["r1 Fusion /ex-dev:regle[nom='z'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @premier"]
     );
     assert_eq!(
         rule(r#"insert="last""#, "z"),
-        ["r1 Fusion /ex-dev:regle[nom='z'] @dernier"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @dernier"]
     );
     assert_eq!(
         rule(r#"insert="before" value="b""#, "z"),
-        ["r1 Fusion /ex-dev:regle[nom='z'] @avant regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @avant regle[nom='b']"]
     );
     assert_eq!(
         rule(r#"insert="after" value="b""#, "z"),
-        ["r1 Fusion /ex-dev:regle[nom='z'] @apres regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @apres regle[nom='b']"]
     );
     // Without a guard, an already well-placed entry is still replaced.
     assert_eq!(
         rule(r#"insert="first""#, "a"),
-        ["r1 Fusion /ex-dev:regle[nom='a'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @premier"]
     );
     // Literal guard: `a` is before `b` (satisfied, no move); `c` is not.
     assert_eq!(
         rule(r#"insert="first" guard="b""#, "a"),
-        ["r1 Fusion /ex-dev:regle[nom='a']"]
+        ["r1 Merge /ex-dev:regle[nom='a']"]
     );
     assert_eq!(
         rule(r#"insert="first" guard="b""#, "c"),
-        ["r1 Fusion /ex-dev:regle[nom='c'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='c'] @premier"]
     );
     // Guard absent from the config: constraint not satisfied.
     assert_eq!(
         rule(r#"insert="first" guard="zz""#, "a"),
-        ["r1 Fusion /ex-dev:regle[nom='a'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @premier"]
     );
     // last: after the guard.
     assert_eq!(
         rule(r#"insert="last" guard="a""#, "c"),
-        ["r1 Fusion /ex-dev:regle[nom='c']"]
+        ["r1 Merge /ex-dev:regle[nom='c']"]
     );
     assert_eq!(
         rule(r#"insert="last" guard="b""#, "a"),
-        ["r1 Fusion /ex-dev:regle[nom='a'] @dernier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @dernier"]
     );
     // after: after `value` and before the guard; before: after the guard and before `value`.
     assert_eq!(
         rule(r#"insert="after" value="a" guard="c""#, "b"),
-        ["r1 Fusion /ex-dev:regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='b']"]
     );
     assert_eq!(
         rule(r#"insert="before" value="c" guard="a""#, "b"),
-        ["r1 Fusion /ex-dev:regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='b']"]
     );
     assert_eq!(
         rule(r#"insert="after" value="c" guard="c""#, "b"),
-        ["r1 Fusion /ex-dev:regle[nom='b'] @apres regle[nom='c']"]
+        ["r1 Merge /ex-dev:regle[nom='b'] @apres regle[nom='c']"]
     );
     // Guard given by an expression (variable `G` = b).
     assert_eq!(
         rule(r#"insert="first" guard="{$G}""#, "a"),
-        ["r1 Fusion /ex-dev:regle[nom='a']"]
+        ["r1 Merge /ex-dev:regle[nom='a']"]
     );
     // Guard designating two nodes (a, c): only the first counts; `b` is not before `a`.
     assert_eq!(
         rule(r#"insert="first" guard="{/dns}""#, "b"),
-        ["r1 Fusion /ex-dev:regle[nom='b'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='b'] @premier"]
     );
 
     // Leaf-list `ordered-by user`.
@@ -1993,11 +1987,11 @@ fn order_insert_and_guard() {
     };
     assert_eq!(
         server(r#"insert="first""#),
-        ["r1 Fusion /ex-dev:serveur[.='s9'] = s9 @premier"]
+        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @premier"]
     );
     assert_eq!(
         server(r#"insert="after" value="s2""#),
-        ["r1 Fusion /ex-dev:serveur[.='s9'] = s9 @apres serveur[.='s2']"]
+        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @apres serveur[.='s2']"]
     );
 
     // `insert` on a list that is not `ordered-by user`: refused.
@@ -2145,8 +2139,8 @@ fn namespace_ignored_or_unknown() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r2 Fusion /ex-dev2:extra/valeur = v",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r2 Merge /ex-dev2:extra/valeur = v",
         ]
     );
 
@@ -2610,8 +2604,8 @@ proptest! {
         // The order is that of the document: the ids increase, whatever the insertion order.
         let mut expected: Vec<String> = Vec::new();
         for (_, name, mtu) in &sorted_list {
-            expected.push(format!("r1 Fusion /ex-dev:interface[name='{name}']"));
-            expected.push(format!("r1 Fusion /ex-dev:interface[name='{name}']/mtu = {mtu}"));
+            expected.push(format!("r1 Merge /ex-dev:interface[name='{name}']"));
+            expected.push(format!("r1 Merge /ex-dev:interface[name='{name}']/mtu = {mtu}"));
         }
         let obtained: Vec<String> = a.iter().filter(|x| !is_key(&x.path)).map(line).collect();
         prop_assert_eq!(obtained, expected);
@@ -2642,10 +2636,10 @@ fn list_key_without_own_effect() {
     assert_eq!(
         lines,
         [
-            "r1 Fusion /ex-dev:interface[name='ifa']",
-            "r1 Fusion /ex-dev:interface[name='ifa']/mtu = 1400",
-            "r1 Fusion /ex-dev:interface[name='ifb']",
-            "r1 Fusion /ex-dev:interface[name='ifb']/mtu = 9000",
+            "r1 Merge /ex-dev:interface[name='ifa']",
+            "r1 Merge /ex-dev:interface[name='ifa']/mtu = 1400",
+            "r1 Merge /ex-dev:interface[name='ifb']",
+            "r1 Merge /ex-dev:interface[name='ifb']/mtu = 9000",
         ]
     );
     let e = success(render(
@@ -2656,8 +2650,8 @@ fn list_key_without_own_effect() {
     assert_eq!(
         lines,
         [
-            "r1 Fusion /ex-dev:interface[name='eth0']",
-            "r1 Fusion /ex-dev:interface[name='eth0']/mtu = 1500",
+            "r1 Merge /ex-dev:interface[name='eth0']",
+            "r1 Merge /ex-dev:interface[name='eth0']/mtu = 1500",
         ]
     );
     // Multi-key lists: no effect for `group` nor `seq`.
@@ -2675,8 +2669,8 @@ fn list_key_without_own_effect() {
     assert_eq!(
         lines,
         [
-            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']",
-            "r1 Fusion /ex-dev:acl[groupe='g1'][seq='10']/texte = t",
+            "r1 Merge /ex-dev:acl[groupe='g1'][seq='10']",
+            "r1 Merge /ex-dev:acl[groupe='g1'][seq='10']/texte = t",
         ]
     );
 }

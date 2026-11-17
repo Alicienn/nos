@@ -2267,9 +2267,9 @@ async fn n03_status_certified_requires_signature() -> Res {
     let fingerprint = fingerprint_profile(&bench.profile)?;
     update_registry(&registry, &report)?;
     let v = read_registry(&registry)?;
-    let entry = v["profils"]["banc-gnmi"].clone();
-    assert_eq!(entry["niveau"], json!("communautaire"));
-    assert_eq!(entry["proposition"]["niveau"], json!("certifie"));
+    let entry = v["profiles"]["banc-gnmi"].clone();
+    assert_eq!(entry["level"], json!("communautaire"));
+    assert_eq!(entry["proposition"]["level"], json!("certifie"));
     assert_eq!(entry["proposition"]["en_attente_signature"], json!(true));
     assert_eq!(
         entry["proposition"]["rapport_sha256"],
@@ -2335,12 +2335,9 @@ async fn n03_status_certified_requires_signature() -> Res {
     // Complete signature by an authorized person: `certifie`, signature recorded, proposal withdrawn.
     apply_human_signature(&registry, &bench.profile, &signature, &authorized_list)?;
     let v = read_registry(&registry)?;
-    let entry = v["profils"]["banc-gnmi"].clone();
-    assert_eq!(entry["niveau"], json!("certifie"));
-    assert_eq!(
-        entry["signature_humaine"]["signataire"],
-        json!("Camille Test")
-    );
+    let entry = v["profiles"]["banc-gnmi"].clone();
+    assert_eq!(entry["level"], json!("certifie"));
+    assert_eq!(entry["signature_humaine"]["signer"], json!("Camille Test"));
     assert_eq!(
         entry["signature_humaine"]["fingerprint_profile"],
         json!(fingerprint)
@@ -2356,9 +2353,9 @@ async fn n03_status_certified_requires_signature() -> Res {
     let new = bench.audit().await?;
     update_registry(&registry, &new)?;
     let v = read_registry(&registry)?;
-    assert_eq!(v["profils"]["banc-gnmi"]["niveau"], json!("certifie"));
+    assert_eq!(v["profiles"]["banc-gnmi"]["level"], json!("certifie"));
     assert_eq!(
-        v["profils"]["banc-gnmi"]["signature_humaine"]["signataire"],
+        v["profiles"]["banc-gnmi"]["signature_humaine"]["signer"],
         json!("Camille Test")
     );
 
@@ -2685,10 +2682,10 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&registry, &report)?;
     let v = read_registry(&registry)?;
     assert_eq!(v["version_format"], json!(1));
-    let g = v["profils"]["gamma-profil"].clone();
-    assert_eq!(g["niveau"], json!("simulateur"));
+    let g = v["profiles"]["gamma-profil"].clone();
+    assert_eq!(g["level"], json!("simulateur"));
     assert_eq!(g["fingerprint_profile"], json!(fingerprint));
-    assert_eq!(g["cible"], json!("image-constructeur"));
+    assert_eq!(g["target"], json!("image-constructeur"));
     assert_eq!(g["a_revalider"], json!(false));
     assert_eq!(g["controles"]["reussis"], json!(13));
     assert_eq!(g["controles"]["echoues"], json!(0));
@@ -2712,15 +2709,15 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&populated, &report)?;
     let after = read_registry(&populated)?;
     assert_eq!(
-        after["profils"]["alpha-profil"],
-        prior["profils"]["alpha-profil"]
+        after["profiles"]["alpha-profil"],
+        prior["profiles"]["alpha-profil"]
     );
     assert_eq!(
-        after["profils"]["beta-profil"],
-        prior["profils"]["beta-profil"]
+        after["profiles"]["beta-profil"],
+        prior["profiles"]["beta-profil"]
     );
     assert_eq!(
-        after["profils"]["gamma-profil"]["niveau"],
+        after["profiles"]["gamma-profil"]["level"],
         json!("simulateur")
     );
     let file = std::fs::read_to_string(&populated)?;
@@ -2739,12 +2736,12 @@ fn r02_update_registry_targeted() -> Res {
     update_registry(&populated, &report)?;
     let still = read_registry(&populated)?;
     assert_eq!(
-        still["profils"]["alpha-profil"],
-        prior["profils"]["alpha-profil"]
+        still["profiles"]["alpha-profil"],
+        prior["profiles"]["alpha-profil"]
     );
     assert_eq!(
-        still["profils"]["gamma-profil"],
-        after["profils"]["gamma-profil"]
+        still["profiles"]["gamma-profil"],
+        after["profiles"]["gamma-profil"]
     );
     // Atomic write: no temporary file remains beside the registry.
     let mut names: Vec<String> = std::fs::read_dir(folder.path())?
@@ -2876,9 +2873,9 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     );
     let bogus = folder.path().join("faux.yaml");
     let text = yaml_registry(&[registry_entry("profil-a", "certifie", &e1, true)]).replacen(
-        &format!("fingerprint_profile: \"{e1}\"\n      empreinte_rapport"),
+        &format!("fingerprint_profile: \"{e1}\"\n      fingerprint_report"),
         &format!(
-            "fingerprint_profile: \"{}\"\n      empreinte_rapport",
+            "fingerprint_profile: \"{}\"\n      fingerprint_report",
             "7".repeat(64)
         ),
         1,
@@ -3071,13 +3068,13 @@ fn r05_registry_rules_of_level() -> Res {
     let prior = read_registry(&signed)?;
     update_registry(&signed, &sim_failure)?;
     assert_eq!(
-        read_registry(&signed)?["profils"]["p"],
-        prior["profils"]["p"]
+        read_registry(&signed)?["profiles"]["p"],
+        prior["profiles"]["p"]
     );
     let new = folder.path().join("neuf.yaml");
     update_registry(&new, &sim_failure)?;
     assert_eq!(
-        read_registry(&new)?["profils"]["p"]["niveau"],
+        read_registry(&new)?["profiles"]["p"]["level"],
         json!("communautaire")
     );
 
@@ -3095,8 +3092,8 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&lower, &image_failure)?;
-    let p = read_registry(&lower)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("communautaire"));
+    let p = read_registry(&lower)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("communautaire"));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
     // Image that succeeds: a `certifie` with the same fingerprint stays
@@ -3107,17 +3104,17 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&guard, &image_ok("p", &e)?)?;
-    let p = read_registry(&guard)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("certifie"));
-    assert_eq!(p["signature_humaine"]["signataire"], json!("Camille Test"));
+    let p = read_registry(&guard)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("certifie"));
+    assert_eq!(p["signature_humaine"]["signer"], json!("Camille Test"));
     let change = folder.path().join("change.yaml");
     std::fs::write(
         &change,
         yaml_registry(&[registry_entry("p", "certifie", &e, true)]),
     )?;
     update_registry(&change, &image_ok("p", &other)?)?;
-    let p = read_registry(&change)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("simulateur"));
+    let p = read_registry(&change)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("simulateur"));
     assert_eq!(p["fingerprint_profile"], json!(other));
     assert!(p.get("signature_humaine").is_none_or(Value::is_null));
 
@@ -3131,9 +3128,9 @@ fn r05_registry_rules_of_level() -> Res {
         yaml_registry(&[registry_entry("p", "simulateur", &e, false)]),
     )?;
     update_registry(&propose, &hardware)?;
-    let p = read_registry(&propose)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("simulateur"));
-    assert_eq!(p["proposition"]["niveau"], json!("certifie"));
+    let p = read_registry(&propose)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("simulateur"));
+    assert_eq!(p["proposition"]["level"], json!("certifie"));
     assert_eq!(p["proposition"]["en_attente_signature"], json!(true));
     // Real hardware that fails: lowered to `community`.
     let hardware_failure = report_summary(
@@ -3144,8 +3141,8 @@ fn r05_registry_rules_of_level() -> Res {
         false,
     )?;
     update_registry(&propose, &hardware_failure)?;
-    let p = read_registry(&propose)?["profils"]["p"].clone();
-    assert_eq!(p["niveau"], json!("communautaire"));
+    let p = read_registry(&propose)?["profiles"]["p"].clone();
+    assert_eq!(p["level"], json!("communautaire"));
 
     // Unknown format version, or unreadable YAML: error, file unchanged.
     for (name, content) in [

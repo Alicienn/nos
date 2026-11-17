@@ -228,7 +228,7 @@ fn s04_kinds() {
     assert_eq!(n("/ex-reseau:redemarrer/output").kind(), Output);
     assert_eq!(n("/ex-reseau:redemarrer/input").name(), "input");
     assert_eq!(n("/ex-reseau:alerte").kind(), Notification);
-    assert_eq!(iface("reset").kind(), Action);
+    assert_eq!(iface("reinitialiser").kind(), Action);
     assert_eq!(res("extra").kind(), Anydata);
     let media = named_child(n("/ex-reseau:reseau"), "media");
     assert_eq!(media.parent(), Some(n("/ex-reseau:reseau")));
@@ -259,7 +259,7 @@ fn s05_config_inherited() {
     ] {
         assert!(!n(rpc).is_config(), "{rpc}");
     }
-    assert!(!iface("reset").is_config());
+    assert!(!iface("reinitialiser").is_config());
 }
 
 // exigence: RFC7950-7.8.2-MUST-1, RFC7950-7.8.2-MUST-3
@@ -323,7 +323,7 @@ fn s08_children_schema_order() {
             "role",
             "vlan",
             "vlans",
-            "reset",
+            "reinitialiser",
         ]
     );
     // The child added by another module comes after those of the parent's module.

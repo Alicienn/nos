@@ -935,7 +935,7 @@ mod tests {
                 driver: WaveDriver::new(),
             };
             let rendered = format!("{deployment:?}");
-            assert!(rendered.contains("devices: 0"));
+            assert!(rendered.contains("equipements: 0"));
             assert!(!rendered.contains("operateur-test"));
         }
     }

@@ -330,9 +330,9 @@ fn c12_yin_and_yang_equivalent() {
     assert_eq!(
         a,
         [
-            "/ex-yin:boite Conteneur { presence: false } boite",
-            "/ex-yin:boite/compte Feuille compte",
-            "/ex-yin:boite/etiquettes ListeFeuilles etiquettes",
+            "/ex-yin:boite Container { presence: false } boite",
+            "/ex-yin:boite/compte Leaf compte",
+            "/ex-yin:boite/etiquettes LeavesList etiquettes",
         ]
     );
     assert_eq!(yin.fingerprint(), yang.fingerprint());

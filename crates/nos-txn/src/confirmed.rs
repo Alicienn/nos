@@ -25,20 +25,20 @@
 //! "open" for J1 (so `apply_plan` refuses). The author is that of the commit.
 //!
 //! ```
-//! use nos_store::moteur::Horodatage;
-//! use nos_txn::confirme::{analyser_message_attente, message_attente, MarqueAttente};
-//! use nos_txn::suivi::IdTransaction;
+//! use nos_store::engine::Timestamp;
+//! use nos_txn::confirmed::{parse_wait_message, wait_message, MarkWait};
+//! use nos_txn::tracked::IdTransaction;
 //!
-//! # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
-//! let marque = MarqueAttente {
-//!     id: IdTransaction::depuis_valeur(7),
-//!     jusqu_a: Horodatage(1_700_000_090_000),
-//!     jeton: "nos-0000000000000007".to_owned(),
-//!     equipements: vec![nos_store::engine::DeviceId::new("r1")?],
+//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! let mark = MarkWait {
+//!     id: IdTransaction::from_value(7),
+//!     until: Timestamp(1_700_000_090_000),
+//!     token: "nos-0000000000000007".to_owned(),
+//!     devices: vec![nos_store::engine::DeviceId::new("r1")?],
 //!     message: "deploy 7".to_owned(),
 //! };
-//! let texte = message_attente(&marque);
-//! assert_eq!(analyser_message_attente(&texte), Some(marque));
+//! let text = wait_message(&mark);
+//! assert_eq!(parse_wait_message(&text), Some(mark));
 //! # Ok(()) }
 //! ```
 
@@ -215,9 +215,9 @@ pub enum ConfirmationState {
 /// start marker.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::suivi::IdTransaction) {
-/// let m = nos_txn::confirme::message_confirmation_en_cours(id, "nos-0000000000000001");
-/// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours(&m).is_some());
+/// # fn exemple(id: nos_txn::tracked::IdTransaction) {
+/// let m = nos_txn::confirmed::confirmation_in_progress_message(id, "nos-0000000000000001");
+/// assert!(nos_txn::confirmed::parse_confirmation_message_in_progress(&m).is_some());
 /// # }
 /// ```
 pub fn confirmation_in_progress_message(id: IdTransaction, token: &str) -> String {

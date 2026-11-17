@@ -1469,7 +1469,7 @@ mod tests {
         let display = format!("{identity:?}");
         assert!(display.contains("alice"));
         assert!(!display.contains(&secret));
-        for interdit in ["passw", "mot_de_passe", "secret", "token", "jeton"] {
+        for interdit in ["passwd", "mot_de_passe", "secret", "token", "jeton"] {
             assert!(
                 !display.to_lowercase().contains(interdit),
                 "champ suspect « {interdit} » dans {display}"

@@ -2092,7 +2092,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let closing = self.closing.clone();
             let info = opened.info.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 loop {
@@ -2125,7 +2124,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let info = self.session.as_ref().map(|s| s.info.clone());
             let processing = self.processing.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 if closing.changed().await.is_ok() && *closing.borrow() {
@@ -2235,7 +2233,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let processing = self.cli_cleanup.clone();
             let closing = self.closing.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 loop {
@@ -2612,7 +2609,7 @@ pub async fn start_ssh_server(
         });
     }
     let ssh_config = Arc::new(russh::server::Config {
-        keys: keys,
+        keys,
         preferred,
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::ZERO),

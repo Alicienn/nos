@@ -42,4 +42,4 @@ steps:
       path: /restconf/data
       en_tetes: {Content-Type: application/yang-data+xml}
       corps: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
-    expected: {status: 201, egal_xml: ../fichiers/attendu.xml}
+    expected: {status: 201, equal_xml: ../fichiers/attendu.xml}
