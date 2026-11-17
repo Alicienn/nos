@@ -13,12 +13,11 @@ import re
 import secrets
 import socket
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from nos_adapter import (
     AuthFailed,
     NotConnected,
-    NotSupported,
     RejectedByDevice,
     Timeout,
     Unreachable,
@@ -37,6 +36,7 @@ NO_ERROR, TOO_BIG, NO_SUCH_NAME = 0, 1, 2
 NO_ACCESS, AUTHORIZATION_ERROR = 6, 16
 
 MAX_OID_ARCS = 128
+MAX_V3_ROUNDS = 4
 PROBE_OID = "1.3.6.1.2.1.1.3.0"
 OID_TEXT_RE = re.compile(r"^[0-9]+(\.[0-9]+){1,127}$")
 
@@ -155,10 +155,15 @@ def _oid(oid: Oid) -> bytes:
     return _tlv(T_OID, body)
 
 
-def encode_request(version: int, community: bytes, tag: int, request_id: int, first: int, second: int, oids: list[Oid]) -> bytes:
-    """Encode a GET, GETNEXT or GETBULK message. For GETBULK `first` and `second` are non-repeaters and max-repetitions."""
+def encode_pdu(tag: int, request_id: int, first: int, second: int, oids: list[Oid]) -> bytes:
+    """Encode a GET, GETNEXT or GETBULK PDU. For GETBULK `first` and `second` are non-repeaters and max-repetitions."""
     varbinds = b"".join(_tlv(T_SEQUENCE, _oid(oid) + _tlv(T_NULL, b"")) for oid in oids)
-    pdu = _tlv(tag, _integer(request_id) + _integer(first) + _integer(second) + _tlv(T_SEQUENCE, varbinds))
+    return _tlv(tag, _integer(request_id) + _integer(first) + _integer(second) + _tlv(T_SEQUENCE, varbinds))
+
+
+def encode_request(version: int, community: bytes, tag: int, request_id: int, first: int, second: int, oids: list[Oid]) -> bytes:
+    """Encode a v1 or v2c GET, GETNEXT or GETBULK message."""
+    pdu = encode_pdu(tag, request_id, first, second, oids)
     return _tlv(T_SEQUENCE, _integer(version) + _tlv(T_OCTETS, community) + pdu)
 
 
@@ -236,6 +241,11 @@ def _decode_message(data: bytes) -> Reply:
     start, stop = _expect(data, pos, end, T_INTEGER)
     version = _decode_integer(data[start:stop], True)
     _, pos = _expect(data, stop, end, T_OCTETS)
+    return decode_pdu(data, pos, end, version)
+
+
+def decode_pdu(data: bytes, pos: int, end: int, version: int) -> Reply:
+    """Decode the PDU at `pos` (it must end before `end`); raise `BerError` when it is malformed."""
     pdu_tag, pos, pdu_end = _read(data, pos, end)
     numbers = []
     for _ in range(3):
@@ -289,13 +299,18 @@ class SnmpSession:
         self.port = port
         self.settings = settings
         self.credentials = credentials
-        self._wire_version = 0 if settings.version == "v1" else 1
+        self._wire_version = {"v1": 0, "v2c": 1, "v3": 3}[settings.version]
         self._bulk = settings.version != "v1"
         self._repetitions = settings.max_repetitions
         self._pdu_size = settings.max_varbinds_per_pdu
         self._request_id = secrets.randbelow(1 << 30) + 1
         self._transport: asyncio.DatagramTransport | None = None
         self._protocol: _Protocol | None = None
+        self._usm: Any = None
+        if settings.version == "v3":
+            from nos_snmp import usm  # imported here: `usm` itself uses the codec of this module
+
+            self._usm = usm.UsmClient(usm.build_security(credentials, settings))
 
     def __repr__(self) -> str:
         return f"SnmpSession(address={self.address!r}, port={self.port}, version={self.settings.version!r})"
@@ -315,13 +330,10 @@ class SnmpSession:
         """A fresh varbind budget for one read operation."""
         return WalkBudget(self.settings.max_walk_varbinds)
 
-    async def _request(self, tag: int, oids: list[Oid], first: int = 0, second: int = 0) -> Reply:
-        """Send one request, retry on silence, and return the matching response."""
+    async def _exchange(self, packet: bytes, accept: Callable[[bytes], Any]) -> Any:
+        """Send `packet`, retry on silence, and return the first answer for which `accept` gives something."""
         if self._transport is None or self._protocol is None:
             raise NotConnected("the SNMP session is closed")
-        self._request_id = self._request_id % 0x7FFFFFFF + 1
-        request_id = self._request_id
-        packet = encode_request(self._wire_version, self.credentials.community, tag, request_id, first, second, oids)
         loop = asyncio.get_running_loop()
         for _attempt in range(self.settings.retries + 1):
             self._protocol.drain()
@@ -340,13 +352,44 @@ class SnmpSession:
                     break
                 if item is None:
                     raise Unreachable("the device cannot be reached")
-                try:
-                    reply = decode_message(item)
-                except BerError:
-                    continue
-                if reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE and reply.version == self._wire_version:
-                    return reply
+                found = accept(item)
+                if found is not None:
+                    return found
         raise Timeout("the device did not answer in time")
+
+    async def _request(self, tag: int, oids: list[Oid], first: int = 0, second: int = 0) -> Reply:
+        """Send one request, retry on silence, and return the matching response."""
+        if self._transport is None or self._protocol is None:
+            raise NotConnected("the SNMP session is closed")
+        self._request_id = self._request_id % 0x7FFFFFFF + 1
+        request_id = self._request_id
+        if self._usm is not None:
+            return await self._request_v3(encode_pdu(tag, request_id, first, second, oids), request_id)
+        packet = encode_request(self._wire_version, self.credentials.community, tag, request_id, first, second, oids)
+
+        def accept(item: bytes) -> Reply | None:
+            try:
+                reply = decode_message(item)
+            except BerError:
+                return None
+            matches = reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE
+            return reply if matches and reply.version == self._wire_version else None
+
+        return await self._exchange(packet, accept)
+
+    async def _request_v3(self, pdu: bytes, request_id: int) -> Reply:
+        """SNMPv3 request: discover the engine once, then resend after a time or engine report."""
+        usm = self._usm
+        for _round in range(MAX_V3_ROUNDS):
+            if not usm.ready:
+                msg_id, packet = usm.discovery_message()
+                usm.adopt_discovery(await self._exchange(packet, lambda item: usm.accept(item, msg_id, None)))
+            msg_id, packet = usm.request_message(pdu)
+            received = await self._exchange(packet, lambda item: usm.accept(item, msg_id, request_id))
+            if received.kind == "response":
+                return received.reply
+            usm.handle_report(received)  # raises a fault, or asks for one more round
+        raise RejectedByDevice("the SNMPv3 engine did not settle on a time and an identity")
 
     @staticmethod
     def _refuse(status: int) -> None:
@@ -456,10 +499,7 @@ class SnmpSession:
 async def open_session(
     address: str, port: int, settings: SnmpSettings, credentials: SnmpCredentials
 ) -> SnmpSession:
-    """Create a session; for v3 it uses `nos_snmp.usm`."""
-    if settings.version == "v3":
-        # WP1116 builds the USM session here; until then SNMPv3 is refused.
-        raise NotSupported("SNMPv3 is not available in this version of the adapter")
+    """Create a session; a v3 session is built on `nos_snmp.usm` and refuses weak algorithms before any packet."""
     session = SnmpSession(address, port, settings, credentials)
     await session.open()
     return session

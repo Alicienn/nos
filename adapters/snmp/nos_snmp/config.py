@@ -31,6 +31,11 @@ ROW_CREATIONS = ("create_and_go", "create_and_wait")
 MODEL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 OID_RE = re.compile(r"^[0-9]+(\.[0-9]+){1,127}$")
 MAX_COMMUNITY_BYTES = 255
+AUTH_PROTOCOLS = ("md5", "sha1", "sha224", "sha256", "sha384", "sha512")
+PRIV_PROTOCOLS = ("des", "aes128", "aes192", "aes256")
+MIN_PASSPHRASE_BYTES = 8  # RFC 3414 section 11.2
+MAX_PASSPHRASE_BYTES = 1024
+MAX_USER_BYTES = 32  # RFC 3414: msgUserName is 1..32 octets
 MAX_LIST = 256
 
 
@@ -57,12 +62,17 @@ class SnmpSettings:
 
 @dataclass
 class SnmpCredentials:
-    """Resolved credential values: `community` (v1, v2c) or `user`, `auth_key`, `priv_key` (v3)."""
+    """Resolved credential values: `community` (v1, v2c) or `user`, keys and protocols (v3).
+
+    `auth_key` and `priv_key` are the pass phrases; `auth_protocol` and `priv_protocol` name the algorithms.
+    """
 
     community: bytes = b""
     user: str = ""
     auth_key: bytes = b""
     priv_key: bytes = b""
+    auth_protocol: str = "sha256"
+    priv_protocol: str = "aes128"
 
     def __repr__(self) -> str:
         return f"SnmpCredentials(user={self.user!r}, secrets=***)"
@@ -162,8 +172,32 @@ def parse_credentials(creds: Credentials, settings: SnmpSettings) -> SnmpCredent
         return SnmpCredentials(community=bytes(community))
     if not creds.username:
         raise AuthFailed("the SNMPv3 user name is missing from the credentials")
+    if len(creds.username.encode("utf-8")) > MAX_USER_BYTES:
+        raise ValidationFailed(f"the SNMPv3 user name must be at most {MAX_USER_BYTES} bytes")
+    auth_key = bytes(creds.secret("auth_key") or b"")
+    priv_key = bytes(creds.secret("priv_key") or b"")
+    if priv_key and not auth_key:
+        raise ValidationFailed("the SNMPv3 privacy key needs an authentication key (no priv without auth)")
+    for label, key in (("authentication", auth_key), ("privacy", priv_key)):
+        if key and not MIN_PASSPHRASE_BYTES <= len(key) <= MAX_PASSPHRASE_BYTES:
+            raise ValidationFailed(
+                f"the SNMPv3 {label} key must be between {MIN_PASSPHRASE_BYTES} and {MAX_PASSPHRASE_BYTES} bytes"
+            )
     return SnmpCredentials(
         user=creds.username,
-        auth_key=bytes(creds.secret("auth_key") or b""),
-        priv_key=bytes(creds.secret("priv_key") or b""),
+        auth_key=auth_key,
+        priv_key=priv_key,
+        auth_protocol=_protocol(creds, "auth_protocol", AUTH_PROTOCOLS, "sha256"),
+        priv_protocol=_protocol(creds, "priv_protocol", PRIV_PROTOCOLS, "aes128"),
     )
+
+
+def _protocol(creds: Credentials, name: str, allowed: tuple[str, ...], default: str) -> str:
+    """The algorithm named by the optional credential secret `name`; the value is never echoed back."""
+    raw = creds.secret(name)
+    if not raw:
+        return default
+    value = bytes(raw).decode("ascii", "replace").strip().lower()
+    if value not in allowed:
+        raise ValidationFailed(f"credential {name} must be one of {', '.join(allowed)}")
+    return value
