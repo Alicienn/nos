@@ -19,6 +19,9 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 aes-gcm.workspace = true
+yaml_serde.workspace = true
+serde.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

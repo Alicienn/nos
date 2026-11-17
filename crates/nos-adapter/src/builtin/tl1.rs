@@ -3175,409 +3175,54 @@ pub fn create() -> Result<Arc<dyn AdapterBackend>, AdapterError> {
     Ok(Arc::new(Tl1Backend::new()?))
 }
 
-// ------------------------------------------------------------------ minimal regular expressions
+// ------------------------------------------------------------------ regular expressions
 
-/// A small backtracking expression engine for the argument and output patterns of actions.
+/// Bounded wrapper around the `regex` crate for the argument and output patterns of actions.
 ///
-/// Supported: literals, `.`, classes (`[a-z]`, `[^x]`, `\d \w \s` and negations), `^ $`, groups
-/// (`( )`, `(?: )`, `(?P<name> )`), alternation and the greedy repetitions `* + ? {n} {n,} {n,m}`.
-/// The work is bounded (steps, pattern and text length): an expression that exhausts its budget
-/// never matches.
+/// The engine runs in time linear in the text (no backtracking) and refuses back references and
+/// look-around. The pattern length, the compiled size, the nesting depth and the text length are
+/// bounded here, because the patterns come from declarations and the texts from devices: a text
+/// that is too long never matches.
 mod rx {
-    use std::cell::Cell;
-
     const MAX_PATTERN: usize = 512;
     const MAX_INPUT: usize = 1024;
-    const MAX_REPEAT: u32 = 256;
-    const MAX_DEPTH: usize = 16;
-    const BUDGET: usize = 200_000;
+    const MAX_COMPILED_BYTES: usize = 1 << 20;
+    const MAX_NEST: u32 = 16;
 
-    #[derive(Debug, Clone)]
-    enum Item {
-        Range(char, char),
-        Digit(bool),
-        Word(bool),
-        Space(bool),
-    }
-
-    impl Item {
-        fn matches(&self, c: char) -> bool {
-            match *self {
-                Item::Range(a, b) => a <= c && c <= b,
-                Item::Digit(negated) => c.is_ascii_digit() != negated,
-                Item::Word(negated) => (c.is_ascii_alphanumeric() || c == '_') != negated,
-                Item::Space(negated) => c.is_whitespace() != negated,
+    /// Refuses a quantifier applied to a quantifier (`a**`, `a+*`); a single `?` after a
+    /// quantifier (lazy form) is allowed.
+    fn stacked_quantifier(pattern: &str) -> bool {
+        let (mut escaped, mut in_class, mut state) = (false, false, 0u8);
+        for c in pattern.chars() {
+            if escaped {
+                escaped = false;
+                state = 0;
+                continue;
+            }
+            match c {
+                '\\' => {
+                    escaped = true;
+                    state = 0;
+                }
+                '[' if !in_class => in_class = true,
+                ']' if in_class => in_class = false,
+                '*' | '+' | '?' if !in_class => {
+                    state = match (state, c) {
+                        (0, _) => 1,
+                        (1, '?') => 2,
+                        _ => return true,
+                    };
+                }
+                _ => state = 0,
             }
         }
-    }
-
-    #[derive(Debug, Clone)]
-    enum Node {
-        Char(char),
-        Any,
-        Class {
-            negated: bool,
-            items: Vec<Item>,
-        },
-        Start,
-        End,
-        Group {
-            inner: Box<Node>,
-            index: Option<usize>,
-        },
-        Concat(Vec<Node>),
-        Alt(Vec<Node>),
-        Repeat {
-            inner: Box<Node>,
-            min: u32,
-            max: Option<u32>,
-        },
+        false
     }
 
     /// A compiled expression.
     #[derive(Debug, Clone)]
     pub struct Regex {
-        root: Node,
-        names: Vec<(String, usize)>,
-        groups: usize,
-    }
-
-    struct Parser {
-        chars: Vec<char>,
-        pos: usize,
-        groups: usize,
-        names: Vec<(String, usize)>,
-        depth: usize,
-    }
-
-    impl Parser {
-        fn peek(&self) -> Option<char> {
-            self.chars.get(self.pos).copied()
-        }
-
-        fn next(&mut self) -> Option<char> {
-            let c = self.peek();
-            if c.is_some() {
-                self.pos += 1;
-            }
-            c
-        }
-
-        fn eat(&mut self, c: char) -> bool {
-            if self.peek() == Some(c) {
-                self.pos += 1;
-                true
-            } else {
-                false
-            }
-        }
-
-        fn alternation(&mut self) -> Result<Node, String> {
-            let mut branches = vec![self.concatenation()?];
-            while self.eat('|') {
-                branches.push(self.concatenation()?);
-            }
-            Ok(if branches.len() == 1 {
-                branches.pop().unwrap_or(Node::Concat(Vec::new()))
-            } else {
-                Node::Alt(branches)
-            })
-        }
-
-        fn concatenation(&mut self) -> Result<Node, String> {
-            let mut nodes = Vec::new();
-            while let Some(c) = self.peek() {
-                if c == '|' || c == ')' {
-                    break;
-                }
-                let atom = self.atom()?;
-                nodes.push(self.quantified(atom)?);
-            }
-            Ok(Node::Concat(nodes))
-        }
-
-        fn number(&mut self) -> Option<u32> {
-            let start = self.pos;
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                self.pos += 1;
-            }
-            let text: String = self.chars.get(start..self.pos)?.iter().collect();
-            text.parse().ok()
-        }
-
-        fn quantified(&mut self, atom: Node) -> Result<Node, String> {
-            let (min, max) = match self.peek() {
-                Some('*') => (0, None),
-                Some('+') => (1, None),
-                Some('?') => (0, Some(1)),
-                Some('{') => {
-                    self.pos += 1;
-                    let min = self.number().ok_or("bad repetition")?;
-                    let max = if self.eat(',') {
-                        if self.peek() == Some('}') {
-                            None
-                        } else {
-                            Some(self.number().ok_or("bad repetition")?)
-                        }
-                    } else {
-                        Some(min)
-                    };
-                    if self.peek() != Some('}') {
-                        return Err("bad repetition".to_owned());
-                    }
-                    if min > MAX_REPEAT || max.is_some_and(|m| m > MAX_REPEAT || m < min) {
-                        return Err("repetition too large".to_owned());
-                    }
-                    (min, max)
-                }
-                _ => return Ok(atom),
-            };
-            self.pos += 1;
-            if matches!(self.peek(), Some('?' | '+' | '*' | '{')) {
-                return Err("unsupported repetition".to_owned());
-            }
-            Ok(Node::Repeat {
-                inner: Box::new(atom),
-                min,
-                max,
-            })
-        }
-
-        fn escape_item(&mut self) -> Result<Result<Item, char>, String> {
-            let c = self.next().ok_or("dangling escape")?;
-            Ok(match c {
-                'd' => Ok(Item::Digit(false)),
-                'D' => Ok(Item::Digit(true)),
-                'w' => Ok(Item::Word(false)),
-                'W' => Ok(Item::Word(true)),
-                's' => Ok(Item::Space(false)),
-                'S' => Ok(Item::Space(true)),
-                'n' => Err('\n'),
-                't' => Err('\t'),
-                c if c.is_ascii_alphanumeric() => return Err("unsupported escape".to_owned()),
-                c => Err(c),
-            })
-        }
-
-        fn class(&mut self) -> Result<Node, String> {
-            let negated = self.eat('^');
-            let mut items = Vec::new();
-            loop {
-                let c = self.next().ok_or("unclosed class")?;
-                if c == ']' && !items.is_empty() {
-                    break;
-                }
-                let first = if c == '\\' {
-                    match self.escape_item()? {
-                        Ok(item) => {
-                            items.push(item);
-                            continue;
-                        }
-                        Err(literal) => literal,
-                    }
-                } else {
-                    c
-                };
-                if self.peek() == Some('-')
-                    && self.chars.get(self.pos + 1).is_some_and(|n| *n != ']')
-                {
-                    self.pos += 1;
-                    let end = self.next().ok_or("unclosed class")?;
-                    let end = if end == '\\' {
-                        match self.escape_item()? {
-                            Err(literal) => literal,
-                            Ok(_) => return Err("bad range".to_owned()),
-                        }
-                    } else {
-                        end
-                    };
-                    if end < first {
-                        return Err("bad range".to_owned());
-                    }
-                    items.push(Item::Range(first, end));
-                } else {
-                    items.push(Item::Range(first, first));
-                }
-            }
-            Ok(Node::Class { negated, items })
-        }
-
-        fn group(&mut self) -> Result<Node, String> {
-            self.depth += 1;
-            if self.depth > MAX_DEPTH {
-                return Err("nesting too deep".to_owned());
-            }
-            let mut index = None;
-            if self.eat('?') {
-                if self.eat(':') {
-                    // non capturing
-                } else if self.eat('P') && self.eat('<') {
-                    let mut name = String::new();
-                    loop {
-                        let c = self.next().ok_or("unclosed group name")?;
-                        if c == '>' {
-                            break;
-                        }
-                        if !(c.is_ascii_alphanumeric() || c == '_') {
-                            return Err("bad group name".to_owned());
-                        }
-                        name.push(c);
-                    }
-                    if name.is_empty() {
-                        return Err("bad group name".to_owned());
-                    }
-                    self.groups += 1;
-                    self.names.push((name, self.groups));
-                    index = Some(self.groups);
-                } else {
-                    return Err("unsupported group".to_owned());
-                }
-            } else {
-                self.groups += 1;
-                index = Some(self.groups);
-            }
-            let inner = self.alternation()?;
-            if !self.eat(')') {
-                return Err("unclosed group".to_owned());
-            }
-            self.depth -= 1;
-            Ok(Node::Group {
-                inner: Box::new(inner),
-                index,
-            })
-        }
-
-        fn atom(&mut self) -> Result<Node, String> {
-            let c = self.next().ok_or("unexpected end")?;
-            match c {
-                '(' => self.group(),
-                '[' => self.class(),
-                '.' => Ok(Node::Any),
-                '^' => Ok(Node::Start),
-                '$' => Ok(Node::End),
-                '*' | '+' | '?' | '{' => Err("nothing to repeat".to_owned()),
-                '\\' => Ok(match self.escape_item()? {
-                    Ok(item) => Node::Class {
-                        negated: false,
-                        items: vec![item],
-                    },
-                    Err(literal) => Node::Char(literal),
-                }),
-                c => Ok(Node::Char(c)),
-            }
-        }
-    }
-
-    type Caps = Vec<Option<(usize, usize)>>;
-
-    struct Matcher<'a> {
-        text: &'a [char],
-        budget: Cell<usize>,
-    }
-
-    impl Matcher<'_> {
-        fn tick(&self) -> bool {
-            let left = self.budget.get();
-            if left == 0 {
-                return false;
-            }
-            self.budget.set(left - 1);
-            true
-        }
-
-        fn step(
-            &self,
-            node: &Node,
-            pos: usize,
-            caps: &mut Caps,
-            k: &mut dyn FnMut(usize, &mut Caps) -> bool,
-        ) -> bool {
-            if !self.tick() {
-                return false;
-            }
-            match node {
-                Node::Char(c) => self.text.get(pos) == Some(c) && k(pos + 1, caps),
-                Node::Any => pos < self.text.len() && k(pos + 1, caps),
-                Node::Class { negated, items } => {
-                    self.text
-                        .get(pos)
-                        .is_some_and(|c| items.iter().any(|i| i.matches(*c)) != *negated)
-                        && k(pos + 1, caps)
-                }
-                Node::Start => pos == 0 && k(pos, caps),
-                Node::End => pos == self.text.len() && k(pos, caps),
-                Node::Group { inner, index } => match index {
-                    None => self.step(inner, pos, caps, k),
-                    Some(i) => {
-                        let i = *i;
-                        self.step(inner, pos, caps, &mut |end, caps: &mut Caps| {
-                            let old = caps.get(i).copied().flatten();
-                            if let Some(slot) = caps.get_mut(i) {
-                                *slot = Some((pos, end));
-                            }
-                            if k(end, caps) {
-                                return true;
-                            }
-                            if let Some(slot) = caps.get_mut(i) {
-                                *slot = old;
-                            }
-                            false
-                        })
-                    }
-                },
-                Node::Concat(nodes) => self.sequence(nodes, pos, caps, k),
-                Node::Alt(branches) => {
-                    for branch in branches {
-                        if self.step(branch, pos, caps, k) {
-                            return true;
-                        }
-                    }
-                    false
-                }
-                Node::Repeat { inner, min, max } => {
-                    self.repeat((inner, *min, *max), 0, pos, caps, k)
-                }
-            }
-        }
-
-        fn sequence(
-            &self,
-            nodes: &[Node],
-            pos: usize,
-            caps: &mut Caps,
-            k: &mut dyn FnMut(usize, &mut Caps) -> bool,
-        ) -> bool {
-            match nodes.split_first() {
-                None => k(pos, caps),
-                Some((first, rest)) => self.step(first, pos, caps, &mut |p, caps: &mut Caps| {
-                    self.sequence(rest, p, caps, k)
-                }),
-            }
-        }
-
-        fn repeat(
-            &self,
-            (inner, min, max): (&Node, u32, Option<u32>),
-            count: u32,
-            pos: usize,
-            caps: &mut Caps,
-            k: &mut dyn FnMut(usize, &mut Caps) -> bool,
-        ) -> bool {
-            if !self.tick() {
-                return false;
-            }
-            if max.is_none_or(|m| count < m)
-                && self.step(inner, pos, caps, &mut |p, caps: &mut Caps| {
-                    if p == pos && count >= min {
-                        return false;
-                    }
-                    self.repeat((inner, min, max), count + 1, p, caps, k)
-                })
-            {
-                return true;
-            }
-            count >= min && k(pos, caps)
-        }
+        inner: regex::Regex,
     }
 
     impl Regex {
@@ -3586,22 +3231,16 @@ mod rx {
             if pattern.chars().count() > MAX_PATTERN {
                 return Err("expression too long".to_owned());
             }
-            let mut parser = Parser {
-                chars: pattern.chars().collect(),
-                pos: 0,
-                groups: 0,
-                names: Vec::new(),
-                depth: 0,
-            };
-            let root = parser.alternation()?;
-            if parser.pos != parser.chars.len() {
-                return Err("unbalanced parenthesis".to_owned());
+            if stacked_quantifier(pattern) {
+                return Err("repetition applied to a repetition".to_owned());
             }
-            Ok(Regex {
-                root,
-                names: parser.names,
-                groups: parser.groups,
-            })
+            regex::RegexBuilder::new(pattern)
+                .size_limit(MAX_COMPILED_BYTES)
+                .dfa_size_limit(MAX_COMPILED_BYTES)
+                .nest_limit(MAX_NEST)
+                .build()
+                .map(|inner| Regex { inner })
+                .map_err(|error| error.to_string())
         }
 
         /// Compiles `pattern` so that it has to match the whole text.
@@ -3611,41 +3250,20 @@ mod rx {
 
         /// Searches `text`; returns the named groups that took part in the match.
         pub fn captures(&self, text: &str) -> Option<Vec<(String, String)>> {
-            let chars: Vec<char> = text.chars().collect();
-            if chars.len() > MAX_INPUT {
+            if text.chars().take(MAX_INPUT + 1).count() > MAX_INPUT {
                 return None;
             }
-            let matcher = Matcher {
-                text: &chars,
-                budget: Cell::new(BUDGET),
-            };
-            for start in 0..=chars.len() {
-                let mut caps: Caps = vec![None; self.groups + 1];
-                let mut found = false;
-                let matched =
-                    matcher.step(&self.root, start, &mut caps, &mut |end, caps: &mut Caps| {
-                        if let Some(slot) = caps.get_mut(0) {
-                            *slot = Some((start, end));
-                        }
-                        found = true;
-                        true
-                    });
-                if matched && found {
-                    let named = self
-                        .names
-                        .iter()
-                        .filter_map(|(name, index)| {
-                            let (a, b) = caps.get(*index).copied().flatten()?;
-                            Some((name.clone(), chars.get(a..b)?.iter().collect()))
-                        })
-                        .collect();
-                    return Some(named);
-                }
-                if matcher.budget.get() == 0 {
-                    return None;
-                }
-            }
-            None
+            let found = self.inner.captures(text)?;
+            Some(
+                self.inner
+                    .capture_names()
+                    .flatten()
+                    .filter_map(|name| {
+                        let value = found.name(name)?;
+                        Some((name.to_owned(), value.as_str().to_owned()))
+                    })
+                    .collect(),
+            )
         }
 
         /// `true` when the expression matches somewhere in `text`.

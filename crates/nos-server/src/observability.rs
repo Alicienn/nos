@@ -1084,21 +1084,21 @@ fn metrics_registry(
     let adapter_restarts = IntCounterVec::new(
         Opts::new(
             "nos_adapter_restarts_total",
-            "Redémarrages du processus de chaque adaptateur",
+            "Restarts of each adapter process",
         ),
         &["adapter"],
     )?;
     let adapter_lost_streams = IntCounterVec::new(
         Opts::new(
             "nos_adapter_lost_streams_total",
-            "Flux de notifications d'adaptateur perdus puis remplacés",
+            "Adapter notification streams lost then replaced",
         ),
         &["adapter"],
     )?;
     let adapter_dropped = IntCounterVec::new(
         Opts::new(
             "nos_adapter_dropped_notifications_total",
-            "Notifications d'adaptateur écartées avant livraison",
+            "Adapter notifications dropped before delivery",
         ),
         &["adapter"],
     )?;
