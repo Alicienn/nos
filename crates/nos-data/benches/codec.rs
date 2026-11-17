@@ -13,9 +13,9 @@ use nos_yang::context::{ContextBuilder, FormatSource};
 use std::hint::black_box;
 use std::sync::Arc;
 
-const YANG: &str = r##"module b-codec { yang-version 1.1; namespace "urn:bench:codec"; prefix bc;
+const YANG: &str = r#"module b-codec { yang-version 1.1; namespace "urn:bench:codec"; prefix bc;
  container racine { list item { key id; leaf id { type uint32; } leaf valeur { type string; } } }
-}"##;
+}"#;
 
 fn ctx() -> Arc<nos_yang::context::YangContext> {
     let b = ContextBuilder::new()

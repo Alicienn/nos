@@ -303,7 +303,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    "     message: \"inconnu\".to_owned(),"
+    ///     message: "inconnu".to_owned(),
     /// };
     /// assert_eq!(e.netconf_label(), "unknown-element");
     /// ```
@@ -323,7 +323,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    "     message: \"inconnu\".to_owned(),"
+    ///     message: "inconnu".to_owned(),
     /// };
     /// assert_eq!(e.application_label(), None);
     /// ```

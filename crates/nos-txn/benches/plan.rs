@@ -15,7 +15,7 @@ use nos_store::engine::{CommitNumber, ConfigStored, DeviceId};
 use nos_txn::plan::compute_plan;
 use nos_yang::context::{ContextBuilder, FormatSource};
 
-const YANG: &str = r##"
+const YANG: &str = r#"
 module bench-plan {
   yang-version 1.1; namespace "urn:nos:bench:plan"; prefix bp;
   list interface {
@@ -24,7 +24,7 @@ module bench-plan {
     leaf description { type string; }
   }
 }
-"##;
+"#;
 
 fn context() -> Option<Arc<nos_yang::context::YangContext>> {
     let outcome = ContextBuilder::new()

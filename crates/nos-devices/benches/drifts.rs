@@ -27,7 +27,7 @@ use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 const NS: &str = "urn:nosopensource:bench:ecarts";
 const MODULE: &str = "ecarts-bench";
 
-const YANG_BENCH: &str = r##"module ecarts-bench {
+const YANG_BENCH: &str = r#"module ecarts-bench {
   yang-version 1.1;
   namespace "urn:nosopensource:bench:ecarts";
   prefix eb;
@@ -41,7 +41,7 @@ const YANG_BENCH: &str = r##"module ecarts-bench {
     }
   }
 }
-"##;
+"#;
 
 fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
     match res {

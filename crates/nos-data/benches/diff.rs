@@ -15,7 +15,7 @@ use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use std::hint::black_box;
 use std::sync::Arc;
 
-const YANG_BENCH: &str = r##"
+const YANG_BENCH: &str = r#"
 module b-diff {
   yang-version 1.1; namespace "urn:bench:diff"; prefix bd;
   container racine {
@@ -32,7 +32,7 @@ module b-diff {
     }
   }
 }
-"##;
+"#;
 
 fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
     match res {
