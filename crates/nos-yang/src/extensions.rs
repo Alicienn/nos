@@ -45,6 +45,10 @@ use crate::schema::{NodeKind, NodeSchema};
 /// Name of the module that defines `servicepoint` (the **module name**, not its prefix `ncs`).
 pub const MODULE_TAILF_NCS: &str = "tailf-ncs";
 
+/// Name of the project's own module that defines the same `servicepoint` extension (neutral stub, no
+/// Tail-f content). A service model may import either module.
+pub const MODULE_NOS_SERVICES_STUB: &str = "nos-services-stub";
+
 /// Local name of the extension that designates a service point.
 pub const EXTENSION_SERVICEPOINT: &str = "servicepoint";
 
@@ -322,6 +326,7 @@ impl<'c> NodeSchema<'c> {
             return None;
         }
         self.extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
+            .or_else(|| self.extension(MODULE_NOS_SERVICES_STUB, EXTENSION_SERVICEPOINT))
             .and_then(|u| u.argument().map(str::to_owned))
     }
 }
@@ -357,7 +362,10 @@ impl YangContext {
     /// # }
     /// ```
     pub fn service_points(&self) -> Vec<(String, NodeSchema<'_>)> {
-        self.nodes_with_extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
+        let mut nodes = self.nodes_with_extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT);
+        nodes.extend(self.nodes_with_extension(MODULE_NOS_SERVICES_STUB, EXTENSION_SERVICEPOINT));
+        nodes.sort_by_key(|n| n.id().rank());
+        nodes
             .into_iter()
             .filter_map(|n| n.service_point().map(|p| (p, n)))
             .collect()
