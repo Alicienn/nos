@@ -1634,6 +1634,96 @@ pub fn decoder_operation_json(
     })
 }
 
+/// Decodes and validates the JSON body of a top-level YANG `notification` (RFC 7951): a single
+/// member `module:name` holding the children of the notification, all checked against the schema.
+///
+/// Errors: `UnknownPath` if the member is not a notification of the schema (or a child is unknown
+/// and `unknown_fields` is not `Ignore`), `InvalidValue` / `IncompatibleKind` for a wrong value.
+///
+/// ```no_run
+/// use nos_data::codec_json::{decoder_notification_json, JsonDecodingOptions};
+/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
+/// let json = br#"{"example-network:link-change":{"name":"eth0"}}"#;
+/// let nodes = decoder_notification_json(ctx, json, &JsonDecodingOptions::default())?;
+/// assert_eq!(nodes.len(), 1);
+/// # Ok(()) }
+/// ```
+pub fn decoder_notification_json(
+    schema: &Arc<YangContext>,
+    bytes: &[u8],
+    options: &JsonDecodingOptions,
+) -> Result<Vec<NodeOperation>, DataError> {
+    let text = prepare_json(bytes, options)?;
+    let value = parse_json(text, options)?;
+    let obj = value.as_object().ok_or_else(|| {
+        root_object_error(text, "la valeur JSON de premier niveau doit être un objet")
+    })?;
+    if obj.len() != 1 {
+        return Err(kind(
+            &DataPath::root(),
+            "un seul membre de notification est requis",
+        ));
+    }
+    let Some((key, body)) = obj.iter().next() else {
+        return Err(kind(&DataPath::root(), "membre de notification absent"));
+    };
+    let (module, local) = key.split_once(':').ok_or_else(|| {
+        kind(
+            &DataPath::root(),
+            "le nom de la notification doit être qualifié",
+        )
+    })?;
+    let unknown = || DataError::UnknownPath {
+        path: DataPath::root().join(Step::simple(Some(module), local)),
+    };
+    let notification = schema
+        .node(&format!("/{module}:{local}"))
+        .map_err(|_| unknown())?;
+    if notification.kind() != NodeKind::Notification {
+        return Err(unknown());
+    }
+    let path = DataPath::root().join(Step::simple(Some(notification.module()), local));
+    let body_object = body
+        .as_object()
+        .ok_or_else(|| kind(&path, "objet de notification attendu"))?;
+    let mut nodes = Vec::new();
+    let mut consumed = HashSet::new();
+    for (name, value) in body_object {
+        if name.starts_with('@') {
+            if options.unknown_fields == Unknowns::Ignore {
+                continue;
+            }
+            return Err(DataError::UnknownAttribute {
+                path: path.clone(),
+                attribute: name.clone(),
+            });
+        }
+        let (child_module, child_local) = name
+            .split_once(':')
+            .map_or((None, name.as_str()), |(m, n)| (Some(m), n));
+        let Some(child) = notification.child(child_module, child_local) else {
+            if options.unknown_fields == Unknowns::Ignore {
+                continue;
+            }
+            return Err(DataError::UnknownPath {
+                path: path.join(Step::simple(
+                    child_module.or(Some(notification.module())),
+                    child_local,
+                )),
+            });
+        };
+        if !consumed.insert(child.id()) {
+            return Err(DataError::DuplicatedItem {
+                path: path.join(Step::simple(Some(child.module()), child.name())),
+            });
+        }
+        nodes.extend(decode_operation_nodes(
+            schema, child, value, &path, options,
+        )?);
+    }
+    Ok(nodes)
+}
+
 /// Encodes the input or output of an operation: `{"module:input": {...}}` (or `output`), with the
 /// same output rules as [`encoder_json`]. Error: `UnknownPath` if a node identifier matches no
 /// node in the tree's schema.

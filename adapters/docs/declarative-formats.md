@@ -265,10 +265,12 @@ modules:
 | Setting | Meaning |
 |---|---|
 | `mapping_file`, `yang_dir` | Required. Absolute paths |
-| `transport` | `ssh` (default) or `tcp`. **`tcp` sends the password in clear text** and has no opt-in flag |
+| `transport` | `ssh` (default) or `tcp`. **`tcp` sends the password in clear text** |
+| `allow_cleartext` | Boolean. `false` refuses `transport: tcp` with a clear message. Write `true` to accept plain TCP on purpose. When the key is absent, `tcp` is still accepted but the server logs a warning each time the device connects (older profiles keep working) |
 | `tid` | Target identifier written in every command (empty by default) |
 | `command_timeout_ms` | 1 to 600000 (default 30000) |
 | `keepalive_ms` | 10 to 3600000, idle traffic period (off by default) |
+| `reconnect_initial_ms`, `reconnect_max_ms` | 1 to 3600000. After a loss of the session, the adapter logs in again by itself (while a keepalive is set or a notification stream is open). The first attempt waits `reconnect_initial_ms` (default 1000), each failed attempt doubles the wait, never above `reconnect_max_ms` (default 60000) |
 | `actions` | Optional actions: `{"/module:name": {verb, aid, params, inputs, output}}` |
 
 Any other setting is refused and the setting is named. The secret that holds the password is the one
@@ -336,10 +338,12 @@ and its value. `modify` sends one command per changed leaf. A `create` parameter
 no value is left out. Verbs use letters, digits, `-` and `_` only. Every name is checked against
 the YANG model when the device connects, and an error is raised before any command is sent.
 
-The `password` leaf of the example is write-only: no `retrieve.data` returns it. NOS cannot commit
-such a leaf, because it reads the configuration back after a commit and compares (see the limits in
-[writing-an-adapter.md](writing-an-adapter.md), section 14). Keep such leaves out of your own model
-unless the device shows them.
+The `password` leaf of the example is write-only: no `retrieve.data` returns it. NOS reads the
+configuration back after a commit and compares. It ignores a leaf that the device did not show only
+when the YANG model marks the leaf as sensitive: its type is a `crypt-hash` typedef or it carries
+`nacm:default-deny-all` (see [transactions.md](transactions.md)). Mark such leaves in the model;
+otherwise the commit fails (see the limits in [writing-an-adapter.md](writing-an-adapter.md),
+section 14).
 
 Behavior to know:
 

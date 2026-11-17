@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nos_data::codec_json::{
-    JsonDecodingContext, JsonDecodingOptions, decoder_json, decoder_operation_json,
+    JsonDecodingContext, JsonDecodingOptions, decoder_json, decoder_notification_json,
+    decoder_operation_json,
 };
 use nos_data::codec_xml::Unknowns;
 use nos_data::path::DataPath;
@@ -342,14 +343,22 @@ fn handle_notification(
         NotificationKind::Event | NotificationKind::State => true,
     };
     if needs_payload {
+        // A payload is a data document, or the body of a YANG `notification` of the model
+        // (the way NSO forwards the notifications of a device), checked against its definition.
         let accepted = notification.payload_json.len() <= MAX_NOTIFICATION_PAYLOAD_BYTES
-            && decoder_json(
+            && (decoder_json(
                 schema,
                 notification.payload_json.as_bytes(),
                 &JsonDecodingContext::Data,
                 &payload_options(),
             )
-            .is_ok();
+            .is_ok()
+                || decoder_notification_json(
+                    schema,
+                    notification.payload_json.as_bytes(),
+                    &payload_options(),
+                )
+                .is_ok());
         if !accepted {
             ctx.shared.count_dropped();
             tracing::debug!(adapter = %ctx.adapter, "notification payload refused");

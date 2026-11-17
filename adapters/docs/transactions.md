@@ -132,5 +132,8 @@ gives the same fingerprint), makes recovery more useful.
   value after a revert. The conformance kit checks this.
 - Choose the strongest guarantee you can really keep. Do not declare `atomic_commit` for a device
   that applies the changes as it receives them.
-- A leaf that the device never shows cannot be committed, because NOS compares the configuration
-  read back with the wanted one.
+- A leaf that the device never shows makes the read-back differ from the wanted configuration,
+  unless the model marks the leaf as sensitive (type `crypt-hash`, or the extension
+  `nacm:default-deny-all`). NOS then ignores the missing leaf, as NSO does for a write-only
+  secret, and the secret is not kept in the stored copy. Any other difference, or a sensitive
+  leaf that comes back with another value, still fails the commit.
