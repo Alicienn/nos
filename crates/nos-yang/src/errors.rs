@@ -15,7 +15,7 @@
 //!     name: "ex-types".to_owned(),
 //!     revision: Some("2024-01-10".to_owned()),
 //! };
-//! assert_eq!(e.to_string(), "module YANG introuvable : ex-types@2024-01-10");
+//! assert_eq!(e.to_string(), "YANG module not found: ex-types@2024-01-10");
 //! ```
 
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ fn revision_suffix(revision: &Option<String>) -> String {
 /// Written ` (line N)` when the line is known, nothing otherwise.
 fn line_suffix(line: &Option<u32>) -> String {
     match line {
-        Some(n) => format!(" (ligne {n})"),
+        Some(n) => format!(" (line {n})"),
         None => String::new(),
     }
 }
@@ -41,7 +41,7 @@ fn line_suffix(line: &Option<u32>) -> String {
 /// Written ` at path X` when a path is known, nothing otherwise.
 fn path_suffix(path: &Option<String>) -> String {
     match path {
-        Some(c) => format!(" au chemin {c}"),
+        Some(c) => format!(" at path {c}"),
         None => String::new(),
     }
 }
@@ -75,7 +75,7 @@ pub enum YangError {
     /// available sources. A revision explicitly requested (`revision-date` of a `import`, or
     /// `load_module(name, Some(rev))`) that does not exist is also an error of this kind
     /// (RFC 7950 §5.1, §7.1.5): the context never falls back to another revision.
-    #[error("module YANG introuvable : {name}{}", revision_suffix(.revision))]
+    #[error("YANG module not found: {name}{}", revision_suffix(.revision))]
     ModuleMissing {
         /// Name of the module or submodule.
         name: String,
@@ -84,7 +84,7 @@ pub enum YangError {
     },
 
     /// The text of a module is not syntactically valid YANG (or YIN).
-    #[error("erreur de syntaxe dans le module {module}{} : {message}", line_suffix(.line))]
+    #[error("syntax error in module {module}{}: {message}", line_suffix(.line))]
     Syntax {
         /// Name of the faulty module; if the name could not be read, the file name without extension,
         /// or `"<text>"` for text provided directly.
@@ -97,7 +97,7 @@ pub enum YangError {
 
     /// The module is syntactically correct but does not compile (missing target of `augment` or
     /// `deviation`, invalid type, unresolved reference...).
-    #[error("erreur de compilation du module {module}{} : {message}", path_suffix(.path))]
+    #[error("module compilation error {module}{}: {message}", path_suffix(.path))]
     Compilation {
         /// Name of the faulty module.
         module: String,
@@ -109,7 +109,7 @@ pub enum YangError {
 
     /// Two revisions of the same module are requested as **implemented** modules
     /// (RFC 7950 §5.6.5: a server implements only one).
-    #[error("plusieurs révisions implémentées du module {name} : {}", .revisions.join(", "))]
+    #[error("several implemented revisions of module {name}: {}", .revisions.join(", "))]
     RevisionConflict {
         /// Name of the module.
         name: String,
@@ -119,7 +119,7 @@ pub enum YangError {
     },
 
     /// A feature to enable is not defined by the module (RFC 7950 §7.20.1).
-    #[error("fonctionnalité inconnue {name} dans le module {module}")]
+    #[error("unknown feature {name} in module {module}")]
     UnknownFeature {
         /// Name of the module.
         module: String,
@@ -129,7 +129,7 @@ pub enum YangError {
 
     /// A text schema path is malformed (not absolute, empty, first step without a module,
     /// forbidden character...). Says nothing about whether the node exists.
-    #[error("chemin de schéma invalide « {path} » : {reason}")]
+    #[error("invalid schema path '{path}': {reason}")]
     InvalidSchemaPath {
         /// The path received, as is.
         path: String,
@@ -139,14 +139,14 @@ pub enum YangError {
 
     /// A well-formed schema path does not designate any node in the context (unknown module,
     /// absent node, node removed by a deviation, node of a feature that is not enabled...).
-    #[error("nœud de schéma introuvable : {path}")]
+    #[error("schema node not found: {path}")]
     NodeMissing {
         /// The path received, as is.
         path: String,
     },
 
     /// A text value does not respect the type of the node (RFC 7950 §9).
-    #[error("valeur « {value} » invalide pour {path} : {reason}")]
+    #[error("invalid value '{value}' for {path}: {reason}")]
     InvalidValue {
         /// Schema path of the node (`NodeSchema::schema_path`).
         path: String,
@@ -159,14 +159,14 @@ pub enum YangError {
     /// A YANG library document or capability list is invalid (RFC 8525, RFC 7895,
     /// RFC 7950 §5.6.4): malformed XML, `DOCTYPE`, wrong namespace, missing mandatory field,
     /// unknown datastore or schema, missing capability parameter...
-    #[error("YANG library invalide : {reason}")]
+    #[error("Invalid YANG library: {reason}")]
     InvalidLibrary {
         /// What is wrong; names the element, parameter, module or datastore involved.
         reason: String,
     },
 
     /// A file or directory cannot be read.
-    #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
+    #[error("I/O error on {}: {message}", .path.display())]
     Io {
         /// The path as the caller gave it (never canonicalized or rewritten).
         path: PathBuf,
@@ -176,7 +176,7 @@ pub enum YangError {
 
     /// Internal libyang error that fits no other category. To
     /// be avoided: any error that can be classified must be.
-    #[error("erreur libyang : {message}")]
+    #[error("libyang error: {message}")]
     Libyang {
         /// libyang message.
         message: String,
@@ -186,7 +186,7 @@ pub enum YangError {
     /// defined, or its argument does not match its definition. Rendered by `compile()`, like
     /// the other module errors (variant added by WP301).
     #[error(
-        "extension {extension} invalide dans le module {module}{} : {reason}",
+        "invalid extension {extension} in module {module}{}: {reason}",
         line_suffix(.line)
     )]
     InvalidExtension {
@@ -206,7 +206,7 @@ pub enum YangError {
 /// ```
 /// use nos_yang::errors::ExtensionReason;
 ///
-/// assert_eq!(ExtensionReason::NotDefined.to_string(), "extension non définie");
+/// assert_eq!(ExtensionReason::NotDefined.to_string(), "undefined extension");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtensionReason {
@@ -222,7 +222,7 @@ pub enum ExtensionReason {
 impl std::fmt::Display for ExtensionReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            ExtensionReason::NotDefined => "extension non définie",
+            ExtensionReason::NotDefined => "undefined extension",
             ExtensionReason::MissingArgument => "argument manquant",
             ExtensionReason::UnexpectedArgument => "argument inattendu",
         })

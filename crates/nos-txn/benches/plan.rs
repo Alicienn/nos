@@ -58,14 +58,14 @@ fn prepare(
             count / 2
         ));
         path.ok()
-            .and_then(|p| desired.define_text(&p, "description modifiee").ok())?;
+            .and_then(|p| desired.define_text(&p, "description modified").ok())?;
     } else {
         for n in count..count + creations {
             let path = DataPath::parse(&format!(
                 "/bench-plan:interface[nom='if{n:05}']/description"
             ));
             path.ok()
-                .and_then(|p| desired.define_text(&p, "nouvelle interface").ok())?;
+                .and_then(|p| desired.define_text(&p, "new interface").ok())?;
         }
     }
     let stored = ConfigStored {
@@ -94,7 +94,7 @@ fn bench_plan(c: &mut Criterion) {
     ];
     for (name, data) in case {
         let Some((id, base, desired, settings)) = data else {
-            eprintln!("{name} ignoré : fixture YANG invalide");
+            eprintln!("{name} skipped: invalid YANG fixture");
             continue;
         };
         c.bench_function(name, |b| {

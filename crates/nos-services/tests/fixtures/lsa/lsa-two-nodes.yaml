@@ -1,0 +1,13 @@
+lower_nodes:
+  - name: lower-1
+    cluster: example-lower-cluster-1
+    service_models:
+      - "example-rfs-*"
+    devices:
+      - prefix: "edge-"
+  - name: lower-2
+    cluster: example-lower-cluster-2
+    service_models:
+      - "example-rfs-*"
+    devices:
+      - prefix: "core-"

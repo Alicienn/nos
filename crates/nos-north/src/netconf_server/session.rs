@@ -1107,8 +1107,8 @@ pub enum Subsystem {
 /// only **restrict** ([`restrict`]). Impossible to add `3des`, `ssh-rsa` (SHA-1) or
 /// `diffie-hellman-group1-sha1`.
 ///
-/// [`by_default`]: AlgorithmesSsh::par_defaut
-/// [`restrict`]: AlgorithmesSsh::restreindre
+/// [`by_default`]: SshAlgorithms::by_default
+/// [`restrict`]: SshAlgorithms::restrict
 ///
 /// ```
 /// use nos_north::netconf_server::session::SshAlgorithms;

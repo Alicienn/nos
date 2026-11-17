@@ -5,6 +5,7 @@ pub mod commit_queue;
 pub mod confirmed;
 pub mod errors;
 pub mod locks;
+pub mod lsa_queue;
 pub mod participant;
 pub mod plan;
 pub mod proposals;

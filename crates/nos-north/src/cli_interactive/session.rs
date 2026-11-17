@@ -15,7 +15,7 @@
 //!    arrows, line history with up and down, `Ctrl-C` clears the
 //!    line, `Ctrl-D` on an empty line exits, tab and `?` complete by
 //!    [`super::analysis::complete_now`]); the line validated by Enter is parsed by [`super::analysis::parse_line`].
-//! 3. **Commands**: each command calls the [`Core`](crate::tls::Coeur)
+//! 3. **Commands**: each command calls the [`Core`](crate::tls::Core)
 //!    with the user's identity. `configure` enters configuration mode on `candidate`;
 //!    `commit` publishes (an M4 transaction, message `cli commit`, comment and label
 //!    carried over); `abort` makes `candidate` identical to `running`.
@@ -760,13 +760,13 @@ impl SessionCli {
         self.listeners_context.sessions.close(self.info.id);
         let mut message = String::new();
         if changes {
-            message.push_str("Des changements non commités restent dans candidate.\r\n");
+            message.push_str("Uncommitted changes remain in candidate.\r\n");
         }
         if !self.waiting().is_empty() {
-            message.push_str("Des changements d'inventaire non commités sont perdus.\r\n");
+            message.push_str("Uncommitted inventory changes are lost.\r\n");
         }
         if let Err(e) = end {
-            message.push_str(&format!("Erreur lors de la fin de session : {e}\r\n"));
+            message.push_str(&format!("Error ending the session: {e}\r\n"));
         }
         message
     }
@@ -2385,13 +2385,13 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r").await;
             let out = send(&mut s, b"logout\r").await;
-            assert!(out.contains("Des changements non commités restent dans candidate."));
+            assert!(out.contains("Uncommitted changes remain in candidate."));
             assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert_eq!(c.g().cancellations, 0);
             assert_eq!(c.g().terminated_items, 1);
             let (mut sans_changement, _) = session();
             let out = send(&mut sans_changement, b"logout\r").await;
-            assert!(!out.contains("Des changements non commités"));
+            assert!(!out.contains("Uncommitted changes"));
         }
 
         #[tokio::test]

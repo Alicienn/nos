@@ -1384,24 +1384,29 @@ impl nos_north::tls::Core for ServerCore {
         let name = name.to_owned();
         let revision = revision.map(str::to_owned);
         Box::pin(async move {
-            let module = self.schema_server.module_ref(&name);
-            let Some(module) = module.filter(|module| {
-                module.implemented
-                    && revision
-                        .as_ref()
-                        .is_none_or(|r| module.revision.as_ref() == Some(r))
-            }) else {
-                return Err(unconnected_operation_error(
-                    "get-schema : module/révision absent du schéma chargé",
-                ));
+            let in_schema = self.schema_server.module_ref(&name);
+            let exact = revision
+                .as_ref()
+                .and_then(|r| self.sources_yang.get(&(name.clone(), Some(r.clone()))));
+            let text = match (&revision, in_schema) {
+                (Some(_), _) if exact.is_some() => exact,
+                (Some(r), Some(module)) if module.revision.as_ref() == Some(r) => self
+                    .sources_yang
+                    .get(&(name.clone(), module.revision.clone()))
+                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
+                (None, Some(module)) => self
+                    .sources_yang
+                    .get(&(name.clone(), module.revision.clone()))
+                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
+                _ => {
+                    return Err(unconnected_operation_error(
+                        "get-schema : module/révision absent du schéma chargé",
+                    ));
+                }
             };
-            let Some(text) = self
-                .sources_yang
-                .get(&(name.clone(), module.revision.clone()))
-                .or_else(|| self.sources_yang.get(&(name.clone(), None)))
-            else {
+            let Some(text) = text else {
                 return Err(unconnected_operation_error(
-                    "get-schema : le chargeur J1-J3 ne conserve pas le texte source de ce module",
+                    "get-schema : le texte source de ce module n'est pas conservé",
                 ));
             };
             Ok(text.clone())

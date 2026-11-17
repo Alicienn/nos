@@ -231,9 +231,9 @@ fn test_alarm_purge_criteria() {
         t.raise(signal(active.clone(), AlarmSeverity::Critical, "c", 5)),
         Ok(LiftResult::New)
     );
-    assert_result_equal!(t.erase(&former, DateTime::from_nanos(11), "fin"), Ok(true));
+    assert_result_equal!(t.erase(&former, DateTime::from_nanos(11), "end"), Ok(true));
     assert_result_equal!(
-        t.erase(&recent_alarm, DateTime::from_nanos(31), "fin"),
+        t.erase(&recent_alarm, DateTime::from_nanos(31), "end"),
         Ok(true)
     );
     let criteria = PurgeCriteria {

@@ -1,0 +1,21 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="vlan-cfs-p1">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device>
+      <name>{$LOWER_NODE}</name>
+      <config>
+        <vlan-rfs xmlns="urn:example:rfs-vlan">
+          <name>{$LOWER_INSTANCE_KEY}</name>
+          <vlan-id>{vlan-id}</vlan-id>
+          <?foreach {endpoint}?>
+          <?if {contains(concat(',', $LOWER_DEVICES, ','), concat(',', device, ','))}?>
+          <member>
+            <device>{device}</device>
+            <port>{port}</port>
+          </member>
+          <?end?>
+          <?end?>
+        </vlan-rfs>
+      </config>
+    </device>
+  </devices>
+</config-template>

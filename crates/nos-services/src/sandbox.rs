@@ -3,7 +3,7 @@
 //!
 //! No `async`, no socket, no connection dependency in this file: the sandbox
 //! calls **the same** `CycleServices::compute` as production. The sandbox itself has no
-//! network, disk or store effect. The registered [`ServiceCallback`](crate::servicepoint::RappelService) callbacks
+//! network, disk or store effect. The registered [`ServiceCallback`](crate::servicepoint::ServiceCallback) callbacks
 //! do however run without confinement: they may perform external effects and keep
 //! their own state. Preferably use a registry dedicated to the sandbox.
 //!

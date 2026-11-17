@@ -1099,7 +1099,7 @@ async fn ceq_close_signals_uncommitted_inventory_changes() {
     t.line("end").await;
     let output = t.line("exit").await;
     assert!(
-        output.contains("inventaire") && output.contains("non commit"),
+        output.contains("inventory") && output.contains("Uncommitted"),
         "la fermeture dit que l'inventaire n'a pas été commité : {output:?}"
     );
     assert!(bench.core.calls().is_empty());
