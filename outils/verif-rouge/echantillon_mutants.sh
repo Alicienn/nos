@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Échantillon de mutation de fin de jalon (MVP, décision humaine du 2026-11-12, voir DECISIONS.md).
+# End-of-milestone mutation sample (MVP, human decision of 2026-11-12, see DECISIONS.md).
 #
-# Usage : outils/verif-rouge/echantillon_mutants.sh <crate> <révision-de-base> <seuil> [graine] [taille]
-#   <crate>              crate mutée (code critique : nos-txn, sécurité, réplication)
-#   <révision-de-base>   début du jalon : seul le code changé depuis cette révision est muté (--in-diff) ;
-#                        si rien n'a changé dans crates/<crate>/src, toute la crate est échantillonnée
-#   <seuil>              seuil du CLAUDE.md de la crate (80 pour nos-txn et la sécurité, 70 sinon)
-#   [graine]             graine du tirage (par défaut l'heure) ; elle est affichée pour pouvoir rejouer
-#   [taille]             nombre de mutants visé (50 par défaut)
-# Variable facultative FICHIERS : globs `-f` à passer à cargo-mutants (par exemple les fichiers de sécurité).
+# Usage: outils/verif-rouge/echantillon_mutants.sh <crate> <base-revision> <threshold> [seed] [size]
+#   <crate>              mutated crate (critical code: nos-txn, security, replication)
+#   <base-revision>      start of the milestone: only the code changed since this revision is mutated (--in-diff);
+#                        if nothing changed in crates/<crate>/src, the whole crate is sampled
+#   <threshold>          threshold from the crate's CLAUDE.md (80 for nos-txn and security, 70 otherwise)
+#   [seed]               seed of the draw (default: the time); it is printed so the draw can be replayed
+#   [size]               target number of mutants (50 by default)
+# Optional variable FICHIERS: `-f` globs to pass to cargo-mutants (for example the security files).
 #
-# Tirage : cargo-mutants coupe la liste des mutants en n tranches entrelacées (--sharding round-robin) ;
-# n = total / taille ; la tranche k = graine mod n est lancée. Seuls les tests de la crate mutée tournent.
-# Code de sortie : celui de score_mutants.py (0 si le score estimé atteint le seuil, 1 sinon, 2 si rien n'a tourné).
+# Draw: cargo-mutants cuts the list of mutants into n interleaved slices (--sharding round-robin);
+# n = total / size; slice k = seed mod n is run. Only the tests of the mutated crate run.
+# Exit code: that of score_mutants.py (0 if the estimated score reaches the threshold, 1 otherwise, 2 if nothing ran).
 set -u
 if [ $# -lt 3 ]; then
   sed -n '2,15p' "$0" >&2
@@ -20,9 +20,9 @@ if [ $# -lt 3 ]; then
 fi
 crate=$1
 base=$2
-seuil=$3
-graine=${4:-$(date +%s)}
-taille=${5:-50}
+threshold=$3
+seed=${4:-$(date +%s)}
+size=${5:-50}
 
 diff=$(mktemp)
 trap 'rm -f "$diff"' EXIT
@@ -38,16 +38,16 @@ done
 
 total=$(cargo mutants "${args[@]}" --list 2>/dev/null | grep -c .)
 if [ "$total" -eq 0 ]; then
-  echo "échantillon $crate : aucun mutant (base $base)"
+  echo "sample $crate: no mutant (base $base)"
   exit 2
 fi
-n=$(( (total + taille - 1) / taille ))
+n=$(( (total + size - 1) / size ))
 [ "$n" -lt 1 ] && n=1
-k=$(( graine % n ))
-echo "échantillon $crate : base $base, graine $graine, $total mutants, tranche $k/$n (environ $(( total / n )) mutants)"
+k=$(( seed % n ))
+echo "sample $crate: base $base, seed $seed, $total mutants, slice $k/$n (about $(( total / n )) mutants)"
 
-sortie="target/echantillon-mutants/$crate"
-rm -rf "$sortie"
-mkdir -p "$sortie"
-cargo mutants "${args[@]}" --shard "$k/$n" --sharding round-robin -o "$sortie" -- --no-tests=pass
-python3 outils/verif-rouge/score_mutants.py "$sortie" "$seuil"
+out="target/echantillon-mutants/$crate"
+rm -rf "$out"
+mkdir -p "$out"
+cargo mutants "${args[@]}" --shard "$k/$n" --sharding round-robin -o "$out" -- --no-tests=pass
+python3 outils/verif-rouge/score_mutants.py "$out" "$threshold"

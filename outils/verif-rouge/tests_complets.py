@@ -1,12 +1,12 @@
-"""Lance tous les tests d'une crate ou du workspace, sauf les tests en attente (CATALOGUE §1.11, WP004).
+"""Run all the tests of a crate or of the workspace, except the pending tests (CATALOGUE §1.11, WP004).
 
-Usage :
-  tests_complets.sh <options nextest>            (-p <crate>, --workspace, --profile banc...)
-  tests_complets.sh --py <dossier>               (tests pytest)
-  --dry-run                                       affiche la commande sans la lancer
+Usage:
+  tests_complets.sh <nextest options>            (-p <crate>, --workspace, --profile banc...)
+  tests_complets.sh --py <directory>             (pytest tests)
+  --dry-run                                       print the command without running it
 
-Régénère d'abord outils/ci/tests_en_attente.txt (tests_en_attente.py), puis lance
-`cargo nextest run <options> --no-tests=pass -E 'not (binary_id(<crate>::<cible>) | ...)'`.
+First regenerates outils/ci/tests_en_attente.txt (tests_en_attente.py), then runs
+`cargo nextest run <options> --no-tests=pass -E 'not (binary_id(<crate>::<target>) | ...)'`.
 """
 
 from __future__ import annotations
@@ -21,83 +21,86 @@ from typing import List, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tests_en_attente  # noqa: E402
 
-RE_TEST_RUST = re.compile(r"^crates/([^/]+)/tests/([^/]+)\.rs$")
-FICHIER_MACHINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests_attente_machine.txt")
+RE_RUST_TEST = re.compile(r"^crates/([^/]+)/tests/([^/]+)\.rs$")
+MACHINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests_attente_machine.txt")
 
 
-def tests_attente_machine(chemin: str = FICHIER_MACHINE) -> List[str]:
-    """Rend les entrées `fichier::test` de tests_attente_machine.txt (CATALOGUE §6 point 40), sans commentaires."""
-    if not os.path.isfile(chemin):
+def tests_attente_machine(path: str = MACHINE_FILE) -> List[str]:
+    """Return the `file::test` entries of tests_attente_machine.txt (CATALOGUE §6 point 40), without comments."""
+    # Name kept: called from outils/ci/filtre_nextest.py.
+    if not os.path.isfile(path):
         return []
-    entrees = []
-    with open(chemin, encoding="utf-8") as f:
-        for ligne in f:
-            ligne = ligne.split("#", 1)[0].strip()
-            if ligne:
-                entrees.append(ligne)
-    return entrees
+    entries = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                entries.append(line)
+    return entries
 
 
-def filtre_machine(entrees: List[str], racine: str = ".") -> List[str]:
-    """Expressions `(binary_id(c::t) & test(=nom))` des tests en attente de machine dont le fichier existe."""
+def machine_filter(entries: List[str], root: str = ".") -> List[str]:
+    """`(binary_id(c::t) & test(=name))` expressions of the machine-pending tests whose file exists."""
     ids = []
-    for e in entrees:
-        fichier, _, nom = e.partition("::")
-        m = RE_TEST_RUST.match(fichier.replace("\\", "/"))
-        if m and nom and os.path.isfile(os.path.join(racine, fichier)):
-            ids.append(f"(binary_id({m.group(1)}::{m.group(2)}) & test(={nom}))")
+    for e in entries:
+        file, _, name = e.partition("::")
+        m = RE_RUST_TEST.match(file.replace("\\", "/"))
+        if m and name and os.path.isfile(os.path.join(root, file)):
+            ids.append(f"(binary_id({m.group(1)}::{m.group(2)}) & test(={name}))")
     return ids
 
 
-def filtre_nextest(liste: List[str], racine: str = ".", machine: Optional[List[str]] = None) -> Optional[str]:
-    """Expression `not (binary_id(...) | ...)` des fichiers Rust de la liste, ou None.
+def filtre_nextest(lst: List[str], root: str = ".", machine: Optional[List[str]] = None) -> Optional[str]:
+    """`not (binary_id(...) | ...)` expression for the Rust files of the list, or None.
 
-    Seuls les fichiers qui existent sous `racine` comptent : nextest refuse un `binary_id` qui ne correspond à rien
-    (« no binary IDs matched »), donc une faute de frappe dans un `locked_tests` ferait échouer toute la commande.
+    Name kept: called from outils/ci/filtre_nextest.py.
+
+    Only files that exist under `root` count: nextest refuses a `binary_id` that matches nothing
+    ("no binary IDs matched"), so a typo in a `locked_tests` would make the whole command fail.
     """
     ids = []
-    for chemin in liste:
-        chemin = chemin.replace("\\", "/")
-        m = RE_TEST_RUST.match(chemin)
-        if m and os.path.isfile(os.path.join(racine, chemin)):
+    for path in lst:
+        path = path.replace("\\", "/")
+        m = RE_RUST_TEST.match(path)
+        if m and os.path.isfile(os.path.join(root, path)):
             ids.append(f"binary_id({m.group(1)}::{m.group(2)})")
-    ids += filtre_machine(machine or [], racine)
+    ids += machine_filter(machine or [], root)
     if not ids:
         return None
     return "not (" + " | ".join(ids) + ")"
 
 
-def commande_rust(
-    options: List[str], liste: List[str], racine: str = ".", machine: Optional[List[str]] = None
+def rust_command(
+    options: List[str], lst: List[str], root: str = ".", machine: Optional[List[str]] = None
 ) -> List[str]:
-    """Commande cargo nextest complète (`machine` : entrées de tests_attente_machine.txt à exclure)."""
+    """Complete cargo nextest command (`machine`: entries of tests_attente_machine.txt to exclude)."""
     cmd = ["cargo", "nextest", "run", *options, "--no-tests=pass"]
-    f = filtre_nextest(liste, racine, machine)
+    f = filtre_nextest(lst, root, machine)
     if f:
         cmd += ["-E", f]
     return cmd
 
 
-def commande_python(dossier: str, liste: List[str]) -> List[str]:
-    """Commande pytest avec un --ignore par fichier Python de la liste."""
-    cmd = [sys.executable, "-m", "pytest", "-q", dossier]
-    for chemin in liste:
-        if chemin.endswith(".py"):
-            cmd.append(f"--ignore={chemin}")
+def python_command(directory: str, lst: List[str]) -> List[str]:
+    """pytest command with one --ignore per Python file of the list."""
+    cmd = [sys.executable, "-m", "pytest", "-q", directory]
+    for path in lst:
+        if path.endswith(".py"):
+            cmd.append(f"--ignore={path}")
     return cmd
 
 
 def main(argv: List[str]) -> int:
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
-    liste = tests_en_attente.ecrire(os.getcwd())
+    lst = tests_en_attente.ecrire(os.getcwd())
     if argv[:1] == ["--py"]:
         if len(argv) != 2:
-            print("usage : tests_complets.sh --py <dossier>", file=sys.stderr)
+            print("usage: tests_complets.sh --py <directory>", file=sys.stderr)
             return 4
-        cmd = commande_python(argv[1], liste)
+        cmd = python_command(argv[1], lst)
     else:
-        cmd = commande_rust(argv, liste, os.getcwd(), tests_attente_machine())
+        cmd = rust_command(argv, lst, os.getcwd(), tests_attente_machine())
     if dry:
         print(" ".join(shlex.quote(a) for a in cmd))
         return 0
