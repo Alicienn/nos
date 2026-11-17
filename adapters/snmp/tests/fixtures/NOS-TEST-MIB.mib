@@ -1,0 +1,336 @@
+NOS-TEST-MIB DEFINITIONS ::= BEGIN
+
+-- Invented MIB for the NOS SNMP converter tests. It describes a project-authored synthetic model.
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE,
+    Integer32, Unsigned32, Counter32, Counter64, Gauge32, TimeTicks, IpAddress,
+    experimental
+        FROM SNMPv2-SMI
+    DisplayString, TruthValue, RowStatus
+        FROM SNMPv2-TC
+    NosTestName, NosTestState, NosTestFlags, NosTestPercent
+        FROM NOS-TEST-TYPES-MIB;
+
+nosTest MODULE-IDENTITY
+    LAST-UPDATED "202611170000Z"
+    ORGANIZATION "NOS project (test)"
+    CONTACT-INFO "none"
+    DESCRIPTION  "Invented test module with scalars, tables and a notification."
+    ::= { experimental 99998 }
+
+nosTestObjects       OBJECT IDENTIFIER ::= { nosTest 1 }
+nosTestNotifications OBJECT IDENTIFIER ::= { nosTest 2 }
+
+nosTestSystem        OBJECT IDENTIFIER ::= { nosTestObjects 1 }
+nosTestPorts         OBJECT IDENTIFIER ::= { nosTestObjects 2 }
+nosTestAddresses     OBJECT IDENTIFIER ::= { nosTestObjects 3 }
+
+-- Scalar group
+
+nosTestSysName OBJECT-TYPE
+    SYNTAX      NosTestName
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Name of the system."
+    ::= { nosTestSystem 1 }
+
+nosTestSysDescr OBJECT-TYPE
+    SYNTAX      DisplayString (SIZE (0..255))
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Free text description."
+    ::= { nosTestSystem 2 }
+
+nosTestSysEnabled OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Whether the system is enabled."
+    ::= { nosTestSystem 3 }
+
+nosTestSysUptime OBJECT-TYPE
+    SYNTAX      TimeTicks
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Time since the last restart."
+    ::= { nosTestSystem 4 }
+
+nosTestSysAddress OBJECT-TYPE
+    SYNTAX      IpAddress
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Management address."
+    ::= { nosTestSystem 5 }
+
+nosTestSysObjectId OBJECT-TYPE
+    SYNTAX      OBJECT IDENTIFIER
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Identifier of the system type."
+    ::= { nosTestSystem 6 }
+
+nosTestSysLoad OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Current load."
+    ::= { nosTestSystem 7 }
+
+nosTestSysRetries OBJECT-TYPE
+    SYNTAX      Unsigned32
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Number of retries."
+    ::= { nosTestSystem 8 }
+
+nosTestSysVlan OBJECT-TYPE
+    SYNTAX      Integer32 (1..4094)
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Management VLAN."
+    ::= { nosTestSystem 9 }
+
+nosTestSysMode OBJECT-TYPE
+    SYNTAX      INTEGER { auto(1), manual(2) }
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Operating mode."
+    ::= { nosTestSystem 10 }
+
+nosTestSysOptions OBJECT-TYPE
+    SYNTAX      BITS { alpha(0), beta(1), gamma(3) }
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Enabled options."
+    ::= { nosTestSystem 11 }
+
+nosTestSysPercent OBJECT-TYPE
+    SYNTAX      NosTestPercent
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "A threshold in percent."
+    ::= { nosTestSystem 12 }
+
+nosTestSysFlags OBJECT-TYPE
+    SYNTAX      NosTestFlags
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Colour flags."
+    ::= { nosTestSystem 13 }
+
+nosTestSysRxPackets OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Received packets."
+    ::= { nosTestSystem 14 }
+
+nosTestSysRxBytes OBJECT-TYPE
+    SYNTAX      Counter64
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Received bytes."
+    ::= { nosTestSystem 15 }
+
+nosTestSysPassword OBJECT-TYPE
+    SYNTAX      OCTET STRING (SIZE (0..32))
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Access password (write only in practice)."
+    ::= { nosTestSystem 16 }
+
+nosTestSysHttpPort OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..65535)
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Port of the web service."
+    ::= { nosTestSystem 17 }
+
+nosTestSysHTTPPort OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..65535)
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Second port, named so that it collides with the previous one."
+    ::= { nosTestSystem 18 }
+
+nosTestSysState OBJECT-TYPE
+    SYNTAX      NosTestState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Overall state."
+    ::= { nosTestSystem 19 }
+
+-- Table with one index column
+
+nosTestPortTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF NosTestPortEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Ports of the system."
+    ::= { nosTestPorts 1 }
+
+nosTestPortEntry OBJECT-TYPE
+    SYNTAX      NosTestPortEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One port."
+    INDEX       { nosTestPortIndex }
+    ::= { nosTestPortTable 1 }
+
+NosTestPortEntry ::= SEQUENCE {
+    nosTestPortIndex     Integer32,
+    nosTestPortName      NosTestName,
+    nosTestPortState     NosTestState,
+    nosTestPortMtu       Integer32,
+    nosTestPortRxOctets  Counter64,
+    nosTestPortSpeed     Gauge32,
+    nosTestPortRowStatus RowStatus
+}
+
+nosTestPortIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..65535)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Port index."
+    ::= { nosTestPortEntry 1 }
+
+nosTestPortName OBJECT-TYPE
+    SYNTAX      NosTestName
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Port name."
+    ::= { nosTestPortEntry 2 }
+
+nosTestPortState OBJECT-TYPE
+    SYNTAX      NosTestState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Port state."
+    ::= { nosTestPortEntry 3 }
+
+nosTestPortMtu OBJECT-TYPE
+    SYNTAX      Integer32 (68..9216)
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Maximum transmission unit."
+    ::= { nosTestPortEntry 4 }
+
+nosTestPortRxOctets OBJECT-TYPE
+    SYNTAX      Counter64
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Received octets."
+    ::= { nosTestPortEntry 5 }
+
+nosTestPortSpeed OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Current speed."
+    ::= { nosTestPortEntry 6 }
+
+nosTestPortRowStatus OBJECT-TYPE
+    SYNTAX      RowStatus
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Row status."
+    ::= { nosTestPortEntry 7 }
+
+-- Table that augments the previous one
+
+nosTestPortStatsTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF NosTestPortStatsEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Error statistics of the ports."
+    ::= { nosTestPorts 2 }
+
+nosTestPortStatsEntry OBJECT-TYPE
+    SYNTAX      NosTestPortStatsEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Statistics of one port."
+    AUGMENTS    { nosTestPortEntry }
+    ::= { nosTestPortStatsTable 1 }
+
+NosTestPortStatsEntry ::= SEQUENCE {
+    nosTestPortInErrors  Counter32,
+    nosTestPortOutErrors Counter32
+}
+
+nosTestPortInErrors OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Input errors."
+    ::= { nosTestPortStatsEntry 1 }
+
+nosTestPortOutErrors OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Output errors."
+    ::= { nosTestPortStatsEntry 2 }
+
+-- Table with two index columns
+
+nosTestAddrTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF NosTestAddrEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Addresses of the ports."
+    ::= { nosTestAddresses 1 }
+
+nosTestAddrEntry OBJECT-TYPE
+    SYNTAX      NosTestAddrEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One address of one port."
+    INDEX       { nosTestAddrPortIndex, nosTestAddrValue }
+    ::= { nosTestAddrTable 1 }
+
+NosTestAddrEntry ::= SEQUENCE {
+    nosTestAddrPortIndex    Integer32,
+    nosTestAddrValue        IpAddress,
+    nosTestAddrPrefixLength Unsigned32,
+    nosTestAddrRowStatus    RowStatus
+}
+
+nosTestAddrPortIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..65535)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Index of the port."
+    ::= { nosTestAddrEntry 1 }
+
+nosTestAddrValue OBJECT-TYPE
+    SYNTAX      IpAddress
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The address."
+    ::= { nosTestAddrEntry 2 }
+
+nosTestAddrPrefixLength OBJECT-TYPE
+    SYNTAX      Unsigned32 (0..32)
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Prefix length."
+    ::= { nosTestAddrEntry 3 }
+
+nosTestAddrRowStatus OBJECT-TYPE
+    SYNTAX      RowStatus
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Row status."
+    ::= { nosTestAddrEntry 4 }
+
+-- Notification
+
+nosTestPortChange NOTIFICATION-TYPE
+    OBJECTS     { nosTestPortName, nosTestPortState }
+    STATUS      current
+    DESCRIPTION "A port changed state."
+    ::= { nosTestNotifications 1 }
+
+END

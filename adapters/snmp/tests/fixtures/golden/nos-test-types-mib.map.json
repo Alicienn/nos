@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "mib": "NOS-TEST-TYPES-MIB",
+  "yang_module": "nos-test-types-mib",
+  "nodes": [],
+  "notifications": []
+}
