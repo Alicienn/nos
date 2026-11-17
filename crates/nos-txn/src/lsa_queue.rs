@@ -572,13 +572,13 @@ impl LsaQueueHandle {
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_store::engine::Store;
-/// use nos_txn::file_commits::{AlarmQueue, IdElement, AlarmQueueSignal};
+/// use nos_txn::commit_queue::{AlarmQueue, IdElement, AlarmQueueSignal};
 /// use nos_txn::lsa_queue::{LsaQueue, LsaSettings};
 ///
 /// struct NoopAlarm;
 /// impl AlarmQueueSignal for NoopAlarm {
-///     fn lever(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>, _: &str) {}
-///     fn effacer(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>) {}
+///     fn raise(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>, _: &str) {}
+///     fn erase(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>) {}
 /// }
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
