@@ -335,6 +335,43 @@ fn parse_device_results(reply: &str) -> Vec<LowerDeviceActionResult> {
 }
 
 /// Control characters replaced by spaces and the text cut on a character boundary.
+/// A node with nothing to return for a filter answers by repeating the filter: an empty element
+/// of each selected root, without its keys. For a list that is not valid data (the decoder refuses
+/// an entry without keys), and it means "no entry". When the whole content of `<data>` is such empty
+/// elements, the content is dropped; anything else is returned as it came.
+fn drop_filter_echo(reply: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(reply) else {
+        return reply.to_vec();
+    };
+    let Some(open_end) = text.find("<data").and_then(|start| {
+        text.get(start..)
+            .and_then(|rest| rest.find('>'))
+            .map(|end| start + end + 1)
+    }) else {
+        return reply.to_vec();
+    };
+    let Some(close) = text.rfind("</data>") else {
+        return reply.to_vec();
+    };
+    let Some(inner) = text.get(open_end..close) else {
+        return reply.to_vec();
+    };
+    let only_empty_elements = !inner.trim().is_empty()
+        && !inner.contains("</")
+        && inner
+            .split('>')
+            .filter(|piece| !piece.trim().is_empty())
+            .all(|piece| piece.trim_start().starts_with('<') && piece.ends_with('/'));
+    if !only_empty_elements {
+        return reply.to_vec();
+    }
+    let (head, tail) = (text.get(..open_end), text.get(close..));
+    match (head, tail) {
+        (Some(head), Some(tail)) => format!("{head}{tail}").into_bytes(),
+        _ => reply.to_vec(),
+    }
+}
+
 fn sanitize(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -586,7 +623,8 @@ impl NetconfLowerClient {
         let filter = Filter::Subtree(filter_xml.as_bytes().to_vec());
         let outcome = self
             .timed(session.get_config(IdDatastore::Running, Some(&filter)))
-            .await;
+            .await
+            .map(|reply| drop_filter_echo(&reply));
         Self::finish(session).await;
         outcome
     }
@@ -1048,6 +1086,21 @@ fn render_compare(report: &DeepCompareReport) -> ActionText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lsa_wiring_filter_echo_is_dropped_only_when_nothing_else_is_there() {
+        let echo = b"<data xmlns=\"urn:x\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></data>";
+        assert_eq!(
+            super::drop_filter_echo(echo),
+            b"<data xmlns=\"urn:x\"></data>"
+        );
+        let real = b"<data xmlns=\"urn:x\"><vlan-rfs xmlns=\"u\"><name>a</name></vlan-rfs></data>";
+        assert_eq!(super::drop_filter_echo(real), real);
+        let mixed = b"<data><a/><b><c>1</c></b></data>";
+        assert_eq!(super::drop_filter_echo(mixed), mixed);
+        let empty = b"<data/>";
+        assert_eq!(super::drop_filter_echo(empty), empty);
+    }
+
     use super::*;
     use nos_devices::inventory::CredentialsSource;
     use std::sync::atomic::{AtomicU32, Ordering};

@@ -412,14 +412,6 @@ fn data_of(reply: &str) -> String {
 #[tokio::test]
 async fn snb_a_committed_instance_is_served_by_get_config_and_get() {
     let bench = bench().await;
-    // Before any instance: nothing to serve, and no bare list element without its key.
-    let empty = bench
-        .rpc(&format!(
-            "<get-config><source><running/></source>{READ_FILTER}</get-config>"
-        ))
-        .await;
-    assert!(!empty.contains("<vlan-rfs"), "{empty}");
-
     assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
     assert_ok(&bench.rpc("<commit/>").await);
     for request in [

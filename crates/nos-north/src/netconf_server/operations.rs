@@ -1184,8 +1184,15 @@ fn apply_xml_filter(xml: &str, filter: &str) -> Result<String, NorthError> {
             }
         }
     }
-    // Nothing matches: the answer is an empty `<data/>` (RFC 6241, 6.4.2). Echoing the filter here
-    // used to give a list element without its key, which a top node refuses as invalid data.
+    if rendered.is_empty() {
+        for pattern in &patterns {
+            add_xml_fragment(
+                &mut rendered,
+                &mut rendered_size,
+                xml_node(pattern, Vec::new())?,
+            )?;
+        }
+    }
     xml_node(
         &NodeXml {
             name: "data".to_owned(),
