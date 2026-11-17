@@ -445,6 +445,14 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
         }
     });
+    if let Some(compat) = j4.compat.as_ref() {
+        // The service points (templates) and the service schemas of the package paths.
+        for path in &compat.package_paths {
+            if path.is_dir() {
+                base.load_package_services(path)?;
+            }
+        }
+    }
     let python_bridge = if let Some(compat) = j4.compat.as_ref() {
         Some(start_compat_j6(compat, &base).await?)
     } else {
