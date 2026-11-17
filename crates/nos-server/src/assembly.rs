@@ -169,6 +169,8 @@ pub struct ServerCore {
     candidate_plan_texts: Mutex<HashMap<nos_txn::tracked::IdTransaction, String>>,
     plans_candidate_expired: Mutex<BTreeSet<nos_txn::tracked::IdTransaction>>,
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
+    /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
+    lower_queue: Mutex<Option<Arc<LowerQueue>>>,
 }
 
 #[derive(Clone)]
@@ -208,6 +210,7 @@ impl ServerCore {
             candidate_plan_texts: Mutex::new(HashMap::new()),
             plans_candidate_expired: Mutex::new(BTreeSet::new()),
             cluster_node: Mutex::new(None),
+            lower_queue: Mutex::new(None),
         }
     }
 
@@ -1442,6 +1445,738 @@ impl nos_north::tls::Core for ServerCore {
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
+    }
+
+    fn commit_queued(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> nos_north::tls::FutureCore<'_, u64> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_commit_queued(&identity, request).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn queue_item_status(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::QueueItemStatus> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_queue_item_status(&identity, item_id).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn queue_item_rollback(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> nos_north::tls::FutureCore<'_, u64> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.lsa_queue_item_rollback(&identity, item_id).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn lsa_devices_action(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::LsaAction,
+        devices: Vec<String>,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::tls::LsaDeviceResult>> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .lsa_run_devices_action(&identity, action, devices)
+                .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+}
+
+/// Alias of the future returned by the queue executor.
+type LowerExecutionFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    nos_txn::commit_queue::TerminatedItem,
+                    nos_txn::errors::CommitQueueError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+/// What the executor needs to apply one queue item. The J8 queue stores the encoded plan of each
+/// device, but a plan computed at deposit time would be stale when an older item on the same device
+/// finishes first. The job therefore keeps the wanted configuration of each device and the executor
+/// plans again just before sending. The job is held in memory, keyed by the transaction of the item.
+struct LowerJob {
+    author: String,
+    message: String,
+    targets: Vec<(DeviceId, DataTree)>,
+}
+
+/// What an executed item left behind: the configuration of each changed device before the item
+/// (used by `queue-item-rollback`) and the devices that failed with a sanitized reason.
+#[derive(Clone, Default)]
+struct LowerOutcome {
+    previous: Vec<(DeviceId, DataTree)>,
+    failed: Vec<(DeviceId, String)>,
+}
+
+/// State shared between the facade and the scheduler task of the lower queue.
+struct LowerShared {
+    server: Arc<Server>,
+    jobs: Mutex<HashMap<nos_txn::tracked::IdTransaction, LowerJob>>,
+    outcomes: Mutex<HashMap<u64, LowerOutcome>>,
+}
+
+/// The J8 queue of this node with what the `nos-lsa` operations add around it.
+struct LowerQueue {
+    queue: nos_txn::commit_queue::CommitQueue,
+    shared: Arc<LowerShared>,
+    /// `(user, label)` to item number: the idempotence of `commit-queued`.
+    labels: Mutex<HashMap<(String, String), u64>>,
+    /// Serializes deposits so that a label is looked up and recorded atomically.
+    deposit_lock: tokio::sync::Mutex<()>,
+    _handle: nos_txn::commit_queue::QueueHandle,
+}
+
+/// Queue alarms go to the log: the alarm table belongs to the CLI assembly, not to this node core.
+struct LowerAlarms;
+
+impl nos_txn::commit_queue::AlarmQueueSignal for LowerAlarms {
+    fn raise(
+        &self,
+        alarm: nos_txn::commit_queue::AlarmQueue,
+        element: nos_txn::commit_queue::IdElement,
+        device: Option<&DeviceId>,
+        _text: &str,
+    ) {
+        tracing::warn!(?alarm, item = %element, device = ?device.map(DeviceId::as_str), "commit queue alarm");
+    }
+
+    fn erase(
+        &self,
+        alarm: nos_txn::commit_queue::AlarmQueue,
+        element: nos_txn::commit_queue::IdElement,
+        _device: Option<&DeviceId>,
+    ) {
+        tracing::debug!(?alarm, item = %element, "commit queue alarm cleared");
+    }
+}
+
+/// Submission context of the queue: the connector is not used by an asynchronous deposit.
+struct LowerContext(NetconfConnector);
+
+impl nos_txn::commit_queue::RepositoryContext<NetconfConnector> for LowerContext {
+    fn connector(&self) -> &NetconfConnector {
+        &self.0
+    }
+}
+
+struct LowerExecutor(Arc<LowerShared>);
+
+impl nos_txn::commit_queue::QueueExecutor<NetconfConnector> for LowerExecutor {
+    fn execute<'a>(
+        &'a self,
+        element: &'a nos_txn::commit_queue::ItemQueue,
+    ) -> LowerExecutionFuture<'a> {
+        Box::pin(self.0.run(element))
+    }
+}
+
+/// A failure text for a result or a log: bounded to 256 bytes, never empty.
+fn describe_failure(error: &dyn std::fmt::Display) -> String {
+    let mut text = error.to_string().replace(['\n', '\r'], " ");
+    if text.len() > 256 {
+        let mut cut = 256;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    if text.trim().is_empty() {
+        "the device refused the change".to_owned()
+    } else {
+        text
+    }
+}
+
+fn lsa_denial(label: nos_north::errors::ErrorLabel, message: &str) -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label,
+        path: None,
+        message: message.to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+fn lsa_queue_error(error: nos_txn::errors::CommitQueueError) -> NorthError {
+    NorthError::CommitQueue(Box::new(error))
+}
+
+impl LowerShared {
+    /// Applies one item: the devices one after the other in name order, each in its own transaction
+    /// (so a refusing device does not undo a healthy one), then the error policy decides:
+    /// `continue` goes on and keeps what was done, `rollback` restores the devices already changed,
+    /// `stop` halts the item and locks it. A transient device error is not retried here: it is
+    /// reported like any other failure of the device.
+    async fn run(
+        &self,
+        element: &nos_txn::commit_queue::ItemQueue,
+    ) -> Result<nos_txn::commit_queue::TerminatedItem, nos_txn::errors::CommitQueueError> {
+        use nos_txn::commit_queue::ErrorOption;
+        let job = self
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&element.transaction);
+        let Some(job) = job else {
+            return Err(nos_txn::errors::CommitQueueError::CorruptQueue {
+                reason: "the payload of the item is not held by this process".to_owned(),
+            });
+        };
+        let mut previous = Vec::new();
+        let mut applied = Vec::new();
+        let mut failed: Vec<(DeviceId, String)> = Vec::new();
+        for (id, wanted) in job.targets {
+            let before = self.current_tree(&id).await;
+            match self.apply_one(&id, wanted, &job.message, &job.author).await {
+                Ok(()) => {
+                    if let Some(tree) = before {
+                        previous.push((id.clone(), tree));
+                    }
+                    applied.push(id);
+                }
+                Err(reason) => {
+                    failed.push((id, reason));
+                    if element.option_error != ErrorOption::Continue {
+                        break;
+                    }
+                }
+            }
+        }
+        if !failed.is_empty() && element.option_error == ErrorOption::Rollback {
+            for (id, tree) in previous.iter().rev() {
+                if let Err(reason) = self
+                    .apply_one(id, tree.clone(), &job.message, &job.author)
+                    .await
+                {
+                    tracing::warn!(device = %id, "rollback of a device failed after a queue item error");
+                    failed.push((id.clone(), format!("rollback failed: {reason}")));
+                }
+            }
+            applied.clear();
+            previous.clear();
+        }
+        self.outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                element.id.0,
+                LowerOutcome {
+                    previous,
+                    failed: failed.clone(),
+                },
+            );
+        if element.option_error == ErrorOption::Stop
+            && let Some((device, reason)) = failed.first().cloned()
+        {
+            return Err(nos_txn::errors::CommitQueueError::SendFailed { device, reason });
+        }
+        Ok(nos_txn::commit_queue::TerminatedItem {
+            id: element.id,
+            when: now(),
+            succeeded_all: applied,
+            failed_items: failed,
+        })
+    }
+
+    /// The kept copy of a device, read before an item changes it.
+    async fn current_tree(&self, id: &DeviceId) -> Option<DataTree> {
+        let schema = self.server.models(id).await.ok()?;
+        self.server
+            .store
+            .read_config(id, &schema)
+            .ok()
+            .flatten()
+            .map(|config| config.tree)
+    }
+
+    /// Plans and applies the wanted configuration of one device; the commit author is the caller.
+    async fn apply_one(
+        &self,
+        id: &DeviceId,
+        wanted: DataTree,
+        message: &str,
+        author: &str,
+    ) -> Result<(), String> {
+        let plan = self
+            .server
+            .schedule_transaction(
+                vec![(id.clone(), ModificationTarget::Wanted(wanted))],
+                None,
+                None,
+            )
+            .await
+            .map_err(|e| describe_failure(&e))?;
+        self.server
+            .apply_transaction(&plan, Some(plan.fingerprint), message, author)
+            .await
+            .map(|_| ())
+            .map_err(|e| describe_failure(&e))
+    }
+}
+
+impl LowerQueue {
+    fn known_label(&self, user: &str, label: &str) -> Option<u64> {
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(user.to_owned(), label.to_owned()))
+            .copied()
+    }
+
+    fn remember_label(&self, user: &str, label: String, item: u64) {
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((user.to_owned(), label), item);
+    }
+}
+
+impl ServerCore {
+    /// The queue of the `nos-lsa` operations, opened and started on first use (the scheduler task
+    /// needs a running runtime, which `ServerCore::new` may not have).
+    fn lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
+        let mut slot = self
+            .lower_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let shared = Arc::new(LowerShared {
+            server: Arc::clone(&self.server),
+            jobs: Mutex::new(HashMap::new()),
+            outcomes: Mutex::new(HashMap::new()),
+        });
+        let queue = nos_txn::commit_queue::CommitQueue::open(
+            Arc::clone(&self.server.store),
+            nos_txn::commit_queue::QueueSettings::default(),
+            Arc::new(LowerAlarms),
+        )
+        .map_err(lsa_queue_error)?;
+        let handle = queue
+            .start::<NetconfConnector>(Arc::new(LowerExecutor(Arc::clone(&shared))))
+            .map_err(lsa_queue_error)?;
+        let lower = Arc::new(LowerQueue {
+            queue,
+            shared,
+            labels: Mutex::new(HashMap::new()),
+            deposit_lock: tokio::sync::Mutex::new(()),
+            _handle: handle,
+        });
+        *slot = Some(Arc::clone(&lower));
+        Ok(lower)
+    }
+
+    /// NACM call point of the `nos-lsa` operations (the whole node, no device path).
+    fn authorize_lsa(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::AccessAction,
+    ) -> Result<(), NorthError> {
+        let target = nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        nos_north::tls::Core::authorize(self, identity, action, &target)
+    }
+
+    /// Enqueues the wanted configurations and returns the number of the new item. Nothing is
+    /// written outside the queue: the devices change only when the executor reaches the item.
+    async fn lsa_deposit(
+        &self,
+        lower: &LowerQueue,
+        author: &str,
+        message: String,
+        mode: nos_txn::commit_queue::Mode,
+        option_error: nos_txn::commit_queue::ErrorOption,
+        targets: Vec<(DeviceId, DataTree)>,
+    ) -> Result<u64, NorthError> {
+        let plan = self
+            .server
+            .schedule_transaction(
+                targets
+                    .into_iter()
+                    .map(|(id, tree)| (id, ModificationTarget::Wanted(tree)))
+                    .collect(),
+                None,
+                None,
+            )
+            .await?;
+        // The plan only gives the queue its devices and an identifier; the executor plans again.
+        self.server
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&plan.id);
+        let plan_id = plan.id;
+        let job = LowerJob {
+            author: author.to_owned(),
+            message,
+            targets: plan
+                .devices
+                .iter()
+                .filter(|device| !device.plan.is_empty())
+                .map(|device| (device.sequence.device.clone(), device.plan.desired.clone()))
+                .collect(),
+        };
+        // The job is in place before the deposit: the scheduler may pick the item at once.
+        lower
+            .shared
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plan_id, job);
+        let options = nos_txn::commit_queue::QueueOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: Some(mode),
+            option_error: Some(option_error),
+            lock: false,
+            block_the_others: false,
+            synchronous_timeout: None,
+        };
+        let context = LowerContext(NetconfConnector::new());
+        match lower.queue.deposit(&context, plan, options).await {
+            Ok(nos_txn::commit_queue::Deposition::Identifier(id)) => Ok(id.0),
+            Ok(nos_txn::commit_queue::Deposition::Finished(item)) => Ok(item.id.0),
+            Err(error) => {
+                lower
+                    .shared
+                    .jobs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&plan_id);
+                Err(lsa_queue_error(error))
+            }
+        }
+    }
+
+    async fn lsa_commit_queued(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> Result<u64, NorthError> {
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
+        self.keep_cluster_write()?;
+        let lower = self.lower_queue()?;
+        let _serial = lower.deposit_lock.lock().await;
+        let label = request.label.clone().filter(|label| !label.is_empty());
+        if let Some(label) = &label
+            && let Some(item) = lower.known_label(&identity.name, label)
+        {
+            return Ok(item);
+        }
+        let _cycle = self.candidate_cycle.lock().await;
+        self.verify_candidate_lock(identity)?;
+        let mut candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.clone()))
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        if candidates.is_empty() {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "candidate holds no device configuration",
+            ));
+        }
+        // No freshness check against running: the item is planned again when it is executed, and an
+        // older queued item may still be waiting to change the same devices (the candidate is then
+        // legitimately older than running). The last queued candidate wins, as in a commit queue.
+        let mut message = "commit-queued".to_owned();
+        if let Some(comment) = &request.comment {
+            message.push_str(&format!(" comment {comment}"));
+        }
+        if let Some(label) = &label {
+            message.push_str(&format!(" label {label}"));
+        }
+        let mode = if request.atomic {
+            nos_txn::commit_queue::Mode::Atomic
+        } else {
+            nos_txn::commit_queue::Mode::NotAtomic
+        };
+        let item = self
+            .lsa_deposit(
+                &lower,
+                &identity.name,
+                message,
+                mode,
+                queue_error_option(request.error_option),
+                candidates
+                    .iter()
+                    .map(|(id, state)| (id.clone(), state.tree.clone()))
+                    .collect(),
+            )
+            .await?;
+        // The candidate is consumed by the deposit, as by a direct commit.
+        {
+            let mut stored = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, _) in &candidates {
+                stored.remove(id);
+            }
+        }
+        self.invalidate_candidate_plans();
+        if let Some(label) = label {
+            lower.remember_label(&identity.name, label, item);
+        }
+        Ok(item)
+    }
+
+    async fn lsa_queue_item_status(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> Result<nos_north::tls::QueueItemStatus, NorthError> {
+        use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
+        use nos_txn::commit_queue::{IdElement, ItemState, WaitResult};
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Read)?;
+        let lower = self.lower_queue()?;
+        let id = IdElement(item_id);
+        let failed_of = |failed: &[(DeviceId, String)]| {
+            failed
+                .iter()
+                .map(|(device, reason)| LsaFailedDevice {
+                    name: device.as_str().to_owned(),
+                    reason: reason.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let status = |state, waiting_for, failed_devices| QueueItemStatus {
+            state,
+            waiting_for,
+            failed_devices,
+        };
+        match lower.queue.state(id) {
+            Some(ItemState::Waiting { wait }) => {
+                // The stored list is the one of the deposit: keep the items still in the queue.
+                let waiting_for = wait
+                    .iter()
+                    .filter(|older| lower.queue.state(**older).is_some())
+                    .map(|older| older.0)
+                    .collect::<Vec<_>>();
+                let state = if waiting_for.is_empty() {
+                    QueueItemState::Executing
+                } else {
+                    QueueItemState::Waiting
+                };
+                Ok(status(state, waiting_for, Vec::new()))
+            }
+            Some(ItemState::InProgress) => {
+                Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
+            }
+            Some(ItemState::Locked { .. }) => {
+                let failed = lower
+                    .shared
+                    .outcomes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&item_id)
+                    .map(|outcome| failed_of(&outcome.failed))
+                    .unwrap_or_default();
+                Ok(status(QueueItemState::Locked, Vec::new(), failed))
+            }
+            None => match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
+                Ok(WaitResult::Finished(item)) => {
+                    let state = if item.failed_items.is_empty() {
+                        QueueItemState::Completed
+                    } else {
+                        QueueItemState::Failed
+                    };
+                    Ok(status(state, Vec::new(), failed_of(&item.failed_items)))
+                }
+                Ok(WaitResult::Timeout) => {
+                    Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
+                }
+                Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::DataMissing,
+                    "unknown queue item",
+                )),
+                Err(error) => Err(lsa_queue_error(error)),
+            },
+        }
+    }
+
+    async fn lsa_queue_item_rollback(
+        &self,
+        identity: &nos_north::tls::Identity,
+        item_id: u64,
+    ) -> Result<u64, NorthError> {
+        use nos_txn::commit_queue::{IdElement, WaitResult};
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
+        self.keep_cluster_write()?;
+        let lower = self.lower_queue()?;
+        let _serial = lower.deposit_lock.lock().await;
+        let id = IdElement(item_id);
+        let unknown = || {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::DataMissing,
+                "unknown queue item",
+            )
+        };
+        let not_completed = || {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "the queue item is not completed",
+            )
+        };
+        if lower.queue.state(id).is_some() {
+            return Err(not_completed());
+        }
+        let finished = match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
+            Ok(WaitResult::Finished(item)) => item,
+            Ok(WaitResult::Timeout) => return Err(not_completed()),
+            Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => return Err(unknown()),
+            Err(error) => return Err(lsa_queue_error(error)),
+        };
+        if !finished.failed_items.is_empty() {
+            return Err(not_completed());
+        }
+        // The previous configurations are kept in memory: an item executed by an earlier run of the
+        // process cannot be rolled back.
+        let previous = lower
+            .shared
+            .outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item_id)
+            .map(|outcome| outcome.previous.clone())
+            .ok_or_else(unknown)?;
+        self.lsa_deposit(
+            &lower,
+            &identity.name,
+            format!("queue-item-rollback {item_id}"),
+            nos_txn::commit_queue::Mode::Atomic,
+            nos_txn::commit_queue::ErrorOption::Rollback,
+            previous,
+        )
+        .await
+    }
+
+    async fn lsa_run_devices_action(
+        &self,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::LsaAction,
+        devices: Vec<String>,
+    ) -> Result<Vec<nos_north::tls::LsaDeviceResult>, NorthError> {
+        use nos_devices::drifts::SyncState;
+        use nos_north::tls::{LsaAction, LsaDeviceResult, LsaDeviceStatus};
+        self.authorize_lsa(identity, action.access())?;
+        if action == LsaAction::SyncFrom {
+            self.keep_cluster_write()?;
+        }
+        let names = if devices.is_empty() {
+            self.server
+                .list_devices()
+                .await?
+                .into_iter()
+                .map(|device| device.id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        } else {
+            let mut seen = BTreeSet::new();
+            devices
+                .into_iter()
+                .filter(|name| seen.insert(name.clone()))
+                .collect()
+        };
+        let result = |device: String, status, diff, reason| LsaDeviceResult {
+            device,
+            status,
+            diff,
+            reason,
+        };
+        let mut results = Vec::with_capacity(names.len());
+        for name in names {
+            let Ok(id) = DeviceId::new(&name) else {
+                results.push(result(
+                    name,
+                    LsaDeviceStatus::Error,
+                    None,
+                    Some("invalid device name".to_owned()),
+                ));
+                continue;
+            };
+            let entry = match action {
+                LsaAction::SyncFrom => {
+                    match self.server.sync_from_internal(&id, &identity.name).await {
+                        Ok(_) => result(name, LsaDeviceStatus::Ok, None, None),
+                        Err(error) => result(
+                            name,
+                            LsaDeviceStatus::Error,
+                            None,
+                            Some(describe_failure(&error)),
+                        ),
+                    }
+                }
+                LsaAction::CheckSync | LsaAction::CompareConfig => {
+                    match self.server.verify_internal_drifts(&id).await {
+                        Ok(report) => match report.state {
+                            SyncState::InPhase => result(name, LsaDeviceStatus::InSync, None, None),
+                            SyncState::Drift => {
+                                let diff =
+                                    (action == LsaAction::CompareConfig).then(|| report.text());
+                                result(name, LsaDeviceStatus::OutOfSync, diff, None)
+                            }
+                            SyncState::NeverSynced => result(
+                                name,
+                                LsaDeviceStatus::Unknown,
+                                None,
+                                Some("the device was never synchronized".to_owned()),
+                            ),
+                        },
+                        Err(error) => result(
+                            name,
+                            LsaDeviceStatus::Unknown,
+                            None,
+                            Some(describe_failure(&error)),
+                        ),
+                    }
+                }
+            };
+            results.push(entry);
+        }
+        Ok(results)
+    }
+}
+
+fn queue_error_option(
+    option: nos_north::tls::LsaErrorOption,
+) -> nos_txn::commit_queue::ErrorOption {
+    match option {
+        nos_north::tls::LsaErrorOption::Continue => nos_txn::commit_queue::ErrorOption::Continue,
+        nos_north::tls::LsaErrorOption::Rollback => nos_txn::commit_queue::ErrorOption::Rollback,
+        nos_north::tls::LsaErrorOption::Stop => nos_txn::commit_queue::ErrorOption::Stop,
     }
 }
 
@@ -5294,6 +6029,52 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // exigence: NSO-TXN-COMMITQUEUE-22
+    #[test]
+    fn lsa_lower_failure_text_is_bounded_single_line_and_never_empty() {
+        let long = "é".repeat(400);
+        let text = describe_failure(&long);
+        assert!(text.len() <= 256);
+        assert!(text.chars().all(|c| c == 'é'));
+        assert_eq!(
+            describe_failure(&"first\nsecond"),
+            "first second".to_owned()
+        );
+        assert!(!describe_failure(&"  ").is_empty());
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-05
+    #[test]
+    fn lsa_lower_error_option_maps_to_the_queue_policy() {
+        use nos_north::tls::LsaErrorOption;
+        use nos_txn::commit_queue::ErrorOption;
+        assert_eq!(
+            queue_error_option(LsaErrorOption::Continue),
+            ErrorOption::Continue
+        );
+        assert_eq!(
+            queue_error_option(LsaErrorOption::Rollback),
+            ErrorOption::Rollback
+        );
+        assert_eq!(queue_error_option(LsaErrorOption::Stop), ErrorOption::Stop);
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-06
+    #[test]
+    fn lsa_lower_denial_carries_the_requested_label() {
+        let outcome = lsa_denial(
+            nos_north::errors::ErrorLabel::DataMissing,
+            "unknown queue item",
+        );
+        assert!(matches!(
+            outcome,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::DataMissing,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn assembly_write_points_guarded_by_node() {
