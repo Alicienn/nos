@@ -677,8 +677,8 @@ fn v01_verification_syntax_scenario() {
         "kit_profil_nominal",
     ] {
         assert!(
-            text.contains(&format!("VALIDE {name}")),
-            "{name} doit être déclaré VALIDE : {text}"
+            text.contains(&format!("VALID {name}")),
+            "{name} doit être déclaré VALID : {text}"
         );
     }
 
@@ -690,14 +690,14 @@ fn v01_verification_syntax_scenario() {
         assert_eq!(code, 2, "{file} doit être refusé : {text}");
         assert!(
             text.lines()
-                .any(|l| l.contains(file) && l.contains("étape etape_fautive")),
+                .any(|l| l.contains(file) && l.contains("step etape_fautive")),
             "{file} : une ligne doit citer le fichier et l'étape fautive : {text}"
         );
         assert!(
-            !text.contains("étape etape_saine"),
+            !text.contains("step etape_saine"),
             "{file} : l'étape saine ne doit pas être accusée : {text}"
         );
-        assert!(!text.contains("VALIDE"), "{file} : {text}");
+        assert!(!text.contains("VALID"), "{file} : {text}");
     }
 
     // Unreadable YAML: refused, file cited.

@@ -1963,8 +1963,8 @@ fn binary_execution() {
     assert_eq!(code, 1, "{text}");
     assert!(
         text.lines()
-            .any(|l| l.trim_start().starts_with("ECHEC echec_attendu étape lire")),
-        "ligne « ECHEC echec_attendu étape lire » attendue : {text}"
+            .any(|l| l.trim_start().starts_with("FAILED echec_attendu step lire")),
+        "ligne « FAILED echec_attendu step lire » attendue : {text}"
     );
 
     let (code, text) = launch(
