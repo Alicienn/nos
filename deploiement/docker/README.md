@@ -1,28 +1,28 @@
-# Image Docker de `nos-server`
+# Docker image of `nos-server`
 
-## Construction
+## Build
 
-Depuis la racine du dépôt :
+From the repository root:
 
 ```sh
 docker build -t nos-server:essai -f deploiement/docker/Dockerfile .
 ```
 
-La première étape compile le workspace en release. L'image d'exécution contient
-le binaire, Python 3.12, `grpcio` 1.85.1, `protobuf` 7.36.2 et le paquet local
-`ncs`. Aucun paquet d'équipement, fichier de configuration, certificat, clé ou
-identifiant n'est ajouté à l'image. L'utilisateur est `nos` (UID système non nul).
+The first stage compiles the workspace in release mode. The runtime image contains
+the binary, Python 3.12, `grpcio` 1.85.1, `protobuf` 7.36.2 and the local
+`ncs` package. No device package, configuration file, certificate, key or
+credential is added to the image. The user is `nos` (non-zero system UID).
 
-Les références des images de base utilisent actuellement des tags de version.
-La spec demande des empreintes de registre `@sha256`; cette value doit être
-figée par l'orchestrateur depuis un registre approuvé avant publication.
+The base image references currently use version tags.
+The spec asks for `@sha256` registry digests; this value must be
+pinned by the orchestrator from an approved registry before publication.
 
-## Démarrer un nœud
+## Starting a node
 
-Monter un fichier de configuration J4/J6 à `/etc/nos/config.yaml` et les
-certificats aux chemins qu'il déclare. Le volume `/var/lib/nos` conserve les
-données. Exemple de lancement (les fichiers de certificats sont créés hors de
-l'image) :
+Mount a J4/J6 configuration file at `/etc/nos/config.yaml` and the
+certificates at the paths it declares. The `/var/lib/nos` volume keeps the
+data. Example launch (the certificate files are created outside the
+image):
 
 ```sh
 docker run --rm \
@@ -33,28 +33,28 @@ docker run --rm \
   nos-server:essai
 ```
 
-Les portes de service sont RESTCONF/JSON-RPC HTTPS (`8888`), NETCONF SSH (`830`)
-et CLI SSH (`2024`). Prometheus écoute sur `9464`. Le port `9333` est réservé à
-la réplication dans la topologie J8 ; aucun transport Raft n'est raccordé au
-binaire de ce checkout.
+The service ports are RESTCONF/JSON-RPC over HTTPS (`8888`), NETCONF over SSH (`830`)
+and CLI over SSH (`2024`). Prometheus listens on `9464`. Port `9333` is reserved for
+replication in the J8 topology; no Raft transport is wired into the
+binary of this checkout.
 
-La commande `nos-server --version` n'est pas encore implémentée. Pour inspecter
-le binaire, utiliser `nos-server servir --help` ou `nos-server --help`.
+The `nos-server --version` command is not implemented yet. To inspect
+the binary, use `nos-server servir --help` or `nos-server --help`.
 
-## Topologie à trois processus
+## Three-process topology
 
-`compose-grappe.yaml` décrit trois processus sur un réseau privé et avec un
-volume par instance. Il ne constitue pas une grappe répliquée : le module
-`crates/nos-server/src/cluster.rs` est vide dans cette révision et aucune
-élection, réplication ou bascule n'est disponible. Lancer ce fichier ne prouve
-donc pas les scénarios de disponibilité demandés par WP821.
+`compose-grappe.yaml` describes three processes on a private network, with one
+volume per instance. It is not a replicated cluster: the module
+`crates/nos-server/src/cluster.rs` is empty in this revision and no
+election, replication or failover is available. Launching this file therefore does not prove
+the availability scenarios required by WP821.
 
-Les certificats de test doivent être générés localement par
-`test-image.sh`; ils restent dans un répertoire temporaire et ne sont jamais
-inclus dans l'image. Ne pas utiliser cette configuration de test en production.
+The test certificates must be generated locally by
+`test-image.sh`; they stay in a temporary directory and are never
+included in the image. Do not use this test configuration in production.
 
-## Mise à jour
+## Update
 
-Reconstruire l'image avec une étiquette de version explicite, vérifier le
-nouveau binaire, sauvegarder le volume de données, puis redémarrer le service.
-Les montages de configuration et de certificats restent gérés par l'opérateur.
+Rebuild the image with an explicit version tag, check the
+new binary, back up the data volume, then restart the service.
+The configuration and certificate mounts remain managed by the operator.
