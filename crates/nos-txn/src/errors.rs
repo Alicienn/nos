@@ -1291,6 +1291,150 @@ pub enum ProposalError {
     },
 }
 
+/// Typed errors for external transaction participants (J11, WP1101).
+///
+/// Kept separate from [`TxnError`] so exhaustive `match` arms on `TxnError` in `nos-north`
+/// remain intact; [`ExternalTxnError::into_txn_error`] converts into [`TxnError`] for
+/// transaction callers.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ExternalTxnError {
+    /// External participant failed during `prepare`.
+    #[error("device {device}: external prepare failed: {reason}")]
+    ExternalPrepareFailed {
+        /// Target device identifier.
+        device: DeviceId,
+        /// Sanitized failure reason.
+        reason: String,
+    },
+
+    /// External participant failed during `commit`.
+    #[error("device {device}: external commit failed: {reason}")]
+    ExternalCommitFailed {
+        /// Target device identifier.
+        device: DeviceId,
+        /// Sanitized failure reason.
+        reason: String,
+        /// Effect on device configuration.
+        effect: EffectOnDevice,
+    },
+
+    /// External participant failed during `revert`.
+    #[error("device {device}: external revert failed: {reason}")]
+    ExternalRevertFailed {
+        /// Target device identifier.
+        device: DeviceId,
+        /// Sanitized failure reason.
+        reason: String,
+        /// Effect on device configuration.
+        effect: EffectOnDevice,
+    },
+
+    /// Participant offers only `BestEffort` guarantee and transaction does not allow it.
+    #[error(
+        "device {device}: best-effort guarantee ({guarantee}) refused unless allow_best_effort is set"
+    )]
+    BestEffortRefused {
+        /// Target device identifier.
+        device: DeviceId,
+        /// Guarantee label.
+        guarantee: String,
+    },
+
+    /// External device is out of sync with the stored copy.
+    #[error("device {device}: external device is out of sync: {reason}")]
+    ExternalOutOfSync {
+        /// Target device identifier.
+        device: DeviceId,
+        /// Sanitized mismatch summary.
+        reason: String,
+    },
+
+    /// Revert requested on a `BestEffort` participant that does not support rollback.
+    #[error("device {device}: revert is not supported by this participant")]
+    RevertUnsupported {
+        /// Target device identifier.
+        device: DeviceId,
+    },
+}
+
+impl ExternalTxnError {
+    /// Returns the effect of this external participant failure on the device configuration.
+    ///
+    /// ```
+    /// use nos_store::engine::DeviceId;
+    /// use nos_txn::errors::{EffectOnDevice, ExternalTxnError};
+    ///
+    /// # fn example() -> Result<(), nos_store::errors::StorageError> {
+    /// let e = ExternalTxnError::BestEffortRefused {
+    ///     device: DeviceId::new("r1")?,
+    ///     guarantee: "best-effort".to_owned(),
+    /// };
+    /// assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
+    /// # Ok(()) }
+    /// ```
+    pub fn effect_on_device(&self) -> EffectOnDevice {
+        match self {
+            Self::ExternalPrepareFailed { .. }
+            | Self::BestEffortRefused { .. }
+            | Self::ExternalOutOfSync { .. }
+            | Self::RevertUnsupported { .. } => EffectOnDevice::Unchanged,
+            Self::ExternalCommitFailed { effect, .. }
+            | Self::ExternalRevertFailed { effect, .. } => *effect,
+        }
+    }
+
+    /// Maps an [`ExternalTxnError`] into [`TxnError`] without changing existing variants.
+    pub fn into_txn_error(self) -> TxnError {
+        let effect = self.effect_on_device();
+        match self {
+            Self::ExternalPrepareFailed { device, reason } => TxnError::DeviceFailure {
+                device,
+                step: "prepare".to_owned(),
+                source: Box::new(ConnectionError::DeniedOperation { reason }),
+                effect,
+            },
+            Self::ExternalCommitFailed {
+                device,
+                reason,
+                effect,
+            } => TxnError::DeviceFailure {
+                device,
+                step: "commit".to_owned(),
+                source: Box::new(ConnectionError::DeniedOperation { reason }),
+                effect,
+            },
+            Self::ExternalRevertFailed {
+                device,
+                reason,
+                effect,
+            } => TxnError::DeviceFailure {
+                device,
+                step: "revert".to_owned(),
+                source: Box::new(ConnectionError::DeniedOperation { reason }),
+                effect,
+            },
+            Self::BestEffortRefused { device, guarantee } => TxnError::InvalidSettings {
+                field: "allow_best_effort".to_owned(),
+                reason: format!("device {device}: guarantee {guarantee} refused"),
+            },
+            Self::ExternalOutOfSync { device, reason } => TxnError::DeviceFailure {
+                device,
+                step: "check_sync".to_owned(),
+                source: Box::new(ConnectionError::DeniedOperation { reason }),
+                effect: EffectOnDevice::Unchanged,
+            },
+            Self::RevertUnsupported { device } => TxnError::DeviceFailure {
+                device,
+                step: "revert".to_owned(),
+                source: Box::new(ConnectionError::DeniedOperation {
+                    reason: "revert is not supported".to_owned(),
+                }),
+                effect: EffectOnDevice::Unchanged,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

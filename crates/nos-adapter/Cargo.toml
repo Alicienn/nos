@@ -1,0 +1,40 @@
+[package]
+name = "nos-adapter"
+description = "Multi-protocol southbound adapters (gRPC nos.adapter.v1, supervision, transactional integration, built-in adapters)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-yang = { path = "../nos-yang" }
+nos-data = { path = "../nos-data" }
+nos-store = { path = "../nos-store" }
+nos-txn = { path = "../nos-txn" }
+nos-devices = { path = "../nos-devices" }
+nos-connect = { path = "../nos-connect" }
+tokio.workspace = true
+tonic.workspace = true
+prost.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+yaml_serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+russh.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true
+
+[dev-dependencies]
+nos-testkit = { path = "../nos-testkit" }
+proptest.workspace = true
+tracing-subscriber.workspace = true
