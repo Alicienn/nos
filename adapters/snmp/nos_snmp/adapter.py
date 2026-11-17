@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
@@ -25,12 +27,14 @@ from nos_adapter import (
     RollbackStrategy,
     ValidationFailed,
 )
-from nos_snmp import reader
+from nos_snmp import reader, writer
 from nos_snmp.config import SETTINGS_SCHEMA, SnmpSettings, parse_credentials, parse_settings
-from nos_snmp.mapping import MapFile, list_models, load_model
+from nos_snmp.mapping import MapFile, YangLoader, list_models, load_model
 from nos_snmp.snmp_client import SnmpSession, open_session
 
 ADAPTER_VERSION = "0.1.0"
+MAX_PREPARED = 1024
+MAX_REVERTED = 4096
 SIGNATURE = FingerprintKind.DEVICE_SIGNATURE
 CONFIG_HASH = FingerprintKind.HASH_OF_CONFIG
 
@@ -55,6 +59,7 @@ class _Device:
     session: SnmpSession
     settings: SnmpSettings
     models: list[MapFile]
+    loader: YangLoader
 
 
 class SnmpAdapter(Adapter):
@@ -63,6 +68,8 @@ class SnmpAdapter(Adapter):
     def __init__(self, package_dir: str | None = None) -> None:
         self._package_dir = package_dir or package_directory()
         self._devices: dict[str, _Device] = {}
+        self._prepared: OrderedDict[tuple[str, str], tuple[str, writer.SetPlan]] = OrderedDict()
+        self._reverted: OrderedDict[tuple[str, str], None] = OrderedDict()
 
     def _device(self, device: str) -> _Device:
         found = self._devices.get(device)
@@ -112,13 +119,20 @@ class SnmpAdapter(Adapter):
         previous = self._devices.pop(device, None)
         if previous is not None:
             await previous.session.close()
-        self._devices[device] = _Device(session, parsed, models)
+        self._forget(device)
+        self._devices[device] = _Device(session, parsed, models, YangLoader(os.path.join(self._package_dir, "yang")))
 
     async def disconnect(self, device: str) -> None:
         """Close the session of `device`."""
         found = self._devices.pop(device, None)
+        self._forget(device)
         if found is not None:
             await found.session.close()
+
+    def _forget(self, device: str) -> None:
+        """Drop the plans prepared for `device`."""
+        for key in [key for key in self._prepared if key[0] == device]:
+            del self._prepared[key]
 
     async def get_config(self, device: str, filter: list[str]) -> dict[str, Any]:
         """Read configuration nodes."""
@@ -146,20 +160,46 @@ class SnmpAdapter(Adapter):
         desired_config: dict[str, Any] | None,
         dry_run: bool,
     ) -> Plan:
-        """Validate the changes and record previous values."""
-        raise NotSupported("writing to SNMP devices is not available yet")
+        """Validate the changes and record previous values; no SET is sent."""
+        found = self._device(device)
+        self._prepared.pop((device, transaction_id), None)
+        plan = await writer.plan_changes(found.session, found.models, changes, found.settings.row_creation, found.loader)
+        token = ""
+        if plan.varbinds and not dry_run:
+            token = secrets.token_hex(16)
+            self._prepared[(device, transaction_id)] = (token, plan)
+            while len(self._prepared) > MAX_PREPARED:
+                self._prepared.popitem(last=False)
+        return Plan(token=token, steps=plan.steps, nothing_to_do=not plan.varbinds, warnings=plan.warnings)
 
     async def commit(self, device: str, transaction_id: str, token: str) -> CommitResult:
-        """Send the SETs."""
-        raise NotSupported("writing to SNMP devices is not available yet")
+        """Send the SETs; the plan is single-use."""
+        found = self._device(device)
+        entry = self._prepared.pop((device, transaction_id), None)
+        if entry is None or not token or not secrets.compare_digest(entry[0], token):
+            raise ValidationFailed("no prepared plan matches this transaction and token")
+        plan = entry[1]
+        await writer.check_current(found.session, plan)
+        count, revert_token = await writer.apply_plan(found.session, plan)
+        return CommitResult(revert_token=revert_token, steps_applied=count)
 
     async def abort(self, device: str, transaction_id: str, token: str) -> None:
         """Drop the plan."""
-        raise NotSupported("writing to SNMP devices is not available yet")
+        entry = self._prepared.get((device, transaction_id))
+        if entry is not None and token and secrets.compare_digest(entry[0], token):
+            del self._prepared[(device, transaction_id)]
 
     async def revert(self, device: str, transaction_id: str, revert_token: str) -> None:
-        """Write the previous values back."""
-        raise NotSupported("writing to SNMP devices is not available yet")
+        """Write the previous values back; a token already reverted is a success and sends nothing."""
+        found = self._device(device)
+        key = (device, hashlib.sha256(f"{transaction_id}|{revert_token}".encode("utf-8", "replace")).hexdigest())
+        if key in self._reverted:
+            return
+        sequence = writer.decode_revert(revert_token, found.models)
+        await writer.undo_plan(found.session, sequence)
+        self._reverted[key] = None
+        while len(self._reverted) > MAX_REVERTED:
+            self._reverted.popitem(last=False)
 
     async def fingerprint(self, device: str) -> FingerprintValue:
         """Hash of the configuration, or the change-indicator value."""
