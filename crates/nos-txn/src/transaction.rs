@@ -1346,10 +1346,44 @@ impl Transaction {
                     ) || presents.contains(&error.path.to_string())
                 });
                 if !report.errors.is_empty() {
-                    return Err(TxnError::DeviceValidationDenied {
-                        device: id.clone(),
-                        report,
+                    // A violation already present in the synchronized configuration (the
+                    // device itself accepted it) and left alone by this transaction does not
+                    // block the commit: the device decides on what the transaction does not
+                    // touch. Only the violations the transaction introduces (or changes) are
+                    // refused. The baseline is validated only when the desired tree fails.
+                    let baseline: std::collections::BTreeSet<(String, String)> =
+                        match validate_complete(
+                            &copy.tree,
+                            &OptionsValidationComplete {
+                                scope: Scope::Config,
+                                ..Default::default()
+                            },
+                        ) {
+                            Ok(()) => std::collections::BTreeSet::new(),
+                            Err(old) => old
+                                .errors
+                                .iter()
+                                .map(|e| (e.path.to_string(), e.message.clone()))
+                                .collect(),
+                        };
+                    report.errors.retain(|error| {
+                        let existing =
+                            baseline.contains(&(error.path.to_string(), error.message.clone()));
+                        if existing {
+                            tracing::warn!(
+                                device = %id,
+                                path = %error.path,
+                                "violation du modèle déjà présente dans la configuration synchronisée, non touchée par la transaction : ignorée"
+                            );
+                        }
+                        !existing
                     });
+                    if !report.errors.is_empty() {
+                        return Err(TxnError::DeviceValidationDenied {
+                            device: id.clone(),
+                            report,
+                        });
+                    }
                 }
             }
             let mut plan = match prepare_plan(
