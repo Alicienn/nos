@@ -815,7 +815,9 @@ async fn execute_command(
     output: &mut impl std::io::Write,
     errors: &mut impl std::io::Write,
 ) -> u8 {
-    if is_user_command(command) {
+    if is_generate_profile_command(command) {
+        execute_generate_profile(command, server, output, errors).await
+    } else if is_user_command(command) {
         let stdin = std::io::stdin();
         let mut entry = stdin.lock();
         execute_users(command, server, &mut entry, output, errors)
@@ -835,6 +837,94 @@ async fn execute_command(
         .await
     } else {
         execute_j2(command, server, output, errors).await.value()
+    }
+}
+
+/// `equipement <id> generer-profil ...`: handled here, before the `nos-north` parser.
+fn is_generate_profile_command(command: &[String]) -> bool {
+    command.first().map(String::as_str) == Some("equipement")
+        && command.get(2).map(String::as_str) == Some("generer-profil")
+}
+
+const GENERATE_PROFILE_USAGE: &str = "usage : nos-server equipement <id> generer-profil <nom-profil> [--marque <m>] [--modele <m>] [--famille <f>] [--ecraser]";
+
+/// Parses `equipement <id> generer-profil <profile-name> [--marque <m>] [--modele <m>]
+/// [--famille <f>] [--ecraser]`.
+fn parse_generate_profile(
+    command: &[String],
+) -> Result<
+    (
+        nos_store::engine::DeviceId,
+        nos_north::tls::OptionsProfilNord,
+    ),
+    String,
+> {
+    let id = command
+        .get(1)
+        .ok_or_else(|| GENERATE_PROFILE_USAGE.to_owned())?;
+    let id =
+        nos_store::engine::DeviceId::new(id).map_err(|_| "nom d'équipement invalide".to_owned())?;
+    let mut rest = command.iter().skip(3);
+    let name = rest
+        .next()
+        .filter(|name| !name.starts_with("--"))
+        .ok_or_else(|| GENERATE_PROFILE_USAGE.to_owned())?;
+    let mut options = nos_north::tls::OptionsProfilNord {
+        name: name.clone(),
+        brand: None,
+        model: None,
+        family: None,
+        overwrite: false,
+    };
+    while let Some(flag) = rest.next() {
+        let slot = match flag.as_str() {
+            "--ecraser" => {
+                options.overwrite = true;
+                continue;
+            }
+            "--marque" => &mut options.brand,
+            "--modele" => &mut options.model,
+            "--famille" => &mut options.family,
+            _ => return Err(GENERATE_PROFILE_USAGE.to_owned()),
+        };
+        let value = rest
+            .next()
+            .ok_or_else(|| GENERATE_PROFILE_USAGE.to_owned())?;
+        if slot.replace(value.clone()).is_some() {
+            return Err(GENERATE_PROFILE_USAGE.to_owned());
+        }
+    }
+    Ok((id, options))
+}
+
+/// Offline `equipement <id> generer-profil`: exit code 0 on success, 1 on refusal or failure,
+/// 2 on incorrect usage.
+async fn execute_generate_profile(
+    command: &[String],
+    server: &Server,
+    output: &mut impl std::io::Write,
+    errors: &mut impl std::io::Write,
+) -> u8 {
+    let (id, options) = match parse_generate_profile(command) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            let _ = writeln!(errors, "{message}");
+            return 2;
+        }
+    };
+    let author = std::env::var("USER").unwrap_or_else(|_| "nos-server".to_owned());
+    match server
+        .generate_profile_for_device(&id, &options, &author)
+        .await
+    {
+        Ok(text) => {
+            let _ = write!(output, "{text}");
+            0
+        }
+        Err(error) => {
+            let _ = writeln!(errors, "Erreur : {error}");
+            1
+        }
     }
 }
 
@@ -870,6 +960,40 @@ mod tests {
             .iter()
             .map(|element| (*element).to_owned())
             .collect()
+    }
+
+    #[test]
+    fn generate_profile_arguments_are_parsed() {
+        let command = args(&[
+            "equipement",
+            "r1",
+            "generer-profil",
+            "mon-profil",
+            "--marque",
+            "exemple",
+            "--ecraser",
+        ]);
+        assert!(is_generate_profile_command(&command));
+        let Ok((id, options)) = parse_generate_profile(&command) else {
+            panic!("arguments valides refusés");
+        };
+        assert_eq!(id.as_str(), "r1");
+        assert_eq!(options.name, "mon-profil");
+        assert_eq!(options.brand.as_deref(), Some("exemple"));
+        assert!(options.overwrite && options.model.is_none() && options.family.is_none());
+        for bad in [
+            args(&["equipement", "r1", "generer-profil"]),
+            args(&["equipement", "r1", "generer-profil", "--ecraser"]),
+            args(&["equipement", "r1", "generer-profil", "p", "--marque"]),
+            args(&["equipement", "r1", "generer-profil", "p", "--inconnu"]),
+        ] {
+            assert!(parse_generate_profile(&bad).is_err(), "{bad:?}");
+        }
+        assert!(!is_generate_profile_command(&args(&[
+            "equipement",
+            "r1",
+            "sync-from"
+        ])));
     }
 
     #[test]
