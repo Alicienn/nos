@@ -119,7 +119,9 @@ nos(config)# commit
 The CLI also manages the device inventory: `devices device <id> address|port|profile|identifiers ...` (applied
 at `commit`), `no devices device <id>`, and the immediate actions
 `devices device <id> ssh fetch-host-keys|sync-from|check-sync|compare-config`. Credentials are given as the
-**names** of environment variables, never as values.
+**names** of environment variables, never as values. `show devices list` (also `do show devices list` in
+configuration mode) writes the inventory as a table: name, address, port and profile; the synchronisation
+column shows `-` because the state is only known after a connection (use `check-sync`).
 
 ## Notifications
 

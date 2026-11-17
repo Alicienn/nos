@@ -938,6 +938,13 @@ pub trait RpcProcessing: Send + Sync {
     /// any error is a `rpc-error` in the reply.
     fn process_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FutureRpc<'a>;
 
+    /// Capability URIs (`<namespace>?module=<name>&revision=<rev>`) of the implemented YANG modules
+    /// of the schema this processor serves, announced in the server `<hello>` after the fixed ones
+    /// (RFC 6241 section 8.9.2). The default announces none.
+    fn module_capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// When the session closes: calls `Core::session_terminated` (locks, confirmed commit).
     fn session_closed<'a>(
         &'a self,
@@ -2138,7 +2145,14 @@ impl russh::server::Handler for SessionSshNetconf {
             });
         }
         session.channel_success(channel)?;
-        let caps = crate::netconf_server::operations::capabilities_announced("0");
+        let mut caps = crate::netconf_server::operations::capabilities_announced("0");
+        if let Some(processing) = &self.processing {
+            for capability in processing.module_capabilities() {
+                if !caps.contains(&capability) {
+                    caps.push(capability);
+                }
+            }
+        }
         let hello = build_server_hello(&caps, id);
         session.data(channel, write_frame(VersionBase::V1_0, hello.as_bytes()))?;
         Ok(())

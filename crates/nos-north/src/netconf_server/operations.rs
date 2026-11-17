@@ -1880,6 +1880,12 @@ impl std::fmt::Debug for OperationsNetconf {
 }
 
 impl RpcProcessing for OperationsNetconf {
+    /// The `module=` capabilities of the service package models (see
+    /// [`Core::package_module_capabilities`](crate::tls::Core::package_module_capabilities)).
+    fn module_capabilities(&self) -> Vec<String> {
+        self.context.core.package_module_capabilities()
+    }
+
     /// Parses the `<rpc>` ([`parse_rpc`]), calls the [`Core`](crate::tls::Core) with the identity
     /// of the session, writes the `<rpc-reply>`. Body: WP416.
     fn process_rpc<'a>(&'a self, rpc: &'a [u8], session: &'a InfoSession) -> FutureRpc<'a> {

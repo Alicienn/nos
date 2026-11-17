@@ -777,6 +777,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
+        if devices::is_list_line(line) {
+            return (self.show_devices_list().await, false);
+        }
         if let Some(analysis) = devices::parse(line) {
             return (self.line_device(analysis).await, false);
         }
@@ -1545,6 +1548,26 @@ impl SessionCli {
         }
     }
 
+    /// `show devices list`: the inventory as a table. Needs read access to the server tree.
+    async fn show_devices_list(&self) -> String {
+        let core = &self.listeners_context.core;
+        let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if core
+            .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
+            .is_err()
+        {
+            return "Erreur : accès refusé\r\n".to_owned();
+        }
+        match core.list_inventory(&self.info.identity).await {
+            Ok(rows) => devices::render_list(&rows),
+            Err(e) => format!(
+                "Erreur : {}
+",
+                rendered_error(&e)
+            ),
+        }
+    }
+
     /// `devices device <id> generate-profile <name>`: write-right check, then core call.
     /// Available in operational and configuration modes; no `commit` needed.
     async fn generate_profile(&self, id: nos_store::engine::DeviceId, name: String) -> String {
@@ -2249,6 +2272,24 @@ module ex-cli {
             fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
                 Box::pin(std::future::ready(Ok(Vec::new())))
             }
+            fn list_inventory(
+                &self,
+                _: &Identity,
+            ) -> FutureCore<'_, Vec<crate::tls::DeviceSummary>> {
+                let row = |name: &str, address: &str, port: u16, profile: &str| {
+                    crate::tls::DeviceSummary {
+                        id: DeviceId::new(name).unwrap(),
+                        address: Some(address.to_owned()),
+                        port: Some(port),
+                        profile: Some(profile.to_owned()),
+                        sync: None,
+                    }
+                };
+                Box::pin(std::future::ready(Ok(vec![
+                    row("nos-low-1", "172.31.252.3", 830, "nos-lower"),
+                    row("sim-a1", "172.31.252.11", 2830, "j10-sim"),
+                ])))
+            }
             fn read_config(
                 &self,
                 _: &Identity,
@@ -2434,6 +2475,36 @@ module ex-cli {
 
         async fn send(s: &mut SessionCli, b: &[u8]) -> String {
             String::from_utf8_lossy(&s.receive_bytes(b).await.bytes).into_owned()
+        }
+
+        #[tokio::test]
+        async fn show_devices_list_writes_name_address_port_and_profile() {
+            let (mut s, c) = session();
+
+            let output = send(&mut s, b"show devices list\r").await;
+
+            for expected in [
+                "NAME",
+                "ADDRESS",
+                "PORT",
+                "PROFILE",
+                "nos-low-1",
+                "172.31.252.3",
+                "830",
+                "nos-lower",
+                "sim-a1",
+                "172.31.252.11",
+                "2830",
+                "j10-sim",
+            ] {
+                assert!(output.contains(expected), "{expected} absent : {output:?}");
+            }
+            assert!(!output.contains("Erreur"), "{output:?}");
+            assert!(c.g().calls.is_empty(), "no configuration read");
+            // Same command from the configuration mode, with `do`.
+            send(&mut s, b"configure\r").await;
+            let output = send(&mut s, b"do show devices list\r").await;
+            assert!(output.contains("sim-a1"), "{output:?}");
         }
 
         #[tokio::test]

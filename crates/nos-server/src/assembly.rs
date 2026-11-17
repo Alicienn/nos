@@ -161,6 +161,8 @@ fn current_traceparent() -> Option<String> {
     })
 }
 
+mod service_north;
+
 use crate::config::{AdaptersConfig, Configuration};
 
 /// J4 facade over the J1-J3 assembly. It keeps the same store, inventory, transaction
@@ -170,6 +172,8 @@ pub struct ServerCore {
     schema_server: Arc<YangContext>,
     nacm_equipements: Option<crate::nacm_equipements::NacmEquipements>,
     sources_yang: HashMap<(String, Option<String>), String>,
+    /// Names of the schema modules that come from service packages (announced in the `<hello>`).
+    package_modules: Vec<String>,
     northbound_locks: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::NorthboundLock>>,
     confirmations_session: Mutex<HashMap<u32, (nos_txn::tracked::IdTransaction, String)>>,
     stop_progress: std::sync::atomic::AtomicBool,
@@ -181,6 +185,10 @@ pub struct ServerCore {
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
     lower_queue: Mutex<Option<Arc<LowerQueue>>>,
+    /// Service data wanted by the candidate (started from the running data at the first service edit).
+    service_candidate: Mutex<Option<DataTree>>,
+    /// Service plans handed out as `NorthPlan`s, by plan identifier.
+    service_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, service_north::ServiceCommit>>,
 }
 
 #[derive(Clone)]
@@ -211,6 +219,7 @@ impl ServerCore {
             schema_server,
             nacm_equipements: None,
             sources_yang,
+            package_modules: Vec::new(),
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
             stop_progress: std::sync::atomic::AtomicBool::new(false),
@@ -221,7 +230,16 @@ impl ServerCore {
             plans_candidate_expired: Mutex::new(BTreeSet::new()),
             cluster_node: Mutex::new(None),
             lower_queue: Mutex::new(None),
+            service_candidate: Mutex::new(None),
+            service_plans: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Names the modules of the schema that the service packages brought: they are announced in the
+    /// NETCONF `<hello>`.
+    pub fn with_package_modules(mut self, modules: Vec<String>) -> Self {
+        self.package_modules = modules;
+        self
     }
 
     /// Attaches the NACM policy of the device commands.
@@ -355,6 +373,17 @@ fn unconnected_operation_error(name: &'static str) -> NorthError {
     }
 }
 
+fn mixed_service_edit_error() -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationFailed,
+        path: None,
+        message: "une même modification ne peut pas mêler données de service et données d'équipement : les valider séparément".to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
 fn candidate_expired_error() -> NorthError {
     NorthError::Protocol {
         error_type: nos_north::errors::ErrorType::Application,
@@ -476,6 +505,21 @@ fn action_result_compares(
 }
 
 impl nos_north::tls::Core for ServerCore {
+    fn package_module_capabilities(&self) -> Vec<String> {
+        self.package_modules
+            .iter()
+            .filter_map(|name| self.schema_server.module_ref(name))
+            .map(|module| {
+                let mut uri = format!("{}?module={}", module.namespace, module.name);
+                if let Some(revision) = &module.revision {
+                    uri.push_str("&revision=");
+                    uri.push_str(revision);
+                }
+                uri
+            })
+            .collect()
+    }
+
     fn schema_server(&self) -> Arc<YangContext> {
         Arc::clone(&self.schema_server)
     }
@@ -510,6 +554,29 @@ impl nos_north::tls::Core for ServerCore {
                 start.elapsed(),
             );
             outcome
+        })
+    }
+
+    fn list_inventory(
+        &self,
+        _identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::tls::DeviceSummary>> {
+        Box::pin(async move {
+            let mut rows: Vec<nos_north::tls::DeviceSummary> = self
+                .server
+                .list_devices()
+                .await?
+                .into_iter()
+                .map(|device| nos_north::tls::DeviceSummary {
+                    id: device.id,
+                    address: Some(device.host),
+                    port: Some(device.port),
+                    profile: Some(device.profile),
+                    sync: None,
+                })
+                .collect();
+            rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+            Ok(rows)
         })
     }
 
@@ -639,6 +706,17 @@ impl nos_north::tls::Core for ServerCore {
                     });
                 }
                 let modification = modifications.into_iter().next().ok_or_else(|| NorthError::Usage { message: "modification absente".to_owned() })?;
+                if modification.device.is_none()
+                    && let ModificationTarget::Edition(edition) = &modification.target
+                {
+                    let (service, other) = self.split_service_edition(edition);
+                    if let Some(service) = service {
+                        if other.is_some() {
+                            return Err(mixed_service_edit_error());
+                        }
+                        return self.plan_service_edition(&service).await;
+                    }
+                }
                 let Some(id) = modification.device else {
                     return Err(NorthError::Protocol {
                         error_type: nos_north::errors::ErrorType::Application,
@@ -677,6 +755,19 @@ impl nos_north::tls::Core for ServerCore {
                 .collect::<Vec<_>>();
             let mut candidates = candidates;
             candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            let service_pending = self
+                .service_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            if service_pending {
+                if !candidates.is_empty() {
+                    return Err(mixed_service_edit_error());
+                }
+                if let Some(plan) = self.plan_service_candidate().await? {
+                    return Ok(plan);
+                }
+            }
             if candidates.is_empty() {
                 return Err(NorthError::Protocol {
                     error_type: nos_north::errors::ErrorType::Application,
@@ -819,6 +910,11 @@ impl nos_north::tls::Core for ServerCore {
                         app_tag: None,
                         info: vec![("session-id".to_owned(), holder.session.to_string())],
                     });
+                }
+                if let Some(commit) = self.service_commit(&plan.plan.id) {
+                    return self
+                        .apply_service_commit(plan.plan.id, commit, &identity, &options)
+                        .await;
                 }
                 if options.without_effect {
                     return Ok(nos_north::tls::NorthboundCommitResult {
@@ -969,6 +1065,34 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
+            let mut modifications = modifications;
+            for modification in &mut modifications {
+                if modification.device.is_some() {
+                    continue;
+                }
+                let ModificationTarget::Edition(edition) = &modification.target else {
+                    continue;
+                };
+                let (service, other) = self.split_service_edition(edition);
+                let Some(service) = service else {
+                    continue;
+                };
+                if other.is_some() {
+                    return Err(mixed_service_edit_error());
+                }
+                self.edit_service_candidate(&service)?;
+                modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
+                    schema: Arc::clone(&service.schema),
+                    roots: Vec::new(),
+                });
+            }
+            modifications.retain(|modification| {
+                !(modification.device.is_none()
+                    && matches!(&modification.target, ModificationTarget::Edition(e) if e.roots.is_empty()))
+            });
+            if modifications.is_empty() {
+                return Ok(());
+            }
             for modification in modifications {
                 let id = match modification.device {
                     Some(id) => id,
@@ -1122,6 +1246,7 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
+            self.clear_service_candidate();
             self.invalidate_candidate_plans();
             Ok(())
         })
@@ -4933,8 +5058,13 @@ fn load_services(
                         continue;
                     }
                     let mut failure = None;
+                    // One search directory per distinct folder: libyang refuses a directory added twice.
+                    let mut search_dirs: Vec<PathBuf> = Vec::new();
                     for file in package.yang_models() {
-                        if let Some(parent) = file.parent() {
+                        if let Some(parent) = file.parent()
+                            && !search_dirs.iter().any(|dir| dir == parent)
+                        {
+                            search_dirs.push(parent.to_path_buf());
                             builder = builder.search_path(parent);
                         }
                         let content = match read_service_file(file, true) {
@@ -7434,6 +7564,53 @@ impl Server {
             .bridge_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
+    }
+
+    /// Registers the service points and schemas of the packages of `folder` (templates and YANG), as
+    /// `--paquets` does, so that the service engine knows the services of the J6 package paths. A
+    /// package in error is logged and left out; the others are served.
+    pub fn load_package_services(&self, folder: &Path) -> Result<Vec<PackageState>> {
+        let configuration = Configuration {
+            packages: Some(folder.to_path_buf()),
+            ..Configuration::default()
+        };
+        let states = load_services(
+            &configuration,
+            &self.services_registry,
+            &self.schemas_services,
+        )?;
+        for state in &states {
+            if let Some(error) = &state.error {
+                tracing::warn!(package = %state.name, error = %error, "services du paquet non chargés");
+            }
+        }
+        Ok(states)
+    }
+
+    /// The YANG files of the active J6 packages, in loading order (empty before the packages are
+    /// loaded): what the served schema must hold besides the `ncs` models.
+    pub fn package_yang_files(&self) -> Vec<crate::server_schema::PackageYang> {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(set) = loader.and_then(|loader| loader.set()) else {
+            return Vec::new();
+        };
+        set.packages
+            .iter()
+            .filter(|loaded| loaded.state.status == nos_compat::loader::PackageStatus::Active)
+            .filter_map(|loaded| {
+                loaded
+                    .package
+                    .as_ref()
+                    .map(|package| crate::server_schema::PackageYang {
+                        package: loaded.state.name.clone(),
+                        files: package.yang_models().to_vec(),
+                    })
+            })
+            .collect()
     }
 
     async fn cancel_transaction_with_message(

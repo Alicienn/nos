@@ -9,7 +9,7 @@
 //! repeated** (BRIEF-SEC-1) and the line does not enter the history ([`line_sensitive`]).
 
 use super::analysis::{ModeCli, Proposal, ProposalKind};
-use crate::tls::{DeviceRequest, NorthDeviceRecord};
+use crate::tls::{DeviceRequest, DeviceSummary, NorthDeviceRecord};
 use nos_store::engine::DeviceId;
 
 /// A recognized line.
@@ -188,6 +188,89 @@ pub fn line_sensitive(line: &str) -> bool {
         && m[start + 1].eq_ignore_ascii_case("device")
         && m[start + 3].eq_ignore_ascii_case("identifiants")
         && m[start + 4..].iter().any(|a| !valid_variable_name(a))
+}
+
+/// True for `show devices list` (also after `do` in configuration mode), words compared without case.
+///
+/// ```
+/// use nos_north::cli_interactive::devices::is_list_line;
+///
+/// assert!(is_list_line("show devices list"));
+/// assert!(is_list_line("do show devices list"));
+/// assert!(!is_list_line("show devices device r1 config"));
+/// ```
+pub fn is_list_line(line: &str) -> bool {
+    let m = words(line);
+    let m = match m.split_first() {
+        Some((first, remains)) if first.eq_ignore_ascii_case("do") => remains,
+        _ => &m[..],
+    };
+    matches!(m, [a, b, c]
+        if a.eq_ignore_ascii_case("show")
+            && b.eq_ignore_ascii_case("devices")
+            && c.eq_ignore_ascii_case("list"))
+}
+
+/// The table of `show devices list`: name, address, port, profile and synchronisation state, one
+/// device per line, `-` for an unknown column. Lines end with `\r\n`.
+///
+/// ```
+/// use nos_north::cli_interactive::devices::render_list;
+/// use nos_north::tls::DeviceSummary;
+/// use nos_store::engine::DeviceId;
+///
+/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// let text = render_list(&[DeviceSummary {
+///     id: DeviceId::new("r1")?,
+///     address: Some("192.0.2.1".to_owned()),
+///     port: Some(830),
+///     profile: Some("example".to_owned()),
+///     sync: None,
+/// }]);
+/// assert!(text.contains("r1") && text.contains("192.0.2.1") && text.contains("830"));
+/// # Ok(()) }
+/// ```
+pub fn render_list(rows: &[DeviceSummary]) -> String {
+    if rows.is_empty() {
+        return "No device declared.\r\n".to_owned();
+    }
+    let cells: Vec<[String; 5]> = rows
+        .iter()
+        .map(|row| {
+            [
+                row.id.to_string(),
+                row.address.clone().unwrap_or_else(|| "-".to_owned()),
+                row.port
+                    .map_or_else(|| "-".to_owned(), |port| port.to_string()),
+                row.profile.clone().unwrap_or_else(|| "-".to_owned()),
+                row.sync.clone().unwrap_or_else(|| "-".to_owned()),
+            ]
+        })
+        .collect();
+    let titles = ["NAME", "ADDRESS", "PORT", "PROFILE", "SYNC"];
+    let mut widths = titles.map(str::len);
+    for row in &cells {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |values: [&str; 5]| {
+        let mut text = String::new();
+        for (index, (value, width)) in values.iter().zip(widths).enumerate() {
+            text.push_str(value);
+            if index + 1 < values.len() {
+                let padding = width.saturating_sub(value.chars().count()) + 2;
+                text.extend(std::iter::repeat_n(' ', padding));
+            }
+        }
+        text.push_str("\r\n");
+        text
+    };
+    let mut out = line(titles);
+    for row in &cells {
+        out.push_str(&line([&row[0], &row[1], &row[2], &row[3], &row[4]]));
+    }
+    out
 }
 
 fn id(text: &str) -> Result<DeviceId, String> {

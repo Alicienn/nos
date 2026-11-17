@@ -17,7 +17,7 @@ target_datastore: candidate
 acquire_lock: true
 validate_before_commit: true
 read_filters:
-  - '<vlan-service xmlns="urn:example:rfs-vlan"/>'
+  - '<vlan-rfs xmlns="urn:example:rfs-vlan"/>'
 write_strategy:
   type: candidate-commit
   confirmed_commit:

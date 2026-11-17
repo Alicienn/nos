@@ -445,6 +445,14 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
         }
     });
+    if let Some(compat) = j4.compat.as_ref() {
+        // The service points (templates) and the service schemas of the package paths.
+        for path in &compat.package_paths {
+            if path.is_dir() {
+                base.load_package_services(path)?;
+            }
+        }
+    }
     let python_bridge = if let Some(compat) = j4.compat.as_ref() {
         Some(start_compat_j6(compat, &base).await?)
     } else {
@@ -461,11 +469,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         4,
     )?;
     let authenticator: Arc<dyn Authenticator> = Arc::new(authenticator);
-    let mut builder_schema = nos_yang::context::ContextBuilder::new();
     let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
-        builder_schema = source_ncs.clone().add_to_builder(builder_schema)?;
         schema_sources_collect(source_ncs.folder(), &mut sources_yang)?;
     }
     if let Some(compat) = j4.compat.as_ref() {
@@ -475,17 +481,18 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
         }
     }
-    let schema = builder_schema
-        .add_module_text(
-            "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } leaf pending-confirmed-commits { type uint32; } } }",
-            nos_yang::context::FormatSource::Yang,
-        )?
-        .compile()?;
+    let served = nos_server::server_schema::build(source_ncs.as_ref(), &base.package_yang_files())?;
+    for (package, reason) in &served.refused {
+        tracing::warn!(package = %package, error = %reason, "modèles YANG du paquet absents du schéma servi");
+    }
+    let schema = served.schema;
+    let package_modules = served.package_modules;
     let mut core = nos_server::assembly::ServerCore::with_sources(
         Arc::clone(&base),
         Arc::new(schema),
         sources_yang,
-    );
+    )
+    .with_package_modules(package_modules);
     if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
             .map_err(|error| anyhow::anyhow!("configuration NACM invalide : {error}"))?;
