@@ -1878,6 +1878,131 @@ impl ServerCore {
         }
     }
 
+    /// `commit-queued` on a top node: the candidate holds lower nodes mounted as devices; each one
+    /// gets its plan, and the plans go to the two-stage queue, which sends them to the lower
+    /// nodes. The commit author of the caller travels with the deposit. Nothing is written to a
+    /// lower node here: the queue does it, and writes the top store when the lower nodes answered.
+    async fn lsa_top_commit_queued(
+        &self,
+        top: &Arc<crate::lsa_wiring::TopWiring>,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::QueuedCommitRequest,
+    ) -> Result<u64, NorthError> {
+        use nos_txn::lsa_queue::{LowerNodePayload, LowerNodePlan, LsaDepositResult, LsaOptions};
+        let _cycle = self.candidate_cycle.lock().await;
+        self.verify_candidate_lock(identity)?;
+        let mut candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.clone()))
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        if candidates.is_empty() {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                "candidate holds no device configuration",
+            ));
+        }
+        if let Some((id, _)) = candidates
+            .iter()
+            .find(|(id, _)| top.lower_node_of(id).is_none())
+        {
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                &format!("device {id} is not a lower node of the placement map"),
+            ));
+        }
+        let transaction = self
+            .server
+            .schedule_transaction(
+                candidates
+                    .iter()
+                    .map(|(id, state)| (id.clone(), ModificationTarget::Wanted(state.tree.clone())))
+                    .collect(),
+                None,
+                None,
+            )
+            .await?;
+        // As for the lower queue: the plan only gives the deposit its devices; the lower nodes
+        // apply the payload themselves, so the local transaction must not stay pending.
+        self.server
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&transaction.id);
+        let mut nodes = BTreeMap::new();
+        for device in transaction
+            .devices
+            .iter()
+            .filter(|device| !device.plan.is_empty())
+        {
+            let Some(entry) = top.lower_node_of(&device.sequence.device) else {
+                continue;
+            };
+            let payload_xml = String::from_utf8(device.plan.load.clone()).map_err(|_| {
+                lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    "the payload of a lower node is not UTF-8",
+                )
+            })?;
+            nodes.insert(
+                entry.id,
+                LowerNodePayload {
+                    base: Some(device.plan.version_base),
+                    // The accepted change is recorded in the top store as the exact payload sent.
+                    encoded_diff: device.plan.load.clone(),
+                    payload_xml,
+                    plan_fingerprint: device.plan.fingerprint,
+                },
+            );
+        }
+        let mut message = "commit-queued".to_owned();
+        if let Some(label) = request.label.as_deref().filter(|label| !label.is_empty()) {
+            message.push_str(&format!(" label {label}"));
+        }
+        let options = LsaOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: Some(if request.atomic {
+                nos_txn::commit_queue::Mode::Atomic
+            } else {
+                nos_txn::commit_queue::Mode::NotAtomic
+            }),
+            error_option: Some(queue_error_option(request.error_option)),
+            sync_timeout: None,
+            author: identity.name.clone(),
+            message,
+            comment: request.comment.clone().unwrap_or_default(),
+        };
+        let plan = LowerNodePlan {
+            transaction: transaction.id,
+            nodes,
+        };
+        let id = match top.deposit(plan, options).await {
+            Ok(LsaDepositResult::AsyncSubmitted { id, .. }) => id.0,
+            Ok(LsaDepositResult::Completed(element)) => element.id.0,
+            Err(error) => {
+                return Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    &describe_failure(&error),
+                ));
+            }
+        };
+        // The candidate is consumed by the deposit, as by a direct commit.
+        {
+            let mut stored = self
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, _) in &candidates {
+                stored.remove(id);
+            }
+        }
+        self.invalidate_candidate_plans();
+        Ok(id)
+    }
+
     async fn lsa_commit_queued(
         &self,
         identity: &nos_north::tls::Identity,
@@ -1885,6 +2010,9 @@ impl ServerCore {
     ) -> Result<u64, NorthError> {
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
         self.keep_cluster_write()?;
+        if let Some(top) = self.server.lsa_top() {
+            return self.lsa_top_commit_queued(&top, identity, request).await;
+        }
         let lower = self.lower_queue()?;
         let _serial = lower.deposit_lock.lock().await;
         let label = request.label.clone().filter(|label| !label.is_empty());
@@ -1962,6 +2090,9 @@ impl ServerCore {
         use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
         use nos_txn::commit_queue::{IdElement, ItemState, WaitResult};
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Read)?;
+        if let Some(top) = self.server.lsa_top() {
+            return lsa_top_item_status(&top, item_id);
+        }
         let lower = self.lower_queue()?;
         let id = IdElement(item_id);
         let failed_of = |failed: &[(DeviceId, String)]| {
@@ -2036,6 +2167,14 @@ impl ServerCore {
         use nos_txn::commit_queue::{IdElement, WaitResult};
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
         self.keep_cluster_write()?;
+        if self.server.lsa_top().is_some() {
+            // The two-stage queue of a top node keeps no previous configuration: the rollback of a
+            // top item is a rollback of each lower item, done by the queue's own error policy.
+            return Err(lsa_denial(
+                nos_north::errors::ErrorLabel::OperationNotSupported,
+                "queue-item-rollback is not available on a top node",
+            ));
+        }
         let lower = self.lower_queue()?;
         let _serial = lower.deposit_lock.lock().await;
         let id = IdElement(item_id);
@@ -2167,6 +2306,84 @@ impl ServerCore {
             results.push(entry);
         }
         Ok(results)
+    }
+}
+
+/// Status of an element of the two-stage queue of a top node, from its state (active elements) or
+/// from the record of the completed ones.
+fn lsa_top_item_status(
+    top: &crate::lsa_wiring::TopWiring,
+    item_id: u64,
+) -> Result<nos_north::tls::QueueItemStatus, NorthError> {
+    use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
+    use nos_txn::lsa_queue::{LowerNodeFailure, LsaState};
+    let id = nos_txn::commit_queue::IdElement(item_id);
+    let failed_of = |failures: Vec<&LowerNodeFailure>| {
+        failures
+            .into_iter()
+            .map(|failure| LsaFailedDevice {
+                name: failure
+                    .device
+                    .clone()
+                    .unwrap_or_else(|| failure.lower_node.as_str().to_owned()),
+                reason: failure.reason.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let status = |state, waiting_for, failed_devices| QueueItemStatus {
+        state,
+        waiting_for,
+        failed_devices,
+    };
+    if let Some(state) = top.queue().state(id) {
+        let element = top.queue().detail(id).map_err(|error| {
+            lsa_denial(
+                nos_north::errors::ErrorLabel::OperationFailed,
+                &describe_failure(&error),
+            )
+        })?;
+        let failures = element
+            .iter()
+            .flat_map(|element| element.nodes.values())
+            .filter_map(|change| change.failure.as_ref())
+            .collect::<Vec<_>>();
+        return Ok(match state {
+            LsaState::Waiting { waiting_for } => status(
+                QueueItemState::Waiting,
+                waiting_for.iter().map(|older| older.0).collect(),
+                Vec::new(),
+            ),
+            LsaState::Submitting | LsaState::WaitingLower { .. } => {
+                status(QueueItemState::Executing, Vec::new(), Vec::new())
+            }
+            LsaState::Completed => status(QueueItemState::Completed, Vec::new(), Vec::new()),
+            LsaState::Failed { .. } => {
+                status(QueueItemState::Failed, Vec::new(), failed_of(failures))
+            }
+            LsaState::Locked { .. } => {
+                status(QueueItemState::Locked, Vec::new(), failed_of(failures))
+            }
+        });
+    }
+    let finished = top.queue().completed(usize::MAX).map_err(|error| {
+        lsa_denial(
+            nos_north::errors::ErrorLabel::OperationFailed,
+            &describe_failure(&error),
+        )
+    })?;
+    match finished.iter().find(|element| element.id == id) {
+        Some(element) if element.failed.is_empty() => {
+            Ok(status(QueueItemState::Completed, Vec::new(), Vec::new()))
+        }
+        Some(element) => Ok(status(
+            QueueItemState::Failed,
+            Vec::new(),
+            failed_of(element.failed.values().collect()),
+        )),
+        None => Err(lsa_denial(
+            nos_north::errors::ErrorLabel::DataMissing,
+            "unknown queue item",
+        )),
     }
 }
 
@@ -2349,6 +2566,32 @@ impl ServerCore {
             text,
             succeeded: true,
         };
+        // A node of the bottom stage is synchronized through the cross-stage code (shallow or deep),
+        // not through the plain device path: the same three commands, another engine.
+        if let Some(top) = self.server.lsa_top()
+            && let Some(action) = lower_action_of(&request)
+            && let Some(entry) = top.lower_node_of(request.device())
+        {
+            let target = self
+                .server
+                .lsa_sync_target(
+                    &entry.id,
+                    &entry.inventory_device,
+                    top.is_locked(&entry.id),
+                    &author,
+                )
+                .await?;
+            let outcome = top
+                .run_action(action, target, &author, None)
+                .await
+                .map_err(|error| NorthError::Usage {
+                    message: describe_failure(&error),
+                })?;
+            return Ok(DeviceResult {
+                text: outcome.text,
+                succeeded: outcome.succeeded,
+            });
+        }
         match request {
             DeviceRequest::Declare(record) => {
                 self.server.declare_device_cli(record, &author).map(simple)
@@ -2366,6 +2609,44 @@ impl ServerCore {
             DeviceRequest::CheckSync(id) => execute_text(&engine, &id, "check-sync").await,
             DeviceRequest::CompareConfig(id) => execute_text(&engine, &id, "compare-config").await,
         }
+    }
+}
+
+/// Devices that a top service instance targets: the values of its `device` leaves and leaf-lists
+/// (one name per physical device, as the placement map knows them). Names that are not valid
+/// device identifiers are left out; the placement then reports the missing device.
+fn lsa_service_targets(data: &DataTree) -> Vec<DeviceId> {
+    let mut seen = BTreeSet::new();
+    let mut targets = Vec::new();
+    for (_, view) in data.browse() {
+        if view.name() != "device" {
+            continue;
+        }
+        let Some(value) = view.value() else {
+            continue;
+        };
+        if let Ok(id) = DeviceId::new(&value.canonical_form())
+            && seen.insert(id.clone())
+        {
+            targets.push(id);
+        }
+    }
+    targets
+}
+
+/// The cross-stage action behind a `device` command, if it is one of the three that LSA serves.
+fn lower_action_of(
+    request: &nos_north::tls::DeviceRequest,
+) -> Option<crate::lsa_wiring::LowerAction> {
+    use crate::lsa_wiring::LowerAction;
+    use nos_north::tls::DeviceRequest;
+    match request {
+        DeviceRequest::SyncFrom(_) => Some(LowerAction::SyncFrom),
+        DeviceRequest::CheckSync(_) => Some(LowerAction::CheckSync),
+        DeviceRequest::CompareConfig(_) => Some(LowerAction::CompareConfig),
+        DeviceRequest::Declare(_)
+        | DeviceRequest::Remove(_)
+        | DeviceRequest::RecoverHostKeys(_) => None,
     }
 }
 
@@ -2562,6 +2843,8 @@ pub struct Server {
     memory_services: Mutex<Option<ServiceMemory>>,
     loader_j6: Mutex<Option<Arc<nos_compat::loader::Loader>>>,
     bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
+    /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
+    lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
 }
 
 #[derive(Default)]
@@ -2755,6 +3038,80 @@ impl Server {
             memory_services: Mutex::new(None),
             loader_j6: Mutex::new(None),
             bridge_j6: Mutex::new(None),
+            lsa_top: Mutex::new(None),
+        })
+    }
+
+    /// Attaches the LSA wiring of a top node. Services, `device` commands and the queue of the
+    /// gates go through it from then on; without it nothing changes.
+    pub fn attach_lsa_top(&self, top: Arc<crate::lsa_wiring::TopWiring>) {
+        *self.lsa_top.lock().unwrap_or_else(PoisonError::into_inner) = Some(top);
+    }
+
+    /// Detaches the LSA wiring (shutdown): it holds this server as its inventory source, so the
+    /// link is cut to let the server be dropped.
+    pub fn detach_lsa_top(&self) -> Option<Arc<crate::lsa_wiring::TopWiring>> {
+        self.lsa_top
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// The LSA wiring of a top node, if the server plays that role.
+    pub fn lsa_top(&self) -> Option<Arc<crate::lsa_wiring::TopWiring>> {
+        self.lsa_top
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Everything the cross-stage synchronization needs about a lower node mounted as `device`:
+    /// the schema of its service models (loaded from the node when it is not known yet), the read
+    /// filter of its profile and the comparison mode. `locked` comes from the queue.
+    async fn lsa_sync_target(
+        &self,
+        node: &nos_devices::lsa::LowerNodeId,
+        device: &DeviceId,
+        locked: bool,
+        author: &str,
+    ) -> Result<nos_devices::lsa_sync::LowerSyncTarget, NorthError> {
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(NorthError::Device)?;
+        let schema = match self.obtain_or_rebuild_schema(&record, profile) {
+            Ok(schema) => schema,
+            Err(error) if matches!(*error, DeviceError::UnknownCapabilities { .. }) => {
+                // First contact: the capabilities of the node are learned before anything is read.
+                self.load_models_internal(device, author).await?
+            }
+            Err(error) => return Err(NorthError::Device(error)),
+        };
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(NorthError::Device)?;
+        let settings = record
+            .offline_settings(profile)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let filter = nos_devices::sync::build_filter(device, &settings)
+            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let service_filter_xml = match filter {
+            nos_connect::netconf_client::Filter::Subtree(bytes) => String::from_utf8(bytes)
+                .map_err(|_| NorthError::Usage {
+                    message: "le filtre de lecture du profil n'est pas de l'UTF-8".to_owned(),
+                })?,
+            nos_connect::netconf_client::Filter::XPath(_) => {
+                return Err(NorthError::Usage {
+                    message: "un filtre XPath ne convient pas à la synchronisation LSA".to_owned(),
+                });
+            }
+        };
+        Ok(nos_devices::lsa_sync::LowerSyncTarget {
+            lower_node: node.clone(),
+            device_id: device.clone(),
+            schema,
+            service_filter_xml,
+            default_mode: settings.defaults_mode,
+            locked,
         })
     }
 
@@ -3598,13 +3955,32 @@ impl Server {
             )));
         }
         let mut configs = DevicesState::new();
-        let device_names = if matches!(kind, ServiceOperationKind::Create) {
+        let mut device_names = if matches!(kind, ServiceOperationKind::Create) {
             BTreeSet::new()
         } else {
             memory
                 .device_instances(&instance)
                 .map_err(|e| NorthError::Service(Box::new(e)))?
         };
+        // On a top node the devices of the service are placed on lower nodes; the lower nodes that
+        // receive the service need their kept configuration in the cycle, like any touched device.
+        let lsa_top = self.lsa_top();
+        let lsa_targets = lsa_top
+            .as_ref()
+            .map(|_| lsa_service_targets(&data))
+            .unwrap_or_default();
+        if let Some(top) = &lsa_top
+            && !matches!(kind, ServiceOperationKind::Delete)
+        {
+            let placements = top.place(&lsa_targets).map_err(|e| NorthError::Usage {
+                message: describe_failure(&e),
+            })?;
+            device_names.extend(
+                placements
+                    .into_iter()
+                    .map(|placement| placement.lower_node.as_str().to_owned()),
+            );
+        }
         let mut freshness = ServiceFreshness::default();
         for name in device_names {
             let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
@@ -3645,9 +4021,20 @@ impl Server {
             memory: &memory,
             operations: &operations,
         };
-        let plan = cycle
-            .compute(&entry)
-            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let plan = if let Some(top) = &lsa_top {
+            // Top node: every template is evaluated once per lower node (placement of the devices of
+            // the service), and the FASTMAP memory, undo and inverse are the usual ones.
+            let targets = BTreeMap::from([(instance.clone(), lsa_targets)]);
+            top.dispatcher()
+                .plan_cycle(&self.services_registry, &entry, &targets)
+                .map_err(|e| NorthError::Usage {
+                    message: describe_failure(&e),
+                })?
+        } else {
+            cycle
+                .compute(&entry)
+                .map_err(|e| NorthError::Service(Box::new(e)))?
+        };
         Ok((plan, None, schema, freshness, guard))
     }
 
@@ -5440,6 +5827,40 @@ impl Engine for Server {
     }
 }
 
+impl crate::lsa_wiring::LowerTargets for Server {
+    fn connection(
+        &self,
+        device: &DeviceId,
+    ) -> Result<(nos_connect::netconf_transport::SshTarget, DeviceProfile), String> {
+        use nos_devices::inventory::CredentialsSource;
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(|error| describe_failure(&error))?;
+        // The credentials are read here, at the moment of the connection: they never travel through
+        // the configuration, the map or a log. Errors name a variable, never a value.
+        let target = match &record.identifiers {
+            CredentialsSource::Environment { .. } => Inventory::ssh_target(&record),
+            CredentialsSource::Digits(_) => {
+                let key = optional_master_key()
+                    .map_err(|error| describe_failure(&error))?
+                    .ok_or_else(|| {
+                        "the credentials of the lower node are encrypted and no master key is configured"
+                            .to_owned()
+                    })?;
+                Inventory::ssh_target_with(&record, &key)
+            }
+        }
+        .map_err(|error| describe_failure(&error))?;
+        Ok((target, profile.clone()))
+    }
+
+    fn devices(&self) -> Result<Vec<Device>, String> {
+        Inventory::on(&self.store)
+            .list_entries()
+            .map_err(|error| describe_failure(&error))
+    }
+}
+
 impl DeviceProvider for Server {
     fn schema(&self, device: &Device) -> Result<Arc<YangContext>, nos_txn::errors::TxnError> {
         let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
@@ -6074,6 +6495,138 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    struct NoTargets;
+
+    impl crate::lsa_wiring::LowerTargets for NoTargets {
+        fn connection(
+            &self,
+            _device: &DeviceId,
+        ) -> Result<(nos_connect::netconf_transport::SshTarget, DeviceProfile), String> {
+            Err("no credentials in this test".to_owned())
+        }
+
+        fn devices(&self) -> Result<Vec<Device>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn lsa_test_top(name: &str) -> (Arc<crate::lsa_wiring::TopWiring>, PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("lsa_wiring_asm_{name}_{}.yaml", std::process::id()));
+        std::fs::write(
+            &path,
+            "lower_nodes:\n  - name: lower-1\n    cluster: lower-cluster-1\n    devices:\n      - exact: pe1\n",
+        )
+        .expect("write the map");
+        let config = crate::config::LsaConfig {
+            role: crate::config::LsaRole::Top,
+            map: Some(path.clone()),
+            connect_timeout_s: 1,
+            request_timeout_s: 1,
+            poll_interval_ms: 50,
+            deep_by_default: false,
+        };
+        let top = crate::lsa_wiring::TopWiring::open(
+            &config,
+            Arc::new(NoTargets),
+            Arc::new(Store::in_memory().expect("store")),
+            nos_txn::lsa_queue::LsaSettings::default(),
+            None,
+        )
+        .expect("top wiring");
+        (top, path)
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[test]
+    fn lsa_wiring_device_commands_map_to_cross_stage_actions() {
+        use crate::lsa_wiring::LowerAction;
+        use nos_north::tls::DeviceRequest;
+        let id = DeviceId::new("lower-1").expect("id");
+        assert_eq!(
+            lower_action_of(&DeviceRequest::SyncFrom(id.clone())),
+            Some(LowerAction::SyncFrom)
+        );
+        assert_eq!(
+            lower_action_of(&DeviceRequest::CheckSync(id.clone())),
+            Some(LowerAction::CheckSync)
+        );
+        assert_eq!(
+            lower_action_of(&DeviceRequest::CompareConfig(id.clone())),
+            Some(LowerAction::CompareConfig)
+        );
+        assert_eq!(lower_action_of(&DeviceRequest::Remove(id.clone())), None);
+        assert_eq!(lower_action_of(&DeviceRequest::RecoverHostKeys(id)), None);
+    }
+
+    // exigence: NSO-HA-LSA-01
+    #[tokio::test]
+    async fn lsa_wiring_server_without_lsa_section_has_no_top_wiring() {
+        let folder = folder_test("lsa-absent");
+        let configuration = Configuration {
+            data: folder.join("data"),
+            cache_schemas: folder.join("cache"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&configuration).expect("server");
+        assert!(server.lsa_top().is_none());
+        let (top, path) = lsa_test_top("attach");
+        server.attach_lsa_top(top);
+        assert!(server.lsa_top().is_some());
+        assert!(server.detach_lsa_top().is_some());
+        assert!(server.lsa_top().is_none());
+        drop(server);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: NSO-DEVICE-SYNCFROM-01
+    #[test]
+    fn lsa_wiring_service_targets_of_an_empty_instance_are_empty() {
+        let schema = ContextBuilder::new().compile().expect("empty schema");
+        let tree = DataTree::new(Arc::new(schema));
+        assert!(lsa_service_targets(&tree).is_empty());
+    }
+
+    // exigence: NSO-TXN-COMMITQUEUE-06
+    #[tokio::test]
+    async fn lsa_wiring_top_item_status_follows_the_two_stage_queue() {
+        use nos_north::tls::QueueItemState;
+        use nos_txn::lsa_queue::{LowerNodePlan, LsaDepositResult, LsaOptions};
+        let (top, path) = lsa_test_top("status");
+        // An element without lower node completes at once and is then found among the completed.
+        let options = LsaOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: None,
+            error_option: None,
+            sync_timeout: None,
+            author: "alice".to_owned(),
+            message: "test".to_owned(),
+            comment: String::new(),
+        };
+        let plan = LowerNodePlan {
+            transaction: nos_txn::tracked::IdTransaction::new(),
+            nodes: BTreeMap::new(),
+        };
+        let id = match top.deposit(plan, options).await.expect("deposit") {
+            LsaDepositResult::Completed(element) => element.id.0,
+            LsaDepositResult::AsyncSubmitted { id, .. } => id.0,
+        };
+        let status = lsa_top_item_status(&top, id).expect("status of the deposited item");
+        assert_eq!(status.state, QueueItemState::Completed);
+        assert!(status.failed_devices.is_empty());
+        let unknown = lsa_top_item_status(&top, id + 1000).expect_err("unknown item");
+        assert!(matches!(
+            unknown,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::DataMissing,
+                ..
+            }
+        ));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
