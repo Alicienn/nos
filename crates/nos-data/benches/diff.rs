@@ -46,10 +46,7 @@ fn bench_ctx() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(YANG_BENCH, FormatSource::Yang),
         "loading bench YANG model",
     );
-    let ctx = ok_or_panic(
-        builder.compile(),
-        "compiling YANG context for the bench",
-    );
+    let ctx = ok_or_panic(builder.compile(), "compiling YANG context for the bench");
     Arc::new(ctx)
 }
 
@@ -113,10 +110,7 @@ fn prepare_user_trees_10k() -> (DataTree, DataTree) {
             DataPath::parse(&format!("/b-diff:racine/regle[seq='{seq}']")),
             "valid move path",
         );
-        ok_or_panic(
-            b.place(&cur_path, Position::First),
-            "move first",
-        );
+        ok_or_panic(b.place(&cur_path, Position::First), "move first");
     }
 
     (a, b)
@@ -188,10 +182,7 @@ fn order_user_10k(c: &mut Criterion) {
     assert_eq!(verified, b);
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {
-            let d = ok_or_panic(
-                diff(black_box(&a), black_box(&b)),
-                "diff on user list",
-            );
+            let d = ok_or_panic(diff(black_box(&a), black_box(&b)), "diff on user list");
             black_box(d);
         });
     });

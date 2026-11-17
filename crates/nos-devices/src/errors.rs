@@ -185,9 +185,7 @@ pub enum DeviceError {
     /// A calculation without connection (`Device::offline_settings`) requires the capabilities of the last
     /// `<hello>`, and the device has none yet (no successful connection remembered by
     /// `Inventory::memorize_capabilities`).
-    #[error(
-        "device {device}: capabilities from the last <hello> unknown (no cached connection)"
-    )]
+    #[error("device {device}: capabilities from the last <hello> unknown (no cached connection)")]
     UnknownCapabilities {
         /// Device concerned.
         device: DeviceId,

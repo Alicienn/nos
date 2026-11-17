@@ -139,7 +139,10 @@ fn drifts_comparison_50k(c: &mut Criterion) {
 
     // Check outside the measured loop.
     let d = ok_or_panic(compare(&kept, &read_data, DefaultMode::Reduce), "comparer");
-    assert!(d.is_empty(), "the unchanged config must yield an empty diff");
+    assert!(
+        d.is_empty(),
+        "the unchanged config must yield an empty diff"
+    );
 
     c.bench_function("ecarts_comparaison_50k", |bencher| {
         bencher.iter(|| {

@@ -551,15 +551,12 @@ fn measure_run(c: &mut Criterion) {
         if bulk() { "gros" } else { "petit" }
     ));
     g.sample_size(10);
-    g.bench_function(
-        format!("S1/redb_{}_commits_5_leaves", s1_commits()),
-        |b| {
-            b.iter(|| {
-                s1_redb(64).expect("S1 redb");
-                black_box(())
-            })
-        },
-    );
+    g.bench_function(format!("S1/redb_{}_commits_5_leaves", s1_commits()), |b| {
+        b.iter(|| {
+            s1_redb(64).expect("S1 redb");
+            black_box(())
+        })
+    });
     g.bench_function("S2/redb_50k_lignes_par_equipement", |b| {
         b.iter(|| {
             s2_redb(64).expect("S2 redb");

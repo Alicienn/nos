@@ -310,9 +310,7 @@ pub enum CompatError {
 
     /// **J6**: the package has no `src/yang/`
     /// (compiled files are never read: `BRIEF-JUR-1`).
-    #[error(
-        "package {package} has no YANG source models (src/yang); compiled files are not read"
-    )]
+    #[error("package {package} has no YANG source models (src/yang); compiled files are not read")]
     YangSourceAbsent {
         /// The package.
         package: String,

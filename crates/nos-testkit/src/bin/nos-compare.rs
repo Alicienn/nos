@@ -76,8 +76,8 @@ fn execute(arguments: &[String]) -> Result<bool, String> {
     let arguments = read_arguments(arguments)?;
     let rules = match &arguments.rules {
         Some(file) => {
-            let text = std::fs::read_to_string(file)
-                .map_err(|e| format!("cannot read {file}: {e}"))?;
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
             ComparisonRules::from_yaml(&text).map_err(|e| e.to_string())?
         }
         None => ComparisonRules::default(),
