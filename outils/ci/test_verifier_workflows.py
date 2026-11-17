@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tests de `verifier_workflows.py` : contrôle statique de ci.yml, nuit.yml et release.yml (WP020)."""
+"""Tests for `verifier_workflows.py`: static check of ci.yml, nuit.yml and release.yml (WP020)."""
 
 from __future__ import annotations
 
@@ -9,228 +9,228 @@ import shutil
 import subprocess
 import sys
 
-ICI = os.path.dirname(os.path.abspath(__file__))
-DEPOT = os.path.abspath(os.path.join(ICI, "..", ".."))
-WORKFLOWS = os.path.join(DEPOT, ".github", "workflows")
-SCRIPT = os.path.join(ICI, "verifier_workflows.py")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+WORKFLOWS = os.path.join(REPO_ROOT, ".github", "workflows")
+SCRIPT = os.path.join(HERE, "verifier_workflows.py")
 
 
-def verifier(dossier):
-    p = subprocess.run([sys.executable, SCRIPT, str(dossier)], capture_output=True, text=True, encoding="utf-8")
+def check_workflows(folder):
+    p = subprocess.run([sys.executable, SCRIPT, str(folder)], capture_output=True, text=True, encoding="utf-8")
     return p.returncode, p.stdout + p.stderr
 
 
-def copie(tmp_path, **modifs):
-    """Copie des workflows du dépôt ; `modifs` : {fichier: fonction(texte) -> texte}."""
+def copy_workflows(tmp_path, **changes):
+    """Copy of the repository workflows; `changes`: {file: function(text) -> text}."""
     dest = tmp_path / "workflows"
     shutil.copytree(WORKFLOWS, dest)
-    for nom, fonction in modifs.items():
-        chemin = dest / nom
-        texte = chemin.read_text(encoding="utf-8")
-        nouveau = fonction(texte)
-        assert nouveau != texte, f"la modification de {nom} n'a rien changé"
-        chemin.write_text(nouveau, encoding="utf-8")
+    for name, function in changes.items():
+        path = dest / name
+        text = path.read_text(encoding="utf-8")
+        new_text = function(text)
+        assert new_text != text, f"the change to {name} changed nothing"
+        path.write_text(new_text, encoding="utf-8")
     return dest
 
 
 # exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-5, BRIEF-TEST-6
-def test_workflows_livres():
-    code, sortie = verifier(WORKFLOWS)
-    assert code == 0, sortie
-    assert "OK" in sortie
+def test_delivered_workflows():
+    code, output = check_workflows(WORKFLOWS)
+    assert code == 0, output
+    assert "OK" in output
 
 
 # exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-5, BRIEF-TEST-6
-def test_les_commandes_des_sept_types_de_tests_sont_dans_les_workflows():
+def test_commands_of_the_seven_test_types_are_in_the_workflows():
     ci = open(os.path.join(WORKFLOWS, "ci.yml"), encoding="utf-8").read()
     nuit = open(os.path.join(WORKFLOWS, "nuit.yml"), encoding="utf-8").read()
-    assert "tests_complets.sh --workspace" in ci  # unitaires, propriétés, pannes (nextest)
-    assert "tracabilite/rapport.py --toutes" in ci  # conformité RFC
-    assert "tests_complets.sh --profile banc --workspace" in nuit  # équipements de référence
-    assert "-max_total_time=600" in nuit  # fuzzing long
+    assert "tests_complets.sh --workspace" in ci  # unit, property, failure tests (nextest)
+    assert "tracabilite/rapport.py --toutes" in ci  # RFC conformance
+    assert "tests_complets.sh --profile banc --workspace" in nuit  # reference devices
+    assert "-max_total_time=600" in nuit  # long fuzzing
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_action_non_epinglee(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("actions/checkout@v4.2.2", "actions/checkout@main", 1)})
-    code, sortie = verifier(d)
+def test_workflow_unpinned_action(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("actions/checkout@v4.2.2", "actions/checkout@main", 1)})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "action-epinglee" in sortie and "actions/checkout@main" in sortie
+    assert "pinned-action" in output and "actions/checkout@main" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_action_version_majeure_seule_refusee(tmp_path):
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("actions/cache@v4.2.3", "actions/cache@v4", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "actions/cache@v4" in sortie
+def test_workflow_major_version_only_action_rejected(tmp_path):
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("actions/cache@v4.2.3", "actions/cache@v4", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "actions/cache@v4" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_action_sha_complet_accepte(tmp_path):
+def test_workflow_full_sha_action_accepted(tmp_path):
     sha = "a" * 40
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("actions/checkout@v4.2.2", f"actions/checkout@{sha}", 1)})
-    code, sortie = verifier(d)
-    assert code == 0, sortie
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("actions/checkout@v4.2.2", f"actions/checkout@{sha}", 1)})
+    code, output = check_workflows(d)
+    assert code == 0, output
 
 
 # exigence: BRIEF-SEC-4
 def test_workflow_pull_request_target(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("on:\n  pull_request:\n", "on:\n  pull_request_target:\n", 1)})
-    code, sortie = verifier(d)
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("on:\n  pull_request:\n", "on:\n  pull_request_target:\n", 1)})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "pull_request_target" in sortie
+    assert "pull_request_target" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_secret_interdit(tmp_path):
-    d = copie(
+def test_workflow_forbidden_secret(tmp_path):
+    d = copy_workflows(
         tmp_path,
     )
-    code, sortie = verifier(d)
+    code, output = check_workflows(d)
     assert code == 1
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_secret_hors_env_dans_nuit(tmp_path):
-    d = copie(
+def test_workflow_secret_outside_env_in_nuit(tmp_path):
+    d = copy_workflows(
         tmp_path,
-        **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --gros --machine nos-mesures-1 --cle ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
+        **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --gros --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
     )
-    code, sortie = verifier(d)
-    assert code == 1 and "env:" in sortie
+    code, output = check_workflows(d)
+    assert code == 1 and "env:" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_secret_inconnu_dans_nuit(tmp_path):
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("secrets.NOS_SIM_UTILISATEUR", "secrets.AUTRE_SECRET", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "AUTRE_SECRET" in sortie
+def test_workflow_unknown_secret_in_nuit(tmp_path):
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("secrets.NOS_SIM_UTILISATEUR", "secrets.OTHER_SECRET", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "OTHER_SECRET" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_release_ne_lit_que_github_token(tmp_path):
-    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("secrets.GITHUB_TOKEN", "secrets.CLE_PRIVEE", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "CLE_PRIVEE" in sortie
+def test_workflow_release_reads_only_github_token(tmp_path):
+    d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("secrets.GITHUB_TOKEN", "secrets.PRIVATE_KEY", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "PRIVATE_KEY" in output
 
 
 # exigence: BRIEF-PERF-10, BRIEF-PERF-11
-def test_workflow_commande_manquante(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("nos-bench --petit", "nos-bench --xxxxx")})
-    code, sortie = verifier(d)
+def test_workflow_missing_command(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("nos-bench --petit", "nos-bench --xxxxx")})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "nos-bench --petit" in sortie
+    assert "nos-bench --petit" in output
 
-    d2 = copie(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--gros", "--xxxx")})
-    code, sortie = verifier(d2)
+    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--gros", "--xxxx")})
+    code, output = check_workflows(d2)
     assert code == 1
-    assert "nos-bench --gros" in sortie
+    assert "nos-bench --gros" in output
 
 
 # exigence: BRIEF-PERF-10
-def test_commande_citee_en_commentaire_ne_compte_pas(tmp_path):
-    def en_commentaire(t):
+def test_command_quoted_in_comment_does_not_count(tmp_path):
+    def as_comment(t):
         return t.replace("          nos-bench --petit --machine nos-mesures-1", "          # nos-bench --petit --machine nos-mesures-1")
 
-    d = copie(tmp_path, **{"ci.yml": en_commentaire})
-    code, sortie = verifier(d)
-    assert code == 1 and "nos-bench --petit" in sortie
+    d = copy_workflows(tmp_path, **{"ci.yml": as_comment})
+    code, output = check_workflows(d)
+    assert code == 1 and "nos-bench --petit" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_workflow_commandes_de_tests_et_de_seuils_manquantes(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("seuils.py couverture", "seuils.py xxxx")})
-    code, sortie = verifier(d)
-    assert code == 1 and "seuils.py couverture" in sortie
+def test_workflow_missing_test_and_threshold_commands(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("seuils.py couverture", "seuils.py xxxx")})
+    code, output = check_workflows(d)
+    assert code == 1 and "seuils.py couverture" in output
 
-    d2 = copie(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--workspace --test-tool=nextest", "--test-tool=nextest")})
-    code, sortie = verifier(d2)
-    assert code == 1 and "cargo mutants --workspace" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--workspace --test-tool=nextest", "--test-tool=nextest")})
+    code, output = check_workflows(d2)
+    assert code == 1 and "cargo mutants --workspace" in output
 
-    d3 = copie(tmp_path / "c", **{"ci.yml": lambda t: t.replace("-max_total_time=60", "-max_total_time=61")})
-    code, sortie = verifier(d3)
-    assert code == 1 and "max_total_time=60" in sortie
+    d3 = copy_workflows(tmp_path / "c", **{"ci.yml": lambda t: t.replace("-max_total_time=60", "-max_total_time=61")})
+    code, output = check_workflows(d3)
+    assert code == 1 and "max_total_time=60" in output
 
 
 # exigence: BRIEF-SEC-4
 def test_workflow_release_sbom_signature(tmp_path):
-    sans_sbom = lambda t: re.sub("cyclonedx|CycloneDX|cdx", "xxx", t)  # noqa: E731
-    d = copie(tmp_path, **{"release.yml": sans_sbom})
-    code, sortie = verifier(d)
-    assert code == 1 and "sbom" in sortie
+    without_sbom = lambda t: re.sub("cyclonedx|CycloneDX|cdx", "xxx", t)  # noqa: E731
+    d = copy_workflows(tmp_path, **{"release.yml": without_sbom})
+    code, output = check_workflows(d)
+    assert code == 1 and "sbom" in output
 
-    sans_signature = lambda t: t.replace("cosign sign-blob", "echo")  # noqa: E731
-    d2 = copie(tmp_path / "b", **{"release.yml": sans_signature})
-    code, sortie = verifier(d2)
-    assert code == 1 and "signature" in sortie
+    without_signature = lambda t: t.replace("cosign sign-blob", "echo")  # noqa: E731
+    d2 = copy_workflows(tmp_path / "b", **{"release.yml": without_signature})
+    code, output = check_workflows(d2)
+    assert code == 1 and "signature" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_release_sans_sommes_ni_cible_arm(tmp_path):
-    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("SHA256SUMS", "SOMMES")})
-    code, sortie = verifier(d)
-    assert code == 1 and "SHA256SUMS" in sortie
+def test_workflow_release_without_checksums_or_arm_target(tmp_path):
+    d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("SHA256SUMS", "SUMS")})
+    code, output = check_workflows(d)
+    assert code == 1 and "SHA256SUMS" in output
 
-    d2 = copie(tmp_path / "b", **{"release.yml": lambda t: t.replace("aarch64-unknown-linux-gnu", "arm-inconnue")})
-    code, sortie = verifier(d2)
-    assert code == 1 and "aarch64-unknown-linux-gnu" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("aarch64-unknown-linux-gnu", "arm-unknown")})
+    code, output = check_workflows(d2)
+    assert code == 1 and "aarch64-unknown-linux-gnu" in output
 
 
 # exigence: BRIEF-SEC-4
 def test_workflow_permissions(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions: write-all", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "permissions" in sortie
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions: write-all", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "permissions" in output
 
-    d2 = copie(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions:\n  contents: write", 1)})
-    code, sortie = verifier(d2)
-    assert code == 1 and "permissions" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions:\n  contents: write", 1)})
+    code, output = check_workflows(d2)
+    assert code == 1 and "permissions" in output
 
-    d3 = copie(tmp_path / "c", **{"ci.yml": lambda t: t.replace("permissions:\n  contents: read\n\nconcurrency", "concurrency", 1)})
-    code, sortie = verifier(d3)
-    assert code == 1 and "absent" in sortie
+    d3 = copy_workflows(tmp_path / "c", **{"ci.yml": lambda t: t.replace("permissions:\n  contents: read\n\nconcurrency", "concurrency", 1)})
+    code, output = check_workflows(d3)
+    assert code == 1 and "missing" in output
 
-    d4 = copie(tmp_path / "d", **{"release.yml": lambda t: t.replace("\n  id-token: write\n", "\n  packages: write\n", 1)})
-    code, sortie = verifier(d4)
-    assert code == 1 and "packages" in sortie
+    d4 = copy_workflows(tmp_path / "d", **{"release.yml": lambda t: t.replace("\n  id-token: write\n", "\n  packages: write\n", 1)})
+    code, output = check_workflows(d4)
+    assert code == 1 and "packages" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_self_hosted_sans_garde_contre_les_forks(tmp_path):
-    garde = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace(garde, "")})
-    code, sortie = verifier(d)
+def test_workflow_self_hosted_without_fork_guard(tmp_path):
+    guard = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(guard, "")})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "self-hosted" in sortie and "mesures-petit" in sortie
+    assert "self-hosted" in output and "mesures-petit" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_outils_a_version_fixe(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("cargo-nextest --version 0.9.97", "cargo-nextest", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "outil-epingle" in sortie
+def test_workflow_tools_at_fixed_version(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("cargo-nextest --version 0.9.97", "cargo-nextest", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "pinned-tool" in output
 
-    d2 = copie(tmp_path / "b", **{"ci.yml": lambda t: t.replace("coverage==7.6.10", "coverage", 1)})
-    code, sortie = verifier(d2)
-    assert code == 1 and "pip install" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"ci.yml": lambda t: t.replace("coverage==7.6.10", "coverage", 1)})
+    code, output = check_workflows(d2)
+    assert code == 1 and "pip install" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_workflow_nightly_sans_date(tmp_path):
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("cargo +nightly-2026-10-01 fuzz build", "cargo +nightly fuzz build", 1)})
-    code, sortie = verifier(d)
+def test_workflow_nightly_without_date(tmp_path):
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("cargo +nightly-2026-10-01 fuzz build", "cargo +nightly fuzz build", 1)})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "nightly" in sortie
+    assert "nightly" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_dossier_ou_workflow_absent(tmp_path):
-    code, _ = verifier(tmp_path / "inexistant")
+def test_folder_or_workflow_missing(tmp_path):
+    code, _ = check_workflows(tmp_path / "nonexistent")
     assert code == 2
-    d = copie(tmp_path)
+    d = copy_workflows(tmp_path)
     os.remove(d / "release.yml")
-    code, sortie = verifier(d)
-    assert code == 2 and "release.yml" in sortie
+    code, output = check_workflows(d)
+    assert code == 2 and "release.yml" in output
 
 
 BENCH = "          nos-bench --petit --machine nos-mesures-1"
@@ -238,217 +238,217 @@ FORMAT = "        run: cargo fmt --all -- --check"
 
 
 # exigence: BRIEF-PERF-10
-def test_commande_en_commentaire_de_fin_de_ligne_ne_compte_pas(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true # nos-bench --petit --machine nos-mesures-1")})
-    code, sortie = verifier(d)
-    assert code == 1 and "nos-bench --petit" in sortie
+def test_command_in_end_of_line_comment_does_not_count(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true # nos-bench --petit --machine nos-mesures-1")})
+    code, output = check_workflows(d)
+    assert code == 1 and "nos-bench --petit" in output
 
 
 # exigence: BRIEF-PERF-10
-def test_commande_dans_un_echo_ou_une_chaine_ne_compte_pas(tmp_path):
-    for faux in (
+def test_command_in_an_echo_or_a_string_does_not_count(tmp_path):
+    for fake in (
         '          echo "nos-bench --petit --machine nos-mesures-1"',
         "          echo nos-bench --petit --machine nos-mesures-1",
         "          printf '%s' 'nos-bench --petit --machine nos-mesures-1'",
         '          X="nos-bench --petit --machine nos-mesures-1"',
     ):
-        d = copie(tmp_path / str(abs(hash(faux))), **{"ci.yml": lambda t, faux=faux: t.replace(BENCH, faux)})
-        code, sortie = verifier(d)
-        assert code == 1 and "nos-bench --petit" in sortie, faux
+        d = copy_workflows(tmp_path / str(abs(hash(fake))), **{"ci.yml": lambda t, fake=fake: t.replace(BENCH, fake)})
+        code, output = check_workflows(d)
+        assert code == 1 and "nos-bench --petit" in output, fake
 
 
 # exigence: BRIEF-PERF-10
-def test_commande_hors_d_une_ligne_run_ne_compte_pas(tmp_path):
-    # la commande n'est plus que dans le nom de l'étape
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Mesures petit volume", "- name: nos-bench --petit --machine nos-mesures-1")})
-    code, sortie = verifier(d)
-    assert code == 1 and "nos-bench --petit" in sortie
+def test_command_outside_a_run_line_does_not_count(tmp_path):
+    # the command is now only in the step name
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Mesures petit volume", "- name: nos-bench --petit --machine nos-mesures-1")})
+    code, output = check_workflows(d)
+    assert code == 1 and "nos-bench --petit" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_commande_dans_la_mauvaise_tache(tmp_path):
-    def deplacer(t):
+def test_command_in_the_wrong_job(tmp_path):
+    def move(t):
         t = t.replace(FORMAT, "        run: cargo --version")
         return t.replace(
             "        run: cargo test --workspace --doc",
             "        run: |\n          cargo test --workspace --doc\n          cargo fmt --all -- --check",
         )
 
-    d = copie(tmp_path, **{"ci.yml": deplacer})
-    code, sortie = verifier(d)
+    d = copy_workflows(tmp_path, **{"ci.yml": move})
+    code, output = check_workflows(d)
     assert code == 1
-    assert "format-lint" in sortie and "cargo fmt --all -- --check" in sortie
+    assert "format-lint" in output and "cargo fmt --all -- --check" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_taches_attendues_de_nuit_et_de_release(tmp_path):
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("  fuzz-long:", "  fuzz-autre:")})
-    code, sortie = verifier(d)
-    assert code == 1 and "tâche absente : fuzz-long" in sortie
+def test_expected_jobs_of_nuit_and_release(tmp_path):
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("  fuzz-long:", "  fuzz-other:")})
+    code, output = check_workflows(d)
+    assert code == 1 and "job missing: fuzz-long" in output
 
-    d2 = copie(tmp_path / "b", **{"release.yml": lambda t: t.replace("  publier:", "  autre:")})
-    code, sortie = verifier(d2)
-    assert code == 1 and "tâche absente : publier" in sortie
-
-
-# exigence: BRIEF-TEST-7
-def test_commande_de_nuit_dans_la_mauvaise_tache(tmp_path):
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --xxx")})
-    code, sortie = verifier(d)
-    assert code == 1 and "mesures-gros" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("  publier:", "  other:")})
+    code, output = check_workflows(d2)
+    assert code == 1 and "job missing: publier" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_verification_rendue_inerte(tmp_path):
-    cas = {
+def test_nuit_command_in_the_wrong_job(tmp_path):
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --xxx")})
+    code, output = check_workflows(d)
+    assert code == 1 and "mesures-gros" in output
+
+
+# exigence: BRIEF-TEST-7
+def test_check_made_inert(tmp_path):
+    cases = {
         "continue-on-error": lambda t: t.replace("    timeout-minutes: 30\n    steps:", "    timeout-minutes: 30\n    continue-on-error: true\n    steps:", 1),
-        "ou-true": lambda t: t.replace(FORMAT, FORMAT + " || true"),
-        "ou-deux-points": lambda t: t.replace(FORMAT, FORMAT + " || :"),
+        "or-true": lambda t: t.replace(FORMAT, FORMAT + " || true"),
+        "or-colon": lambda t: t.replace(FORMAT, FORMAT + " || :"),
         "if-false": lambda t: t.replace("      - name: Format\n", "      - name: Format\n        if: false\n", 1),
         "if-false-job": lambda t: t.replace("    timeout-minutes: 30\n    steps:", "    timeout-minutes: 30\n    if: ${{ false }}\n    steps:", 1),
     }
-    for nom, modif in cas.items():
-        d = copie(tmp_path / nom, **{"ci.yml": modif})
-        code, sortie = verifier(d)
-        assert code == 1 and "inerte" in sortie, nom
+    for name, change in cases.items():
+        d = copy_workflows(tmp_path / name, **{"ci.yml": change})
+        code, output = check_workflows(d)
+        assert code == 1 and "inert" in output, name
 
 
 # exigence: BRIEF-TEST-7
-def test_commande_suivie_de_ou_true_dans_un_commentaire_reste_acceptee(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace(FORMAT, FORMAT + " # || true")})
-    code, sortie = verifier(d)
-    assert code == 0, sortie
+def test_command_followed_by_or_true_in_a_comment_stays_accepted(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(FORMAT, FORMAT + " # || true")})
+    code, output = check_workflows(d)
+    assert code == 0, output
 
 
 # exigence: BRIEF-SEC-4
-def test_injection_de_script_dans_une_ligne_run(tmp_path):
-    for expr in ("github.event.pull_request.title", "github.head_ref", "inputs.cible", "github.event.head_commit.message", "github.ref_name"):
-        d = copie(tmp_path / expr, **{"ci.yml": lambda t, expr=expr: t.replace(FORMAT, FORMAT + ' "${{ ' + expr + ' }}"')})
-        code, sortie = verifier(d)
-        assert code == 1 and "injection" in sortie, expr
+def test_script_injection_in_a_run_line(tmp_path):
+    for expr in ("github.event.pull_request.title", "github.head_ref", "inputs.target", "github.event.head_commit.message", "github.ref_name"):
+        d = copy_workflows(tmp_path / expr, **{"ci.yml": lambda t, expr=expr: t.replace(FORMAT, FORMAT + ' "${{ ' + expr + ' }}"')})
+        code, output = check_workflows(d)
+        assert code == 1 and "injection" in output, expr
 
 
 # exigence: BRIEF-SEC-4
-def test_expression_sure_dans_une_ligne_run_acceptee_et_env_accepte(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace(FORMAT, FORMAT + ' "${{ runner.os }}"')})
-    code, sortie = verifier(d)
-    assert code == 0, sortie
+def test_safe_expression_in_a_run_line_accepted_and_env_accepted(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(FORMAT, FORMAT + ' "${{ runner.os }}"')})
+    code, output = check_workflows(d)
+    assert code == 0, output
 
 
 # exigence: BRIEF-SEC-4
-def test_self_hosted_condition_de_la_tache_et_non_d_une_etape(tmp_path):
-    garde = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
+def test_self_hosted_condition_of_the_job_not_of_a_step(tmp_path):
+    guard = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
 
-    def etape_seulement(t):
-        t = t.replace(garde, "")
+    def step_only(t):
+        t = t.replace(guard, "")
         return t.replace(
             "      - name: Mesures petit volume\n",
             "      - name: Mesures petit volume\n        if: github.event.pull_request.head.repo.full_name == github.repository\n",
         )
 
-    d = copie(tmp_path, **{"ci.yml": etape_seulement})
-    code, sortie = verifier(d)
-    assert code == 1 and "self-hosted" in sortie
+    d = copy_workflows(tmp_path, **{"ci.yml": step_only})
+    code, output = check_workflows(d)
+    assert code == 1 and "self-hosted" in output
 
-    d2 = copie(tmp_path / "b", **{"ci.yml": lambda t: t.replace(garde, "    if: github.event_name == 'push'\n")})
-    code, sortie = verifier(d2)
-    assert code == 1 and "self-hosted" in sortie
+    d2 = copy_workflows(tmp_path / "b", **{"ci.yml": lambda t: t.replace(guard, "    if: github.event_name == 'push'\n")})
+    code, output = check_workflows(d2)
+    assert code == 1 and "self-hosted" in output
 
-    d3 = copie(tmp_path / "c", **{"ci.yml": lambda t: t.replace(garde, "    if: github.event.pull_request.head.repo.full_name == github.repository\n")})
-    code, sortie = verifier(d3)
-    assert code == 1 and "self-hosted" in sortie  # bloquerait les push
-
-
-# exigence: BRIEF-SEC-4
-def test_release_ne_tourne_pas_sur_self_hosted(tmp_path):
-    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("runs-on: ubuntu-24.04\n    timeout-minutes: 30", "runs-on: [self-hosted, linux]\n    timeout-minutes: 30", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "self-hosted" in sortie
+    d3 = copy_workflows(tmp_path / "c", **{"ci.yml": lambda t: t.replace(guard, "    if: github.event.pull_request.head.repo.full_name == github.repository\n")})
+    code, output = check_workflows(d3)
+    assert code == 1 and "self-hosted" in output  # would block pushes
 
 
 # exigence: BRIEF-SEC-4
-def test_secrets_du_banc_seulement_dans_les_etapes_avec_banc(tmp_path):
+def test_release_does_not_run_on_self_hosted(tmp_path):
+    d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("runs-on: ubuntu-24.04\n    timeout-minutes: 30", "runs-on: [self-hosted, linux]\n    timeout-minutes: 30", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "self-hosted" in output
+
+
+# exigence: BRIEF-SEC-4
+def test_testbed_secrets_only_in_avec_banc_steps(tmp_path):
     secret = "        env:\n          NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}\n"
-    d = copie(tmp_path, **{"nuit.yml": lambda t: t.replace("      - name: Mesures gros volume\n", "      - name: Mesures gros volume\n" + secret, 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "avec-banc.sh" in sortie
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("      - name: Mesures gros volume\n", "      - name: Mesures gros volume\n" + secret, 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "avec-banc.sh" in output
 
     job = "    timeout-minutes: 240\n    steps:\n      - uses: actions/checkout@v4.2.2\n        with:\n          persist-credentials: false\n      - name: Chaîne Rust du dépôt (rust-toolchain.toml)\n        run: rustup toolchain install\n      - name: Outils (versions fixes)\n        run: cargo install --locked cargo-nextest"
-    d2 = copie(
+    d2 = copy_workflows(
         tmp_path / "b",
         **{"nuit.yml": lambda t: t.replace(job, "    timeout-minutes: 240\n    env:\n      NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}\n    steps:" + job.split("steps:", 1)[1])},
     )
-    code, sortie = verifier(d2)
-    assert code == 1 and "avec-banc.sh" in sortie
+    code, output = check_workflows(d2)
+    assert code == 1 and "avec-banc.sh" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_release_permissions_par_tache(tmp_path):
-    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    strategy", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "construire" in sortie and "contents: read" in sortie
+def test_release_permissions_per_job(tmp_path):
+    d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    strategy", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "construire" in output and "contents: read" in output
 
-    d2 = copie(tmp_path / "b", **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    permissions:\n      contents: write\n    strategy", 1)})
-    code, sortie = verifier(d2)
-    assert code == 1 and "construire" in sortie
-
-
-# exigence: BRIEF-SEC-4
-def test_telechargement_execute_sans_controle(tmp_path):
-    for faux in ("curl -fsSL https://exemple.invalide/i.sh | sh", "wget -qO- https://exemple.invalide/i.sh | sh", "wget -qO- https://exemple.invalide/i.sh | sudo bash"):
-        d = copie(tmp_path / str(abs(hash(faux))), **{"ci.yml": lambda t, faux=faux: t.replace("        run: rustup toolchain install\n", "        run: " + faux + "\n", 1)})
-        code, sortie = verifier(d)
-        assert code == 1 and "outil-epingle" in sortie, faux
+    d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    permissions:\n      contents: write\n    strategy", 1)})
+    code, output = check_workflows(d2)
+    assert code == 1 and "construire" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_boite_a_outils_rust_non_fixee(tmp_path):
-    for faux in ("rustup default stable", "rustup toolchain install stable", "rustup update", "rustup toolchain install nightly"):
-        d = copie(tmp_path / str(abs(hash(faux))), **{"ci.yml": lambda t, faux=faux: t.replace("        run: rustup toolchain install\n", "        run: " + faux + "\n", 1)})
-        code, sortie = verifier(d)
-        assert code == 1, faux
-        assert "boite-a-outils" in sortie or "nightly" in sortie, faux
+def test_download_executed_without_a_check(tmp_path):
+    for fake in ("curl -fsSL https://example.invalid/i.sh | sh", "wget -qO- https://example.invalid/i.sh | sh", "wget -qO- https://example.invalid/i.sh | sudo bash"):
+        d = copy_workflows(tmp_path / str(abs(hash(fake))), **{"ci.yml": lambda t, fake=fake: t.replace("        run: rustup toolchain install\n", "        run: " + fake + "\n", 1)})
+        code, output = check_workflows(d)
+        assert code == 1 and "pinned-tool" in output, fake
 
-    d = copie(tmp_path / "act", **{"ci.yml": lambda t: t.replace("      - name: Format\n", "      - uses: dtolnay/rust-toolchain@v1.0.0\n      - name: Format\n", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "boite-a-outils" in sortie
+
+# exigence: BRIEF-SEC-4
+def test_rust_toolchain_not_pinned(tmp_path):
+    for fake in ("rustup default stable", "rustup toolchain install stable", "rustup update", "rustup toolchain install nightly"):
+        d = copy_workflows(tmp_path / str(abs(hash(fake))), **{"ci.yml": lambda t, fake=fake: t.replace("        run: rustup toolchain install\n", "        run: " + fake + "\n", 1)})
+        code, output = check_workflows(d)
+        assert code == 1, fake
+        assert "toolchain" in output or "nightly" in output, fake
+
+    d = copy_workflows(tmp_path / "act", **{"ci.yml": lambda t: t.replace("      - name: Format\n", "      - uses: dtolnay/rust-toolchain@v1.0.0\n      - name: Format\n", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "toolchain" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_echec_masque_par_echo_ou_point_virgule_true_ou_if_false(tmp_path):
-    cas = {
-        "ou-echo": FORMAT + ' || echo "tant pis"',
-        "point-virgule-true": FORMAT + "; true",
+def test_failure_masked_by_echo_or_semicolon_true_or_if_false(tmp_path):
+    cases = {
+        "or-echo": FORMAT + ' || echo "too bad"',
+        "semicolon-true": FORMAT + "; true",
         "if-false": FORMAT.replace("run: cargo fmt --all -- --check", "run: if false; then cargo fmt --all -- --check; fi"),
     }
-    for nom, nouveau in cas.items():
-        d = copie(tmp_path / nom, **{"ci.yml": lambda t, nouveau=nouveau: t.replace(FORMAT, nouveau)})
-        code, sortie = verifier(d)
-        assert code == 1 and "inerte" in sortie, nom
+    for name, new_text in cases.items():
+        d = copy_workflows(tmp_path / name, **{"ci.yml": lambda t, new_text=new_text: t.replace(FORMAT, new_text)})
+        code, output = check_workflows(d)
+        assert code == 1 and "inert" in output, name
 
 
 # exigence: BRIEF-SEC-4
-def test_injection_dans_un_champ_with(tmp_path):
-    etape = "      - uses: actions/cache@v4.2.3\n        with:\n          path: ${{ github.head_ref }}\n          key: k\n"
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("      - name: Format\n", etape + "      - name: Format\n", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "injection" in sortie and "with:" in sortie
+def test_injection_in_a_with_field(tmp_path):
+    step = "      - uses: actions/cache@v4.2.3\n        with:\n          path: ${{ github.head_ref }}\n          key: k\n"
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("      - name: Format\n", step + "      - name: Format\n", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "injection" in output and "with:" in output
 
-    etape2 = etape.replace("github.head_ref", "inputs.cible")
-    d2 = copie(tmp_path / "b", **{"ci.yml": lambda t: t.replace("      - name: Format\n", etape2 + "      - name: Format\n", 1)})
-    code, sortie = verifier(d2)
-    assert code == 1 and "injection" in sortie
-
-
-# exigence: BRIEF-SEC-4
-def test_release_publier_exige_id_token_pour_la_signature_sans_cle(tmp_path):
-    d = copie(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: write\n      id-token: write\n", "    permissions:\n      contents: write\n", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "id-token: write" in sortie
+    step2 = step.replace("github.head_ref", "inputs.target")
+    d2 = copy_workflows(tmp_path / "b", **{"ci.yml": lambda t: t.replace("      - name: Format\n", step2 + "      - name: Format\n", 1)})
+    code, output = check_workflows(d2)
+    assert code == 1 and "injection" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_runs_on_calcule_par_expression_sans_garde(tmp_path):
-    d = copie(tmp_path, **{"ci.yml": lambda t: t.replace("  tests:\n    runs-on: ubuntu-24.04", "  tests:\n    runs-on: ${{ github.event.pull_request.head.ref }}", 1)})
-    code, sortie = verifier(d)
-    assert code == 1 and "runs-on calculé" in sortie
+def test_release_publier_requires_id_token_for_keyless_signature(tmp_path):
+    d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: write\n      id-token: write\n", "    permissions:\n      contents: write\n", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "id-token: write" in output
+
+
+# exigence: BRIEF-SEC-4
+def test_runs_on_computed_by_an_unguarded_expression(tmp_path):
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("  tests:\n    runs-on: ubuntu-24.04", "  tests:\n    runs-on: ${{ github.event.pull_request.head.ref }}", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "runs-on computed" in output

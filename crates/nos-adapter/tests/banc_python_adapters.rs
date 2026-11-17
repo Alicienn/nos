@@ -75,9 +75,13 @@ fn require_python(modules: &[&str]) -> R {
 // ------------------------------------------------------------------ the Python simulators
 
 const DRIVER: &str = r#"
-import json, sys
+import json, os, sys
 kind, tests_dir, config_text = sys.argv[1], sys.argv[2], sys.argv[3]
 config = json.loads(config_text)
+# `python3 -I` ignores PYTHONPATH: the adapter package and the SDK are added from the tests directory.
+adapter_dir = os.path.dirname(tests_dir)
+for extra in (os.path.join(os.path.dirname(adapter_dir), "sdk-python"), adapter_dir):
+    sys.path.insert(0, extra)
 sys.path.insert(0, tests_dir)
 if kind == "rest":
     from rest_sim import RestSim
@@ -98,7 +102,10 @@ print(json.dumps(info), flush=True)
 for line in sys.stdin:
     request = json.loads(line)
     try:
-        result = getattr(sim, request["method"])(*request.get("args", []))
+        args = request.get("args", [])
+        if request["method"] == "send_trap":
+            args = [tuple(args[0])] + args[1:]  # the target arrives as a JSON list, sendto wants a tuple
+        result = getattr(sim, request["method"])(*args)
         print(json.dumps({"ok": True, "result": result}, default=str), flush=True)
     except Exception as error:
         print(json.dumps({"ok": False, "error": repr(error)}), flush=True)
@@ -192,6 +199,13 @@ const SNMP_MODEL: &str = r#"module nos-snmp-example {
   container example-objects {
     leaf example-host-name { type string; }
     leaf example-location { type string; }
+  }
+  // The hub validates the payload of an alarm as a data document (see tests/events.rs), so the
+  // payload of the mapped trap is modelled here as a state container of the same name.
+  container example-link-change {
+    config false;
+    leaf example-if-name { type string; }
+    leaf example-if-admin { type string; }
   }
 }
 "#;
@@ -374,6 +388,8 @@ async fn banc_snmp_traps_raise_alarms_and_trigger_check_sync() -> R {
         "trap_sources": ["127.0.0.1"],
         "trap_kinds": [format!("alarm:{alarm_trap}"), format!("config-change:{change_trap}")],
         "config_change_traps": true,
+        // A cheap fingerprint: without it check-sync answers `unsupported` unless it is run in full.
+        "change_indicator_oid": OID_LOCATION,
     });
     let (sim, settings, secrets) = snmp_agent(&ids, false, &host, &location, extra)?;
     let (dir, _) = snmp_dir()?;

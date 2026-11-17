@@ -1,18 +1,18 @@
-"""Mutation du code Python avec `mutmut` (WP004).
+"""Mutation of Python code with `mutmut` (WP004).
 
-Usage : mutation_python.py --seuil <n> --tests <fichiers ou dossiers> <sources...> [--garder]
+Usage: mutation_python.py --seuil <n> --tests <files or directories> <sources...> [--garder]
 
-Tous les chemins donnés (avec ou sans --tests, dans n'importe quel ordre) sont classés par leur nom, pas par leur
-position : est un TEST un chemin dont un composant s'appelle `tests`, ou un fichier test_*.py, *_test.py ou
-conftest.py ; tout le reste est une SOURCE à muter. Un fichier source ne doit donc pas se trouver sous un dossier
-`tests` ni s'appeler test_*.py. Il faut au moins un test et une source (sinon code 4).
+All the given paths (with or without --tests, in any order) are classified by their name, not by their
+position: a TEST is a path with a component named `tests`, or a test_*.py, *_test.py or conftest.py file;
+everything else is a SOURCE to mutate. A source file therefore must not sit under a `tests` directory nor be
+named test_*.py. At least one test and one source are required (otherwise code 4).
 
-Le travail se fait dans une copie sous target/ : on copie le plus petit dossier commun aux sources et aux tests,
-on y écrit un pyproject.toml pour mutmut, puis on lance `python3 -m mutmut run` et `mutmut results --all true`.
-Version attendue : mutmut 3.x (README). Même calcul et mêmes codes que score_mutants.py : 0 si t > 0 et
-c >= seuil % de t ; 1 sinon ; 2 si mutmut ne s'exécute pas (mutmut absent, base de référence en échec) ;
-4 erreur d'usage. Les délais comptent comme tués ; les mutants ignorés ("skipped") ne comptent pas ; les mutants
-survivants, sans test, suspects, "not checked" ou interrompus comptent comme manqués.
+The work happens in a copy under target/: the smallest directory common to the sources and the tests is copied,
+a pyproject.toml for mutmut is written there, then `python3 -m mutmut run` and `mutmut results --all true` are run.
+Expected version: mutmut 3.x (README). Same computation and same codes as score_mutants.py: 0 if t > 0 and
+c >= threshold % of t; 1 otherwise; 2 if mutmut does not run (mutmut missing, reference baseline failing);
+4 usage error. Timeouts count as killed; skipped mutants ("skipped") do not count; surviving mutants, mutants
+without tests, suspicious ones, "not checked" or interrupted ones count as missed.
 """
 
 from __future__ import annotations
@@ -27,16 +27,16 @@ import tempfile
 from fractions import Fraction
 from typing import Dict, List, Optional, Tuple
 
-RE_LIGNE = re.compile(r"^\s*(\S+):\s+(\S.*?)\s*$")
-TUES = {"killed", "timeout", "segfault", "caught"}
-# Un mutant non vérifié ou interrompu n'a pas été tué : il compte comme manqué.
-MANQUES = {"survived", "no tests", "suspicious", "not checked", "check was interrupted by user"}
-IGNORES = {"skipped"}
+RE_LINE = re.compile(r"^\s*(\S+):\s+(\S.*?)\s*$")
+KILLED = {"killed", "timeout", "segfault", "caught"}
+# An unchecked or interrupted mutant has not been killed: it counts as missed.
+MISSED = {"survived", "no tests", "suspicious", "not checked", "check was interrupted by user"}
+IGNORED = {"skipped"}
 
 
-def est_test(chemin: str) -> bool:
-    """Vrai si le chemin désigne un test (dossier `tests`, test_*.py, *_test.py, conftest.py)."""
-    p = chemin.replace("\\", "/").rstrip("/")
+def is_test(path: str) -> bool:
+    """True if the path designates a test (`tests` directory, test_*.py, *_test.py, conftest.py)."""
+    p = path.replace("\\", "/").rstrip("/")
     base = p.rsplit("/", 1)[-1]
     return (
         base == "tests"
@@ -47,60 +47,60 @@ def est_test(chemin: str) -> bool:
     )
 
 
-def classer(arguments: List[str]) -> Tuple[List[str], List[str]]:
-    """Sépare (tests, sources)."""
-    tests = [a for a in arguments if est_test(a)]
-    sources = [a for a in arguments if not est_test(a)]
+def classify(arguments: List[str]) -> Tuple[List[str], List[str]]:
+    """Split into (tests, sources)."""
+    tests = [a for a in arguments if is_test(a)]
+    sources = [a for a in arguments if not is_test(a)]
     return tests, sources
 
 
-def analyser_sortie(texte: str) -> Dict[str, int]:
-    """Compte les mutants par état à partir de la sortie de `mutmut results --all true`."""
-    compte: Dict[str, int] = {}
-    for ligne in texte.splitlines():
-        m = RE_LIGNE.match(ligne)
+def parse_output(text: str) -> Dict[str, int]:
+    """Count the mutants per state from the output of `mutmut results --all true`."""
+    counts: Dict[str, int] = {}
+    for line in text.splitlines():
+        m = RE_LINE.match(line)
         if not m or "__mutmut_" not in m.group(1):
             continue
-        etat = m.group(2).strip().lower()
-        compte[etat] = compte.get(etat, 0) + 1
-    return compte
+        state = m.group(2).strip().lower()
+        counts[state] = counts.get(state, 0) + 1
+    return counts
 
 
-def tues_et_total(compte: Dict[str, int]) -> Tuple[int, int]:
-    """(c, t) : tués, et tués + manqués."""
-    c = sum(n for e, n in compte.items() if e in TUES)
-    manques = sum(n for e, n in compte.items() if e in MANQUES)
-    return c, c + manques
+def killed_and_total(counts: Dict[str, int]) -> Tuple[int, int]:
+    """(c, t): killed, and killed + missed."""
+    c = sum(n for e, n in counts.items() if e in KILLED)
+    missed = sum(n for e, n in counts.items() if e in MISSED)
+    return c, c + missed
 
 
-def verdict(c: int, t: int, seuil: Fraction) -> int:
-    """Code de sortie : 0 si t > 0 et c >= seuil % de t, 1 sinon."""
-    return 0 if t > 0 and c * 100 >= seuil * t else 1
+def verdict(c: int, t: int, threshold: Fraction) -> int:
+    """Exit code: 0 if t > 0 and c >= threshold % of t, 1 otherwise."""
+    return 0 if t > 0 and c * 100 >= threshold * t else 1
 
 
-def copier(racine: str, destination: str) -> None:
-    """Copie le dossier de travail sans caches ni dossiers générés."""
-    ignorer = shutil.ignore_patterns("__pycache__", ".git", "target", "mutants", ".pytest_cache", "*.pyc")
-    shutil.copytree(racine, destination, ignore=ignorer)
+def copy_tree(root: str, destination: str) -> None:
+    """Copy the working directory without caches or generated directories."""
+    ignore = shutil.ignore_patterns("__pycache__", ".git", "target", "mutants", ".pytest_cache", "*.pyc")
+    shutil.copytree(root, destination, ignore=ignore)
 
 
-def ecrire_config(travail: str, sources: List[str], tests: List[str]) -> None:
-    """Écrit pyproject.toml (section [tool.mutmut]) dans la copie."""
+def write_config(work: str, sources: List[str], tests: List[str]) -> None:
+    """Write pyproject.toml ([tool.mutmut] section) in the copy."""
 
-    def liste(xs: List[str]) -> str:
+    def as_list(xs: List[str]) -> str:
         return "[" + ", ".join('"' + x.replace("\\", "/") + '"' for x in xs) + "]"
 
-    with open(os.path.join(travail, "pyproject.toml"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"[tool.mutmut]\npaths_to_mutate = {liste(sources)}\ntests_dir = {liste(tests)}\n")
+    with open(os.path.join(work, "pyproject.toml"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"[tool.mutmut]\npaths_to_mutate = {as_list(sources)}\ntests_dir = {as_list(tests)}\n")
 
 
-def lancer_mutmut(travail: str) -> Optional[str]:
-    """Lance mutmut dans `travail` ; rend la sortie de `results --all true`, ou None si mutmut échoue."""
+def run_mutmut(work: str) -> Optional[str]:
+    """Run mutmut in `work`; return the output of `results --all true`, or None if mutmut fails."""
     env = dict(os.environ)
-    env["PYTHONPATH"] = travail + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    # Le code de sortie de `run` n'est pas fiable (non nul s'il reste des mutants vivants) : on lit les résultats.
-    subprocess.run([sys.executable, "-m", "mutmut", "run"], cwd=travail, env=env)
-    res = subprocess.run([sys.executable, "-m", "mutmut", "results", "--all", "true"], cwd=travail, env=env,
+    env["PYTHONPATH"] = work + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    # The exit code of `run` is not reliable (non-zero if live mutants remain): we read the results.
+    subprocess.run([sys.executable, "-m", "mutmut", "run"], cwd=work, env=env)
+    res = subprocess.run([sys.executable, "-m", "mutmut", "results", "--all", "true"], cwd=work, env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
     if res.returncode != 0 and not res.stdout.strip():
         sys.stderr.write(res.stderr)
@@ -109,65 +109,65 @@ def lancer_mutmut(travail: str) -> Optional[str]:
 
 
 def main(argv: List[str]) -> int:
-    seuil: Optional[Fraction] = None
-    elements: List[str] = []
-    garder = False
+    threshold: Optional[Fraction] = None
+    items: List[str] = []
+    keep = False
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--seuil" and i + 1 < len(argv):
             try:
-                seuil = Fraction(argv[i + 1])
+                threshold = Fraction(argv[i + 1])
             except (ValueError, ZeroDivisionError):
-                print(f"mutation_python : seuil illisible : {argv[i + 1]}", file=sys.stderr)
+                print(f"mutation_python: unreadable threshold: {argv[i + 1]}", file=sys.stderr)
                 return 4
             i += 2
         elif a == "--tests":
             i += 1
         elif a == "--garder":
-            garder = True
+            keep = True
             i += 1
         elif a.startswith("-"):
-            print(f"mutation_python : option inconnue : {a}", file=sys.stderr)
+            print(f"mutation_python: unknown option: {a}", file=sys.stderr)
             return 4
         else:
-            elements.append(a)
+            items.append(a)
             i += 1
-    tests, sources = classer(elements)
-    if seuil is None or not tests or not sources:
-        print("usage : mutation_python.py --seuil <n> --tests <fichiers> <sources...>", file=sys.stderr)
+    tests, sources = classify(items)
+    if threshold is None or not tests or not sources:
+        print("usage: mutation_python.py --seuil <n> --tests <files> <sources...>", file=sys.stderr)
         return 4
-    for chemin in tests + sources:
-        if not os.path.exists(chemin):
-            print(f"mutation_python : introuvable : {chemin}", file=sys.stderr)
+    for path in tests + sources:
+        if not os.path.exists(path):
+            print(f"mutation_python: not found: {path}", file=sys.stderr)
             return 4
-    absolus = [os.path.abspath(p) for p in tests + sources]
-    dossiers = [p if os.path.isdir(p) else os.path.dirname(p) for p in absolus]
-    racine = os.path.commonpath(dossiers)
-    rel = lambda p: os.path.relpath(os.path.abspath(p), racine)  # noqa: E731
+    absolute = [os.path.abspath(p) for p in tests + sources]
+    directories = [p if os.path.isdir(p) else os.path.dirname(p) for p in absolute]
+    root = os.path.commonpath(directories)
+    rel = lambda p: os.path.relpath(os.path.abspath(p), root)  # noqa: E731
     os.makedirs("target", exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="mutation-python-", dir="target")
     try:
-        travail = os.path.join(tmp, "travail")
-        copier(racine, travail)
-        ecrire_config(travail, [rel(s) for s in sources], [rel(t) for t in tests])
-        sortie = lancer_mutmut(travail)
+        work = os.path.join(tmp, "work")
+        copy_tree(root, work)
+        write_config(work, [rel(s) for s in sources], [rel(t) for t in tests])
+        output = run_mutmut(work)
     finally:
-        if not garder:
+        if not keep:
             shutil.rmtree(tmp, ignore_errors=True)
-    if sortie is None:
-        print("mutation_python : mutmut n'a pas pu s'exécuter (installé ? base de référence en échec ?)",
+    if output is None:
+        print("mutation_python: mutmut could not run (installed? reference baseline failing?)",
               file=sys.stderr)
         return 2
-    compte = analyser_sortie(sortie)
-    c, t = tues_et_total(compte)
-    if not compte:
-        print("mutation_python : aucun résultat de mutmut", file=sys.stderr)
+    counts = parse_output(output)
+    c, t = killed_and_total(counts)
+    if not counts:
+        print("mutation_python: no mutmut result", file=sys.stderr)
         return 2
-    print(f"mutants tués : {c} / {t}")
-    code = verdict(c, t, seuil)
+    print(f"mutants killed: {c} / {t}")
+    code = verdict(c, t, threshold)
     if code:
-        print(f"mutation_python : sous le seuil de {seuil} %", file=sys.stderr)
+        print(f"mutation_python: below the threshold of {threshold} %", file=sys.stderr)
     return code
 
 

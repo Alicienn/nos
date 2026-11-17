@@ -6,3 +6,7 @@ PyYAML>=6.0.3         # installed 6.0.3, MIT
 # Tests
 pytest>=9.2.0         # installed 9.2.0, MIT
 coverage>=7.17.2      # installed 7.17.2, Apache-2.0
+# Bench tests only (crates/nos-adapter/tests/banc_python_adapters.rs): the adapters themselves do not need them.
+httpx==0.28.1         # installed 0.28.1, BSD-3-Clause
+pysnmp==7.1.33        # installed 7.1.33, BSD-2-Clause
+pysmi==2.0.0          # installed 2.0.0, BSD-2-Clause

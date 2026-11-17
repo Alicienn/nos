@@ -4,6 +4,11 @@ auth: bearer
 
 resources:
   - path: /nos-rest-example:inventory/item
+    key: id
+    leaves:
+      id: {pointer: /id, type: string, required: true}
+      name: {pointer: /name, type: string}
+      quantity: {pointer: /quantity, type: number}
     list:
       method: GET
       url: "{base_url}/items"
@@ -27,7 +32,7 @@ resources:
     update:
       method: PATCH
       url: "{base_url}/items/{id}"
-      body: '{{fields}}'
+      body: '{"name": {name}, "quantity": {quantity}}'
       success_codes: [200, 204]
     delete:
       method: DELETE
@@ -43,6 +48,8 @@ fingerprint:
 
 state:
   - path: /nos-rest-example:service-state
+    leaves:
+      version: {pointer: /version, type: string}
     get:
       method: GET
       url: "{base_url}/status"
@@ -52,6 +59,8 @@ actions: []
 
 notifications:
   style: poll
+  url: "{base_url}/status"   # a poll needs a url: the adapter reads it and compares the value at read_pointer
   interval_s: 30
+  read_pointer: ""
 
 rollback: inverse

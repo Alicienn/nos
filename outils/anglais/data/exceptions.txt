@@ -1023,3 +1023,20 @@ crates/nos-compat/python/**:à  # Python test and bridge identifiers, runtime me
 crates/nos-compat/python/**:être  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
 crates/nos-store/proto/**:donnees  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
 crates/nos-testkit/Cargo.toml:generer  # renamed with the Rust reader in the follow-up public-rename package
+
+# --- WP932 (code names quoted in Markdown, renamed with the Rust reader in the follow-up public-rename package) ---
+**/*.md:banc  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:deploiement  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:outils  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:profils  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:equipement  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:appliquer  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:historique  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:servir  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:demarrer  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:sens  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:echantillons  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:cible  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:RAPPORT  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+**/*.md:CATALOGUE  # code name quoted in documentation; renamed with the code in the follow-up public-rename package
+fuzz/Cargo.lock:*  # generated lock file (crate names)
