@@ -28,13 +28,13 @@
 //!
 //! Plan computation ([`crate::plan::compute_plan`]) is pure: it opens no span.
 //! Session closing (`close-session`) is done in the root span, with no span of its own;
-//! it appears in [`ApplicationReport::sent`](crate::application::RapportApplication::envoye).
+//! it appears in [`ApplicationReport::sent`](crate::application::ApplicationReport::sent).
 //!
 //! # Failure
 //!
 //! A step that fails emits an event at level `ERROR`, **within the step's span**, with the
 //! fields [`FIELD_DEVICE`], [`FIELD_STEP`] (the span name), [`FIELD_EFFECT`] (see
-//! [`EffectOnDevice::label`](crate::erreurs::EffetSurEquipement::etiquette)) and
+//! [`EffectOnDevice::label`](crate::errors::EffectOnDevice::label)) and
 //! [`FIELD_ERROR_TAG`] when a `<rpc-error>` exists (`error-tag` of the first `<rpc-error>`
 //! of severity `error`). A cleanup that fails (`discard-changes`, `unlock`) emits
 //! a `WARN` event with the same fields; it never replaces the original error. At the end, the

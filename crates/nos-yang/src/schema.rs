@@ -32,7 +32,7 @@
 //!
 //! # Paths
 //!
-//! `schema_path()` follows the format of [`YangContext::node`](crate::contexte::ContexteYang::noeud).
+//! `schema_path()` follows the format of [`YangContext::node`](crate::context::YangContext::node).
 //! The round trip `ctx.node(&n.schema_path())` returns a node with the same `id()` for **every node
 //! except `Choice` and `Case`**; for these two kinds, `schema_path()` returns the path of
 //! their nearest data ancestor (see the method).
@@ -539,7 +539,7 @@ impl<'c> NodeSchema<'c> {
     /// `true` if the node itself carries a `when` condition, including that of a `uses`,
     /// a `augment`, a `choice` or a `case` that applies to it: a node under a `case` or a `choice`
     /// that has a `when` therefore returns `true`. The `when` of another ancestor does
-    /// not count. True if and only if [`conditions_when`](NoeudSchema::conditions_when) is
+    /// not count. True if and only if [`conditions_when`](NodeSchema::conditions_when) is
     /// not empty; the text of the conditions is exposed there.
     ///
     /// ```no_run
@@ -871,7 +871,7 @@ impl<'c> NodeSchema<'c> {
 
     /// The `when` of the node, of its `uses`, of its `augment`, of its `choice`
     /// and of its `case` (never those of an ordinary ancestor), in
-    /// declaration order. [`a_condition_when`](NoeudSchema::a_condition_when)
+    /// declaration order. [`a_condition_when`](NodeSchema::a_condition_when)
     /// is true if and only if the list is not empty.
     ///
     /// ```no_run
@@ -915,7 +915,7 @@ impl<'c> NodeSchema<'c> {
 impl<'c> LeafType<'c> {
     /// Module where the `path` of a `leafref` is written and its prefix table
     /// (prefix, module name); `None` if the type is not a `leafref`. The text
-    /// of the `path` is returned by [`leafref_path`](TypeFeuille::chemin_leafref).
+    /// of the `path` is returned by [`leafref_path`](LeafType::leafref_path).
     ///
     /// ```no_run
     /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {

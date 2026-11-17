@@ -413,7 +413,7 @@ impl std::error::Error for ValidationReport {}
 /// use nos_data::errors::XPathLimit;
 ///
 /// assert_ne!(XPathLimit::Depth, XPathLimit::Steps);
-/// assert_eq!(XPathLimit::Steps.to_string(), "nombre maximal d'étapes d'évaluation");
+/// assert_eq!(XPathLimit::Steps.to_string(), "maximum number of evaluation steps");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Error)]
 pub enum XPathLimit {
@@ -438,10 +438,10 @@ pub enum XPathLimit {
 /// use nos_data::errors::XPathError;
 ///
 /// let e = XPathError::UnknownPrefix { path_prefix: "x".to_owned() };
-/// assert_eq!(e.to_string(), "préfixe XPath inconnu : « x »");
+/// assert_eq!(e.to_string(), "unknown XPath prefix: 'x'");
 ///
 /// let l = XPathError::LimitExceeded { limit: nos_data::errors::XPathLimit::Depth };
-/// assert_eq!(l.to_string(), "limite XPath dépassée : profondeur d'imbrication maximale");
+/// assert_eq!(l.to_string(), "XPath limit exceeded: maximum nesting depth");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum XPathError {

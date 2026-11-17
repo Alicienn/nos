@@ -15,7 +15,7 @@
 //!    arrows, line history with up and down, `Ctrl-C` clears the
 //!    line, `Ctrl-D` on an empty line exits, tab and `?` complete by
 //!    [`super::analysis::complete_now`]); the line validated by Enter is parsed by [`super::analysis::parse_line`].
-//! 3. **Commands**: each command calls the [`Core`](crate::tls::Coeur)
+//! 3. **Commands**: each command calls the [`Core`](crate::tls::Core)
 //!    with the user's identity. `configure` enters configuration mode on `candidate`;
 //!    `commit` publishes (an M4 transaction, message `cli commit`, comment and label
 //!    carried over); `abort` makes `candidate` identical to `running`.

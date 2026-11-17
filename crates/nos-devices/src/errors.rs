@@ -21,7 +21,7 @@
 //! };
 //! assert_eq!(
 //!     e.to_string(),
-//!     "profil « inexistant » inconnu (profils connus : nokia-sros, autre)"
+//!     "unknown profile 'inexistant' (known profiles: nokia-sros, autre)"
 //! );
 //! ```
 
@@ -56,9 +56,9 @@ use thiserror::Error;
 ///
 /// let e = DeviceError::InvalidName {
 ///     name: "a b".to_owned(),
-///     reason: "caractère interdit".to_owned(),
+///     reason: "forbidden character".to_owned(),
 /// };
-/// assert_eq!(e.to_string(), "nom d'équipement « a b » invalide : caractère interdit");
+/// assert_eq!(e.to_string(), "invalid device name 'a b': forbidden character");
 /// ```
 #[derive(Debug, Error)]
 pub enum DeviceError {

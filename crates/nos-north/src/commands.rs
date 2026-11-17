@@ -42,7 +42,7 @@
 //! - Output: stable text, without colour, UTF-8. Results go to
 //!   standard output, errors and warnings to standard error (`error : <text>`).
 //! - The exit code is that of [`ExitCode`]; an error gives that
-//!   of [`NorthError::exit_code`](crate::erreurs::ErreurNord::code_sortie).
+//!   of [`NorthError::exit_code`](crate::errors::NorthError::exit_code).
 //!
 //! # Example
 //!
