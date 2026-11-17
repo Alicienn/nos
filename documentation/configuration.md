@@ -124,10 +124,23 @@ See [Services and packages](services-and-packages.md).
 
 ### Operations sections (J7)
 
-The sections `nacm`, `audit`, `alarms`, `direct_drifts`, `git`, `rules` and `waves` are accepted and kept by the
-configuration loader as free values. In the current assembly, the daemon reads the content of `nacm` (see
-[Operations](operations.md)); the other modules (audit log, alarms, Git export, rules, waves) are implemented as
-libraries and are not tuned from these sections yet. Reference example: `banc/config/j7.yaml`.
+The sections `nacm`, `audit`, `alarms`, `git`, `rules` and `waves` are read and validated when the daemon
+starts. An unknown key, or a value out of range, stops the start with a message that names the section and the
+key (never the value). Reference example: `banc/config/j7.yaml`. The functions are described in
+[Operations](operations.md).
+
+| Section | Keys | Effect |
+|---|---|---|
+| `nacm` | see [Operations](operations.md#access-rights-nacm-rfc-8341) | Who may run the device commands |
+| `audit` | `consigner_valeurs` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_octets` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
+| `alarms` | `historique_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
+| `git` | `depot` (required), `branche` (`nos-config`), `intervalle_flush_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations to a local Git repository. The section enables the export |
+| `rules` | `fichier`, `actives` (`true`) | Security rules checked before every application. The section enables the standard rules; `fichier` adds rules; `actives: false` turns them off |
+| `waves` | `strategie`, `rollback_automatique` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
+| `direct_drifts` | free | Accepted and not read |
+
+Without a section, the module keeps its defaults: the audit log and the alarm table are always open with their
+default settings, and no Git export and no security rule is active.
 
 ### Scale (J8)
 

@@ -3189,6 +3189,8 @@ pub struct Server {
     store: Arc<Store>,
     audit_log: nos_store::audit::AuditLog,
     table_alarms: Arc<nos_devices::alarms::AlarmTable>,
+    /// Security rules checked before every application (`rules` section); `None`: no rule.
+    rules: Option<Arc<nos_txn::rules::RuleRegistry>>,
     adapters: Option<AdaptersRuntime>,
     profiles: ProfileRegistry,
     profiles_dir: PathBuf,
@@ -3324,6 +3326,21 @@ impl Server {
         admit_community_profiles: bool,
         support_levels: &std::collections::BTreeMap<String, String>,
     ) -> Result<Self> {
+        Self::open_with_j7(
+            configuration,
+            admit_community_profiles,
+            support_levels,
+            &crate::operations_j7::SettingsJ7::default(),
+        )
+    }
+
+    /// Opens the server with the J7 settings of the `audit`, `alarms` and `rules` sections.
+    pub fn open_with_j7(
+        configuration: &Configuration,
+        admit_community_profiles: bool,
+        support_levels: &std::collections::BTreeMap<String, String>,
+        j7: &crate::operations_j7::SettingsJ7,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&configuration.data).with_context(|| {
             format!(
                 "création du répertoire de données {}",
@@ -3339,17 +3356,11 @@ impl Server {
                 format!("ouverture du magasin dans {}", configuration.data.display())
             })?,
         );
-        let audit_log = nos_store::audit::AuditLog::open(
-            Arc::clone(&store),
-            nos_store::audit::ConfigAudit::default(),
-        )
-        .context("ouverture du journal d'audit J7")?;
+        let audit_log = nos_store::audit::AuditLog::open(Arc::clone(&store), j7.audit.clone())
+            .context("ouverture du journal d'audit J7")?;
         let table_alarms = Arc::new(
-            nos_devices::alarms::AlarmTable::open(
-                Arc::clone(&store),
-                nos_devices::alarms::AlarmSettings::by_default(),
-            )
-            .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
+            nos_devices::alarms::AlarmTable::open(Arc::clone(&store), j7.alarms)
+                .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
         );
         let profiles = load_server_profiles_with_levels(
             &configuration.profiles,
@@ -3388,6 +3399,7 @@ impl Server {
             store,
             audit_log,
             table_alarms,
+            rules: j7.rules.clone().map(crate::operations_j7::rule_registry),
             adapters,
             profiles,
             profiles_dir: configuration.profiles.clone(),
@@ -3492,6 +3504,130 @@ impl Server {
         self.resume_transactions("systeme", false)
             .await
             .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
+    }
+
+    /// The audit log of the server.
+    pub fn audit_log(&self) -> &nos_store::audit::AuditLog {
+        &self.audit_log
+    }
+
+    /// The alarm table of the server.
+    pub fn alarm_table(&self) -> &Arc<nos_devices::alarms::AlarmTable> {
+        &self.table_alarms
+    }
+
+    /// Whether security rules are checked before applications.
+    pub fn rules_active(&self) -> bool {
+        self.rules.is_some()
+    }
+
+    /// Last commit of the store, for the Git export.
+    pub fn last_commit_number(&self) -> Result<Option<CommitNumber>, nos_store::errors::GitError> {
+        self.store
+            .last_commit()
+            .map_err(|_| nos_store::errors::GitError::Source {
+                message: "the store cannot be read".to_owned(),
+            })
+    }
+
+    /// What a store commit gives to the Git export: the device configurations it touched, as
+    /// they are right after it. Service instances are not exported.
+    pub fn git_snapshot(
+        &self,
+        number: CommitNumber,
+    ) -> Result<
+        (
+            nos_store::git_export::SnapshotConfig,
+            nos_store::audit::ActorIdentity,
+            String,
+        ),
+        nos_store::errors::GitError,
+    > {
+        let source_error = |message: &str| nos_store::errors::GitError::Source {
+            message: message.to_owned(),
+        };
+        let detail = self
+            .store
+            .detail_commit(number, self)
+            .map_err(|_| source_error("the commit cannot be read"))?
+            .ok_or_else(|| source_error("the commit does not exist"))?;
+        let mut tree = nos_store::git_export::ConfigTree::default();
+        for id in &detail.summary.devices {
+            let record = Inventory::on(&self.store)
+                .obtain(id)
+                .map_err(|_| source_error("the inventory cannot be read"))?;
+            let Some(record) = record else {
+                tree.devices.insert(id.clone(), None);
+                continue;
+            };
+            let profile = self
+                .profiles
+                .obtain(&record.profile)
+                .ok_or_else(|| source_error("a device profile is unknown"))?;
+            let schema = match self.obtain_or_rebuild_schema(&record, profile) {
+                Ok(schema) => schema,
+                // No model learned yet: the device has no configuration to export.
+                Err(error) if matches!(*error, DeviceError::UnknownCapabilities { .. }) => {
+                    continue;
+                }
+                Err(_) => return Err(source_error("a device schema cannot be rebuilt")),
+            };
+            let configuration = self
+                .store
+                .read_version(id, number, &schema)
+                .map_err(|_| source_error("a device configuration cannot be read"))?;
+            tree.devices.insert(id.clone(), configuration);
+        }
+        let actor = crate::operations_j7::actor_for_author(&detail.summary.author)
+            .ok_or_else(|| source_error("the commit author is not usable"))?;
+        let message = if detail.summary.message.is_empty() {
+            "nos commit".to_owned()
+        } else {
+            detail.summary.message.clone()
+        };
+        Ok((
+            nos_store::git_export::SnapshotConfig {
+                commit: number,
+                timestamp: detail.summary.timestamp,
+                transaction: None,
+                trace: None,
+                tree,
+            },
+            actor,
+            message,
+        ))
+    }
+
+    /// Rule registry and evaluation context for the application of `plan`, when rules are in
+    /// force. Every device of the plan gets a default context (direct commit).
+    fn with_security_rules<'a, C: nos_connect::netconf_client::Connector>(
+        &self,
+        context: TransactionContext<'a, C>,
+        actor: &'a nos_store::audit::ActorIdentity,
+        plan: &nos_txn::transaction::PlanTransaction,
+    ) -> TransactionContext<'a, C> {
+        let Some(registry) = self.rules.as_ref() else {
+            return context;
+        };
+        let devices = plan
+            .devices
+            .iter()
+            .map(|device| {
+                (
+                    device.plan.device.clone(),
+                    nos_txn::rules::DeviceContext::default(),
+                )
+            })
+            .collect();
+        context.with_rules(
+            Arc::clone(registry),
+            nos_txn::rules::RuleContext {
+                actor: Some(actor),
+                permissions: None,
+                mode: nos_txn::rules::DeploymentMode::CommitDirect,
+                devices,
+            },
+        )
     }
 
     /// Persists the pending changes of the J7 alarm table.
@@ -4901,10 +5037,15 @@ impl TransactionExecutor for Server {
         }
         let connector = NetconfConnector::new();
         let clock = SystemClock;
+        let rules_actor = crate::operations_j7::actor_for_author(&options.author)
+            .or_else(|| crate::operations_j7::actor_for_author("nos-server"));
         let mut context =
             TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
                 .with_audit(&self.audit_log)
                 .with_settings(self.settings.clone());
+        if let Some(actor) = rules_actor.as_ref() {
+            context = self.with_security_rules(context, actor, plan);
+        }
         let key = if std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
             || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some()
         {
@@ -6426,11 +6567,16 @@ impl TransactionsEngine for Server {
         let start = std::time::Instant::now();
         let connector = NetconfConnector::new();
         let clock = SystemClock;
+        let rules_actor = crate::operations_j7::actor_for_author(author)
+            .or_else(|| crate::operations_j7::actor_for_author("nos-server"));
         let mut context =
             TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
                 .with_audit(&self.audit_log)
                 .with_settings(self.settings.clone())
                 .with_return_verifier(self);
+        if let Some(actor) = rules_actor.as_ref() {
+            context = self.with_security_rules(context, actor, plan);
+        }
         let key = optional_master_key()?;
         if let Some(key) = key.as_ref() {
             context = context.with_master_key(key);
