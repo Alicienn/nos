@@ -9,6 +9,7 @@ here = os.path.dirname(os.path.realpath(__file__))
 if importlib.util.find_spec("nos_adapter") is None:
     sys.path.insert(0, os.path.join(here, "..", "..", "sdk-python"))
 sys.path.insert(0, os.path.join(here, ".."))
+os.environ.setdefault("NOS_SNMP_PACKAGE_DIR", os.path.join(here, ".."))
 
 from nos_adapter.server import serve  # noqa: E402
 from nos_snmp.adapter import SnmpAdapter  # noqa: E402
