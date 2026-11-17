@@ -614,7 +614,9 @@ impl Engine {
         let mut state = lock(&self.shared.state);
         if let Some(rest) = command.strip_prefix("no ") {
             let target = rest.trim();
-            state.config_lines.retain(|line| line != target);
+            state
+                .config_lines
+                .retain(|line| line != target && !line.starts_with(&format!("{target} ")));
         } else if !state.config_lines.iter().any(|line| line == command) {
             if state.config_lines.len() >= MAX_ENTRIES {
                 outcome
