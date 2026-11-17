@@ -125,8 +125,8 @@ struct FamilyRule {
     configuration_module: Option<&'static str>,
     /// Root container of the configuration of `configuration_module`, used for the read filter.
     configuration_root: Option<&'static str>,
-    /// Family (`family:`) usually used with these models, only suggested in a warning.
-    probable_family: Option<&'static str>,
+    /// Family (`family:`) of these models, written in the profile when the options give none.
+    family: Option<&'static str>,
 }
 
 /// Native models of a manufacturer: preferred over everything else.
@@ -136,7 +136,7 @@ const NATIVE_RULES: &[FamilyRule] = &[FamilyRule {
     module_prefix: "nokia-",
     configuration_module: Some("nokia-conf"),
     configuration_root: Some("configure"),
-    probable_family: Some("sros"),
+    family: Some("sros"),
 }];
 
 /// Neutral models: used only when the device announces no native or unknown-manufacturer model.
@@ -146,7 +146,7 @@ const NEUTRAL_RULES: &[FamilyRule] = &[FamilyRule {
     module_prefix: "openconfig-",
     configuration_module: None,
     configuration_root: None,
-    probable_family: None,
+    family: None,
 }];
 
 impl FamilyRule {
@@ -386,15 +386,16 @@ pub fn proposer_profil(
             TO_COMPLETE.to_owned()
         }
     };
-    let family = match &options.family {
-        Some(f) => f.clone(),
-        None => {
-            warnings.push(match detected.rule.and_then(|r| r.probable_family) {
-                Some(f) => format!(
-                    "family is not known: replace `a-completer` (to complete; `{f}` is the usual family for these models)"
-                ),
-                None => "family is not known: replace `a-completer` (to complete)".to_owned(),
-            });
+    let family = match (&options.family, detected.rule.and_then(|r| r.family)) {
+        (Some(f), _) => f.clone(),
+        (None, Some(f)) => {
+            warnings.push(format!(
+                "family `{f}` is deduced from the announced models: check it"
+            ));
+            f.to_owned()
+        }
+        (None, None) => {
+            warnings.push("family is not known: replace `a-completer` (to complete)".to_owned());
             TO_COMPLETE.to_owned()
         }
     };

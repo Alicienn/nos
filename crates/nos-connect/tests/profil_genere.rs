@@ -542,7 +542,7 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
     let deduced_profile = parse_profile(&deduced.yaml);
     assert_eq!(deduced_profile.brand, "nokia");
     assert_eq!(deduced_profile.model, "a-completer");
-    assert_eq!(deduced_profile.family, "a-completer");
+    assert_eq!(deduced_profile.family, "sros");
     assert!(
         deduced
             .warnings

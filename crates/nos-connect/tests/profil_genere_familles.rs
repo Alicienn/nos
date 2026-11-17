@@ -75,11 +75,10 @@ fn pgfam_nokia_conf_est_reconnu_meme_avec_des_modules_openconfig_en_plus() {
         proposal.yaml
     );
     assert!(!proposal.yaml.contains("openconfig"), "{}", proposal.yaml);
-    // Model and family stay to complete, with a warning.
+    // The family is deduced; the model stays to complete, with a warning.
     assert_eq!(profile.model, "a-completer");
-    assert_eq!(profile.family, "a-completer");
+    assert_eq!(profile.family, "sros");
     assert!(proposal.warnings.iter().any(|w| w.contains("model")));
-    assert!(proposal.warnings.iter().any(|w| w.contains("family")));
 }
 
 #[test]
@@ -91,6 +90,7 @@ fn pgfam_nokia_sans_nokia_conf_garde_les_modules_nokia_annonces() {
     assert_eq!(profile.brand, "nokia");
     assert_eq!(profile.recognition, vec![format!("{NS_NOKIA_STATE}*")]);
     assert_eq!(profile.modules.departure, vec!["nokia-state".to_owned()]);
+    assert_eq!(profile.family, "sros");
 }
 
 #[test]
@@ -155,6 +155,7 @@ fn pgfam_le_profil_nokia_genere_ressemble_au_profil_ecrit_a_la_main() {
     let by_hand =
         DeviceProfile::from_yaml(&text).unwrap_or_else(|e| panic!("hand-written profile: {e}"));
     assert_eq!(generated.brand, by_hand.brand);
+    assert_eq!(generated.family, by_hand.family);
     assert_eq!(generated.recognition, by_hand.recognition);
     assert_eq!(generated.modules.departure, by_hand.modules.departure);
     assert_eq!(generated.read_filters, by_hand.read_filters);
