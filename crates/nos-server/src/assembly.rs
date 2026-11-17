@@ -1433,6 +1433,45 @@ impl nos_north::tls::Core for ServerCore {
         })
     }
 
+    fn rollback_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: CommitNumber,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.keep_cluster_write()?;
+            let _cycle = self.candidate_cycle.lock().await;
+            self.verify_candidate_lock(&identity)?;
+            let prepared = self
+                .server
+                .store
+                .prepare_return(
+                    target,
+                    &nos_store::returned::ReturnScope::All,
+                    &*self.server,
+                )
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            {
+                let mut candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for rollback in prepared.devices {
+                    candidates.insert(
+                        rollback.device,
+                        CandidateState {
+                            base: Some(rollback.current_version),
+                            tree: rollback.target,
+                        },
+                    );
+                }
+            }
+            self.invalidate_candidate_plans();
+            Ok(())
+        })
+    }
+
     fn authorize(
         &self,
         _identity: &nos_north::tls::Identity,
@@ -1510,6 +1549,24 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = self
                 .lsa_run_devices_action(&identity, action, devices)
+                .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+    fn generer_profil(
+        &self,
+        identity: &nos_north::tls::Identity,
+        device: &DeviceId,
+        options: &nos_north::tls::OptionsProfilNord,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::DeviceResult> {
+        let identity = identity.clone();
+        let device = device.clone();
+        let options = options.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .generate_profile_internal(&identity, device, options)
                 .await;
             observe_listener_call(&identity, &outcome, start, None);
             outcome
@@ -2552,6 +2609,42 @@ impl Engine for AuthorEngine<'_> {
 }
 
 impl ServerCore {
+    /// `generate-profile`: permission, NACM (`exec` on the `generate-profile` token), cluster guard,
+    /// then the profile proposal is written by the server.
+    async fn generate_profile_internal(
+        &self,
+        identity: &nos_north::tls::Identity,
+        device: DeviceId,
+        options: nos_north::tls::OptionsProfilNord,
+    ) -> Result<nos_north::tls::DeviceResult, NorthError> {
+        let target = nos_north::tls::NorthboundTarget::Device {
+            id: device.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        if let Some(nacm) = &self.nacm_equipements
+            && let Err(error) =
+                nacm.authorize_command(identity, device.as_str(), "generate-profile")
+        {
+            crate::observability::observe_nacm_denial("cli");
+            return Err(error);
+        }
+        nos_north::tls::Core::authorize(
+            self,
+            identity,
+            nos_north::tls::AccessAction::Write,
+            &target,
+        )?;
+        self.keep_cluster_write()?;
+        let text = self
+            .server
+            .generate_profile_for_device(&device, &options, &identity.name)
+            .await?;
+        Ok(nos_north::tls::DeviceResult {
+            text,
+            succeeded: true,
+        })
+    }
+
     /// Device management requested by the CLI: same store and same process as the
     /// RESTCONF and NETCONF gates; permission requested first, writes refused on a cluster follower.
     async fn manage_internal_device(
@@ -2685,7 +2778,115 @@ async fn execute_text(
     })
 }
 
+/// Error of a profile generation (name, existing file, write failure).
+fn profile_generation_error(message: String) -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationFailed,
+        path: None,
+        message,
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
 impl Server {
+    /// Reads the device (NETCONF capabilities and schema list, same session settings, host key
+    /// check and secrets as `sync-from`) and writes `<profiles>/<name>/profil.yaml`, a proposal
+    /// for a declarative profile. An existing file is refused unless `options.overwrite`.
+    /// `registre.yaml` is never modified. Returns the text to show.
+    pub async fn generate_profile_for_device(
+        &self,
+        id: &DeviceId,
+        options: &nos_north::tls::OptionsProfilNord,
+        author: &str,
+    ) -> Result<String, NorthError> {
+        use std::io::Write as _;
+        let generation = nos_connect::profil_genere::OptionsGeneration {
+            name: options.name.clone(),
+            brand: options.brand.clone(),
+            model: options.model.clone(),
+            family: options.family.clone(),
+        };
+        nos_connect::profil_genere::validate_profile_name(&generation.name).map_err(|_| {
+            profile_generation_error(
+                "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus)"
+                    .to_owned(),
+            )
+        })?;
+        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let connector = NetconfConnector::per_profile(profile.clone());
+        let mut session = connector.open(&target, None).await.map_err(|e| {
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
+        })?;
+        let proposal =
+            nos_connect::profil_genere::generer_depuis_session(&mut session, &generation).await;
+        if let Err(e) = session.close().await {
+            tracing::warn!(device = %eq.id, error = %e, "échec de la fermeture de session NETCONF");
+        }
+        let proposal = proposal.map_err(|e| {
+            NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
+        })?;
+
+        let folder = self.profiles_dir.join(&generation.name);
+        let file = folder.join("profil.yaml");
+        std::fs::create_dir_all(&folder).map_err(|e| {
+            profile_generation_error(format!(
+                "création du dossier {} impossible : {}",
+                folder.display(),
+                e.kind()
+            ))
+        })?;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true);
+        if options.overwrite {
+            open.create(true).truncate(true);
+        } else {
+            open.create_new(true);
+        }
+        let mut handle = open.open(&file).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                profile_generation_error(format!(
+                    "le profil {} existe déjà ({}) ; relancer avec l'option d'écrasement pour le remplacer",
+                    generation.name,
+                    file.display()
+                ))
+            } else {
+                profile_generation_error(format!(
+                    "écriture de {} impossible : {}",
+                    file.display(),
+                    e.kind()
+                ))
+            }
+        })?;
+        handle
+            .write_all(proposal.yaml.as_bytes())
+            .and_then(|()| handle.sync_all())
+            .map_err(|e| {
+                profile_generation_error(format!(
+                    "écriture de {} impossible : {}",
+                    file.display(),
+                    e.kind()
+                ))
+            })?;
+        tracing::info!(
+            device = %eq.id,
+            profile = %generation.name,
+            author = %author,
+            "proposition de profil écrite"
+        );
+        let mut text = format!("{id} : profil proposé écrit dans {}\n", file.display());
+        for warning in &proposal.warnings {
+            text.push_str(&format!("avertissement : {warning}\n"));
+        }
+        text.push_str(&format!(
+            "étape suivante : relire et compléter le fichier, puis ajouter {} dans registre.yaml avec niveau: communautaire ; le serveur doit admettre les profils communautaires\n",
+            generation.name
+        ));
+        Ok(text)
+    }
+
     fn profile_names(&self) -> Vec<String> {
         self.profiles
             .names()
@@ -2865,6 +3066,7 @@ pub struct Server {
     table_alarms: Arc<nos_devices::alarms::AlarmTable>,
     adapters: Option<AdaptersRuntime>,
     profiles: ProfileRegistry,
+    profiles_dir: PathBuf,
     cache: CacheSchemas,
     schemas: Mutex<SchemasState>,
     locks: LockManager,
@@ -3063,6 +3265,7 @@ impl Server {
             table_alarms,
             adapters,
             profiles,
+            profiles_dir: configuration.profiles.clone(),
             cache,
             schemas: Mutex::new(SchemasState::default()),
             locks: LockManager::new(),
@@ -7612,20 +7815,6 @@ mod tests {
     use nos_txn::tracked::{IdTransaction, start_message};
     use std::path::PathBuf;
 
-    const MODULE_NOKIA_CONF: &str = r#"module nokia-conf {
-        yang-version 1.1;
-        namespace "urn:nokia.com:sros:ns:yang:sr:conf";
-        prefix conf;
-        revision 2025-10-01;
-        container configure {
-            container system {
-                leaf name {
-                    type string;
-                }
-            }
-        }
-    }"#;
-
     const MODULE_NCS_ACTIONS: &str = r#"module ncs {
         yang-version 1.1;
         namespace "urn:ncs";
@@ -8108,36 +8297,18 @@ mod tests {
         password: &str,
         with_confirmed_commit: bool,
     ) -> nos_testkit::sim_netconf::SimulatorHandle {
-        let mut config_sim = if with_confirmed_commit {
-            ConfigSimulator::new_j2(
-                "sim-wp127-j2",
-                Authentication::Password {
-                    user: user.to_owned(),
-                    password: password.to_owned(),
-                },
-            )
+        let name = if with_confirmed_commit {
+            "sim-wp127-j2"
         } else {
-            ConfigSimulator::new_value(
-                "sim-wp127",
-                Authentication::Password {
-                    user: user.to_owned(),
-                    password: password.to_owned(),
-                },
-            )
+            "sim-wp127"
         };
-        config_sim.capabilities_additional = vec![
-            "urn:nokia.com:sros:ns:yang:sr:conf?module=nokia-conf&revision=2025-10-01".to_owned(),
-        ];
-        config_sim.modules = vec![ModuleYang {
-            name: "nokia-conf".to_owned(),
-            revision: "2025-10-01".to_owned(),
-            namespace_names: "urn:nokia.com:sros:ns:yang:sr:conf".to_owned(),
-            text: MODULE_NOKIA_CONF.to_owned(),
-        }];
-        let xml_init = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-initial</name></system></configure></data>"#;
-        config_sim.config_initial = Some(Arc::new(
-            NodeXml::parse(xml_init).expect("xml initial valide"),
-        ));
+        let mut config_sim = nos_testkit::sim_sros::config_sros(name, user, password);
+        if !with_confirmed_commit {
+            config_sim.with_confirmed_commit = false;
+            config_sim.confirmed_commit_version =
+                nos_testkit::sim_netconf::ConfirmedCommitVersion::NoneEntry;
+            config_sim.with_validate = false;
+        }
         Simulator::start(config_sim)
             .await
             .expect("simulateur démarré")
@@ -8215,7 +8386,10 @@ mod tests {
         .expect("permissions de clé restreintes");
         let schema_server = Arc::new(
             ContextBuilder::new()
-                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .add_module_text(
+                    nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
+                    nos_yang::context::FormatSource::Yang,
+                )
                 .expect("module de configuration ajouté")
                 .add_module_text(MODULE_NCS_ACTIONS, nos_yang::context::FormatSource::Yang)
                 .expect("module d'action NCS ajouté")
@@ -8227,14 +8401,17 @@ mod tests {
             Arc::clone(&schema_server),
             HashMap::from([(
                 ("nokia-conf".to_owned(), Some("2025-10-01".to_owned())),
-                MODULE_NOKIA_CONF.to_owned(),
+                nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST.to_owned(),
             )]),
         ));
         let source_module =
             nos_north::tls::Core::source_module(&*core, "nokia-conf", Some("2025-10-01"))
                 .await
                 .expect("texte YANG connu rendu");
-        assert_eq!(source_module, MODULE_NOKIA_CONF);
+        assert_eq!(
+            source_module,
+            nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
+        );
         let core_contract: Arc<dyn nos_north::tls::Core> = core.clone();
         let authenticator: Arc<dyn nos_north::tls::Authenticator> = Arc::new(authenticator);
         let context = Arc::new(nos_north::tls::ListenersContext::new(
@@ -9590,7 +9767,8 @@ mod tests {
         // A new revision of `nokia-conf` is dropped into the cache and into the
         // registered capabilities of r1: the in-memory context and the `<id>.xml` file (written with the
         // old capabilities) must be invalidated in favor of the new compiled schema.
-        let module_v2 = MODULE_NOKIA_CONF.replace("revision 2025-10-01;", "revision 2025-11-01;");
+        let module_v2 = nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
+            .replace("revision 2025-10-01;", "revision 2025-11-01;");
         std::fs::write(
             config.cache_schemas.join("nokia-conf@2025-11-01.yang"),
             module_v2,
@@ -10733,7 +10911,10 @@ mod tests {
         let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
         let schema_server = Arc::new(
             ContextBuilder::new()
-                .add_module_text(MODULE_NOKIA_CONF, nos_yang::context::FormatSource::Yang)
+                .add_module_text(
+                    nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
+                    nos_yang::context::FormatSource::Yang,
+                )
                 .expect("module ajouté")
                 .compile()
                 .expect("schéma compilé"),
@@ -10924,6 +11105,218 @@ mod tests {
         crate::observability::write_metrics(&metrics).expect("métriques finales écrites");
         let after = std::fs::read_to_string(&metrics).expect("métriques finales lues");
         assert_eq!(cli_nacm_counter(&after), valeur_avant + 1);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Server with an isolated copy of the `nokia-sros` profile and a declared simulator device
+    /// whose host key is recorded; returns what the `generate_profile_` tests need.
+    async fn generate_profile_bench(
+        name: &str,
+        nacm: Option<crate::nacm_equipements::NacmEquipements>,
+    ) -> (
+        PathBuf,
+        Arc<Server>,
+        ServerCore,
+        DeviceId,
+        nos_testkit::sim_netconf::SimulatorHandle,
+    ) {
+        use nos_north::tls::Core;
+        let user = std::env::var("CARGO_PKG_NAME").expect("variable de test définie");
+        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("secret de test défini");
+        let simulator = start_nokia_simulator_j2(&user, &secret).await;
+        let folder = folder_test(name);
+        let profiles = folder.join("profils");
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils/nokia-sros");
+        std::fs::create_dir_all(profiles.join("nokia-sros")).expect("dossier de profil créé");
+        std::fs::copy(
+            source.join("profil.yaml"),
+            profiles.join("nokia-sros").join("profil.yaml"),
+        )
+        .expect("profil copié");
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles,
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let schema_server = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
+                    nos_yang::context::FormatSource::Yang,
+                )
+                .expect("module ajouté")
+                .compile()
+                .expect("schéma compilé"),
+        );
+        let mut core = ServerCore::new(Arc::clone(&server), schema_server);
+        if let Some(nacm) = nacm {
+            core = core.avec_nacm_equipements(nacm);
+        }
+        let alice = identity_cli_test("alice");
+        let id = DeviceId::new("sros1").expect("nom valide");
+        core.manage_device(
+            &alice,
+            cli_test_record(
+                "sros1",
+                simulator.address().port(),
+                "CARGO_PKG_NAME",
+                "CARGO_MANIFEST_DIR",
+            ),
+        )
+        .await
+        .expect("équipement ajouté");
+        core.manage_device(
+            &alice,
+            nos_north::tls::DeviceRequest::RecoverHostKeys(id.clone()),
+        )
+        .await
+        .expect("clé d'hôte enregistrée");
+        (folder, server, core, id, simulator)
+    }
+
+    fn profile_options(name: &str, overwrite: bool) -> nos_north::tls::OptionsProfilNord {
+        nos_north::tls::OptionsProfilNord {
+            name: name.to_owned(),
+            brand: None,
+            model: None,
+            family: None,
+            overwrite,
+        }
+    }
+
+    // exigence: NSO-DEVICE-SCHEMAS-01
+    // exigence: BRIEF-SEC-5
+    #[tokio::test]
+    async fn generate_profile_writes_a_file_read_back_and_refuses_a_second_call() {
+        use nos_north::tls::Core;
+        let (folder, server, core, id, simulator) =
+            generate_profile_bench("generer-profil-ecriture", None).await;
+        let alice = identity_cli_test("alice");
+        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("secret de test défini");
+
+        let result = core
+            .generer_profil(&alice, &id, &profile_options("mon-profil", false))
+            .await
+            .expect("profil généré");
+        let file = server.profiles_dir.join("mon-profil").join("profil.yaml");
+        let content = std::fs::read_to_string(&file).expect("fichier écrit");
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(&content)
+            .expect("le profil écrit est relu par from_yaml");
+        assert_eq!(profile.name, "mon-profil");
+        assert_eq!(profile.brand, "nokia");
+        assert!(
+            result.succeeded && result.text.contains("mon-profil"),
+            "{result:?}"
+        );
+        assert!(result.text.contains("registre.yaml"), "{result:?}");
+
+        // No secret, address or credentials variable name in the file nor in the text.
+        for text in [&content, &result.text] {
+            for forbidden in [
+                secret.as_str(),
+                "CARGO_PKG_NAME",
+                "CARGO_MANIFEST_DIR",
+                "127.0.0.1",
+            ] {
+                assert!(!text.contains(forbidden), "{forbidden} présent dans {text}");
+            }
+        }
+        // The registry is never touched.
+        assert!(!server.profiles_dir.join("registre.yaml").exists());
+
+        // Second call: refused, file unchanged; with overwrite: accepted.
+        std::fs::write(&file, "# marqueur\n").expect("marqueur écrit");
+        let second = core
+            .generer_profil(&alice, &id, &profile_options("mon-profil", false))
+            .await;
+        assert!(second.is_err(), "deuxième appel refusé");
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("fichier relu"),
+            "# marqueur\n"
+        );
+        core.generer_profil(&alice, &id, &profile_options("mon-profil", true))
+            .await
+            .expect("écrasement accepté");
+        let rewritten = std::fs::read_to_string(&file).expect("fichier relu");
+        assert!(rewritten.contains("name: mon-profil"), "{rewritten}");
+        drop(simulator);
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: BRIEF-SEC-5
+    #[tokio::test]
+    async fn generate_profile_refuses_a_name_leaving_the_profiles_folder() {
+        use nos_north::tls::Core;
+        let (folder, server, core, id, simulator) =
+            generate_profile_bench("generer-profil-nom", None).await;
+        let alice = identity_cli_test("alice");
+        for bad in ["../x", "A", "", "a/b"] {
+            let outcome = core
+                .generer_profil(&alice, &id, &profile_options(bad, true))
+                .await;
+            assert!(outcome.is_err(), "nom {bad:?} refusé");
+        }
+        let names: Vec<String> = std::fs::read_dir(&server.profiles_dir)
+            .expect("dossier lu")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["nokia-sros".to_owned()]);
+        assert!(!folder.join("x").exists());
+        drop(simulator);
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // exigence: NSO-OPS-NACM-03
+    #[tokio::test]
+    async fn generate_profile_nacm_denial_creates_no_file() {
+        use nos_north::tls::Core;
+        let policy: yaml_serde::Value = yaml_serde::from_str(
+            "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-gen, groups: [lecteurs], command: [devices, device, '*', generate-profile], access: exec, action: deny}]\n",
+        )
+        .expect("YAML de politique valide");
+        let nacm = crate::nacm_equipements::NacmEquipements::from_yaml(&policy)
+            .expect("politique compilée");
+        let (folder, server, core, id, simulator) =
+            generate_profile_bench("generer-profil-nacm", Some(nacm)).await;
+        let outcome = core
+            .generer_profil(
+                &identity_cli_test("bob"),
+                &id,
+                &profile_options("mon-profil", false),
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::AccessDenied,
+                ..
+            })
+        ));
+        assert!(!server.profiles_dir.join("mon-profil").exists());
+        core.generer_profil(
+            &identity_cli_test("alice"),
+            &id,
+            &profile_options("mon-profil", false),
+        )
+        .await
+        .expect("utilisateur autorisé");
+        assert!(
+            server
+                .profiles_dir
+                .join("mon-profil")
+                .join("profil.yaml")
+                .is_file()
+        );
+        drop(simulator);
+        drop(core);
+        drop(server);
         let _ = std::fs::remove_dir_all(folder);
     }
 

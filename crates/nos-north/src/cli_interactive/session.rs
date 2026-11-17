@@ -1094,6 +1094,7 @@ impl SessionCli {
                     false,
                 )
             }
+            Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
             Ok(CliCommand::Show { .. }) => self.display(line).await,
             Ok(CliCommand::Empty) => (String::new(), false),
             Ok(_) => ("Commande non prise en charge.\r\n".to_owned(), false),
@@ -1529,6 +1530,7 @@ impl SessionCli {
             Ok(DeviceLine::Action(request)) => match self.request_device(request).await {
                 Ok(text) | Err(text) => text,
             },
+            Ok(DeviceLine::GenerateProfile { id, name }) => self.generate_profile(id, name).await,
             Ok(_) if self.context.mode != ModeCli::Configuration => {
                 "Erreur : commande réservée au mode configuration\r\n".to_owned()
             }
@@ -1540,6 +1542,40 @@ impl SessionCli {
                 self.waiting().removal(id);
                 String::new()
             }
+        }
+    }
+
+    /// `devices device <id> generate-profile <name>`: write-right check, then core call.
+    /// Available in operational and configuration modes; no `commit` needed.
+    async fn generate_profile(&self, id: nos_store::engine::DeviceId, name: String) -> String {
+        let target = crate::tls::NorthboundTarget::Device {
+            id: id.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        let core = &self.listeners_context.core;
+        if core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let options = crate::tls::OptionsProfilNord {
+            name,
+            brand: None,
+            model: None,
+            family: None,
+            overwrite: false,
+        };
+        match core
+            .generer_profil(&self.info.identity, &id, &options)
+            .await
+        {
+            Ok(outcome) => outcome.text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            Err(e) => format!("Erreur : {}\r\n", rendered_error(&e)),
         }
     }
 
@@ -1622,6 +1658,67 @@ impl SessionCli {
             .await;
         output.push_str(&sequence);
         (output, close)
+    }
+
+    /// `rollback configuration <n>`: `n` counts commits back from the most recent one
+    /// (`1` = the commit before the latest state). The configuration of that commit is loaded
+    /// into the candidate; `commit` then applies it.
+    async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
+        let Ok(count) = usize::try_from(steps) else {
+            return (
+                "Erreur : numéro de commit invalide
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let core = &self.listeners_context.core;
+        let log = match core
+            .history_log(&self.info.identity, count.saturating_add(1))
+            .await
+        {
+            Ok(log) => log,
+            Err(e) => {
+                return (
+                    format!(
+                        "Erreur : {}
+",
+                        rendered_error(&e)
+                    ),
+                    false,
+                );
+            }
+        };
+        let Some(commit) = log.get(count) else {
+            return (
+                "Erreur : pas assez de commits dans l'historique
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let target = commit.number_value;
+        match core.rollback_candidate(&self.info.identity, target).await {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (
+                    format!(
+                        "Retour arrière vers le commit {target} préparé ; commit pour l'appliquer.
+"
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (
+                format!(
+                    "Erreur : {}
+",
+                    rendered_error(&e)
+                ),
+                false,
+            ),
+        }
     }
 
     async fn commit_candidate(
