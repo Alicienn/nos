@@ -10,8 +10,7 @@ use std::process::ExitCode;
 
 use nos_testkit::comparison::{Aspect, Capture, ComparisonRules, compare_captures};
 
-const USAGE: &str = "usage : nos-compare <capture A> <capture B> [--regles <fichier.yaml>] \
-[--aspects config,echanges,plan] [--rapport <fichier.yaml>]";
+const USAGE: &str = "usage: nos-compare <capture A> <capture B> [--regles <fichier.yaml>] \n[--aspects config,echanges,plan] [--rapport <fichier.yaml>]";
 
 struct Arguments {
     a: String,
@@ -28,7 +27,7 @@ fn read_aspects(text: &str) -> Result<Vec<Aspect>, String> {
             "config" => Aspect::Config,
             "echanges" => Aspect::Exchanges,
             "plan" => Aspect::Plan,
-            other => return Err(format!("aspect inconnu : « {other} »")),
+            other => return Err(format!("unknown aspect: '{other}'")),
         };
         if !aspects.contains(&aspect) {
             aspects.push(aspect);
@@ -55,7 +54,7 @@ fn read_arguments(arguments: &[String]) -> Result<Arguments, String> {
             "--aspects" => aspects = read_aspects(&value("--aspects")?)?,
             "--rapport" => report = Some(value("--rapport")?),
             option if option.starts_with("--") => {
-                return Err(format!("option inconnue : {option}"));
+                return Err(format!("unknown option: {option}"));
             }
             _ => positional.push(argument.clone()),
         }
@@ -69,7 +68,7 @@ fn read_arguments(arguments: &[String]) -> Result<Arguments, String> {
             aspects,
             report,
         }),
-        _ => Err("deux dossiers de capture sont attendus".to_string()),
+        _ => Err("two capture folders are expected".to_string()),
     }
 }
 
@@ -78,7 +77,7 @@ fn execute(arguments: &[String]) -> Result<bool, String> {
     let rules = match &arguments.rules {
         Some(file) => {
             let text = std::fs::read_to_string(file)
-                .map_err(|e| format!("lecture de {file} impossible : {e}"))?;
+                .map_err(|e| format!("cannot read {file}: {e}"))?;
             ComparisonRules::from_yaml(&text).map_err(|e| e.to_string())?
         }
         None => ComparisonRules::default(),
@@ -99,17 +98,17 @@ fn execute(arguments: &[String]) -> Result<bool, String> {
         })
         .collect();
     if !applied_all.is_empty() {
-        println!("Décisions des règles appliquées :");
+        println!("Applied rule decisions:");
         for rule in applied_all {
             println!(
-                "  {} : {} -- décision : {}",
+                "  {} : {} -- decision: {}",
                 rule.path, rule.reason, rule.decision
             );
         }
     }
     if let Some(file) = &arguments.report {
         std::fs::write(file, report.to_yaml())
-            .map_err(|e| format!("écriture de {file} impossible : {e}"))?;
+            .map_err(|e| format!("unable to write {file}: {e}"))?;
     }
     Ok(report.is_identical())
 }

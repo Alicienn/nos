@@ -2385,7 +2385,7 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r").await;
             let out = send(&mut s, b"logout\r").await;
-            assert!(out.contains("Des changements non commités restent dans candidate."));
+            assert!(out.contains("Uncommitted changes remain in candidate."));
             assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert_eq!(c.g().cancellations, 0);
             assert_eq!(c.g().terminated_items, 1);

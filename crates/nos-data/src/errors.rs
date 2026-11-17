@@ -303,7 +303,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    ///     message: "inconnu".to_owned(),
+    "     message: \"inconnu\".to_owned(),"
     /// };
     /// assert_eq!(e.netconf_label(), "unknown-element");
     /// ```
@@ -323,7 +323,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    ///     message: "inconnu".to_owned(),
+    "     message: \"inconnu\".to_owned(),"
     /// };
     /// assert_eq!(e.application_label(), None);
     /// ```
@@ -393,7 +393,7 @@ impl fmt::Display for ValidationReport {
     /// `validation without error`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.errors.is_empty() {
-            return write!(f, "validation sans erreur");
+            return write!(f, "validation without error");
         }
         for (i, e) in self.errors.iter().enumerate() {
             if i > 0 {
@@ -418,16 +418,16 @@ impl std::error::Error for ValidationReport {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Error)]
 pub enum XPathLimit {
     /// `depth`.
-    #[error("profondeur d'imbrication maximale")]
+    #[error("maximum nesting depth")]
     Depth,
     /// `steps`.
-    #[error("nombre maximal d'étapes d'évaluation")]
+    #[error("maximum number of evaluation steps")]
     Steps,
     /// `set_size`.
-    #[error("taille maximale d'un ensemble de nœuds")]
+    #[error("maximum size of a node set")]
     SetSize,
     /// `text_length`.
-    #[error("longueur maximale du texte")]
+    #[error("maximum text length")]
     TextLength,
 }
 
@@ -446,7 +446,7 @@ pub enum XPathLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum XPathError {
     /// The expression is malformed.
-    #[error("expression XPath mal formée à l'octet {position} : {reason}")]
+    #[error("malformed XPath expression at byte {position}: {reason}")]
     Syntax {
         /// UTF-8 byte offset of the first faulty character (length of the text if
         /// the expression ends too early).
@@ -455,37 +455,37 @@ pub enum XPathError {
         reason: String,
     },
     /// A prefix is not in the table (RFC 7950 §6.4) or its module is not in the schema.
-    #[error("préfixe XPath inconnu : « {path_prefix} »")]
+    #[error("unknown XPath prefix: '{path_prefix}'")]
     UnknownPrefix {
         /// The faulty prefix.
         path_prefix: String,
     },
     /// Call to a function that does not exist (neither built-in, nor from RFC 7950 §10, nor added).
-    #[error("fonction XPath inconnue : « {name} »")]
+    #[error("unknown XPath function: '{name}'")]
     UnknownFunction {
         /// Name of the function.
         name: String,
     },
     /// A variable `$name` is not defined.
-    #[error("variable XPath absente : « ${name} »")]
+    #[error("missing XPath variable: '${name}'")]
     AbsentVariable {
         /// Name of the variable, without the `$`.
         name: String,
     },
     /// Wrong type or wrong number of arguments, or node set expected.
-    #[error("erreur de type XPath : {reason}")]
+    #[error("XPath type error: {reason}")]
     Type {
         /// Explanation, never empty.
         reason: String,
     },
     /// A limit of [`crate::xpath::XPathLimits`] is exceeded.
-    #[error("limite XPath dépassée : {limit}")]
+    #[error("XPath limit exceeded: {limit}")]
     LimitExceeded {
         /// The limit that was exceeded.
         limit: XPathLimit,
     },
     /// The context node (or a node of a set) is not in the tree.
-    #[error("nœud XPath absent de l'arbre : {path}")]
+    #[error("XPath node missing from the tree: {path}")]
     NodeUnknown {
         /// Path of the node.
         path: DataPath,
@@ -508,7 +508,7 @@ pub enum XPathError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DataError {
     /// A text path is malformed.
-    #[error("chemin « {text} » mal formé à l'octet {position} : {reason}")]
+    #[error("malformed path '{text}' at byte {position}: {reason}")]
     SyntaxPath {
         /// The text received, as is.
         text: String,
@@ -521,14 +521,14 @@ pub enum DataError {
 
     /// A well-formed path designates a node absent from the schema (unknown name or module, node of a
     /// `choice` misplaced...).
-    #[error("nœud inconnu dans le schéma : {path}")]
+    #[error("unknown node in schema: {path}")]
     UnknownPath {
         /// The faulty path (up to and including the unknown step).
         path: DataPath,
     },
 
     /// An XML namespace matches no implemented module.
-    #[error("espace de noms inconnu : « {space} »")]
+    #[error("unknown namespace: '{space}'")]
     UnknownNamespace {
         /// In XML: the URI received, empty string for an element without namespace. In JSON: the name of the
         /// module received as prefix of the member (RFC 7951 §4), empty string for a top-level member
@@ -537,7 +537,7 @@ pub enum DataError {
     },
 
     /// A list entry lacks some of its keys (RFC 7950 §9.13, §7.8.6, §8.3.1).
-    #[error("clés manquantes pour {path} : {}", .keys.join(", "))]
+    #[error("missing keys for {path}: {}", .keys.join(", "))]
     MissingKeys {
         /// Path of the entry (or of the list if the predicate is missing altogether).
         path: DataPath,
@@ -547,7 +547,7 @@ pub enum DataError {
 
     /// A predicate does not suit the node (unknown key name, repeated key, predicate on a
     /// container or a leaf, `[.='v']` on a list, keys on a leaf-list...).
-    #[error("prédicat invalide sur {path} : {reason}")]
+    #[error("invalid predicate on {path}: {reason}")]
     InvalidPredicate {
         /// Path of the faulty step.
         path: DataPath,
@@ -559,7 +559,7 @@ pub enum DataError {
     ///
     /// The path is that of the instance when it is known; for `DataValue::from_lexical` it
     /// is that of the schema node, without predicate.
-    #[error("valeur « {value} » invalide pour {path} : {reason}")]
+    #[error("invalid value '{value}' for {path}: {reason}")]
     InvalidValue {
         /// Path of the leaf.
         path: DataPath,
@@ -574,7 +574,7 @@ pub enum DataError {
 
     /// The node does not have the kind expected by the operation (value on a container, container without
     /// value, list without key, `anydata`, `rpc`...).
-    #[error("genre de nœud incompatible pour {path} : {reason}")]
+    #[error("incompatible node kind for {path}: {reason}")]
     IncompatibleKind {
         /// Path of the node.
         path: DataPath,
@@ -583,14 +583,14 @@ pub enum DataError {
     },
 
     /// Attempt to change or delete only the key of a list entry (RFC 7950 §7.8.2).
-    #[error("la clé {path} ne peut être ni modifiée ni supprimée seule")]
+    #[error("key {path} cannot be modified or deleted on its own")]
     ImmutableKey {
         /// Path of the key leaf.
         path: DataPath,
     },
 
     /// Nodes from several cases of the same `choice` are present (RFC 7950 §8.1, §8.3.1).
-    #[error("plusieurs cas du même choix présents sous {path}")]
+    #[error("several cases of the same choice present under {path}")]
     MultipleCases {
         /// Path of the parent node of the choice.
         path: DataPath,
@@ -598,35 +598,35 @@ pub enum DataError {
 
     /// The same node appears twice (leaf, container, list entry or leaf-list
     /// entry).
-    #[error("élément dupliqué : {path}")]
+    #[error("duplicate item: {path}")]
     DuplicatedItem {
         /// Path of the second occurrence.
         path: DataPath,
     },
 
     /// A `config false` node is present although only configuration is allowed.
-    #[error("le nœud {path} n'est pas de la configuration")]
+    #[error("node {path} is not configuration")]
     NodeNotConfig {
         /// Path of the node.
         path: DataPath,
     },
 
     /// `create` on a node that exists (RFC 6241 §7.2, RFC 7950 §7.6.7, §8.3.2).
-    #[error("les données existent déjà : {path}")]
+    #[error("data already exists: {path}")]
     ExistingData {
         /// Path of the node.
         path: DataPath,
     },
 
     /// `delete` (or absent level with the default operation `none`) on a node that is absent.
-    #[error("données absentes : {path}")]
+    #[error("missing data: {path}")]
     MissingData {
         /// Path of the node.
         path: DataPath,
     },
 
     /// `insert="before"` or `"after"` targets an entry that does not exist (RFC 7950 §15.7).
-    #[error("l'entrée de référence {reference} n'existe pas sous {path}")]
+    #[error("reference entry {reference} does not exist under {path}")]
     InstanceMissing {
         /// Path of the entry to place.
         path: DataPath,
@@ -636,7 +636,7 @@ pub enum DataError {
 
     /// An attribute is not allowed here (for example `insert` outside a list `ordered-by user`,
     /// RFC 7950 §8.3.1).
-    #[error("attribut « {attribute} » inconnu ou interdit sur {path}")]
+    #[error("attribute '{attribute}' unknown or forbidden on {path}")]
     UnknownAttribute {
         /// Path of the element.
         path: DataPath,
@@ -645,7 +645,7 @@ pub enum DataError {
     },
 
     /// A mandatory attribute is missing (`key` or `value` with `insert="before"` / `"after"`).
-    #[error("attribut « {attribute} » manquant sur {path}")]
+    #[error("attribute '{attribute}' missing on {path}")]
     MissingAttribute {
         /// Path of the element.
         path: DataPath,
@@ -655,7 +655,7 @@ pub enum DataError {
 
     /// The value of an attribute is invalid (unknown operation, unknown `insert`, `key` that does not
     /// suit the keys of the list, RFC 7950 §8.3.1).
-    #[error("valeur « {value} » invalide pour l'attribut « {attribute} » sur {path}")]
+    #[error("invalid value '{value}' for attribute '{attribute}' on {path}")]
     InvalidAttribute {
         /// Path of the element.
         path: DataPath,
@@ -666,7 +666,7 @@ pub enum DataError {
     },
 
     /// The XML is malformed or is not UTF-8 (RFC 6241 §3).
-    #[error("XML mal formé (ligne {line}, colonne {column}) : {reason}")]
+    #[error("Malformed XML (line {line}, column {column}): {reason}")]
     XmlMalformed {
         /// Line (starting at 1); `0` if the position is unknown.
         line: u32,
@@ -681,14 +681,14 @@ pub enum DataError {
     ForbiddenDoctype,
 
     /// The nesting of elements exceeds `DecodingOptions::max_depth`.
-    #[error("profondeur d'imbrication supérieure à {limit}")]
+    #[error("nesting depth greater than {limit}")]
     ExcessiveDepth {
         /// The limit applied.
         limit: usize,
     },
 
     /// The JSON is malformed or is not UTF-8 (RFC 7951 §5, RFC 7493). Added in J4 (WP401).
-    #[error("JSON mal formé (ligne {line}, colonne {column}) : {reason}")]
+    #[error("Malformed JSON (line {line}, column {column}): {reason}")]
     JsonMalformed {
         /// Line (starting at 1); `0` if the position is unknown.
         line: u32,
@@ -700,7 +700,7 @@ pub enum DataError {
 
     /// A single JSON object contains the same member name twice (I-JSON, RFC 7493 §2.3).
     /// Added in J4 (WP401).
-    #[error("membre JSON en double « {name} » sous {path}")]
+    #[error("duplicate JSON member '{name}' under {path}")]
     DuplicateJsonMember {
         /// Path of the node whose object contains the duplicate (root for the top level).
         path: DataPath,
@@ -709,7 +709,7 @@ pub enum DataError {
     },
 
     /// The text received exceeds the maximum permitted size. Added in J4 (WP401).
-    #[error("texte supérieur à {limit} octets")]
+    #[error("text longer than {limit} bytes")]
     ExcessiveSize {
         /// The limit applied, in bytes.
         limit: usize,
@@ -717,7 +717,7 @@ pub enum DataError {
 
     /// The state of the tree does not match what the diff or the operation expects (`prior` value
     /// different, node to create already present, node to delete absent or different...).
-    #[error("conflit sur {path} : {reason}")]
+    #[error("conflict on {path}: {reason}")]
     Conflict {
         /// Path of the conflicting node.
         path: DataPath,
@@ -726,7 +726,7 @@ pub enum DataError {
     },
 
     /// Two objects do not come from the same set of models (different fingerprints).
-    #[error("schémas différents : attendu {expected}, trouvé {found}")]
+    #[error("different schemas: expected {expected}, found {found}")]
     SchemaDifferent {
         /// Fingerprint of the schema of the main object (first argument).
         expected: SchemaFingerprint,
@@ -735,17 +735,17 @@ pub enum DataError {
     },
 
     /// Validation failed; the report contains all the errors.
-    #[error("validation échouée : {0}")]
+    #[error("validation failed: {0}")]
     Validation(ValidationReport),
 
     /// Error coming from the contract of M1 (other than `InvalidValue`, converted into
     /// [`DataError::InvalidValue`]).
-    #[error("erreur de schéma : {0}")]
+    #[error("schema error: {0}")]
     Schema(YangError),
 
     /// A capability URI `with-defaults` is malformed (RFC 6243 §4.3). Added WP102 to the
     /// specification list (see the contract proposal).
-    #[error("capacité with-defaults invalide « {uri} » : {reason}")]
+    #[error("invalid with-defaults capability '{uri}': {reason}")]
     InvalidCapability {
         /// The URI received, as is.
         uri: String,

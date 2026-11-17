@@ -60,7 +60,7 @@ fn dir(label: &str) -> R<PathBuf> {
     let mount_type = fs_type_for(&root)?;
     if mount_type == "tmpfs" {
         return Err(format!(
-            "NOS_STOCKAGE_DIR {} est sur tmpfs; choisir un système de fichiers durable",
+            "NOS_STOCKAGE_DIR {} is on tmpfs; choose a durable file system",
             root.display()
         )
         .into());
@@ -90,7 +90,7 @@ fn fs_type_for(path: &Path) -> R<String> {
         }
     }
     best.map(|(_, fs)| fs)
-        .ok_or_else(|| format!("système de fichiers introuvable pour {}", path.display()).into())
+        .ok_or_else(|| format!("file system not found for {}", path.display()).into())
 }
 fn clean(p: &Path) -> R<()> {
     fs::remove_dir_all(p)?;
@@ -207,7 +207,7 @@ fn defer_s1(engine: &str, durations: &mut [Duration], total_duration: Duration) 
     let p99 = durations[(durations.len() * 99 / 100).min(durations.len() - 1)].as_nanos();
     let throughput = durations.len() as f64 / total_duration.as_secs_f64();
     eprintln!(
-        "MESURE S1 {engine} scenario={} commits={} p50_ns={p50} p99_ns={p99} commits_par_seconde={throughput:.2}",
+        "MEASURE S1 {engine} scenario={} commits={} p50_ns={p50} p99_ns={p99} commits_per_second={throughput:.2}",
         if bulk() { "gros" } else { "petit" },
         durations.len()
     );
@@ -373,7 +373,7 @@ fn vmhwm_kib() -> R<u64> {
         .ok_or("VmHWM absent")?;
     Ok(l.split_whitespace()
         .nth(1)
-        .ok_or("VmHWM invalide")?
+        .ok_or("Invalid VmHWM")?
         .parse()?)
 }
 #[cfg(feature = "rocksdb")]
@@ -552,7 +552,7 @@ fn measure_run(c: &mut Criterion) {
     ));
     g.sample_size(10);
     g.bench_function(
-        format!("S1/redb_{}_commits_5_feuilles", s1_commits()),
+        format!("S1/redb_{}_commits_5_leaves", s1_commits()),
         |b| {
             b.iter(|| {
                 s1_redb(64).expect("S1 redb");
@@ -620,7 +620,7 @@ fn measure_run(c: &mut Criterion) {
     if !filter_history {
         let (s6_redb_path, s6_redb_bytes, s6_redb_build) = s6_redb(64).unwrap();
         eprintln!(
-            "MESURE S6 redb scenario={} grosses={} petites={} taille_octets={} construction_ms={:.3}",
+            "MEASURE S6 redb scenario={} large={} small={} size_bytes={} build_ms={:.3}",
             if bulk() { "gros" } else { "petit" },
             devices(),
             S6_SMALL,
@@ -635,7 +635,7 @@ fn measure_run(c: &mut Criterion) {
     #[cfg(feature = "rocksdb")]
     {
         g.bench_function(
-            format!("S1/rocksdb_{}_commits_5_feuilles", s1_commits()),
+            format!("S1/rocksdb_{}_commits_5_leaves", s1_commits()),
             |b| {
                 b.iter(|| {
                     s1_rocks(64).expect("S1 RocksDB");
@@ -695,7 +695,7 @@ fn measure_run(c: &mut Criterion) {
         if !filter_history {
             let (s6_rocks_path, s6_rocks_bytes, s6_rocks_build) = s6_rocks(64).unwrap();
             eprintln!(
-                "MESURE S6 rocksdb scenario={} grosses={} petites={} taille_octets={} construction_ms={:.3}",
+                "MEASURE S6 rocksdb scenario={} large={} small={} size_bytes={} build_ms={:.3}",
                 if bulk() { "gros" } else { "petit" },
                 devices(),
                 S6_SMALL,
@@ -746,7 +746,7 @@ fn main() {
                     clean(&p)
                 })
             }
-            _ => Err("opération S7 inconnue".into()),
+            _ => Err("unknown S7 operation".into()),
         };
         if let Err(error) = result {
             eprintln!("S7 child error: {error}");
@@ -775,7 +775,7 @@ fn main() {
                     .unwrap();
                 if !output.status.success() {
                     eprintln!(
-                        "S7 enfant en échec: {}",
+                        "S7 child failed: {}",
                         String::from_utf8_lossy(&output.stderr)
                     );
                     std::process::exit(2);
@@ -786,7 +786,7 @@ fn main() {
                 let operation = words.next().unwrap_or(op);
                 let hwm = words.next().unwrap_or("0");
                 eprintln!(
-                    "MESURE S7 {motor} scenario={} operation={operation} cache_mio={cache} vmhwm_kio={hwm}",
+                    "MEASURE S7 {motor} scenario={} operation={operation} cache_mib={cache} vmhwm_kib={hwm}",
                     if bulk() { "gros" } else { "petit" }
                 );
             }

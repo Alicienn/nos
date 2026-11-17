@@ -76,7 +76,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                 a.filter = Some(match value("--filtre")?.as_str() {
                     "banc" => Filter::Bench,
                     "autonome" => Filter::Autonomous,
-                    other => return Err(format!("filtre inconnu : {other} (banc ou autonome)")),
+                    other => return Err(format!("unknown filter: {other} (bench or standalone)")),
                 });
             }
             other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
@@ -84,7 +84,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         }
     }
     if a.paths.is_empty() {
-        return Err("au moins un chemin de scénario est attendu".to_string());
+        return Err("at least one scenario path is expected".to_string());
     }
     Ok(a)
 }
@@ -120,7 +120,7 @@ fn guard(filter: Option<Filter>, scenario: &Scenario) -> bool {
 fn display_problems(file: &Path, problems: &[Problem]) {
     for problem in problems {
         match &problem.step {
-            Some(step) => eprintln!("{} : étape {step} : {}", file.display(), problem.message),
+            Some(step) => eprintln!("{}: step {step}: {}", file.display(), problem.message),
             None => eprintln!("{} : {}", file.display(), problem.message),
         }
     }
@@ -130,7 +130,7 @@ fn display_error(file: &Path, error: &ScenarioError) {
     match error {
         ScenarioError::Invalid { problems, .. } => display_problems(file, problems),
         ScenarioError::Yaml { message, .. } => {
-            eprintln!("{} : YAML invalide : {message}", file.display());
+            eprintln!("{}: invalid YAML: {message}", file.display());
         }
         other => eprintln!("{} : {other}", file.display()),
     }
@@ -146,9 +146,9 @@ fn display_report(report: &ScenarioReport) {
         StepStatus::Unsuccessful(reason) => Some((e.name.as_str(), reason.as_str())),
         _ => None,
     });
-    let (step, reason) = failure.unwrap_or(("?", "échec sans détail"));
+    let (step, reason) = failure.unwrap_or(("?", "failure without detail"));
     println!(
-        "ECHEC {} étape {step} : {}",
+        "FAILED {} step {step}: {}",
         report.name,
         reason.replace('\n', " ")
     );
@@ -213,7 +213,7 @@ async fn main() -> ExitCode {
                 continue;
             }
             if arguments.verify {
-                println!("VALIDE {}", scenario.name);
+                println!("VALID {}", scenario.name);
                 results.push(Ok(ScenarioReport {
                     name: scenario.name.clone(),
                     succeeded: true,
@@ -235,7 +235,7 @@ async fn main() -> ExitCode {
                     results.push(Ok(report));
                 }
                 Err(error) => {
-                    eprintln!("ERREUR {} : {error}", scenario.name);
+                    eprintln!("ERROR {}: {error}", scenario.name);
                     results.push(Err(error));
                 }
             }

@@ -27,7 +27,7 @@ use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 const NS: &str = "urn:nosopensource:bench:ecarts";
 const MODULE: &str = "ecarts-bench";
 
-const YANG_BENCH: &str = r#"module ecarts-bench {
+const YANG_BENCH: &str = r##"module ecarts-bench {
   yang-version 1.1;
   namespace "urn:nosopensource:bench:ecarts";
   prefix eb;
@@ -41,7 +41,7 @@ const YANG_BENCH: &str = r#"module ecarts-bench {
     }
   }
 }
-"#;
+"##;
 
 fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
     match res {
@@ -53,7 +53,7 @@ fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
 fn bench_ctx() -> Arc<YangContext> {
     let builder = ok_or_panic(
         ContextBuilder::new().add_module_text(YANG_BENCH, FormatSource::Yang),
-        "syntaxe YANG",
+        "YANG syntax",
     );
     Arc::new(ok_or_panic(builder.compile(), "compilation YANG"))
 }
@@ -68,7 +68,7 @@ fn prepare_tree_50k(ctx: &Arc<YangContext>) -> DataTree {
         );
         ok_or_panic(
             a.define_leaf(&cur_path, DataValue::Uint32(i)),
-            "définition feuille",
+            "leaf definition",
         );
     }
     a
@@ -139,7 +139,7 @@ fn drifts_comparison_50k(c: &mut Criterion) {
 
     // Check outside the measured loop.
     let d = ok_or_panic(compare(&kept, &read_data, DefaultMode::Reduce), "comparer");
-    assert!(d.is_empty(), "la config inchangée doit donner diff vide");
+    assert!(d.is_empty(), "the unchanged config must yield an empty diff");
 
     c.bench_function("ecarts_comparaison_50k", |bencher| {
         bencher.iter(|| {
@@ -198,12 +198,12 @@ fn drifts_simulator_50k(c: &mut Criterion) {
         let xml_initial = prepare_xml_data_50k();
         config.config_initial = Some(Arc::new(xml_initial));
 
-        let sim = ok_or_panic(Simulator::start(config).await, "démarrage simulateur");
+        let sim = ok_or_panic(Simulator::start(config).await, "starting simulator");
 
         let profile_name = "bench-profil";
         let profile = ok_or_panic(
             DeviceProfile::from_yaml(&yaml_profile(profile_name)),
-            "profil équipement",
+            "device profile",
         );
         let eq = ok_or_panic(
             Device::new(
@@ -231,7 +231,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
                 "bench",
                 Timestamp(1_000_000),
             ),
-            "inventaire ajouter",
+            "inventory add",
         );
 
         let diff_initial = ok_or_panic(diff(&DataTree::new(Arc::clone(&ctx)), &tree), "diff");
@@ -242,7 +242,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
                 base: None,
                 difference: diff_initial,
             }),
-            "ajouter config",
+            "add config",
         );
         ok_or_panic(
             tx.validate("bench".to_owned(), "init".to_owned(), Timestamp(1_000_001)),
@@ -254,7 +254,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
         // Dry run to check that everything works.
         let report = ok_or_panic(
             verify_drifts(&connector, &eq, None, &ctx, &store).await,
-            "première vérification d'écarts",
+            "first drift check",
         );
         assert_eq!(report.state, SyncState::InPhase);
 

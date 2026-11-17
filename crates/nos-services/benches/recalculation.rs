@@ -77,7 +77,7 @@ impl ServiceCallback for Callback {
                 path: nos_data::path::DataPath::parse(
                     "/bench-equipment:conf/interface[name='if-000']/value",
                 )
-                .unwrap_or_else(|error| panic!("chemin d'effet invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid effect path: {error}")),
                 operation: OperationTemplate::Merge,
                 value: Some(DataValue::Chain(value.clone())),
                 insertion: None,
@@ -121,7 +121,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     for module in modules {
         builder = builder
             .add_module_text(module, FormatSource::Yang)
-            .unwrap_or_else(|error| panic!("module YANG invalide : {error}"));
+            .unwrap_or_else(|error| panic!("invalid YANG module: {error}"));
     }
     Arc::new(
         builder
@@ -132,7 +132,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
 
 fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
     decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default())
-        .unwrap_or_else(|error| panic!("données XML invalides : {error}"))
+        .unwrap_or_else(|error| panic!("invalid XML data: {error}"))
 }
 
 struct World {
@@ -174,7 +174,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
             POINT,
             Implementation::Callback(Arc::new(Callback { targets })),
         )
-        .unwrap_or_else(|error| panic!("point de service invalide : {error}"));
+        .unwrap_or_else(|error| panic!("invalid service point: {error}"));
     let cycle = CycleServices::new(registry, provider);
 
     let mut xml_before = String::new();
@@ -200,7 +200,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
     let data_before = decoder(&schema_service, &xml_before);
     let data_after = decoder(&schema_service, &xml_after);
     let difference = diff(&data_before, &data_after)
-        .unwrap_or_else(|error| panic!("différence invalide : {error}"));
+        .unwrap_or_else(|error| panic!("invalid difference: {error}"));
 
     let mut configs = BTreeMap::new();
     for name in names {
@@ -220,7 +220,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
     for n in 0..count {
         let text = format!("/bench-service:vpn[name='vpn-{n:05}']");
         let path = nos_data::path::DataPath::parse(&text)
-            .unwrap_or_else(|error| panic!("instance invalide : {error}"));
+            .unwrap_or_else(|error| panic!("invalid instance: {error}"));
         let instance = IdInstance::from_path(&path);
         let dependency = if !change_five || n < 5 {
             vec!["/bench-service:vpn/global/as".to_owned()]
@@ -238,7 +238,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
         let mut memory_configs = DevicesState::new();
         memory
             .record(&instance, &mut memory_configs, &Effects::new(Vec::new()))
-            .unwrap_or_else(|error| panic!("mémoire invalide : {error}"));
+            .unwrap_or_else(|error| panic!("invalid memory: {error}"));
     }
     World {
         engine,
@@ -266,7 +266,7 @@ fn benchmarks(c: &mut Criterion) {
             },
             &creation.difference,
         )
-        .unwrap_or_else(|error| panic!("recalcul échoué : {error}"));
+        .unwrap_or_else(|error| panic!("recomputation failed: {error}"));
     assert!(!plan_creation.is_empty());
     group.bench_function("creation_500", |b| {
         b.iter(|| {
@@ -280,7 +280,7 @@ fn benchmarks(c: &mut Criterion) {
                 },
                 black_box(&creation.difference),
             );
-            black_box(plan.unwrap_or_else(|error| panic!("recalcul échoué : {error}")));
+            black_box(plan.unwrap_or_else(|error| panic!("recomputation failed: {error}")));
         });
     });
 
@@ -301,7 +301,7 @@ fn benchmarks(c: &mut Criterion) {
             },
             &modification.difference,
         )
-        .unwrap_or_else(|error| panic!("recalcul échoué : {error}"));
+        .unwrap_or_else(|error| panic!("recomputation failed: {error}"));
     assert!(!plan_modification.is_empty());
     group.bench_function("modification_5_sur_500", |b| {
         b.iter(|| {
@@ -315,7 +315,7 @@ fn benchmarks(c: &mut Criterion) {
                 },
                 black_box(&modification.difference),
             );
-            black_box(plan.unwrap_or_else(|error| panic!("recalcul échoué : {error}")));
+            black_box(plan.unwrap_or_else(|error| panic!("recomputation failed: {error}")));
         });
     });
 

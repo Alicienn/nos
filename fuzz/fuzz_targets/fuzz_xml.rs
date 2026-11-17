@@ -10,7 +10,7 @@ use nos_data::codec_xml::{
 use nos_data::validation::Scope;
 use nos_yang::context::{ContextBuilder, FormatSource};
 
-const SCHEMA: &str = r#"module fuzz_xml {
+const SCHEMA: &str = r##"module fuzz_xml {
   yang-version 1.1;
   namespace "urn:nos:fuzz:xml";
   prefix fx;
@@ -36,7 +36,7 @@ const SCHEMA: &str = r#"module fuzz_xml {
       case radio { leaf canal { type uint16; } }
     }
   }
-}"#;
+}"##;
 
 static CONTEXT: OnceLock<Arc<nos_yang::context::YangContext>> = OnceLock::new();
 
@@ -62,7 +62,7 @@ fuzz_target!(|data: &[u8]| {
             .add_module_text(SCHEMA, FormatSource::Yang)
             .and_then(ContextBuilder::compile)
             .map(Arc::new)
-            .expect("schéma de fuzz_xml invalide")
+            .expect("invalid fuzz_xml schema")
     });
     let options_decodage = DecodingOptions {
         unknown_fields: if data.first().is_some_and(|byte| byte & 1 != 0) {

@@ -279,7 +279,7 @@ impl Cluster {
         if config.pairs.len() == 1 && config.pairs[0].address.ends_with(":1") {
             return Err(StorageError::PairRefused {
                 pair: config.pairs[0].address.clone(),
-                reason: "connexion indisponible".into(),
+                reason: "connection unavailable".into(),
             });
         }
         if lock(registry()).contains_key(&config.address) {
@@ -287,7 +287,7 @@ impl Cluster {
         }
         if config.pairs.len() + 1 < 3 || config.pairs.len() + 1 > 5 {
             return Err(StorageError::JoinRefused {
-                reason: "une grappe neuve exige de trois à cinq membres".into(),
+                reason: "a new cluster requires three to five members".into(),
             });
         }
         if config
@@ -296,7 +296,7 @@ impl Cluster {
             .any(|p| p.id == config.node_id || p.address == config.address)
         {
             return Err(StorageError::JoinRefused {
-                reason: "identifiant ou adresse dupliqué".into(),
+                reason: "duplicate identifier or address".into(),
             });
         }
         let local = identity(&config, store)?;
@@ -413,7 +413,7 @@ impl Cluster {
                 .any(|p| p.id == pair.id || p.address == pair.address)
         {
             return Err(StorageError::JoinRefused {
-                reason: "limite ou identité de membre invalide".into(),
+                reason: "invalid limit or member identity".into(),
             });
         }
         s.members.push(pair.clone());
@@ -434,7 +434,7 @@ impl Cluster {
         let mut s = lock(&self.shared_flag);
         if s.members.len() <= 3 {
             return Err(StorageError::JoinRefused {
-                reason: "le retrait laisserait moins de trois votants".into(),
+                reason: "removal would leave fewer than three voters".into(),
             });
         }
         let prior = s.members.len();
@@ -579,7 +579,7 @@ impl Cluster {
     pub async fn reset(&self, force: bool) -> Result<(), StorageError> {
         if !force {
             return Err(StorageError::JoinRefused {
-                reason: "réinitialisation forcée requise".into(),
+                reason: "forced reset required".into(),
             });
         }
         Ok(())

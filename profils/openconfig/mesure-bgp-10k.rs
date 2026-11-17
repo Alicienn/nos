@@ -11,7 +11,7 @@ use nos_connect::openconfig::{Intention, IntentionBgp, BgpNeighbor, build_fragme
 use nos_connect::profile::{OpenconfigParameters, DeviceProfile};
 use nos_yang::context::{ContextBuilder, FormatSource};
 
-const SCHEMA_BGP: &str = r#"
+const SCHEMA_BGP: &str = r##"
 module openconfig-network-instance {
  yang-version 1.1;
  namespace "urn:bench:ni";
@@ -43,7 +43,7 @@ module openconfig-network-instance {
   }
  }
 }
-"#;
+"##;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut builder = ContextBuilder::new();

@@ -40,7 +40,7 @@ fn instances_suffix(total: &usize, instances: &[String]) -> &'static str {
 /// Written ` (élément « E »)` when the item is known, nothing otherwise.
 fn element_suffix(element: &Option<String>) -> String {
     match element {
-        Some(e) => format!(" (élément « {e} »)"),
+        Some(e) => format!(" (item '{e}')"),
         None => String::new(),
     }
 }
@@ -67,34 +67,34 @@ fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CompatError {
     /// The YANG context does not contain the `ncs` models (module `tailf-ncs` absent).
-    #[error("modèles ncs absents du contexte YANG (module tailf-ncs ; voir NOS_MODELES_NCS)")]
+    #[error("ncs models missing from the YANG context (module tailf-ncs; see NOS_MODELES_NCS)")]
     ModelsAbsent,
 
     /// The `ncs` models directory, or one of its
     /// `tailf-common.yang` / `tailf-ncs.yang` files, is missing or empty.
-    #[error("modèle ncs introuvable : {}", .file.display())]
+    #[error("ncs model not found: {}", .file.display())]
     ModelMissing {
         /// Directory or file missing, as built from the given path.
         file: PathBuf,
     },
 
     /// The first line of a `ncs` model is not the required provenance header.
-    #[error("en-tête de provenance absent dans {}", .file.display())]
+    #[error("provenance header missing in {}", .file.display())]
     AbsentProvenanceHeader {
         /// The offending file.
         file: PathBuf,
     },
 
     /// Error of M1 (reading or compiling a model).
-    #[error("erreur YANG : {0}")]
+    #[error("YANG error: {0}")]
     Yang(Box<YangError>),
 
     /// Error of M2 (building the inventory tree).
-    #[error("erreur de données : {0}")]
+    #[error("data error: {0}")]
     Data(Box<DataError>),
 
     /// An inventory line is refused.
-    #[error("inventaire invalide pour l'équipement « {device} » : {reason}")]
+    #[error("invalid inventory for device '{device}': {reason}")]
     InventoryInvalid {
         /// Name of the device on the faulty line (may be empty).
         device: String,
@@ -103,7 +103,7 @@ pub enum CompatError {
     },
 
     /// A data path under `ncs:devices` is unusable.
-    #[error("chemin invalide « {path} » : {reason}")]
+    #[error("invalid path '{path}': {reason}")]
     InvalidPath {
         /// The path, as text.
         path: String,
@@ -112,21 +112,21 @@ pub enum CompatError {
     },
 
     /// The folder of a package (or of packages) does not exist or is not a folder.
-    #[error("dossier de paquet introuvable : {}", .folder.display())]
+    #[error("package folder not found: {}", .folder.display())]
     MissingPackage {
         /// The folder as given.
         folder: PathBuf,
     },
 
     /// The folder name is not a valid package name (`NSO-PKG-STRUCTURE-05`).
-    #[error("nom de paquet invalide : « {name} »")]
+    #[error("invalid package name: '{name}'")]
     InvalidPackageName {
         /// The refused name.
         name: String,
     },
 
     /// `package-meta-data.xml` is missing, malformed or incomplete.
-    #[error("descripteur de paquet invalide {}{} : {reason}", .file.display(), position_suffix(.line, .column))]
+    #[error("invalid package descriptor {}{}: {reason}", .file.display(), position_suffix(.line, .column))]
     InvalidDescriptor {
         /// The descriptor file.
         file: PathBuf,
@@ -139,7 +139,7 @@ pub enum CompatError {
     },
 
     /// A package requires a package that is not in the loaded set.
-    #[error("le paquet {package} requiert {required}, qui est absent")]
+    #[error("package {package} requires {required}, which is missing")]
     MissingDependency {
         /// The requiring package.
         package: String,
@@ -148,7 +148,7 @@ pub enum CompatError {
     },
 
     /// The dependencies form a cycle (a self-dependency is a cycle of one package).
-    #[error("cycle de dépendances entre paquets : {} -> {}", .packages.join(" -> "), .packages.first().map(String::as_str).unwrap_or(""))]
+    #[error("dependency cycle between packages: {} -> {}", .packages.join(" -> "), .packages.first().map(String::as_str).unwrap_or(""))]
     DependencyCycle {
         /// The packages of the cycle in dependency order, starting with
         /// the smallest name; the first one is not repeated at the end.
@@ -156,21 +156,21 @@ pub enum CompatError {
     },
 
     /// Two packages of the set have the same name.
-    #[error("paquet en double : {name}")]
+    #[error("duplicate package: {name}")]
     DuplicatePackage {
         /// The duplicate name.
         name: String,
     },
 
     /// A symbolic link of the package leads outside the package folder.
-    #[error("lien symbolique hors du paquet : {}", .path.display())]
+    #[error("symbolic link outside the package: {}", .path.display())]
     LinkOutOfPackage {
         /// The offending link.
         path: PathBuf,
     },
 
     /// Cannot read a file or folder.
-    #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
+    #[error("I/O error on {}: {message}", .path.display())]
     Io {
         /// The path as built from the path given by the caller.
         path: PathBuf,
@@ -185,7 +185,7 @@ pub enum CompatError {
     /// value. `element` names the element concerned when it is known (`name`,
     /// `callpoint-model`, `supported-ned-id-match`...). Difference from `InvalidDescriptor` (J3, kept for the minimal
     /// loader): the `element` field, which the tests compare.
-    #[error("métadonnées de paquet invalides {}{}{} : {reason}", .file.display(), position_suffix(.line, .column), element_suffix(.element))]
+    #[error("invalid package metadata {}{}{}: {reason}", .file.display(), position_suffix(.line, .column), element_suffix(.element))]
     MetaInvalid {
         /// The file read (or the origin given to `read_meta`).
         file: PathBuf,
@@ -201,7 +201,7 @@ pub enum CompatError {
 
     /// **J6**: the elements of `package-meta-data.xml` do not follow the model order
     /// 6.1.21 (scenario S15, label `interop`) may change it.
-    #[error("élément « {element} » hors de l'ordre du modèle dans {} : il doit venir après « {expected_after} »", .file.display())]
+    #[error("item '{element}' is out of model order in {}: it must come after '{expected_after}'", .file.display())]
     OutOfOrderItem {
         /// The file read.
         file: PathBuf,
@@ -214,7 +214,7 @@ pub enum CompatError {
     /// **J6**: the package directory name is
     /// not the `name` of the descriptor (`NSO-PKG-STRUCTURE-02`).
     #[error(
-        "le répertoire « {directory} » ne porte pas le nom du paquet « {name} » (lu dans package-meta-data.xml)"
+        "directory '{directory}' does not match the package name '{name}' (read from package-meta-data.xml)"
     )]
     DifferentDirectoryName {
         /// Last element of the directory path, as given.
@@ -225,7 +225,7 @@ pub enum CompatError {
 
     /// **J6**: a size, depth or count limit is exceeded (metadata, archive).
     /// Nothing is allocated for the announced size before the check.
-    #[error("limite dépassée sur {} : {limit} (maximum {maximum})", .file.display())]
+    #[error("limit exceeded on {}: {limit} (maximum {maximum})", .file.display())]
     LimitExceeded {
         /// The file or the archive.
         file: PathBuf,
@@ -238,7 +238,7 @@ pub enum CompatError {
 
     /// **J6**: a version number is badly written (digits and
     /// dots only, at least one number, no empty field: `NSO-PKG-STRUCTURE-05`).
-    #[error("version invalide : « {version} »")]
+    #[error("invalid version: '{version}'")]
     InvalidVersion {
         /// The refused text (truncated to 64 characters by the caller).
         version: String,
@@ -246,7 +246,7 @@ pub enum CompatError {
 
     /// **J6**: two (or more) packages have the same name; none is loaded
     /// (`NSO-PKG-META-02`, `-03`). Difference from `DuplicatePackage` (J3): the paths are given.
-    #[error("paquet en double : {name} ({})", .paths.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", "))]
+    #[error("duplicate package: {name} ({})", .paths.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", "))]
     DuplicatedPackage {
         /// The duplicate name.
         name: String,
@@ -257,7 +257,7 @@ pub enum CompatError {
     /// **J6**: a package requires a present package,
     /// but of a version outside the bounds (`NSO-PKG-VERSION-02`).
     #[error(
-        "le paquet {package} requiert {required} ({constraint}), mais la version {found_entry} est chargée"
+        "package {package} requires {required} ({constraint}), but version {found_entry} is loaded"
     )]
     RequiredVersionIncompatible {
         /// The requiring package.
@@ -272,7 +272,7 @@ pub enum CompatError {
 
     /// **J6**: the `ncs-min-version` / `ncs-max-version` bounds of the package
     /// exclude the emulated NSO version (`NSO-PKG-VERSION-01`, `BRIEF-PROD-8`).
-    #[error("le paquet {package} ne convient pas à la version émulée {emulated} (ncs-min-version : [{}], ncs-max-version : [{}])", .min.join(", "), .max.join(", "))]
+    #[error("package {package} does not fit emulated version {emulated} (ncs-min-version: [{}], ncs-max-version: [{}])", .min.join(", "), .max.join(", "))]
     VersionNcsIncompatible {
         /// The package.
         package: String,
@@ -286,7 +286,7 @@ pub enum CompatError {
 
     /// **J6**: a component is not supported by the project
     /// (Java, `ned` CLI, generic or SNMP: `NSO-PKG-COMPOSANT-02`, `-03`).
-    #[error("composant « {component} » du paquet {package} non pris en charge : {kind}")]
+    #[error("component '{component}' of package {package} not supported: {kind}")]
     UnsupportedComponent {
         /// The package.
         package: String,
@@ -300,7 +300,7 @@ pub enum CompatError {
     /// **J6**: a `ned` NETCONF component cites a `ned-id` that no profile of
     /// `nos-connect` covers (`associate_ned_id`, `NSO-DEVICE-NEDID-04`). The component is in error; the
     /// package's services that do not use this NED remain active.
-    #[error("le NED « {ned_id} » du paquet {package} n'a aucun profil associé")]
+    #[error("NED '{ned_id}' of package {package} has no associated profile")]
     NedWithoutProfile {
         /// The package.
         package: String,
@@ -311,7 +311,7 @@ pub enum CompatError {
     /// **J6**: the package has no `src/yang/`
     /// (compiled files are never read: `BRIEF-JUR-1`).
     #[error(
-        "le paquet {package} n'a pas de modèles YANG sources (src/yang) ; les fichiers compilés ne sont pas lus"
+        "package {package} has no YANG source models (src/yang); compiled files are not read"
     )]
     YangSourceAbsent {
         /// The package.
@@ -320,7 +320,7 @@ pub enum CompatError {
 
     /// **J6**: archive refused (format, name, dangerous path, link,
     /// special file, decompression bomb, extraction impossible).
-    #[error("archive de paquet invalide {} : {reason}", .file.display())]
+    #[error("invalid package archive {}: {reason}", .file.display())]
     InvalidArchive {
         /// The archive (or the archive name for `parse_archive_name`).
         file: PathBuf,
@@ -329,14 +329,14 @@ pub enum CompatError {
     },
 
     /// **J6**: `reload` is refused; the old set remains in service.
-    #[error("rechargement refusé : {reason}")]
+    #[error("reload denied: {reason}")]
     ReloadRefused {
         /// Pourquoi.
         reason: ReloadReason,
     },
 
     /// **J6**: the Python process of a VM could not be started, or did not report `Bonjour` in time.
-    #[error("démarrage de la VM Python « {vm} » impossible : {reason}")]
+    #[error("cannot start Python VM '{vm}': {reason}")]
     VmStartup {
         /// Name of the VM.
         vm: String,
@@ -345,7 +345,7 @@ pub enum CompatError {
     },
 
     /// **J6**: the VM died during a request (exit, signal).
-    #[error("la VM Python « {vm} » est morte{}{}", .code.map(|c| format!(" (code {c})")).unwrap_or_default(), .signal.map(|s| format!(" (signal {s})")).unwrap_or_default())]
+    #[error("Python VM '{vm}' is dead{}{}", .code.map(|c| format!(" (code {c})")).unwrap_or_default(), .signal.map(|s| format!(" (signal {s})")).unwrap_or_default())]
     VmDead {
         /// Name of the VM.
         vm: String,
@@ -356,7 +356,7 @@ pub enum CompatError {
     },
 
     /// **J6**: a call got no response before its timeout (`NSO-PYAPI-TIMEOUT-01`).
-    #[error("la VM Python « {vm} » n'a pas répondu à « {call} » en {timeout_ms} ms")]
+    #[error("Python VM '{vm}' did not answer '{call}' within {timeout_ms} ms")]
     TimeoutExceeded {
         /// Name of the VM.
         vm: String,
@@ -384,7 +384,7 @@ pub enum CompatError {
     },
 
     /// **J6**: no VM has registered this service point.
-    #[error("aucun rappel Python enregistré pour le point de service « {servicepoint} »")]
+    #[error("no Python callback registered for service point '{servicepoint}'")]
     MissingCallback {
         /// The service point.
         servicepoint: String,
@@ -392,7 +392,7 @@ pub enum CompatError {
 
     /// **J6**: bridge message malformed or out of protocol (reply to an unknown or already closed
     /// request, announced size too large, missing field). The VM is stopped, then restarted.
-    #[error("erreur de protocole avec la VM Python « {vm} » : {reason}")]
+    #[error("protocol error with Python VM '{vm}': {reason}")]
     BridgeProtocol {
         /// Name of the VM.
         vm: String,
@@ -402,7 +402,7 @@ pub enum CompatError {
 
     /// **J6**: `Bonjour` announces a different protocol version than the server's.
     #[error(
-        "version du protocole du pont refusée : attendue {expected_value}, reçue {received_entry}"
+        "Python bridge protocol version rejected: expected {expected_value}, received {received_entry}"
     )]
     ProtocolVersion {
         /// Server version (`VERSION_PROTOCOL`).
@@ -412,33 +412,33 @@ pub enum CompatError {
     },
 
     /// **J6**: token missing or wrong on a gRPC call. The event is logged **without** the token.
-    #[error("jeton refusé pour la VM Python « {vm} »")]
+    #[error("token rejected for Python VM '{vm}'")]
     RefusedToken {
         /// Name of the VM (or `?` if the caller did not announce itself).
         vm: String,
     },
 
     /// **J6** (contract addition): no VM of this name is known to the bridge.
-    #[error("VM Python inconnue : {vm}")]
+    #[error("Unknown Python VM: {vm}")]
     VmUnknown {
         /// Name of the requested VM.
         vm: String,
     },
 
     /// **J6** (contract addition): a VM of this name is already running.
-    #[error("la VM Python « {vm} » est déjà lancée")]
+    #[error("Python VM '{vm}' is already running")]
     VmAlreadyLaunched {
         /// Name of the VM.
         vm: String,
     },
 
     /// **J6** (contract addition): the bridge is stopped; it no longer accepts requests.
-    #[error("le pont Python est arrêté")]
+    #[error("the Python bridge is stopped")]
     BridgeStopped,
 
     /// **J6** (2nd pass): a package file (metadata, YANG, template) is not a **regular**
     /// file (symbolic link, named pipe, device, folder). Nothing is opened.
-    #[error("le fichier {} du paquet n'est pas un fichier ordinaire", .file.display())]
+    #[error("file {} of the package is not a regular file", .file.display())]
     NonOrdinaryFile {
         /// The refused file.
         file: PathBuf,
@@ -446,7 +446,7 @@ pub enum CompatError {
 
     /// **J6** (2nd pass): the bridge folder exists with wrong permissions, another owner,
     /// or as a symbolic link; or it is not a folder. Nothing is silently corrected.
-    #[error("dossier du pont Python {} refusé : {reason}", .directory.display())]
+    #[error("Python bridge folder {} refused: {reason}", .directory.display())]
     InvalidBridgeDirectory {
         /// The folder (`<répertoire d'état>/bridge`).
         directory: PathBuf,
@@ -471,7 +471,7 @@ pub enum ReloadReason {
     /// The text of an already loaded YANG module has changed:
     /// the data schema update is the work of J8 (WP812).
     #[error(
-        "le module YANG « {module} » du paquet {package} a changé : la mise à jour de schéma n'existe pas encore"
+        "YANG module '{module}' of package {package} changed: schema update is not implemented yet"
     )]
     ModifiedSchema {
         /// The package carrying the module.
@@ -489,7 +489,7 @@ pub enum ReloadReason {
     /// the list, followed by `…` when `total > instances.len()`: it therefore never exceeds a few
     /// KiB, whatever the number of instances (`instances_by_package` is server data, but an
     /// instance identifier comes from the user configuration).
-    #[error("le paquet {package} a encore {total} instance(s) de service : {}{}", .instances.join(", "), instances_suffix(.total, .instances))]
+    #[error("package {package} still has {total} service instance(s): {}{}", .instances.join(", "), instances_suffix(.total, .instances))]
     RemovalWithInstances {
         /// The package to remove.
         package: String,

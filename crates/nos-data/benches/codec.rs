@@ -13,17 +13,17 @@ use nos_yang::context::{ContextBuilder, FormatSource};
 use std::hint::black_box;
 use std::sync::Arc;
 
-const YANG: &str = r#"module b-codec { yang-version 1.1; namespace "urn:bench:codec"; prefix bc;
+const YANG: &str = r##"module b-codec { yang-version 1.1; namespace "urn:bench:codec"; prefix bc;
  container racine { list item { key id; leaf id { type uint32; } leaf valeur { type string; } } }
-}"#;
+}"##;
 
 fn ctx() -> Arc<nos_yang::context::YangContext> {
     let b = ContextBuilder::new()
         .add_module_text(YANG, FormatSource::Yang)
-        .unwrap_or_else(|e| panic!("modèle invalide: {e}"));
+        .unwrap_or_else(|e| panic!("invalid model: {e}"));
     Arc::new(
         b.compile()
-            .unwrap_or_else(|e| panic!("compilation invalide: {e}")),
+            .unwrap_or_else(|e| panic!("invalid compilation: {e}")),
     )
 }
 
@@ -34,7 +34,7 @@ fn tree() -> DataTree {
         let c = DataPath::parse(&format!("/b-codec:racine/item[id='{i}']/valeur"))
             .unwrap_or_else(|e| panic!("chemin invalide: {e}"));
         a.define_leaf(&c, DataValue::Chain(format!("configuration-interface-{i}")))
-            .unwrap_or_else(|e| panic!("insertion invalide: {e}"));
+            .unwrap_or_else(|e| panic!("invalid insert: {e}"));
     }
     a
 }
@@ -77,9 +77,9 @@ fn benches(c: &mut Criterion) {
         &JsonDecodingContext::Data,
         &dec_json,
     )
-    .unwrap_or_else(|e| panic!("JSON de banc invalide: {e}"));
+    .unwrap_or_else(|e| panic!("Invalid bench JSON: {e}"));
     let round_xml = decoder_xml(&schema, xml.as_bytes(), &dec_xml)
-        .unwrap_or_else(|e| panic!("XML de banc invalide: {e}"));
+        .unwrap_or_else(|e| panic!("Invalid bench XML: {e}"));
     assert_eq!(a, round_json);
     assert_eq!(a, round_xml);
     let mut group = c.benchmark_group("codec_50k_feuilles");
