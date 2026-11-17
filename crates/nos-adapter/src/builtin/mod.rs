@@ -25,8 +25,6 @@ pub fn create(kind: BuiltinKind) -> Result<Arc<dyn AdapterBackend>, AdapterError
     match kind {
         BuiltinKind::Cli => cli::create(),
         BuiltinKind::Restconf => restconf::create(),
-        BuiltinKind::Tl1 => Err(AdapterError::NotSupported {
-            operation: "WP1126: builtin::create".to_owned(),
-        }),
+        BuiltinKind::Tl1 => tl1::create(),
     }
 }
