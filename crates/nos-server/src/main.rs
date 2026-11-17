@@ -514,6 +514,16 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let core = Arc::new(core);
     if let Some(node) = &cluster_node {
         core.attach_cluster(Arc::clone(node));
+    } else if j4
+        .lsa
+        .as_ref()
+        .is_some_and(|lsa| lsa.role == config::LsaRole::Lower)
+    {
+        // A lower node on its own resumes the items of its queue at once. In a cluster the queue
+        // starts on the first call, as before: only the leader may run it.
+        if let Err(error) = core.start_lower_queue().await {
+            tracing::warn!(%error, "the commit queue of the lower node could not be started");
+        }
     }
     let mut limits = ListenerLimits::default();
     limits.message_max_size = j4.limits.max_size_mib.saturating_mul(1024 * 1024);

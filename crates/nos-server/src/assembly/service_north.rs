@@ -10,6 +10,13 @@
 //! The core hands out a [`NorthPlan`] whose M4 plan is an empty plan of an inventory device (the type
 //! has no room for a service plan); its identifier keys the side table `service_plans`, which
 //! `apply_plan` consults first.
+//!
+//! All the instances of one commit are planned and applied as one service cycle, so as one
+//! transaction: if any of them fails, none is written. The data of a cycle lives in one tree, which has
+//! one schema, so requests of service points that belong to different packages cannot share a cycle.
+//! They are split by schema; each group is atomic, and when a later group fails the earlier ones are
+//! undone with the inverse requests kept in the plan (best effort: the undo is itself a service
+//! transaction and is reported if it fails).
 
 use super::*;
 
@@ -20,6 +27,9 @@ use nos_north::tls::{NorthPlan, NorthboundCommitResult};
 #[derive(Clone)]
 pub(super) struct ServiceCommit {
     pub(super) requests: Vec<ServiceRequest>,
+    /// For each request, the request that brings the instance back to what it was before (`None`
+    /// when the instance has no key to name it).
+    pub(super) undo: Vec<Option<ServiceRequest>>,
     pub(super) text: String,
     /// The plan comes from the service candidate (cleared once applied).
     pub(super) candidate: bool,
@@ -114,6 +124,36 @@ impl ServerCore {
         .map_err(|e| NorthError::Data(Box::new(e)))
     }
 
+    /// Adds the service instances (running, or the service candidate when `candidate` is set and
+    /// one exists) to a read of the server tree, so that `get-config` and `get` serve them with their
+    /// keys and leaves, as the commit of a service wrote them.
+    pub(super) fn add_service_data(
+        &self,
+        tree: &mut DataTree,
+        candidate: bool,
+    ) -> Result<(), NorthError> {
+        let pending = if candidate {
+            self.service_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            None
+        };
+        let services = match pending {
+            Some(tree) => tree,
+            None => self.running_service_tree()?,
+        };
+        for root in services.roots() {
+            let path = root.path();
+            if let Some(sub_tree) = services.sub_tree(&path) {
+                tree.graft(&path, sub_tree)
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Records an edit of service roots in the service candidate (started from the running data).
     pub(super) fn edit_service_candidate(
         &self,
@@ -173,37 +213,61 @@ impl ServerCore {
     }
 
     /// The service requests that bring the running service data to `wanted`: deletes, then
-    /// modifications, then creations.
-    fn requests_towards(&self, wanted: &DataTree) -> Result<Vec<ServiceRequest>, NorthError> {
+    /// modifications, then creations. Each one comes with the request that undoes it.
+    fn requests_towards(
+        &self,
+        wanted: &DataTree,
+    ) -> Result<Vec<(ServiceRequest, Option<ServiceRequest>)>, NorthError> {
         let running = self.instances_of(&self.running_service_tree()?);
         let wanted = self.instances_of(wanted);
         let mut deletes = Vec::new();
         let mut modifies = Vec::new();
         let mut creates = Vec::new();
         for (id, old) in &running {
+            let key = |instance: &Instance| {
+                instance
+                    .key
+                    .clone()
+                    .ok_or_else(|| operation_failed(format!("instance de service sans clé : {id}")))
+            };
             match wanted.get(id) {
-                None => deletes.push(ServiceRequest::Delete {
-                    point: old.point.clone(),
-                    key: old.key.clone().ok_or_else(|| {
-                        operation_failed(format!("instance de service sans clé : {id}"))
-                    })?,
-                }),
-                Some(new) if new.xml != old.xml => modifies.push(ServiceRequest::Modify {
-                    point: new.point.clone(),
-                    key: new.key.clone().ok_or_else(|| {
-                        operation_failed(format!("instance de service sans clé : {id}"))
-                    })?,
-                    data_xml: new.xml.clone(),
-                }),
+                None => deletes.push((
+                    ServiceRequest::Delete {
+                        point: old.point.clone(),
+                        key: key(old)?,
+                    },
+                    Some(ServiceRequest::Create {
+                        point: old.point.clone(),
+                        data_xml: old.xml.clone(),
+                    }),
+                )),
+                Some(new) if new.xml != old.xml => modifies.push((
+                    ServiceRequest::Modify {
+                        point: new.point.clone(),
+                        key: key(new)?,
+                        data_xml: new.xml.clone(),
+                    },
+                    Some(ServiceRequest::Modify {
+                        point: old.point.clone(),
+                        key: key(old)?,
+                        data_xml: old.xml.clone(),
+                    }),
+                )),
                 Some(_) => {}
             }
         }
         for (id, new) in &wanted {
             if !running.contains_key(id) {
-                creates.push(ServiceRequest::Create {
-                    point: new.point.clone(),
-                    data_xml: new.xml.clone(),
-                });
+                creates.push((
+                    ServiceRequest::Create {
+                        point: new.point.clone(),
+                        data_xml: new.xml.clone(),
+                    },
+                    new.key.clone().map(|key| ServiceRequest::Delete {
+                        point: new.point.clone(),
+                        key,
+                    }),
+                ));
             }
         }
         deletes.extend(modifies);
@@ -211,18 +275,41 @@ impl ServerCore {
         Ok(deletes)
     }
 
+    /// Splits request indices by schema: the requests of one group can be planned as one cycle.
+    /// Groups keep the order in which their first request appears.
+    pub(super) fn service_groups(
+        &self,
+        requests: &[ServiceRequest],
+    ) -> Result<Vec<Vec<usize>>, NorthError> {
+        let mut groups: Vec<(nos_yang::context::SchemaFingerprint, Vec<usize>)> = Vec::new();
+        for (index, request) in requests.iter().enumerate() {
+            let fingerprint = self.server.request_schema(request)?.fingerprint();
+            match groups.iter_mut().find(|(known, _)| *known == fingerprint) {
+                Some((_, members)) => members.push(index),
+                None => groups.push((fingerprint, vec![index])),
+            }
+        }
+        Ok(groups.into_iter().map(|(_, members)| members).collect())
+    }
+
     /// Plans the requests with the service engine and registers them under a new plan identifier.
     async fn register_service_plan(
         &self,
-        requests: Vec<ServiceRequest>,
+        pairs: Vec<(ServiceRequest, Option<ServiceRequest>)>,
         candidate: bool,
     ) -> Result<NorthPlan, NorthError> {
+        let (requests, undo): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
         let mut text = String::new();
         let mut empty = true;
-        for request in &requests {
+        // The preview is the plan the commit will apply: one cycle per group of requests.
+        for group in self.service_groups(&requests)? {
+            let batch = group
+                .iter()
+                .filter_map(|index| requests.get(*index).cloned())
+                .collect::<Vec<_>>();
             let project = self
                 .server
-                .compute_service(request, nos_services::preview::PreviewFormat::Diff, false)
+                .compute_service_batch(&batch, nos_services::preview::PreviewFormat::Diff, false)
                 .await?;
             empty &= project.empty && !project.memory_modified;
             text.push_str(&project.text);
@@ -259,6 +346,7 @@ impl ServerCore {
                 plan.id,
                 ServiceCommit {
                     requests,
+                    undo,
                     text,
                     candidate,
                 },
@@ -339,12 +427,29 @@ impl ServerCore {
             message.push_str(&format!(" étiquette {label}"));
         }
         let mut version = None;
-        for request in &commit.requests {
-            let report = self
+        let mut applied: Vec<Vec<usize>> = Vec::new();
+        for group in self.service_groups(&commit.requests)? {
+            let batch = group
+                .iter()
+                .filter_map(|index| commit.requests.get(*index).cloned())
+                .collect::<Vec<_>>();
+            match self
                 .server
-                .apply_service(request, None, &message, &identity.name)
-                .await?;
-            version = report.version.or(version);
+                .apply_plan_service_batch(&batch, None, &message, &identity.name)
+                .await
+            {
+                Ok(report) => {
+                    version = report.version.or(version);
+                    applied.push(group);
+                }
+                Err(error) => {
+                    // Nothing of this group was written (one transaction). The groups before it
+                    // are written: bring their instances back so that the commit applies nothing.
+                    return Err(self
+                        .undo_service_groups(&commit, &applied, &message, identity, error)
+                        .await);
+                }
+            }
         }
         self.service_plans
             .lock()
@@ -358,5 +463,46 @@ impl ServerCore {
             version,
             plan_text: None,
         })
+    }
+
+    /// Undoes the groups already applied, latest first. Returns the error to report: the original
+    /// one when everything was undone, else an error that says what could not be.
+    async fn undo_service_groups(
+        &self,
+        commit: &ServiceCommit,
+        applied: &[Vec<usize>],
+        message: &str,
+        identity: &nos_north::tls::Identity,
+        error: NorthError,
+    ) -> NorthError {
+        let mut left_applied = Vec::new();
+        for group in applied.iter().rev() {
+            let mut batch = Vec::new();
+            for index in group {
+                match commit.undo.get(*index).cloned().flatten() {
+                    Some(request) => batch.push(request),
+                    None => left_applied.push(*index),
+                }
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let undo_message = format!("{message} (annulation)");
+            if let Err(undo_error) = self
+                .server
+                .apply_plan_service_batch(&batch, None, &undo_message, &identity.name)
+                .await
+            {
+                tracing::warn!(error = %undo_error, "the undo of a service group failed");
+                left_applied.extend(group.iter().copied());
+            }
+        }
+        if left_applied.is_empty() {
+            return error;
+        }
+        operation_failed(format!(
+            "service commit failed ({error}) and {} instance(s) applied before could not be undone",
+            left_applied.len()
+        ))
     }
 }

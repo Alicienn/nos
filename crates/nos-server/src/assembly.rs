@@ -184,7 +184,11 @@ pub struct ServerCore {
     plans_candidate_expired: Mutex<BTreeSet<nos_txn::tracked::IdTransaction>>,
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
-    lower_queue: Mutex<Option<Arc<LowerQueue>>>,
+    lower_queue: tokio::sync::OnceCell<Arc<LowerQueue>>,
+    ///  to item number of a top node: the idempotence of its .
+    top_labels: crate::lsa_durable::DurableLabels,
+    /// Serializes the  of a top node so that a label is looked up and recorded atomically.
+    top_deposit_lock: tokio::sync::Mutex<()>,
     /// Service data wanted by the candidate (started from the running data at the first service edit).
     service_candidate: Mutex<Option<DataTree>>,
     /// Service plans handed out as `NorthPlan`s, by plan identifier.
@@ -214,6 +218,7 @@ impl ServerCore {
         schema_server: Arc<YangContext>,
         sources_yang: HashMap<(String, Option<String>), String>,
     ) -> Self {
+        let store = Arc::clone(&server.store);
         Self {
             server,
             schema_server,
@@ -229,7 +234,12 @@ impl ServerCore {
             candidate_plan_texts: Mutex::new(HashMap::new()),
             plans_candidate_expired: Mutex::new(BTreeSet::new()),
             cluster_node: Mutex::new(None),
-            lower_queue: Mutex::new(None),
+            lower_queue: tokio::sync::OnceCell::new(),
+            top_labels: crate::lsa_durable::DurableLabels::new(
+                store,
+                crate::lsa_durable::TOP_SPACE,
+            ),
+            top_deposit_lock: tokio::sync::Mutex::new(()),
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
         }
@@ -291,6 +301,7 @@ impl ServerCore {
                 }
             }
         }
+        self.add_service_data(&mut tree, false)?;
         Ok(tree)
     }
 
@@ -614,6 +625,7 @@ impl nos_north::tls::Core for ServerCore {
                                     }
                                 }
                             }
+                            self.add_service_data(&mut tree, true)?;
                             return Ok(Some(tree));
                         }
                     }
@@ -1715,34 +1727,31 @@ type LowerExecutionFuture<'a> = std::pin::Pin<
 /// What the executor needs to apply one queue item. The J8 queue stores the encoded plan of each
 /// device, but a plan computed at deposit time would be stale when an older item on the same device
 /// finishes first. The job therefore keeps the wanted configuration of each device and the executor
-/// plans again just before sending. The job is held in memory, keyed by the transaction of the item.
+/// plans again just before sending. The job is kept in the store (see `lsa_durable`), keyed by the
+/// transaction of the item, so that an item found in the queue after a restart can still be run.
 struct LowerJob {
     author: String,
     message: String,
     targets: Vec<(DeviceId, DataTree)>,
-}
-
-/// What an executed item left behind: the configuration of each changed device before the item
-/// (used by `queue-item-rollback`) and the devices that failed with a sanitized reason.
-#[derive(Clone, Default)]
-struct LowerOutcome {
+    /// The configuration of the devices before the item, recorded before each device is changed.
     previous: Vec<(DeviceId, DataTree)>,
-    failed: Vec<(DeviceId, String)>,
 }
 
 /// State shared between the facade and the scheduler task of the lower queue.
 struct LowerShared {
     server: Arc<Server>,
-    jobs: Mutex<HashMap<nos_txn::tracked::IdTransaction, LowerJob>>,
-    outcomes: Mutex<HashMap<u64, LowerOutcome>>,
+    durable: crate::lsa_durable::LowerStore,
+    /// Results of the latest items: a copy of what the store holds, and the only copy if the store
+    /// refused the write (the device change is done by then and cannot be undone).
+    outcomes: Mutex<BTreeMap<u64, crate::lsa_durable::OutcomeRecord>>,
 }
 
 /// The J8 queue of this node with what the `nos-lsa` operations add around it.
 struct LowerQueue {
     queue: nos_txn::commit_queue::CommitQueue,
     shared: Arc<LowerShared>,
-    /// `(user, label)` to item number: the idempotence of `commit-queued`.
-    labels: Mutex<HashMap<(String, String), u64>>,
+    /// `(user, label)` to item number: the idempotence of `commit-queued`, kept in the store.
+    labels: crate::lsa_durable::DurableLabels,
     /// Serializes deposits so that a label is looked up and recorded atomically.
     deposit_lock: tokio::sync::Mutex<()>,
     _handle: nos_txn::commit_queue::QueueHandle,
@@ -1835,21 +1844,33 @@ impl LowerShared {
         element: &nos_txn::commit_queue::ItemQueue,
     ) -> Result<nos_txn::commit_queue::TerminatedItem, nos_txn::errors::CommitQueueError> {
         use nos_txn::commit_queue::ErrorOption;
-        let job = self
-            .jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&element.transaction);
-        let Some(job) = job else {
-            return Err(nos_txn::errors::CommitQueueError::CorruptQueue {
-                reason: "the payload of the item is not held by this process".to_owned(),
-            });
-        };
-        let mut previous = Vec::new();
+        let corrupt = |reason: String| nos_txn::errors::CommitQueueError::CorruptQueue { reason };
+        let transaction = element.transaction.value();
+        let mut job = self
+            .load_job(transaction)
+            .await
+            .map_err(corrupt)?
+            .ok_or_else(|| corrupt("the payload of the item is not in the store".to_owned()))?;
+        let mut previous: Vec<(DeviceId, DataTree)> = Vec::new();
         let mut applied = Vec::new();
         let mut failed: Vec<(DeviceId, String)> = Vec::new();
-        for (id, wanted) in job.targets {
-            let before = self.current_tree(&id).await;
+        for (id, wanted) in job.targets.clone() {
+            // The state before the item is stored before the device is touched. If the process
+            // dies in between, the item is run again after the restart: the device may already
+            // carry the change by then, and the stored state is still the one to roll back to.
+            let before = match job.previous.iter().find(|(device, _)| *device == id) {
+                Some((_, tree)) => Some(tree.clone()),
+                None => {
+                    let tree = self.current_tree(&id).await;
+                    if let Some(tree) = &tree {
+                        job.previous.push((id.clone(), tree.clone()));
+                        if let Err(reason) = self.save_job(transaction, &job) {
+                            tracing::warn!(device = %id, %reason, "the previous configuration could not be stored");
+                        }
+                    }
+                    tree
+                }
+            };
             match self.apply_one(&id, wanted, &job.message, &job.author).await {
                 Ok(()) => {
                     if let Some(tree) = before {
@@ -1878,19 +1899,27 @@ impl LowerShared {
             applied.clear();
             previous.clear();
         }
-        self.outcomes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                element.id.0,
-                LowerOutcome {
-                    previous,
-                    failed: failed.clone(),
-                },
-            );
-        if element.option_error == ErrorOption::Stop
-            && let Some((device, reason)) = failed.first().cloned()
-        {
+        let stopped = element.option_error == ErrorOption::Stop && !failed.is_empty();
+        let outcome = crate::lsa_durable::OutcomeRecord {
+            previous: self.encode_trees(&previous),
+            failed: failed
+                .iter()
+                .map(|(device, reason)| (device.as_str().to_owned(), reason.clone()))
+                .collect(),
+        };
+        // A locked item keeps its job (`retry` runs it again), without the states recorded by this
+        // run: they would be stale by the time the operator retries.
+        let kept_job = if stopped {
+            job.previous.clear();
+            self.save_job(transaction, &job).err()
+        } else {
+            None
+        };
+        if let Some(reason) = kept_job {
+            tracing::warn!(%reason, "the job of a locked item could not be updated");
+        }
+        self.record_outcome(element.id.0, outcome, (!stopped).then_some(transaction));
+        if stopped && let Some((device, reason)) = failed.first().cloned() {
             return Err(nos_txn::errors::CommitQueueError::SendFailed { device, reason });
         }
         Ok(nos_txn::commit_queue::TerminatedItem {
@@ -1899,6 +1928,109 @@ impl LowerShared {
             succeeded_all: applied,
             failed_items: failed,
         })
+    }
+
+    /// Encodes configurations for the store. A tree that cannot be encoded is left out (and logged):
+    /// the device then has nothing to roll back to, which is what a missing copy already means.
+    fn encode_trees(&self, trees: &[(DeviceId, DataTree)]) -> Vec<crate::lsa_durable::DeviceBlob> {
+        trees
+            .iter()
+            .filter_map(
+                |(device, tree)| match nos_store::format::encode_tree(tree) {
+                    Ok(bytes) => Some((device.as_str().to_owned(), bytes)),
+                    Err(error) => {
+                        tracing::warn!(%device, %error, "a configuration could not be encoded");
+                        None
+                    }
+                },
+            )
+            .collect()
+    }
+
+    /// Decodes stored configurations against the schema of each device.
+    async fn decode_trees(
+        &self,
+        blobs: &[crate::lsa_durable::DeviceBlob],
+    ) -> Result<Vec<(DeviceId, DataTree)>, String> {
+        let mut trees = Vec::with_capacity(blobs.len());
+        for (name, bytes) in blobs {
+            let id = DeviceId::new(name).map_err(|error| error.to_string())?;
+            let schema = self
+                .server
+                .models(&id)
+                .await
+                .map_err(|error| describe_failure(&error))?;
+            let tree = nos_store::format::decode_tree(bytes, &schema)
+                .map_err(|error| describe_failure(&error))?;
+            trees.push((id, tree));
+        }
+        Ok(trees)
+    }
+
+    fn save_job(&self, transaction: u64, job: &LowerJob) -> Result<(), String> {
+        let encode = |trees: &[(DeviceId, DataTree)]| {
+            trees
+                .iter()
+                .map(|(device, tree)| {
+                    nos_store::format::encode_tree(tree)
+                        .map(|bytes| (device.as_str().to_owned(), bytes))
+                        .map_err(|error| describe_failure(&error))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        self.durable.save_job(
+            transaction,
+            &crate::lsa_durable::JobRecord {
+                author: job.author.clone(),
+                message: job.message.clone(),
+                targets: encode(&job.targets)?,
+                previous: encode(&job.previous)?,
+            },
+        )
+    }
+
+    /// The stored job of an item, `None` when the store holds none.
+    async fn load_job(&self, transaction: u64) -> Result<Option<LowerJob>, String> {
+        let Some(record) = self.durable.load_job(transaction)? else {
+            return Ok(None);
+        };
+        Ok(Some(LowerJob {
+            author: record.author,
+            message: record.message,
+            targets: self.decode_trees(&record.targets).await?,
+            previous: self.decode_trees(&record.previous).await?,
+        }))
+    }
+
+    /// Keeps the result of an item (store first, memory always) and drops the job of an item that
+    /// ended well, in the same store commit.
+    fn record_outcome(
+        &self,
+        item: u64,
+        outcome: crate::lsa_durable::OutcomeRecord,
+        job_to_drop: Option<u64>,
+    ) {
+        if let Err(reason) = self.durable.save_outcome(item, &outcome, job_to_drop) {
+            tracing::warn!(item, %reason, "the result of a queue item could not be stored");
+        }
+        let mut memory = self.outcomes.lock().unwrap_or_else(PoisonError::into_inner);
+        memory.insert(item, outcome);
+        while memory.len() > crate::lsa_durable::OUTCOMES_MAX {
+            memory.pop_first();
+        }
+    }
+
+    /// The result of a finished item: from memory, else from the store (items of an earlier run).
+    fn outcome(&self, item: u64) -> Result<Option<crate::lsa_durable::OutcomeRecord>, String> {
+        if let Some(found) = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+        {
+            return Ok(Some(found.clone()));
+        }
+        self.durable.load_outcome(item)
     }
 
     /// The kept copy of a device, read before an item changes it.
@@ -1937,38 +2069,45 @@ impl LowerShared {
     }
 }
 
-impl LowerQueue {
-    fn known_label(&self, user: &str, label: &str) -> Option<u64> {
-        self.labels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(user.to_owned(), label.to_owned()))
-            .copied()
-    }
-
-    fn remember_label(&self, user: &str, label: String, item: u64) {
-        self.labels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((user.to_owned(), label), item);
-    }
+/// What a queue found at open was and what was done with it, for the log.
+#[derive(Debug, Default)]
+struct LowerReconciliation {
+    /// Items interrupted while executing, run again.
+    resumed: usize,
+    /// Items interrupted after their result was stored: only the queue bookkeeping was missing.
+    already_done: usize,
+    /// Items interrupted whose job is not in the store: left locked, with the reason in the queue.
+    signalled: usize,
+    /// Jobs of items that no longer exist, removed.
+    orphan_jobs: usize,
 }
 
 impl ServerCore {
     /// The queue of the `nos-lsa` operations, opened and started on first use (the scheduler task
     /// needs a running runtime, which `ServerCore::new` may not have).
-    fn lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
-        let mut slot = self
-            .lower_queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = slot.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
+    /// Opens the queue of the `nos-lsa` operations now, so that the items a previous run left in it
+    /// (waiting, or interrupted while executing) run without waiting for a first call. A server that
+    /// is part of a cluster does not call this: only the leader may run the queue.
+    ///
+    /// # Errors
+    ///
+    /// The queue cannot be opened or reconciled.
+    pub async fn start_lower_queue(&self) -> Result<(), NorthError> {
+        self.lower_queue().await.map(|_| ())
+    }
+
+    async fn lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
+        self.lower_queue
+            .get_or_try_init(|| self.open_lower_queue())
+            .await
+            .map(Arc::clone)
+    }
+
+    async fn open_lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
         let shared = Arc::new(LowerShared {
             server: Arc::clone(&self.server),
-            jobs: Mutex::new(HashMap::new()),
-            outcomes: Mutex::new(HashMap::new()),
+            durable: crate::lsa_durable::LowerStore::new(Arc::clone(&self.server.store)),
+            outcomes: Mutex::new(BTreeMap::new()),
         });
         let queue = nos_txn::commit_queue::CommitQueue::open(
             Arc::clone(&self.server.store),
@@ -1976,18 +2115,80 @@ impl ServerCore {
             Arc::new(LowerAlarms),
         )
         .map_err(lsa_queue_error)?;
+        // Before the scheduler starts: what the previous run left must be settled first, or the
+        // scheduler would pick up an item that is still marked as executing.
+        let report = self.reconcile_lower_queue(&queue, &shared).await?;
+        if report.resumed + report.already_done + report.signalled + report.orphan_jobs > 0 {
+            tracing::info!(?report, "lower commit queue reconciled after a restart");
+        }
         let handle = queue
             .start::<NetconfConnector>(Arc::new(LowerExecutor(Arc::clone(&shared))))
             .map_err(lsa_queue_error)?;
-        let lower = Arc::new(LowerQueue {
+        Ok(Arc::new(LowerQueue {
             queue,
             shared,
-            labels: Mutex::new(HashMap::new()),
+            labels: crate::lsa_durable::DurableLabels::new(
+                Arc::clone(&self.server.store),
+                crate::lsa_durable::LOWER_SPACE,
+            ),
             deposit_lock: tokio::sync::Mutex::new(()),
             _handle: handle,
-        });
-        *slot = Some(Arc::clone(&lower));
-        Ok(lower)
+        }))
+    }
+
+    /// Items that were waiting at the restart run as usual (their job is in the store). An item that
+    /// was executing is not left locked: the executor plans again from the wanted configuration, so
+    /// running it a second time is safe, and the configuration it started from was stored before it
+    /// touched each device, so its rollback stays right. If the result of such an item is already in
+    /// the store, only the queue lost track of it and the item is dropped. An item without a stored
+    /// job cannot run: the queue keeps it locked with its reason, and it is counted as signalled.
+    async fn reconcile_lower_queue(
+        &self,
+        queue: &nos_txn::commit_queue::CommitQueue,
+        shared: &Arc<LowerShared>,
+    ) -> Result<LowerReconciliation, NorthError> {
+        use nos_txn::commit_queue::{ItemState, QueueFilter};
+        let mut report = LowerReconciliation::default();
+        let before = queue
+            .list_entries(QueueFilter::default())
+            .map_err(lsa_queue_error)?;
+        let interrupted = before
+            .iter()
+            .filter(|item| matches!(item.state, ItemState::InProgress))
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+        queue
+            .resume::<NetconfConnector>(&LowerExecutor(Arc::clone(shared)))
+            .await
+            .map_err(lsa_queue_error)?;
+        let mut live_jobs = BTreeSet::new();
+        for item in &before {
+            let Some(element) = queue.detail(item.id).map_err(lsa_queue_error)? else {
+                continue;
+            };
+            let transaction = element.transaction.value();
+            live_jobs.insert(transaction);
+            if !interrupted.contains(&item.id) {
+                continue;
+            }
+            let finished = shared.outcome(item.id.0).ok().flatten().is_some();
+            let has_job = matches!(shared.durable.load_job(transaction), Ok(Some(_)));
+            if finished {
+                queue.delete(item.id).map_err(lsa_queue_error)?;
+                report.already_done += 1;
+            } else if has_job {
+                queue.retry(item.id).map_err(lsa_queue_error)?;
+                report.resumed += 1;
+            } else {
+                report.signalled += 1;
+            }
+        }
+        for transaction in shared.durable.job_transactions().unwrap_or_default() {
+            if !live_jobs.contains(&transaction) && shared.durable.delete_job(transaction).is_ok() {
+                report.orphan_jobs += 1;
+            }
+        }
+        Ok(report)
     }
 
     /// NACM call point of the `nos-lsa` operations (the whole node, no device path).
@@ -2038,14 +2239,16 @@ impl ServerCore {
                 .filter(|device| !device.plan.is_empty())
                 .map(|device| (device.sequence.device.clone(), device.plan.desired.clone()))
                 .collect(),
+            previous: Vec::new(),
         };
-        // The job is in place before the deposit: the scheduler may pick the item at once.
+        // The job is in the store before the deposit: the scheduler may pick the item at once, and
+        // an item found in the queue after a restart must find its job there.
         lower
             .shared
-            .jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(plan_id, job);
+            .save_job(plan_id.value(), &job)
+            .map_err(|reason| {
+                lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason)
+            })?;
         let options = nos_txn::commit_queue::QueueOptions {
             send: nos_txn::commit_queue::Dispatch::Asynchronous,
             mode: Some(mode),
@@ -2059,12 +2262,9 @@ impl ServerCore {
             Ok(nos_txn::commit_queue::Deposition::Identifier(id)) => Ok(id.0),
             Ok(nos_txn::commit_queue::Deposition::Finished(item)) => Ok(item.id.0),
             Err(error) => {
-                lower
-                    .shared
-                    .jobs
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&plan_id);
+                if let Err(reason) = lower.shared.durable.delete_job(plan_id.value()) {
+                    tracing::warn!(%reason, "the job of a refused deposit could not be removed");
+                }
                 Err(lsa_queue_error(error))
             }
         }
@@ -2202,14 +2402,36 @@ impl ServerCore {
     ) -> Result<u64, NorthError> {
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
         self.keep_cluster_write()?;
-        if let Some(top) = self.server.lsa_top() {
-            return self.lsa_top_commit_queued(&top, identity, request).await;
-        }
-        let lower = self.lower_queue()?;
-        let _serial = lower.deposit_lock.lock().await;
         let label = request.label.clone().filter(|label| !label.is_empty());
+        let label_error =
+            |reason: String| lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason);
+        if let Some(top) = self.server.lsa_top() {
+            // Same idempotence as a lower node: the label of a user names one item, and the table
+            // is in the store so that a retry after a restart finds it.
+            let _serial = self.top_deposit_lock.lock().await;
+            if let Some(label) = &label
+                && let Some(item) = self
+                    .top_labels
+                    .lookup(&identity.name, label)
+                    .map_err(label_error)?
+            {
+                return Ok(item);
+            }
+            let item = self.lsa_top_commit_queued(&top, identity, request).await?;
+            if let Some(label) = &label
+                && let Err(reason) = self.top_labels.remember(&identity.name, label, item)
+            {
+                tracing::warn!(item, %reason, "the label of a queue item could not be stored");
+            }
+            return Ok(item);
+        }
+        let lower = self.lower_queue().await?;
+        let _serial = lower.deposit_lock.lock().await;
         if let Some(label) = &label
-            && let Some(item) = lower.known_label(&identity.name, label)
+            && let Some(item) = lower
+                .labels
+                .lookup(&identity.name, label)
+                .map_err(label_error)?
         {
             return Ok(item);
         }
@@ -2268,8 +2490,10 @@ impl ServerCore {
             }
         }
         self.invalidate_candidate_plans();
-        if let Some(label) = label {
-            lower.remember_label(&identity.name, label, item);
+        if let Some(label) = label
+            && let Err(reason) = lower.labels.remember(&identity.name, &label, item)
+        {
+            tracing::warn!(item, %reason, "the label of a queue item could not be stored");
         }
         Ok(item)
     }
@@ -2280,18 +2504,23 @@ impl ServerCore {
         item_id: u64,
     ) -> Result<nos_north::tls::QueueItemStatus, NorthError> {
         use nos_north::tls::{LsaFailedDevice, QueueItemState, QueueItemStatus};
-        use nos_txn::commit_queue::{IdElement, ItemState, WaitResult};
+        use nos_txn::commit_queue::{IdElement, ItemState};
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Read)?;
         if let Some(top) = self.server.lsa_top() {
             return lsa_top_item_status(&top, item_id);
         }
-        let lower = self.lower_queue()?;
+        let lower = self.lower_queue().await?;
         let id = IdElement(item_id);
-        let failed_of = |failed: &[(DeviceId, String)]| {
+        let outcome_of = |item: u64| {
+            lower.shared.outcome(item).map_err(|reason| {
+                lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason)
+            })
+        };
+        let failed_of = |failed: &[(String, String)]| {
             failed
                 .iter()
                 .map(|(device, reason)| LsaFailedDevice {
-                    name: device.as_str().to_owned(),
+                    name: device.clone(),
                     reason: reason.clone(),
                 })
                 .collect::<Vec<_>>()
@@ -2320,33 +2549,26 @@ impl ServerCore {
                 Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
             }
             Some(ItemState::Locked { .. }) => {
-                let failed = lower
-                    .shared
-                    .outcomes
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&item_id)
+                let failed = outcome_of(item_id)?
                     .map(|outcome| failed_of(&outcome.failed))
                     .unwrap_or_default();
                 Ok(status(QueueItemState::Locked, Vec::new(), failed))
             }
-            None => match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
-                Ok(WaitResult::Finished(item)) => {
-                    let state = if item.failed_items.is_empty() {
+            // Not in the queue any more: the result kept by the executor answers, also for an item
+            // that an earlier run of the process executed.
+            None => match outcome_of(item_id)? {
+                Some(outcome) => {
+                    let state = if outcome.failed.is_empty() {
                         QueueItemState::Completed
                     } else {
                         QueueItemState::Failed
                     };
-                    Ok(status(state, Vec::new(), failed_of(&item.failed_items)))
+                    Ok(status(state, Vec::new(), failed_of(&outcome.failed)))
                 }
-                Ok(WaitResult::Timeout) => {
-                    Ok(status(QueueItemState::Executing, Vec::new(), Vec::new()))
-                }
-                Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => Err(lsa_denial(
+                None => Err(lsa_denial(
                     nos_north::errors::ErrorLabel::DataMissing,
                     "unknown queue item",
                 )),
-                Err(error) => Err(lsa_queue_error(error)),
             },
         }
     }
@@ -2356,18 +2578,13 @@ impl ServerCore {
         identity: &nos_north::tls::Identity,
         item_id: u64,
     ) -> Result<u64, NorthError> {
-        use nos_txn::commit_queue::{IdElement, WaitResult};
+        use nos_txn::commit_queue::IdElement;
         self.authorize_lsa(identity, nos_north::tls::AccessAction::Write)?;
         self.keep_cluster_write()?;
-        if self.server.lsa_top().is_some() {
-            // The two-stage queue of a top node keeps no previous configuration: the rollback of a
-            // top item is a rollback of each lower item, done by the queue's own error policy.
-            return Err(lsa_denial(
-                nos_north::errors::ErrorLabel::OperationNotSupported,
-                "queue-item-rollback is not available on a top node",
-            ));
+        if let Some(top) = self.server.lsa_top() {
+            return lsa_top_item_rollback(&top, item_id).await;
         }
-        let lower = self.lower_queue()?;
+        let lower = self.lower_queue().await?;
         let _serial = lower.deposit_lock.lock().await;
         let id = IdElement(item_id);
         let unknown = || {
@@ -2385,25 +2602,23 @@ impl ServerCore {
         if lower.queue.state(id).is_some() {
             return Err(not_completed());
         }
-        let finished = match lower.queue.wait(id, Some(std::time::Duration::ZERO)).await {
-            Ok(WaitResult::Finished(item)) => item,
-            Ok(WaitResult::Timeout) => return Err(not_completed()),
-            Err(nos_txn::errors::CommitQueueError::UnknownItem { .. }) => return Err(unknown()),
-            Err(error) => return Err(lsa_queue_error(error)),
-        };
-        if !finished.failed_items.is_empty() {
+        // The result of the item is in the store, so an item executed before a restart can still be
+        // rolled back: its previous configurations are there too.
+        let outcome = lower
+            .shared
+            .outcome(item_id)
+            .map_err(|reason| lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason))?
+            .ok_or_else(unknown)?;
+        if !outcome.failed.is_empty() {
             return Err(not_completed());
         }
-        // The previous configurations are kept in memory: an item executed by an earlier run of the
-        // process cannot be rolled back.
         let previous = lower
             .shared
-            .outcomes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&item_id)
-            .map(|outcome| outcome.previous.clone())
-            .ok_or_else(unknown)?;
+            .decode_trees(&outcome.previous)
+            .await
+            .map_err(|reason| {
+                lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason)
+            })?;
         self.lsa_deposit(
             &lower,
             &identity.name,
@@ -2564,6 +2779,12 @@ fn lsa_top_item_status(
         )
     })?;
     match finished.iter().find(|element| element.id == id) {
+        // The element that records a rollback: it fails when a lower node could not roll back.
+        Some(element) if !element.rollback_failed.is_empty() => Ok(status(
+            QueueItemState::Failed,
+            Vec::new(),
+            failed_of(element.rollback_failed.iter().collect()),
+        )),
         Some(element) if element.failed.is_empty() => {
             Ok(status(QueueItemState::Completed, Vec::new(), Vec::new()))
         }
@@ -2576,6 +2797,50 @@ fn lsa_top_item_status(
             nos_north::errors::ErrorLabel::DataMissing,
             "unknown queue item",
         )),
+    }
+}
+
+/// `queue-item-rollback` on a top node: the top node asks each lower node that finished the item to
+/// roll back its own item (the `nos-lsa` operation of the lower node), records a new element for the
+/// whole and returns its number. If some lower nodes cannot roll back, the error names each one with
+/// its reason, so the caller gets one aggregated answer; the new element is kept either way and shows
+/// the failed nodes in its status.
+async fn lsa_top_item_rollback(
+    top: &crate::lsa_wiring::TopWiring,
+    item_id: u64,
+) -> Result<u64, NorthError> {
+    use nos_txn::lsa_queue::LsaError;
+    let failed =
+        |message: &str| lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, message);
+    match top
+        .rollback(nos_txn::commit_queue::IdElement(item_id))
+        .await
+    {
+        Ok(new) => Ok(new.0),
+        Err(LsaError::UnknownElement { .. }) => Err(lsa_denial(
+            nos_north::errors::ErrorLabel::DataMissing,
+            "unknown queue item",
+        )),
+        Err(LsaError::ElementInProgress { .. }) => Err(failed("the queue item is not completed")),
+        Err(LsaError::RollbackFailed { failures, .. }) => {
+            let nodes = failures
+                .iter()
+                .map(|failure| {
+                    let device = failure
+                        .device
+                        .as_deref()
+                        .map(|device| format!("/{device}"))
+                        .unwrap_or_default();
+                    format!("{}{device}: {}", failure.lower_node, failure.reason)
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(failed(&describe_failure(&format!(
+                "rollback failed on {} lower node(s): {nodes}",
+                failures.len()
+            ))))
+        }
+        Err(error) => Err(failed(&describe_failure(&error))),
     }
 }
 
@@ -4362,9 +4627,58 @@ impl Server {
         .map_err(|e| nos_services::errors::ServiceError::Data(Box::new(e)))
     }
 
-    async fn compute_service_plan(
+    /// Adds the kept copy of a device to the configurations of a service cycle, with its version for
+    /// the freshness check. `Ok(true)` when the device has a stored configuration; a device that has
+    /// none is added with an empty configuration (`Ok(false)`).
+    fn load_service_device(
+        &self,
+        name: &str,
+        configs: &mut DevicesState,
+        freshness: &mut ServiceFreshness,
+    ) -> Result<bool, NorthError> {
+        let id = DeviceId::new(name).map_err(|e| NorthError::Usage {
+            message: e.to_string(),
+        })?;
+        let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+        let schema_device = self
+            .obtain_or_rebuild_schema(&record, profile)
+            .map_err(NorthError::Device)?;
+        let stored = self
+            .store
+            .read_config(&id, &schema_device)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if let Some(config) = stored {
+            freshness.copies.insert(name.to_owned(), config.version);
+            configs.insert(name.to_owned(), config.tree);
+            Ok(true)
+        } else {
+            configs.insert(name.to_owned(), DataTree::new(schema_device));
+            Ok(false)
+        }
+    }
+
+    /// The schema in which a service request is read: the one of its service point.
+    fn request_schema(
         &self,
         request: &nos_north::commands::ServiceRequest,
+    ) -> Result<Arc<YangContext>, NorthError> {
+        let point = match request {
+            nos_north::commands::ServiceRequest::Create { point, .. }
+            | nos_north::commands::ServiceRequest::Modify { point, .. }
+            | nos_north::commands::ServiceRequest::Delete { point, .. }
+            | nos_north::commands::ServiceRequest::Redeploy { point, .. } => point.as_str(),
+        };
+        self.schema_service(point).ok_or_else(|| NorthError::Usage {
+            message: format!("aucun schéma chargé pour le point de service {point}"),
+        })
+    }
+
+    /// Plans several service requests as one cycle: one data view, one lock set, one plan and, when
+    /// applied, one transaction. The requests must all be read in the same schema (the data of one
+    /// cycle lives in a single tree); `group_service_requests` splits a mixed set first.
+    async fn compute_service_batch_plan(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
     ) -> Result<
         (
             nos_services::cycle::PlanService,
@@ -4375,120 +4689,139 @@ impl Server {
         ),
         NorthError,
     > {
-        let (point, data_xml, key, kind) = match request {
-            nos_north::commands::ServiceRequest::Create { point, data_xml } => (
-                point.as_str(),
-                Some(data_xml.as_str()),
-                None,
-                ServiceOperationKind::Create,
-            ),
-            nos_north::commands::ServiceRequest::Modify {
-                point,
-                key,
-                data_xml,
-            } => (
-                point.as_str(),
-                Some(data_xml.as_str()),
-                Some(key.as_str()),
-                ServiceOperationKind::Modify,
-            ),
-            nos_north::commands::ServiceRequest::Delete { point, key } => (
-                point.as_str(),
-                None,
-                Some(key.as_str()),
-                ServiceOperationKind::Delete,
-            ),
-            nos_north::commands::ServiceRequest::Redeploy { point, key } => (
-                point.as_str(),
-                None,
-                Some(key.as_str()),
-                ServiceOperationKind::Redeploy,
-            ),
-        };
-        let schema = self
-            .schema_service(point)
-            .ok_or_else(|| NorthError::Usage {
-                message: format!("aucun schéma chargé pour le point de service {point}"),
-            })?;
-        let data = if let Some(xml) = data_xml {
-            self.load_service_data(xml, &schema)
-                .map_err(|e| NorthError::Service(Box::new(e)))?
-        } else {
-            let suffix = key.unwrap_or_default();
-            let annexes = self
-                .store
-                .annex_keys("service_donnees/")
-                .map_err(|e| NorthError::Storage(Box::new(e)))?;
-            let mut found = None;
-            for annex in annexes {
-                let Some(texte_id) = annex.strip_prefix("service_donnees/") else {
-                    continue;
-                };
-                let Ok(chemin_id) = nos_data::path::DataPath::parse(texte_id) else {
-                    continue;
-                };
-                let id = IdInstance::from_path(&chemin_id);
-                if self.point_instance(&id).as_deref() != Some(point)
-                    || !instance_key_matches(&chemin_id, suffix)
-                {
-                    continue;
-                }
-                let bytes = self
+        let mut merged: Option<DataTree> = None;
+        let mut operations = Vec::with_capacity(requests.len());
+        // Per instance: its kind and the devices its data names (for the placement on lower nodes).
+        let mut prepared: Vec<(IdInstance, ServiceOperationKind, Vec<DeviceId>)> = Vec::new();
+        for request in requests {
+            let (point, data_xml, key, kind) = match request {
+                nos_north::commands::ServiceRequest::Create { point, data_xml } => (
+                    point.as_str(),
+                    Some(data_xml.as_str()),
+                    None,
+                    ServiceOperationKind::Create,
+                ),
+                nos_north::commands::ServiceRequest::Modify {
+                    point,
+                    key,
+                    data_xml,
+                } => (
+                    point.as_str(),
+                    Some(data_xml.as_str()),
+                    Some(key.as_str()),
+                    ServiceOperationKind::Modify,
+                ),
+                nos_north::commands::ServiceRequest::Delete { point, key } => (
+                    point.as_str(),
+                    None,
+                    Some(key.as_str()),
+                    ServiceOperationKind::Delete,
+                ),
+                nos_north::commands::ServiceRequest::Redeploy { point, key } => (
+                    point.as_str(),
+                    None,
+                    Some(key.as_str()),
+                    ServiceOperationKind::Redeploy,
+                ),
+            };
+            let schema = self.request_schema(request)?;
+            let data = if let Some(xml) = data_xml {
+                self.load_service_data(xml, &schema)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?
+            } else {
+                let suffix = key.unwrap_or_default();
+                let annexes = self
                     .store
-                    .read_annex(&annex)
-                    .map_err(|e| NorthError::Storage(Box::new(e)))?
-                    .ok_or_else(|| NorthError::Usage {
-                        message: "annexe de données de service absente".to_owned(),
-                    })?;
-                found = Some(String::from_utf8(bytes).map_err(|e| NorthError::Usage {
-                    message: e.to_string(),
-                })?);
-                break;
+                    .annex_keys("service_donnees/")
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?;
+                let mut found = None;
+                for annex in annexes {
+                    let Some(texte_id) = annex.strip_prefix("service_donnees/") else {
+                        continue;
+                    };
+                    let Ok(chemin_id) = nos_data::path::DataPath::parse(texte_id) else {
+                        continue;
+                    };
+                    let id = IdInstance::from_path(&chemin_id);
+                    if self.point_instance(&id).as_deref() != Some(point)
+                        || !instance_key_matches(&chemin_id, suffix)
+                    {
+                        continue;
+                    }
+                    let bytes = self
+                        .store
+                        .read_annex(&annex)
+                        .map_err(|e| NorthError::Storage(Box::new(e)))?
+                        .ok_or_else(|| NorthError::Usage {
+                            message: "annexe de données de service absente".to_owned(),
+                        })?;
+                    found = Some(String::from_utf8(bytes).map_err(|e| NorthError::Usage {
+                        message: e.to_string(),
+                    })?);
+                    break;
+                }
+                let xml = found.ok_or_else(|| NorthError::Usage {
+                    message: "instance de service inconnue".to_owned(),
+                })?;
+                self.load_service_data(&xml, &schema)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?
+            };
+            let path = data
+                .roots()
+                .first()
+                .map(|v| v.path())
+                .ok_or_else(|| NorthError::Usage {
+                    message: "le XML ne contient aucune instance de service".to_owned(),
+                })?;
+            let instance = IdInstance::from_path(&path);
+            if let Some(key) = key
+                && !instance_key_matches(&path, key)
+            {
+                return Err(NorthError::Usage {
+                    message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
+                });
             }
-            let xml = found.ok_or_else(|| NorthError::Usage {
-                message: "instance de service inconnue".to_owned(),
-            })?;
-            self.load_service_data(&xml, &schema)
-                .map_err(|e| NorthError::Service(Box::new(e)))?
-        };
-        let path = data
-            .roots()
-            .first()
-            .map(|v| v.path())
-            .ok_or_else(|| NorthError::Usage {
-                message: "le XML ne contient aucune instance de service".to_owned(),
-            })?;
-        let instance_xml = IdInstance::from_path(&path);
-        if let Some(key) = key
-            && !instance_key_matches(&path, key)
-        {
-            return Err(NorthError::Usage {
-                message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
-            });
-        }
-        // The instance identifier comes from the validated XML. The lock is taken before
-        // any read of memory or of the side versions/configurations.
-        let instance = instance_xml;
-        let operation = match kind {
-            ServiceOperationKind::Create => OperationService::Create {
-                instance: instance.clone(),
-                point: point.to_owned(),
-            },
-            ServiceOperationKind::Modify | ServiceOperationKind::Redeploy => {
-                OperationService::Modify {
+            operations.push(match kind {
+                ServiceOperationKind::Create => OperationService::Create {
                     instance: instance.clone(),
                     point: point.to_owned(),
+                },
+                ServiceOperationKind::Modify | ServiceOperationKind::Redeploy => {
+                    OperationService::Modify {
+                        instance: instance.clone(),
+                        point: point.to_owned(),
+                    }
+                }
+                ServiceOperationKind::Delete => OperationService::Delete {
+                    instance: instance.clone(),
+                },
+            });
+            prepared.push((instance, kind, lsa_service_targets(&data)));
+            // One tree for the whole cycle: the instance data of every request is grafted into the
+            // first one (same schema, checked by the graft itself).
+            match merged.as_mut() {
+                None => merged = Some(data),
+                Some(all) => {
+                    for root in data.roots() {
+                        let root_path = root.path();
+                        if let Some(sub_tree) = data.sub_tree(&root_path) {
+                            all.graft(&root_path, sub_tree)
+                                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                        }
+                    }
                 }
             }
-            ServiceOperationKind::Delete => OperationService::Delete {
-                instance: instance.clone(),
-            },
-        };
+        }
+        let data = merged.ok_or_else(|| NorthError::Usage {
+            message: "aucune requête de service à planifier".to_owned(),
+        })?;
+        let schema = Arc::clone(data.schema());
+        // The instance identifiers come from the validated XML. The locks of all the instances are
+        // taken together, before any read of memory or of the side versions/configurations.
         let cycle = CycleServices::new(
             Arc::clone(&self.services_registry),
             Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
         );
-        let operations = [operation];
         let keys = cycle
             .lock_keys(&data, &operations)
             .map_err(|e| NorthError::Service(Box::new(e)))?;
@@ -4499,94 +4832,118 @@ impl Server {
         let memory = self
             .memory_service()
             .map_err(|e| NorthError::Service(Box::new(e)))?;
-        if key.is_some() && !memory.instances().contains(&instance) {
-            return Err(NorthError::Service(Box::new(
-                nos_services::errors::ServiceError::InstanceUnknown {
-                    instance: instance.clone(),
-                },
-            )));
-        }
         let mut configs = DevicesState::new();
-        let mut device_names = if matches!(kind, ServiceOperationKind::Create) {
-            BTreeSet::new()
-        } else {
-            memory
-                .device_instances(&instance)
-                .map_err(|e| NorthError::Service(Box::new(e)))?
-        };
+        let mut device_names = BTreeSet::new();
         // On a top node the devices of the service are placed on lower nodes; the lower nodes that
         // receive the service need their kept configuration in the cycle, like any touched device.
         let lsa_top = self.lsa_top();
-        let lsa_targets = lsa_top
-            .as_ref()
-            .map(|_| lsa_service_targets(&data))
-            .unwrap_or_default();
-        if let Some(top) = &lsa_top
-            && !matches!(kind, ServiceOperationKind::Delete)
-        {
-            let placements = top.place(&lsa_targets).map_err(|e| NorthError::Usage {
-                message: describe_failure(&e),
-            })?;
-            device_names.extend(
-                placements
-                    .into_iter()
-                    .map(|placement| placement.lower_node.as_str().to_owned()),
-            );
+        let mut lsa_targets = BTreeMap::new();
+        for (instance, kind, targets) in prepared {
+            if !matches!(kind, ServiceOperationKind::Create) {
+                if !memory.instances().contains(&instance) {
+                    return Err(NorthError::Service(Box::new(
+                        nos_services::errors::ServiceError::InstanceUnknown {
+                            instance: instance.clone(),
+                        },
+                    )));
+                }
+                device_names.extend(
+                    memory
+                        .device_instances(&instance)
+                        .map_err(|e| NorthError::Service(Box::new(e)))?,
+                );
+            }
+            if let Some(top) = &lsa_top
+                && !matches!(kind, ServiceOperationKind::Delete)
+            {
+                let placements = top.place(&targets).map_err(|e| NorthError::Usage {
+                    message: describe_failure(&e),
+                })?;
+                device_names.extend(
+                    placements
+                        .into_iter()
+                        .map(|placement| placement.lower_node.as_str().to_owned()),
+                );
+            }
+            lsa_targets.insert(instance, targets);
         }
         let mut freshness = ServiceFreshness::default();
         for name in device_names {
-            let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
-                message: e.to_string(),
-            })?;
-            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
-            let schema_device = self
-                .obtain_or_rebuild_schema(&record, profile)
-                .map_err(NorthError::Device)?;
-            let stored = self
-                .store
-                .read_config(&id, &schema_device)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?;
-            if let Some(config) = stored {
-                freshness.copies.insert(name.clone(), config.version);
-                configs.insert(name, config.tree);
+            self.load_service_device(&name, &mut configs, &mut freshness)?;
+        }
+        for operation in &operations {
+            let instance = operation.instance();
+            let memory_key = format!("{MEMORY_ANNEX_PREFIX}{}", instance.text());
+            freshness.annexes.insert(
+                memory_key.clone(),
+                self.store
+                    .commit_number_annex(&memory_key)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?,
+            );
+            let data_key = format!("{DATA_ANNEX_PREFIX}{}", instance.text());
+            freshness.annexes.insert(
+                data_key.clone(),
+                self.store
+                    .commit_number_annex(&data_key)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?,
+            );
+        }
+        // A create does not say which devices its template will write, so the first pass may run on
+        // an empty configuration for a device that already holds some: the plan would then delete
+        // whatever is on it. The devices the plan touched are therefore loaded from their kept copy
+        // (the last synchronized state) and the cycle runs again, until it touches nothing new. A
+        // service then only adds what it brings, and removes only what its memory says it created.
+        let mut plan = None;
+        for _ in 0..8 {
+            let entry = CycleEntry {
+                data: &data,
+                configs: &configs,
+                memory: &memory,
+                operations: &operations,
+            };
+            let computed = if let Some(top) = &lsa_top {
+                // Top node: every template is evaluated once per lower node (placement of the
+                // devices of the service), and the FASTMAP memory, undo and inverse are the usual ones.
+                top.dispatcher()
+                    .plan_cycle(&self.services_registry, &entry, &lsa_targets)
+                    .map_err(|e| NorthError::Usage {
+                        message: describe_failure(&e),
+                    })?
             } else {
-                configs.insert(name, DataTree::new(schema_device));
+                cycle.compute(&entry).map_err(|e| match e {
+                    // A device the template names has no schema because it was never synchronized:
+                    // say so, instead of the opaque error the northbound layer would make of it.
+                    nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
+                        let message = format!(
+                            "device '{device}' has never been synchronized: run sync-from first"
+                        );
+                        tracing::warn!(%device, "service commit refused: device never synchronized");
+                        lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
+                    }
+                    other => NorthError::Service(Box::new(other)),
+                })?
+            };
+            let missing = computed
+                .touched_devices()
+                .into_iter()
+                .filter(|name| !configs.contains_key(name))
+                .collect::<Vec<_>>();
+            let mut loaded = false;
+            for name in missing {
+                // A device without kept copy stays as it is: the cycle then reports it as before.
+                loaded |= matches!(
+                    self.load_service_device(&name, &mut configs, &mut freshness),
+                    Ok(true)
+                );
+            }
+            plan = Some(computed);
+            if !loaded {
+                break;
             }
         }
-        let memory_key = format!("{MEMORY_ANNEX_PREFIX}{}", instance.text());
-        freshness.annexes.insert(
-            memory_key.clone(),
-            self.store
-                .commit_number_annex(&memory_key)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?,
-        );
-        let data_key = format!("{DATA_ANNEX_PREFIX}{}", instance.text());
-        freshness.annexes.insert(
-            data_key.clone(),
-            self.store
-                .commit_number_annex(&data_key)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?,
-        );
-        let entry = CycleEntry {
-            data: &data,
-            configs: &configs,
-            memory: &memory,
-            operations: &operations,
-        };
-        let plan = if let Some(top) = &lsa_top {
-            // Top node: every template is evaluated once per lower node (placement of the devices of
-            // the service), and the FASTMAP memory, undo and inverse are the usual ones.
-            let targets = BTreeMap::from([(instance.clone(), lsa_targets)]);
-            top.dispatcher()
-                .plan_cycle(&self.services_registry, &entry, &targets)
-                .map_err(|e| NorthError::Usage {
-                    message: describe_failure(&e),
-                })?
-        } else {
-            cycle
-                .compute(&entry)
-                .map_err(|e| NorthError::Service(Box::new(e)))?
-        };
+        let plan = plan.ok_or_else(|| NorthError::Usage {
+            message: "le cycle de service n'a produit aucun plan".to_owned(),
+        })?;
         Ok((plan, None, schema, freshness, guard))
     }
 
@@ -4597,7 +4954,22 @@ impl Server {
         message: &str,
         author: &str,
     ) -> Result<nos_north::commands::ServiceReport, NorthError> {
-        let (plan_service, _, _, freshness, _guard) = self.compute_service_plan(request).await?;
+        self.apply_plan_service_batch(std::slice::from_ref(request), fingerprint, message, author)
+            .await
+    }
+
+    /// Plans and applies several service requests of the same schema as one cycle, so as one
+    /// transaction: either every instance is written (devices, FASTMAP memory, instance data) or
+    /// none is.
+    async fn apply_plan_service_batch(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        let (plan_service, _, _, freshness, _guard) =
+            self.compute_service_batch_plan(requests).await?;
         if plan_service.is_empty() && !plan_service.memory_modified() {
             return Ok(nos_north::commands::ServiceReport {
                 version: None,
@@ -5598,6 +5970,34 @@ fn validate_substitute(file: &Path) -> Result<Substitute, String> {
     Ok(substitute)
 }
 
+impl Server {
+    /// Preview of several service requests of the same schema planned as one cycle.
+    async fn compute_service_batch(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        format: nos_services::preview::PreviewFormat,
+        meta_data: bool,
+    ) -> Result<nos_north::commands::ServiceProject, NorthError> {
+        let (plan, transaction, _schema, _fraicheur, _guard) =
+            self.compute_service_batch_plan(requests).await?;
+        let text = make_preview(
+            &plan,
+            transaction.as_ref(),
+            format,
+            &PreviewOptions {
+                with_meta_data: meta_data,
+            },
+        )
+        .map_err(|e| NorthError::Service(Box::new(e)))?;
+        Ok(nos_north::commands::ServiceProject {
+            text,
+            fingerprint: transaction.map(|t| t.fingerprint),
+            empty: plan.is_empty(),
+            memory_modified: plan.memory_modified(),
+        })
+    }
+}
+
 impl ServicesEngine for Server {
     fn list_services(
         &self,
@@ -5653,23 +6053,8 @@ impl ServicesEngine for Server {
         format: nos_services::preview::PreviewFormat,
         meta_data: bool,
     ) -> Result<nos_north::commands::ServiceProject, NorthError> {
-        let (plan, transaction, _schema, _fraicheur, _guard) =
-            self.compute_service_plan(request).await?;
-        let text = make_preview(
-            &plan,
-            transaction.as_ref(),
-            format,
-            &PreviewOptions {
-                with_meta_data: meta_data,
-            },
-        )
-        .map_err(|e| NorthError::Service(Box::new(e)))?;
-        Ok(nos_north::commands::ServiceProject {
-            text,
-            fingerprint: transaction.map(|t| t.fingerprint),
-            empty: plan.is_empty(),
-            memory_modified: plan.memory_modified(),
-        })
+        self.compute_service_batch(std::slice::from_ref(request), format, meta_data)
+            .await
     }
 
     fn apply_service(
