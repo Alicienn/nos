@@ -2996,8 +2996,8 @@ mod tests {
     }
     #[test]
     fn bench_secrets_read_from_environment() {
-        let err = variable_absent("NOS_BENCH_NOS_MOT_DE_PASSE").to_string();
-        assert!(err.contains("NOS_BENCH_NOS_MOT_DE_PASSE"));
+        let err = variable_absent("NOS_BENCH_NOS_PASSWORD").to_string();
+        assert!(err.contains("NOS_BENCH_NOS_PASSWORD"));
         assert!(!err.contains("secret-value"));
     }
     #[test]

@@ -22,7 +22,7 @@ Rules (FIXED in the WP020 spec):
   permissions        `permissions:` at workflow level, `contents: read` only (ci, nuit); release: `construire`
                      read-only;
   self-hosted        the `if:` of the self-hosted job rejects PRs from third-party repositories;
-  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BANC_* / NOS_SIM_*
+  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BENCH_* / NOS_SIM_*
                      only through the `env:` of the `avec-banc.sh` steps;
   pinned-tool        `cargo install` and `pip install` at an exact version, no `curl|wget ... | sh`;
   nightly, toolchain
@@ -212,7 +212,7 @@ RE_PINNED = re.compile(r"@(v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?|[0-9a-f]{40})$")
 RE_DOCKER_PINNED = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 RE_SECRET = re.compile(r"secrets\.([A-Za-z0-9_]+)")
 RE_ENV_SECRET = re.compile(r"^\s*[A-Z][A-Z0-9_]*:\s*\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}\s*$")
-RE_SECRET_NIGHT = re.compile(r"^(NOS_BANC_|NOS_SIM_)[A-Z0-9_]+$")
+RE_SECRET_NIGHT = re.compile(r"^(NOS_BENCH_|NOS_SIM_)[A-Z0-9_]+$")
 RE_SECRET_SHOWN = re.compile(r"(echo|printf|tee|>>|>\s)")
 RE_EXPR = re.compile(r"\$\{\{(.*?)\}\}")
 # Expressions allowed in a run: line (values set by the repository or the workflow, never by a third party).
