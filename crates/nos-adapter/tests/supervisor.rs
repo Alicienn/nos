@@ -228,6 +228,11 @@ impl Env {
         let dir = self.packages().join(&pkg.name);
         std::fs::create_dir_all(dir.join("bin"))?;
         std::fs::create_dir_all(dir.join("yang"))?;
+        // A package must ship at least one YANG module (WP1102T): a minimal valid one.
+        std::fs::write(
+            dir.join("yang").join("nos-sup-test.yang"),
+            "module nos-sup-test {\n  yang-version 1.1;\n  namespace \"urn:nos:test:sup\";\n  prefix st;\n  container system { leaf name { type string; } }\n}\n",
+        )?;
         std::fs::write(dir.join("README.md"), format!("# {}\n", pkg.name))?;
         let manifest = if pkg.builtin {
             format!(
