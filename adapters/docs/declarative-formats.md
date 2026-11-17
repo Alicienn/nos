@@ -370,6 +370,11 @@ auth: bearer
 
 resources:
   - path: /nos-rest-example:inventory/item
+    key: id
+    leaves:
+      id: {pointer: /id, type: string, required: true}
+      name: {pointer: /name, type: string}
+      quantity: {pointer: /quantity, type: number}
     list:
       method: GET
       url: "{base_url}/items"
@@ -393,7 +398,7 @@ resources:
     update:
       method: PATCH
       url: "{base_url}/items/{id}"
-      body: '{{fields}}'
+      body: '{"name": {name}, "quantity": {quantity}}'
       success_codes: [200, 204]
     delete:
       method: DELETE
@@ -409,6 +414,8 @@ fingerprint:
 
 state:
   - path: /nos-rest-example:service-state
+    leaves:
+      version: {pointer: /version, type: string}
     get:
       method: GET
       url: "{base_url}/status"
@@ -418,7 +425,9 @@ actions: []
 
 notifications:
   style: poll
+  url: "{base_url}/status"   # a poll needs a url: the adapter reads it and compares the value at read_pointer
   interval_s: 30
+  read_pointer: ""
 
 rollback: inverse
 ```
@@ -462,7 +471,7 @@ Summary of the mapping keys (unknown keys and YAML aliases are refused):
 | `actions` | `path`, `method`, `url`, `body`, `read_pointer`, `success_codes` |
 | `pagination` | `style`: `link_header`, `cursor` or `offset`, with their options |
 | `fingerprint` | `source`: `etag`, `header`, `body_pointer` or `hash` |
-| `notifications` | `style`: `poll` or `sse`, `url`, `interval_s`, `read_pointer` |
+| `notifications` | `style`: `poll` or `sse`, `url` (required: a poll reads it, a stream follows it), `interval_s`, `read_pointer` |
 
 An operation has `method`, `url` (it must start with `{base_url}`), `body`, `read_pointer`,
 `headers` and `success_codes` (default `[200]`). Every request goes to the origin of `base_url`; HTTP

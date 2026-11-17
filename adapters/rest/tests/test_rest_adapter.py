@@ -947,6 +947,20 @@ def test_actions_post_to_the_declared_endpoint(sim_factory, rand, run, tmp_path)
 
 
 # exigence: NSO-DEVICE-NOTIF-01
+def test_shipped_example_mapping_connects_and_declares_a_pollable_notification_url(sim_factory, rand, run):
+    token = rand(16)
+    sim = make_sim(sim_factory, auth={"scheme": "bearer", "token": token})
+    example = REST_DIR / "mappings" / "example.yaml"
+    assert mapping_mod.load_mapping(str(example)).notifications.get("url")
+
+    async def connect():
+        adapter = await open_adapter(sim, str(example), secret={"token": token})
+        return await adapter.describe()
+
+    assert run(connect()).notifications
+
+
+# exigence: NSO-DEVICE-NOTIF-01
 def test_notifications_by_polling_and_by_server_sent_events(sim_factory, rand, run, tmp_path):
     poll = Rig(sim_factory, rand, tmp_path, "poll",
                notifications={"style": "poll", "interval_s": 1, "url": "{base_url}/events", "read_pointer": "/events"})
