@@ -1930,6 +1930,23 @@ impl RpcProcessing for OperationsNetconf {
 }
 
 impl OperationsNetconf {
+    /// `<schema>` entries of every module of the loaded schema (implemented or only imported),
+    /// each name and revision pair once, in schema order.
+    fn listed_schemas(&self) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let mut schemas = String::new();
+        for m in self.context.core.schema_server().modules() {
+            let rev = m.revision.clone().unwrap_or_default();
+            if !seen.insert((m.name.clone(), rev.clone())) {
+                continue;
+            }
+            schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>", escape(&m.name), escape(&rev), escape(&m.namespace)));
+        }
+        schemas
+    }
+}
+
+impl OperationsNetconf {
     async fn execute(
         &self,
         identity: &crate::tls::Identity,
@@ -2589,18 +2606,12 @@ impl OperationsNetconf {
                 .into_iter()
                 .map(|c| format!("<capability>{}</capability>", escape(&c)))
                 .collect::<String>();
-            let mut schemas = String::new();
-            for m in self.context.core.schema_server().modules() {
-                if m.implemented {
-                    let rev = m.revision.unwrap_or_default();
-                    schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>", escape(&m.name), escape(&rev), escape(&m.namespace)));
-                }
-            }
+            let mut schemas = self.listed_schemas();
             for (name, rev) in [
                 ("ietf-netconf-monitoring", "2010-10-04"),
                 ("ietf-netconf-with-defaults", "2011-06-01"),
             ] {
-                if !schemas.contains(name) {
+                if !schemas.contains(&format!("<identifier>{name}</identifier>")) {
                     schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
                 }
             }
@@ -2625,18 +2636,12 @@ impl OperationsNetconf {
             );
         }
         if filter.contains("<schemas") {
-            let mut schemas = String::new();
-            for m in self.context.core.schema_server().modules() {
-                if m.implemented {
-                    let rev = m.revision.unwrap_or_default();
-                    schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>",escape(&m.name),escape(&rev),escape(&m.namespace)));
-                }
-            }
+            let mut schemas = self.listed_schemas();
             for (name, rev) in [
                 ("ietf-netconf-monitoring", "2010-10-04"),
                 ("ietf-netconf-with-defaults", "2011-06-01"),
             ] {
-                if !schemas.contains(name) {
+                if !schemas.contains(&format!("<identifier>{name}</identifier>")) {
                     schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
                 }
             }

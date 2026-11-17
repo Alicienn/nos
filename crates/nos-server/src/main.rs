@@ -425,16 +425,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
         builder_schema = source_ncs.clone().add_to_builder(builder_schema)?;
-        for (name, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
-            let path = source_ncs.folder().join(format!("{name}.yang"));
-            let metadata = std::fs::metadata(&path)
-                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
-            if metadata.len() > 16 * 1024 * 1024 {
-                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
+        schema_sources_collect(source_ncs.folder(), &mut sources_yang)?;
+    }
+    if let Some(compat) = j4.compat.as_ref() {
+        for path in &compat.package_paths {
+            if path.is_dir() {
+                schema_sources_collect(path, &mut sources_yang)?;
             }
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
-            sources_yang.insert((name.to_owned(), revision.map(str::to_owned)), text);
         }
     }
     let schema = builder_schema
@@ -532,6 +529,59 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             .await?;
     }
     Ok(())
+}
+
+/// Reads every `*.yang` file under `folder` (depth at most 6, 16 MiB per file) and records its
+/// text under `(module name, revision)`, from a `name@revision.yang` file name, or `(name, None)`.
+fn schema_sources_collect(
+    folder: &std::path::Path,
+    sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+) -> anyhow::Result<()> {
+    fn walk(
+        folder: &std::path::Path,
+        depth: usize,
+        sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+    ) -> anyhow::Result<()> {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(_) if depth > 0 => return Ok(()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("lecture du dossier YANG {}", folder.display()));
+            }
+        };
+        let mut paths: Vec<std::path::PathBuf> =
+            entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                if depth < 6 {
+                    walk(&path, depth + 1, sources)?;
+                }
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("yang") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let key = match stem.split_once('@') {
+                Some((name, revision)) => (name.to_owned(), Some(revision.to_owned())),
+                None => (stem.to_owned(), None),
+            };
+            let metadata = std::fs::metadata(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            if metadata.len() > 16 * 1024 * 1024 {
+                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
+            }
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            sources.entry(key).or_insert(text);
+        }
+        Ok(())
+    }
+    walk(folder, 0, sources)
 }
 
 fn read_pem_j8(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
@@ -870,6 +920,33 @@ mod tests {
             .iter()
             .map(|element| (*element).to_owned())
             .collect()
+    }
+
+    #[test]
+    fn schema_sources_reads_package_yang_files() {
+        let root = std::env::temp_dir().join(format!("nos-schema-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let yang = root.join("example-package").join("src").join("yang");
+        std::fs::create_dir_all(&yang).expect("dossier temporaire créé");
+        std::fs::write(yang.join("example-svc.yang"), "module example-svc {}").expect("écriture");
+        std::fs::write(
+            yang.join("example-types@2025-01-01.yang"),
+            "module example-types {}",
+        )
+        .expect("écriture");
+        std::fs::write(yang.join("notes.txt"), "pas du YANG").expect("écriture");
+        let mut sources = std::collections::HashMap::new();
+        schema_sources_collect(&root, &mut sources).expect("lecture");
+        assert_eq!(sources.len(), 2);
+        assert_eq!(
+            sources
+                .get(&("example-svc".to_owned(), None))
+                .map(String::as_str),
+            Some("module example-svc {}")
+        );
+        assert!(sources.contains_key(&("example-types".to_owned(), Some("2025-01-01".to_owned()))));
+        assert!(schema_sources_collect(&root.join("absent"), &mut sources).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
