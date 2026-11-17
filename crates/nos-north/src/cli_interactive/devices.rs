@@ -9,7 +9,7 @@
 //! repeated** (BRIEF-SEC-1) and the line does not enter the history ([`line_sensitive`]).
 
 use super::analysis::{ModeCli, Proposal, ProposalKind};
-use crate::tls::{DeviceRequest, NorthDeviceRecord};
+use crate::tls::{DeviceRequest, DeviceSummary, NorthDeviceRecord};
 use nos_store::engine::DeviceId;
 
 /// A recognized line.
@@ -26,6 +26,14 @@ pub enum DeviceLine {
     Removal(DeviceId),
     /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
+    /// `devices device <id> generate-profile <profile-name>`: reads the device and writes a
+    /// proposed declarative profile on the server (immediate, needs the write right).
+    GenerateProfile {
+        /// Device to read.
+        id: DeviceId,
+        /// Name of the profile to write (`[a-z0-9][a-z0-9-]*`, 63 characters at most).
+        name: String,
+    },
 }
 
 /// A field of the record.
@@ -39,6 +47,18 @@ pub enum DeviceField {
     Profile(String),
     /// `identifiers <variable user> <variable word de password>`.
     Credentials(String, String),
+}
+
+/// True if `name` is a profile name: `[a-z0-9][a-z0-9-]*`, 63 characters at most.
+pub fn valid_profile_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes.len() <= 63
 }
 
 /// True if `name` is an environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, 64 characters at most.
@@ -131,7 +151,7 @@ pub fn completer_equipements(
         }
         let mut actions = vec!["check-sync", "compare-config"];
         if permitted_writing {
-            actions.extend(["ssh", "sync-from"]);
+            actions.extend(["ssh", "sync-from", "generate-profile"]);
         }
         proposals.extend(complete(&actions, path_prefix, ProposalKind::Command));
         return Some(proposals);
@@ -168,6 +188,89 @@ pub fn line_sensitive(line: &str) -> bool {
         && m[start + 1].eq_ignore_ascii_case("device")
         && m[start + 3].eq_ignore_ascii_case("identifiants")
         && m[start + 4..].iter().any(|a| !valid_variable_name(a))
+}
+
+/// True for `show devices list` (also after `do` in configuration mode), words compared without case.
+///
+/// ```
+/// use nos_north::cli_interactive::devices::is_list_line;
+///
+/// assert!(is_list_line("show devices list"));
+/// assert!(is_list_line("do show devices list"));
+/// assert!(!is_list_line("show devices device r1 config"));
+/// ```
+pub fn is_list_line(line: &str) -> bool {
+    let m = words(line);
+    let m = match m.split_first() {
+        Some((first, remains)) if first.eq_ignore_ascii_case("do") => remains,
+        _ => &m[..],
+    };
+    matches!(m, [a, b, c]
+        if a.eq_ignore_ascii_case("show")
+            && b.eq_ignore_ascii_case("devices")
+            && c.eq_ignore_ascii_case("list"))
+}
+
+/// The table of `show devices list`: name, address, port, profile and synchronisation state, one
+/// device per line, `-` for an unknown column. Lines end with `\r\n`.
+///
+/// ```
+/// use nos_north::cli_interactive::devices::render_list;
+/// use nos_north::tls::DeviceSummary;
+/// use nos_store::engine::DeviceId;
+///
+/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// let text = render_list(&[DeviceSummary {
+///     id: DeviceId::new("r1")?,
+///     address: Some("192.0.2.1".to_owned()),
+///     port: Some(830),
+///     profile: Some("example".to_owned()),
+///     sync: None,
+/// }]);
+/// assert!(text.contains("r1") && text.contains("192.0.2.1") && text.contains("830"));
+/// # Ok(()) }
+/// ```
+pub fn render_list(rows: &[DeviceSummary]) -> String {
+    if rows.is_empty() {
+        return "No device declared.\r\n".to_owned();
+    }
+    let cells: Vec<[String; 5]> = rows
+        .iter()
+        .map(|row| {
+            [
+                row.id.to_string(),
+                row.address.clone().unwrap_or_else(|| "-".to_owned()),
+                row.port
+                    .map_or_else(|| "-".to_owned(), |port| port.to_string()),
+                row.profile.clone().unwrap_or_else(|| "-".to_owned()),
+                row.sync.clone().unwrap_or_else(|| "-".to_owned()),
+            ]
+        })
+        .collect();
+    let titles = ["NAME", "ADDRESS", "PORT", "PROFILE", "SYNC"];
+    let mut widths = titles.map(str::len);
+    for row in &cells {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |values: [&str; 5]| {
+        let mut text = String::new();
+        for (index, (value, width)) in values.iter().zip(widths).enumerate() {
+            text.push_str(value);
+            if index + 1 < values.len() {
+                let padding = width.saturating_sub(value.chars().count()) + 2;
+                text.extend(std::iter::repeat_n(' ', padding));
+            }
+        }
+        text.push_str("\r\n");
+        text
+    };
+    let mut out = line(titles);
+    for row in &cells {
+        out.push_str(&line([&row[0], &row[1], &row[2], &row[3], &row[4]]));
+    }
+    out
 }
 
 fn id(text: &str) -> Result<DeviceId, String> {
@@ -207,7 +310,7 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     let word = word?;
     let kind = match word.as_str() {
         "address" | "port" | "profil" | "identifiants" | "ssh" | "sync-from" | "check-sync"
-        | "compare-config" => word.as_str(),
+        | "compare-config" | "generate-profile" => word.as_str(),
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
@@ -259,6 +362,17 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                 DeviceRequest::RecoverHostKeys(ident),
             )),
             _ => Err(usage("devices device <nom> ssh fetch-host-keys")),
+        },
+        "generate-profile" => match args {
+            [name] if valid_profile_name(name) => Ok(DeviceLine::GenerateProfile {
+                id: ident,
+                name: (*name).to_owned(),
+            }),
+            [_] => Err(
+                "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus, commence par une lettre minuscule ou un chiffre)"
+                    .to_owned(),
+            ),
+            _ => Err(usage("devices device <nom> generate-profile <nom-profil>")),
         },
         "sync-from" | "check-sync" | "compare-config" if !args.is_empty() => {
             Err(usage(&format!("devices device <nom> {kind}")))

@@ -6,4 +6,5 @@ pub mod config;
 pub mod lsa_wiring;
 pub mod nacm_equipements;
 pub mod observability;
+pub mod server_schema;
 pub mod update;

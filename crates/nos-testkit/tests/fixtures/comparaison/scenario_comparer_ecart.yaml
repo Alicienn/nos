@@ -1,6 +1,6 @@
 version: 1
 name: comparer_ecart_attendu
-description: Les deux simulateurs recoivent des editions differentes, l'ecart est attendu.
+description: The two simulators receive different edits, the drift is expected.
 exigences: [BRIEF-TEST-5, BRIEF-BANC-3]
 banc: false
 cibles:

@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""Contrôle statique des workflows GitHub Actions du dépôt (WP020).
+"""Static check of the repository's GitHub Actions workflows (WP020).
 
-Usage : verifier_workflows.py <dossier des workflows>   (ci.yml, nuit.yml et release.yml attendus)
+Usage: verifier_workflows.py <workflows folder>   (ci.yml, nuit.yml and release.yml expected)
 
-Lecture de texte seulement (bibliothèque standard, aucun YAML, aucun réseau). Les commentaires (de ligne entière
-ou de fin de ligne) sont ignorés. Une violation par ligne : `fichier<TAB>règle<TAB>détail`.
+Text reading only (standard library, no YAML, no network). Comments (whole-line or end-of-line) are ignored.
+One violation per line: `file<TAB>rule<TAB>detail`.
 
-Codes de sortie : 0 conforme ; 1 au moins une violation ; 2 usage ou dossier / fichier absent.
+Exit codes: 0 compliant; 1 at least one violation; 2 usage or missing folder / file.
 
-Une commande n'est comptée que si elle est dans une ligne `run:` de la **tâche prévue**, hors d'un `echo` / `printf`
-et hors d'une chaîne entre guillemets.
+A command only counts if it is in a `run:` line of the **expected job**, outside an `echo` / `printf`
+and outside a quoted string.
 
-Règles (FIXÉ dans la spec WP020) :
-  tache              les tâches attendues de chaque workflow existent ;
-  commande, sbom, signature
-                     chaque commande des livrables est dans la tâche prévue ;
-  inerte             `continue-on-error: true`, `|| true`, `|| :`, `if: false` sont interdits ;
-  injection          pas de `${{ github.event.* }}`, `github.head_ref`, `inputs.*`... dans une ligne `run:` ;
-  action-epinglee    toute action tierce est épinglée à `vX.Y.Z` ou à un SHA de 40 caractères ;
-  declencheur        jamais `pull_request_target` ; déclencheurs attendus présents ;
-  permissions        `permissions:` au niveau du workflow, `contents: read` seul (ci, nuit) ; release : `construire`
-                     en lecture seule ;
-  self-hosted        le `if:` de la tâche self-hosted refuse les PR de dépôts tiers ;
-  secret             ci.yml et release.yml ne lisent que GITHUB_TOKEN ; nuit.yml lit NOS_BANC_* / NOS_SIM_*
-                     seulement par `env:` des étapes `avec-banc.sh` ;
-  outil-epingle      `cargo install` et `pip install` à version exacte, pas de `curl|wget ... | sh` ;
-  nightly, boite-a-outils
-                     la chaîne nightly porte une date ; pas de `rustup default stable` ni de chaîne non fixée.
+Rules (FIXED in the WP020 spec):
+  job                the expected jobs of each workflow exist;
+  command, sbom, signature
+                     each command of the deliverables is in the expected job;
+  inert              `continue-on-error: true`, `|| true`, `|| :`, `if: false` are forbidden;
+  injection          no `${{ github.event.* }}`, `github.head_ref`, `inputs.*`... in a `run:` line;
+  pinned-action      every third-party action is pinned to `vX.Y.Z` or to a 40-character SHA;
+  trigger            never `pull_request_target`; expected triggers present;
+  permissions        `permissions:` at workflow level, `contents: read` only (ci, nuit); release: `construire`
+                     read-only;
+  self-hosted        the `if:` of the self-hosted job rejects PRs from third-party repositories;
+  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BANC_* / NOS_SIM_*
+                     only through the `env:` of the `avec-banc.sh` steps;
+  pinned-tool        `cargo install` and `pip install` at an exact version, no `curl|wget ... | sh`;
+  nightly, toolchain
+                     the nightly toolchain carries a date; no `rustup default stable` or unpinned toolchain.
 """
 
 from __future__ import annotations
@@ -36,10 +36,10 @@ import re
 import sys
 from typing import Dict, List, Optional, Tuple
 
-FICHIERS = ("ci.yml", "nuit.yml", "release.yml")
+FILES = ("ci.yml", "nuit.yml", "release.yml")
 NIGHTLY_DATE = r"nightly-\d{4}-\d{2}-\d{2}"
 
-TACHES: Dict[str, Tuple[str, ...]] = {
+EXPECTED_JOBS: Dict[str, Tuple[str, ...]] = {
     "ci.yml": (
         "format-lint",
         "tests",
@@ -57,190 +57,190 @@ TACHES: Dict[str, Tuple[str, ...]] = {
 }
 
 
-def _lit(s: str) -> str:
+def _literal(s: str) -> str:
     return re.escape(s)
 
 
 R_FUZZ_BUILD = r"cargo \+" + NIGHTLY_DATE + r" fuzz build"
-R_SEUILS_MUT = r"python3 outils/ci/seuils\.py mutation \S*outcomes\.json"
+R_THRESHOLDS_MUT = r"python3 outils/ci/seuils\.py mutation \S*outcomes\.json"
 
-# (tâche, règle, étiquette affichée, expression régulière, mode) ; mode « run » = lignes run: de la tâche,
-# « texte » = tout le texte de la tâche (matrice de release).
-Commande = Tuple[str, str, str, str, str]
-COMMANDES: Dict[str, List[Commande]] = {
+# (job, rule, displayed label, regular expression, mode); mode "run" = run: lines of the job,
+# "text" = the whole text of the job (release matrix).
+Command = Tuple[str, str, str, str, str]
+COMMANDS: Dict[str, List[Command]] = {
     "ci.yml": [
-        ("format-lint", "commande", "cargo fmt --all -- --check", _lit("cargo fmt --all -- --check"), "run"),
+        ("format-lint", "command", "cargo fmt --all -- --check", _literal("cargo fmt --all -- --check"), "run"),
         (
             "format-lint",
-            "commande",
+            "command",
             "cargo clippy --workspace --all-targets -- -D warnings",
-            _lit("cargo clippy --workspace --all-targets -- -D warnings"),
+            _literal("cargo clippy --workspace --all-targets -- -D warnings"),
             "run",
         ),
-        ("tests", "commande", "outils/verif-rouge/tests_complets.sh --workspace", _lit("outils/verif-rouge/tests_complets.sh --workspace"), "run"),
+        ("tests", "command", "outils/verif-rouge/tests_complets.sh --workspace", _literal("outils/verif-rouge/tests_complets.sh --workspace"), "run"),
         (
             "tests",
-            "commande",
+            "command",
             "outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests",
-            _lit("outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests"),
+            _literal("outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests"),
             "run",
         ),
-        ("tests", "commande", "cargo test --workspace --doc", _lit("cargo test --workspace --doc"), "run"),
+        ("tests", "command", "cargo test --workspace --doc", _literal("cargo test --workspace --doc"), "run"),
         (
             "couverture",
-            "commande",
+            "command",
             "cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json",
-            _lit("cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json"),
+            _literal("cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json"),
             "run",
         ),
         (
             "couverture",
-            "commande",
+            "command",
             "python3 outils/ci/seuils.py couverture target/couverture.json",
-            _lit("python3 outils/ci/seuils.py couverture target/couverture.json"),
+            _literal("python3 outils/ci/seuils.py couverture target/couverture.json"),
             "run",
         ),
         (
             "mutation",
-            "commande",
+            "command",
             "cargo mutants --in-diff <diff> --test-tool=nextest --output target/mutants",
             r"cargo mutants --in-diff \S+ --test-tool=nextest --output target/mutants\b",
             "run",
         ),
         (
             "mutation",
-            "commande",
+            "command",
             "python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json",
-            _lit("python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json"),
+            _literal("python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json"),
             "run",
         ),
-        ("fuzz-court", "commande", "cargo +nightly-AAAA-MM-JJ fuzz build", R_FUZZ_BUILD, "run"),
+        ("fuzz-court", "command", "cargo +nightly-YYYY-MM-DD fuzz build", R_FUZZ_BUILD, "run"),
         (
             "fuzz-court",
-            "commande",
-            "cargo +nightly-AAAA-MM-JJ fuzz run <cible> target/fuzz-corpus/<cible> -- -max_total_time=60",
+            "command",
+            "cargo +nightly-YYYY-MM-DD fuzz run <target> target/fuzz-corpus/<target> -- -max_total_time=60",
             r"cargo \+" + NIGHTLY_DATE + r" fuzz run \S+ \S*target/fuzz-corpus/\S+ -- -max_total_time=60(?![0-9])",
             "run",
         ),
-        ("fuzz-court", "commande", "fuzz/fuzz_targets", _lit("fuzz/fuzz_targets"), "run"),
-        ("python", "commande", "python3 -m coverage run (couverture Python)", r"python3 -m coverage run", "run"),
-        ("python", "commande", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _lit("python3 outils/verif-rouge/mutation_python.py"), "run"),
-        ("outils", "commande", "python3 -m pytest -q outils banc/scripts", _lit("python3 -m pytest -q outils banc/scripts"), "run"),
-        ("outils", "commande", "python3 outils/juridique/verifier_proprete.py", _lit("python3 outils/juridique/verifier_proprete.py"), "run"),
-        ("outils", "commande", "python3 outils/hooks/verifier_settings.py", _lit("python3 outils/hooks/verifier_settings.py"), "run"),
+        ("fuzz-court", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
+        ("python", "command", "python3 -m coverage run (Python coverage)", r"python3 -m coverage run", "run"),
+        ("python", "command", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _literal("python3 outils/verif-rouge/mutation_python.py"), "run"),
+        ("outils", "command", "python3 -m pytest -q outils banc/scripts", _literal("python3 -m pytest -q outils banc/scripts"), "run"),
+        ("outils", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
+        ("outils", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
         (
             "outils",
-            "commande",
+            "command",
             "python3 outils/exigences/valider.py connaissances/exigences",
-            _lit("python3 outils/exigences/valider.py connaissances/exigences"),
+            _literal("python3 outils/exigences/valider.py connaissances/exigences"),
             "run",
         ),
-        ("outils", "commande", "python3 outils/exigences/extraire.py --verifier", _lit("python3 outils/exigences/extraire.py --verifier"), "run"),
+        ("outils", "command", "python3 outils/exigences/extraire.py --verifier", _literal("python3 outils/exigences/extraire.py --verifier"), "run"),
         (
             "tracabilite",
-            "commande",
+            "command",
             "python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md",
-            _lit("python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md"),
+            _literal("python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md"),
             "run",
         ),
         (
             "scenarios-verifier",
-            "commande",
+            "command",
             "cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout",
-            _lit("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout"),
+            _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout"),
             "run",
         ),
-        ("mesures-petit", "commande", "nos-bench --petit --machine <nom>", r"nos-bench --petit --machine \S+", "run"),
+        ("mesures-petit", "command", "nos-bench --petit --machine <name>", r"nos-bench --petit --machine \S+", "run"),
     ],
     "nuit.yml": [
         (
             "mutation-complete",
-            "commande",
-            "cargo mutants --workspace --test-tool=nextest --output target/mutants (sans --in-diff)",
+            "command",
+            "cargo mutants --workspace --test-tool=nextest --output target/mutants (without --in-diff)",
             r"cargo mutants(?![^\n]*--in-diff)[^\n]*--workspace[^\n]*--test-tool=nextest[^\n]*--output target/mutants",
             "run",
         ),
-        ("mutation-complete", "commande", "python3 outils/ci/seuils.py mutation <outcomes.json>", R_SEUILS_MUT, "run"),
-        ("fuzz-long", "commande", "cargo +nightly-AAAA-MM-JJ fuzz build", R_FUZZ_BUILD, "run"),
+        ("mutation-complete", "command", "python3 outils/ci/seuils.py mutation <outcomes.json>", R_THRESHOLDS_MUT, "run"),
+        ("fuzz-long", "command", "cargo +nightly-YYYY-MM-DD fuzz build", R_FUZZ_BUILD, "run"),
         (
             "fuzz-long",
-            "commande",
-            "cargo +nightly-AAAA-MM-JJ fuzz run <cible> target/fuzz-corpus/<cible> -- -max_total_time=600",
+            "command",
+            "cargo +nightly-YYYY-MM-DD fuzz run <target> target/fuzz-corpus/<target> -- -max_total_time=600",
             r"cargo \+" + NIGHTLY_DATE + r" fuzz run \S+ \S*target/fuzz-corpus/\S+ -- -max_total_time=600\b",
             "run",
         ),
-        ("fuzz-long", "commande", "fuzz/fuzz_targets", _lit("fuzz/fuzz_targets"), "run"),
-        ("mesures-gros", "commande", "nos-bench --gros --machine <nom>", r"nos-bench --gros --machine \S+", "run"),
+        ("fuzz-long", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
+        ("mesures-gros", "command", "nos-bench --gros --machine <name>", r"nos-bench --gros --machine \S+", "run"),
         (
             "banc",
-            "commande",
+            "command",
             "banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
-            _lit("banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
+            _literal("banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
             "run",
         ),
         (
             "banc",
-            "commande",
+            "command",
             "banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
-            _lit("banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
+            _literal("banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
             "run",
         ),
     ],
     "release.yml": [
-        ("construire", "commande", "cargo build --release -p nos-server", r"cargo build --release\b.*-p nos-server\b", "run"),
-        ("construire", "commande", "x86_64-unknown-linux-gnu", _lit("x86_64-unknown-linux-gnu"), "texte"),
-        ("construire", "commande", "aarch64-unknown-linux-gnu", _lit("aarch64-unknown-linux-gnu"), "texte"),
-        ("construire", "sbom", "SBOM CycloneDX ou SPDX (cargo cyclonedx, syft...)", r"cargo[ -]cyclonedx|\bsyft\b|cargo[ -]sbom|spdx-sbom", "run"),
-        ("publier", "commande", "SHA256SUMS", _lit("SHA256SUMS"), "run"),
-        ("publier", "signature", "signature des binaires, du SBOM et des sommes (cosign sign-blob)", r"cosign sign-blob", "run"),
+        ("construire", "command", "cargo build --release -p nos-server", r"cargo build --release\b.*-p nos-server\b", "run"),
+        ("construire", "command", "x86_64-unknown-linux-gnu", _literal("x86_64-unknown-linux-gnu"), "text"),
+        ("construire", "command", "aarch64-unknown-linux-gnu", _literal("aarch64-unknown-linux-gnu"), "text"),
+        ("construire", "sbom", "CycloneDX or SPDX SBOM (cargo cyclonedx, syft...)", r"cargo[ -]cyclonedx|\bsyft\b|cargo[ -]sbom|spdx-sbom", "run"),
+        ("publier", "command", "SHA256SUMS", _literal("SHA256SUMS"), "run"),
+        ("publier", "signature", "signature of the binaries, the SBOM and the checksums (cosign sign-blob)", r"cosign sign-blob", "run"),
     ],
 }
 
-# Déclencheurs attendus : (étiquette, regex sur le texte multi-lignes).
-DECLENCHEURS: Dict[str, List[Tuple[str, str]]] = {
+# Expected triggers: (label, regex on the multi-line text).
+TRIGGERS: Dict[str, List[Tuple[str, str]]] = {
     "ci.yml": [("pull_request", r"(?m)^\s*pull_request:"), ("push", r"(?m)^\s*push:")],
     "nuit.yml": [
         ("schedule", r"(?m)^\s*schedule:"),
         ("cron", r"(?m)^\s*-\s*cron:"),
         ("workflow_dispatch", r"(?m)^\s*workflow_dispatch:"),
     ],
-    "release.yml": [("push", r"(?m)^\s*push:"), ("tags", r"(?m)^\s*tags:"), ("étiquette v*", r"""['"]v\*['"]""")],
+    "release.yml": [("push", r"(?m)^\s*push:"), ("tags", r"(?m)^\s*tags:"), ("tag v*", r"""['"]v\*['"]""")],
 }
 
 RE_USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
-RE_EPINGLE = re.compile(r"@(v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?|[0-9a-f]{40})$")
-RE_DOCKER_EPINGLE = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
+RE_PINNED = re.compile(r"@(v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?|[0-9a-f]{40})$")
+RE_DOCKER_PINNED = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 RE_SECRET = re.compile(r"secrets\.([A-Za-z0-9_]+)")
 RE_ENV_SECRET = re.compile(r"^\s*[A-Z][A-Z0-9_]*:\s*\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}\s*$")
-RE_SECRET_NUIT = re.compile(r"^(NOS_BANC_|NOS_SIM_)[A-Z0-9_]+$")
-RE_SECRET_AFFICHE = re.compile(r"(echo|printf|tee|>>|>\s)")
+RE_SECRET_NIGHT = re.compile(r"^(NOS_BANC_|NOS_SIM_)[A-Z0-9_]+$")
+RE_SECRET_SHOWN = re.compile(r"(echo|printf|tee|>>|>\s)")
 RE_EXPR = re.compile(r"\$\{\{(.*?)\}\}")
-# Expressions permises dans une ligne run: (valeurs fixées par le dépôt ou par le workflow, jamais par un tiers).
-RE_EXPR_SURE = re.compile(r"^\s*(matrix\.[A-Za-z0-9_-]+|runner\.(os|arch)|github\.(workspace|repository|sha|run_id|run_number))\s*$")
-RE_EXPR_DANGEREUSE = re.compile(r"github\.(event\.|head_ref|base_ref|ref_name|actor)|inputs\.")
+# Expressions allowed in a run: line (values set by the repository or the workflow, never by a third party).
+RE_EXPR_SAFE = re.compile(r"^\s*(matrix\.[A-Za-z0-9_-]+|runner\.(os|arch)|github\.(workspace|repository|sha|run_id|run_number))\s*$")
+RE_EXPR_DANGEROUS = re.compile(r"github\.(event\.|head_ref|base_ref|ref_name|actor)|inputs\.")
 CONDITION_FORK ="github.event.pull_request.head.repo.full_name == github.repository"
 CONDITION_PUSH = "github.event_name != 'pull_request'"
 
-Ligne = Tuple[int, str]  # numéro (à partir de 1), texte
+Line = Tuple[int, str]  # number (from 1), text
 
 
-class Rapport:
+class Report:
     def __init__(self) -> None:
-        self.lignes: List[str] = []
+        self.lines: List[str] = []
 
-    def ajouter(self, fichier: str, regle: str, detail: str) -> None:
-        self.lignes.append(f"{fichier}\t{regle}\t{detail}")
-
-
-# --------------------------------------------------------------------------- lecture du texte
+    def add(self, file: str, rule: str, detail: str) -> None:
+        self.lines.append(f"{file}\t{rule}\t{detail}")
 
 
-def en_chaine(ligne: str, pos: int) -> bool:
-    """Vrai si la position est à l'intérieur d'une chaîne entre guillemets de la ligne."""
+# --------------------------------------------------------------------------- reading the text
+
+
+def in_string(line: str, pos: int) -> bool:
+    """True if the position is inside a quoted string of the line."""
     quote = None
     i = 0
     while i < pos:
-        c = ligne[i]
+        c = line[i]
         if c == "\\" and quote == '"':
             i += 2
             continue
@@ -253,347 +253,347 @@ def en_chaine(ligne: str, pos: int) -> bool:
     return quote is not None
 
 
-def sans_commentaire(ligne: str) -> str:
-    """Retire un commentaire `# ...` (de ligne entière ou de fin de ligne) hors guillemets."""
-    for m in re.finditer(r"#", ligne):
+def strip_comment(line: str) -> str:
+    """Remove a `# ...` comment (whole-line or end-of-line) outside quotes."""
+    for m in re.finditer(r"#", line):
         p = m.start()
-        if (p == 0 or ligne[p - 1] in " \t") and not en_chaine(ligne, p):
-            return ligne[:p].rstrip()
-    return ligne.rstrip()
+        if (p == 0 or line[p - 1] in " \t") and not in_string(line, p):
+            return line[:p].rstrip()
+    return line.rstrip()
 
 
-def nettoyer(texte: str) -> List[Ligne]:
-    return [(i + 1, sans_commentaire(l)) for i, l in enumerate(texte.splitlines())]
+def clean(text: str) -> List[Line]:
+    return [(i + 1, strip_comment(l)) for i, l in enumerate(text.splitlines())]
 
 
-def indentation(texte: str) -> int:
-    return len(texte) - len(texte.lstrip(" "))
+def indentation(text: str) -> int:
+    return len(text) - len(text.lstrip(" "))
 
 
-def decouper_jobs(lignes: List[Ligne]) -> Dict[str, List[Ligne]]:
-    """Section `jobs:` : identifiant de tâche -> lignes (sans l'entête)."""
-    jobs: Dict[str, List[Ligne]] = {}
-    dans, indent_job, courant = False, None, None
-    for no, l in lignes:
+def split_jobs(lines: List[Line]) -> Dict[str, List[Line]]:
+    """The `jobs:` section: job identifier -> lines (without the header)."""
+    jobs: Dict[str, List[Line]] = {}
+    inside, job_indent, current = False, None, None
+    for no, l in lines:
         if not l.strip():
             continue
         ind = indentation(l)
         if ind == 0:
-            dans = l.startswith("jobs:")
-            courant = None
+            inside = l.startswith("jobs:")
+            current = None
             continue
-        if not dans:
+        if not inside:
             continue
-        if indent_job is None:
-            indent_job = ind
+        if job_indent is None:
+            job_indent = ind
         m = re.match(r"^\s*([A-Za-z0-9_-]+):\s*$", l)
-        if ind == indent_job and m:
-            courant = m.group(1)
-            jobs[courant] = []
-        elif courant is not None:
-            jobs[courant].append((no, l))
+        if ind == job_indent and m:
+            current = m.group(1)
+            jobs[current] = []
+        elif current is not None:
+            jobs[current].append((no, l))
     return jobs
 
 
-Champs = Dict[str, Tuple[str, List[Ligne]]]  # clé -> (valeur sur la ligne, lignes imbriquées)
+Fields = Dict[str, Tuple[str, List[Line]]]  # key -> (inline value, nested lines)
 
 
-def champs(lignes: List[Ligne], indent: int) -> Champs:
-    """Clés de niveau `indent` avec leur valeur en ligne et leurs lignes imbriquées."""
-    out: Champs = {}
-    courant = None
-    for no, l in lignes:
+def fields(lines: List[Line], indent: int) -> Fields:
+    """Keys at level `indent` with their inline value and their nested lines."""
+    out: Fields = {}
+    current = None
+    for no, l in lines:
         if not l.strip():
             continue
         ind = indentation(l)
         m = re.match(r"^\s*([A-Za-z0-9_.-]+):\s*(.*)$", l)
         if ind == indent and m:
-            courant = m.group(1)
-            out[courant] = (m.group(2).strip(), [])
-        elif ind > indent and courant is not None:
-            out[courant][1].append((no, l))
+            current = m.group(1)
+            out[current] = (m.group(2).strip(), [])
+        elif ind > indent and current is not None:
+            out[current][1].append((no, l))
     return out
 
 
-def champs_tache(corps: List[Ligne]) -> Champs:
-    indents = [indentation(l) for _, l in corps if l.strip()]
-    return champs(corps, min(indents)) if indents else {}
+def job_fields(body: List[Line]) -> Fields:
+    indents = [indentation(l) for _, l in body if l.strip()]
+    return fields(body, min(indents)) if indents else {}
 
 
-def etapes_de(corps: List[Ligne]) -> List[Champs]:
-    """Étapes d'une tâche : une liste de champs par étape."""
-    ch = champs_tache(corps)
+def steps_of(body: List[Line]) -> List[Fields]:
+    """Steps of a job: one list of fields per step."""
+    ch = job_fields(body)
     if "steps" not in ch:
         return []
-    sous = ch["steps"][1]
-    if not sous:
+    nested = ch["steps"][1]
+    if not nested:
         return []
-    item_indent = indentation(sous[0][1])
-    items: List[List[Ligne]] = []
-    for no, l in sous:
+    item_indent = indentation(nested[0][1])
+    items: List[List[Line]] = []
+    for no, l in nested:
         if indentation(l) == item_indent and l.strip().startswith("- "):
             items.append([(no, " " * (item_indent + 2) + l.strip()[2:])])
         elif items:
             items[-1].append((no, l))
-    return [champs(it, item_indent + 2) for it in items]
+    return [fields(it, item_indent + 2) for it in items]
 
 
-def lignes_run(etape: Champs) -> List[str]:
-    """Lignes logiques (continuations `\\` jointes) du `run:` d'une étape."""
-    if "run" not in etape:
+def run_lines(step: Fields) -> List[str]:
+    """Logical lines (`\\` continuations joined) of the `run:` of a step."""
+    if "run" not in step:
         return []
-    valeur, sous = etape["run"]
-    brutes = [valeur] if valeur and valeur[0] not in "|>" else [l.strip() for _, l in sous]
-    logiques: List[str] = []
-    suite = ""
-    for l in brutes:
+    value, nested = step["run"]
+    raw = [value] if value and value[0] not in "|>" else [l.strip() for _, l in nested]
+    logical: List[str] = []
+    continuation = ""
+    for l in raw:
         if l.endswith("\\"):
-            suite += l[:-1].rstrip() + " "
+            continuation += l[:-1].rstrip() + " "
             continue
-        logiques.append(re.sub(r"[ \t]+", " ", suite + l).strip())
-        suite = ""
-    if suite:
-        logiques.append(suite.strip())
-    return [l for l in logiques if l]
+        logical.append(re.sub(r"[ \t]+", " ", continuation + l).strip())
+        continuation = ""
+    if continuation:
+        logical.append(continuation.strip())
+    return [l for l in logical if l]
 
 
-def commande_comptee(motif: str, ligne: str) -> bool:
-    """La commande est exécutée par la ligne : hors chaîne entre guillemets et hors echo / printf."""
-    for m in re.finditer(motif, ligne):
-        if en_chaine(ligne, m.start()):
+def command_counted(pattern: str, line: str) -> bool:
+    """The command is executed by the line: outside a quoted string and outside echo / printf."""
+    for m in re.finditer(pattern, line):
+        if in_string(line, m.start()):
             continue
-        segment = re.split(r"&&|\|\||;|\||\(|\{|\bthen\b|\bdo\b", ligne[: m.start()])[-1].strip()
+        segment = re.split(r"&&|\|\||;|\||\(|\{|\bthen\b|\bdo\b", line[: m.start()])[-1].strip()
         if re.match(r"(echo|printf|:|#)(\s|$)", segment):
             continue
         return True
     return False
 
 
-# --------------------------------------------------------------------------- règles
+# --------------------------------------------------------------------------- rules
 
 
-def permissions_bloc(valeur: str, sous: List[Ligne]):
-    """dict des permissions d'un bloc, ou str si valeur en ligne."""
-    if valeur:
-        return valeur
-    entrees = {}
-    for _, l in sous:
+def permissions_block(value: str, nested: List[Line]):
+    """Dict of the permissions of a block, or str if the value is inline."""
+    if value:
+        return value
+    entries = {}
+    for _, l in nested:
         k = re.match(r"^\s+([A-Za-z-]+):\s*(\S+)\s*$", l)
         if k:
-            entrees[k.group(1)] = k.group(2)
-    return entrees
+            entries[k.group(1)] = k.group(2)
+    return entries
 
 
-def permissions_workflow(lignes: List[Ligne]):
-    """Permissions de niveau workflow : dict, str, ou None si absent."""
-    haut = champs([(n, l) for n, l in lignes], 0)
-    if "permissions" not in haut:
+def workflow_permissions(lines: List[Line]):
+    """Workflow-level permissions: dict, str, or None if absent."""
+    top = fields([(n, l) for n, l in lines], 0)
+    if "permissions" not in top:
         return None
-    valeur, sous = haut["permissions"]
-    return permissions_bloc(valeur, sous)
+    value, nested = top["permissions"]
+    return permissions_block(value, nested)
 
 
-def verifier_fichier(nom: str, texte: str, r: Rapport) -> None:
-    lignes = nettoyer(texte)
-    plat = "\n".join(l for _, l in lignes)
-    jobs = decouper_jobs(lignes)
-    etapes_par_tache = {jid: etapes_de(corps) for jid, corps in jobs.items()}
-    run_par_tache = {jid: [l for e in es for l in lignes_run(e)] for jid, es in etapes_par_tache.items()}
-    tous_run = [l for ls in run_par_tache.values() for l in ls]
+def check_file(name: str, text: str, r: Report) -> None:
+    lines = clean(text)
+    flat = "\n".join(l for _, l in lines)
+    jobs = split_jobs(lines)
+    steps_by_job = {jid: steps_of(body) for jid, body in jobs.items()}
+    run_by_job = {jid: [l for e in steps for l in run_lines(e)] for jid, steps in steps_by_job.items()}
+    all_run = [l for ls in run_by_job.values() for l in ls]
 
-    # tâches attendues
-    for t in TACHES.get(nom, ()):
+    # expected jobs
+    for t in EXPECTED_JOBS.get(name, ()):
         if t not in jobs:
-            r.ajouter(nom, "tache", f"tâche absente : {t}")
+            r.add(name, "job", f"job missing: {t}")
 
-    # commandes dans la tâche prévue
-    for tache, regle, etiquette, motif, mode in COMMANDES.get(nom, []):
-        if tache not in jobs:
+    # commands in the expected job
+    for job, rule, label, pattern, mode in COMMANDS.get(name, []):
+        if job not in jobs:
             continue
-        if mode == "texte":
-            ok = any(re.search(motif, l) for _, l in jobs[tache])
+        if mode == "text":
+            ok = any(re.search(pattern, l) for _, l in jobs[job])
         else:
-            ok = any(commande_comptee(motif, l) for l in run_par_tache[tache])
+            ok = any(command_counted(pattern, l) for l in run_by_job[job])
         if not ok:
-            r.ajouter(nom, regle, f"{'commande' if regle == 'commande' else regle} absente de la tâche {tache} : {etiquette}")
+            r.add(name, rule, f"{'command' if rule == 'command' else rule} missing from job {job}: {label}")
 
-    # déclencheurs
-    for etiquette, motif in DECLENCHEURS.get(nom, []):
-        if not re.search(motif, plat):
-            r.ajouter(nom, "declencheur", f"déclencheur absent : {etiquette}")
-    if re.search(r"pull_request_target", plat):
-        r.ajouter(nom, "declencheur", "`pull_request_target` est interdit")
+    # triggers
+    for label, pattern in TRIGGERS.get(name, []):
+        if not re.search(pattern, flat):
+            r.add(name, "trigger", f"trigger missing: {label}")
+    if re.search(r"pull_request_target", flat):
+        r.add(name, "trigger", "`pull_request_target` is forbidden")
 
-    # étapes ou commandes rendues inertes
-    for no, l in lignes:
+    # steps or commands made inert
+    for no, l in lines:
         if re.search(r"continue-on-error:\s*['\"]?(true|\$\{\{)", l):
-            r.ajouter(nom, "inerte", f"ligne {no} : continue-on-error interdit : {l.strip()}")
+            r.add(name, "inert", f"line {no}: continue-on-error forbidden: {l.strip()}")
         if re.match(r"^\s*(-\s+)?if:\s*['\"]?(\$\{\{\s*)?(false|0)\b", l):
-            r.ajouter(nom, "inerte", f"ligne {no} : condition toujours fausse : {l.strip()}")
-    for l in tous_run:
+            r.add(name, "inert", f"line {no}: condition always false: {l.strip()}")
+    for l in all_run:
         if re.search(r"\|\|\s*(true|:|exit\s+0|echo\b)", l) or re.search(r";\s*(true|:)\s*$", l):
-            r.ajouter(nom, "inerte", f"échec masqué (`|| true`, `|| :`, `|| echo`, `; true`) : {l}")
+            r.add(name, "inert", f"failure masked (`|| true`, `|| :`, `|| echo`, `; true`): {l}")
         if re.search(r"\bif\s+(false|!\s*true|\[\s*0\s*\]|\[\s*1\s*-eq\s*0\s*\])\s*;\s*then\b", l):
-            r.ajouter(nom, "inerte", f"condition toujours fausse dans un run: : {l}")
+            r.add(name, "inert", f"condition always false in a run:: {l}")
 
-    # injection dans les lignes run:
-    for l in tous_run:
+    # injection in the run: lines
+    for l in all_run:
         for m in RE_EXPR.finditer(l):
-            if not RE_EXPR_SURE.match(m.group(1)):
-                r.ajouter(nom, "injection", f"expression `${{{{{m.group(1)}}}}}` dans une ligne run: (passer par env:) : {l}")
+            if not RE_EXPR_SAFE.match(m.group(1)):
+                r.add(name, "injection", f"expression `${{{{{m.group(1)}}}}}` in a run: line (go through env:): {l}")
 
-    # injection dans les champs with: (ex. script: d'une action)
-    for es in etapes_par_tache.values():
-        for e in es:
+    # injection in the with: fields (e.g. the script: of an action)
+    for steps in steps_by_job.values():
+        for e in steps:
             if "with" not in e:
                 continue
             for no, l in e["with"][1]:
                 for m in RE_EXPR.finditer(l):
-                    if RE_EXPR_DANGEREUSE.search(m.group(1)):
-                        r.ajouter(nom, "injection", f"ligne {no} : expression `${{{{{m.group(1)}}}}}` dans with: (donnée contrôlable par un tiers) : {l.strip()}")
+                    if RE_EXPR_DANGEROUS.search(m.group(1)):
+                        r.add(name, "injection", f"line {no}: expression `${{{{{m.group(1)}}}}}` in with: (data a third party can control): {l.strip()}")
 
-    # actions épinglées
-    for no, l in lignes:
+    # pinned actions
+    for no, l in lines:
         m = RE_USES.match(l)
         if not m:
             continue
-        cible = m.group(1).strip("'\"")
-        if cible.startswith("./"):
+        target = m.group(1).strip("'\"")
+        if target.startswith("./"):
             continue
-        if cible.startswith("docker://"):
-            if not RE_DOCKER_EPINGLE.match(cible):
-                r.ajouter(nom, "action-epinglee", f"image non épinglée par empreinte : {cible}")
+        if target.startswith("docker://"):
+            if not RE_DOCKER_PINNED.match(target):
+                r.add(name, "pinned-action", f"image not pinned by digest: {target}")
             continue
-        if not RE_EPINGLE.search(cible):
-            r.ajouter(nom, "action-epinglee", f"action non épinglée (version exacte vX.Y.Z ou SHA de 40 caractères) : {cible}")
-        if re.match(r"(dtolnay/rust-toolchain|actions-rs/toolchain|actions-rust-lang/setup-rust-toolchain)\b", cible):
-            r.ajouter(nom, "boite-a-outils", f"la boîte à outils vient de rust-toolchain.toml, pas de {cible}")
+        if not RE_PINNED.search(target):
+            r.add(name, "pinned-action", f"action not pinned (exact version vX.Y.Z or 40-character SHA): {target}")
+        if re.match(r"(dtolnay/rust-toolchain|actions-rs/toolchain|actions-rust-lang/setup-rust-toolchain)\b", target):
+            r.add(name, "toolchain", f"the toolchain comes from rust-toolchain.toml, not from {target}")
 
     # permissions
-    perms = permissions_workflow(lignes)
+    perms = workflow_permissions(lines)
     if perms is None:
-        r.ajouter(nom, "permissions", "`permissions:` absent au niveau du workflow")
+        r.add(name, "permissions", "`permissions:` missing at workflow level")
     elif isinstance(perms, str):
-        r.ajouter(nom, "permissions", f"`permissions: {perms}` : écrire un bloc explicite")
-    elif nom in ("ci.yml", "nuit.yml"):
+        r.add(name, "permissions", f"`permissions: {perms}`: write an explicit block")
+    elif name in ("ci.yml", "nuit.yml"):
         if perms != {"contents": "read"}:
-            r.ajouter(nom, "permissions", f"seul `contents: read` est permis, trouvé : {perms}")
+            r.add(name, "permissions", f"only `contents: read` is allowed, found: {perms}")
     else:
-        permis = {"contents": {"read", "write"}, "id-token": {"write"}}
+        allowed_perms = {"contents": {"read", "write"}, "id-token": {"write"}}
         for k, v in perms.items():
-            if k not in permis or v not in permis[k]:
-                r.ajouter(nom, "permissions", f"permission non permise pour la release : {k}: {v}")
-    if nom in ("ci.yml", "nuit.yml"):
-        for no, l in lignes:
+            if k not in allowed_perms or v not in allowed_perms[k]:
+                r.add(name, "permissions", f"permission not allowed for the release: {k}: {v}")
+    if name in ("ci.yml", "nuit.yml"):
+        for no, l in lines:
             if re.match(r"^\s+[A-Za-z-]+:\s*write(-all)?\s*$", l) or "write-all" in l:
-                r.ajouter(nom, "permissions", f"permission d'écriture interdite : {l.strip()}")
-    if nom == "release.yml":
-        for jid, corps in jobs.items():
-            ch = champs_tache(corps)
-            pj = permissions_bloc(*ch["permissions"]) if "permissions" in ch else None
+                r.add(name, "permissions", f"write permission forbidden: {l.strip()}")
+    if name == "release.yml":
+        for jid, body in jobs.items():
+            ch = job_fields(body)
+            pj = permissions_block(*ch["permissions"]) if "permissions" in ch else None
             if jid == "construire" and pj != {"contents": "read"}:
-                r.ajouter(nom, "permissions", f"la tâche construire doit déclarer `permissions: contents: read` (trouvé : {pj})")
+                r.add(name, "permissions", f"the construire job must declare `permissions: contents: read` (found: {pj})")
             if jid == "publier" and (not isinstance(pj, dict) or pj.get("id-token") != "write"):
-                r.ajouter(nom, "permissions", f"la tâche publier signe sans clé : elle doit déclarer `id-token: write` (trouvé : {pj})")
+                r.add(name, "permissions", f"the publier job signs keylessly: it must declare `id-token: write` (found: {pj})")
             if jid != "construire" and isinstance(pj, dict):
                 for k, v in pj.items():
                     if k not in ("contents", "id-token") or v not in ("read", "write"):
-                        r.ajouter(nom, "permissions", f"permission non permise dans la tâche {jid} : {k}: {v}")
+                        r.add(name, "permissions", f"permission not allowed in job {jid}: {k}: {v}")
 
-    # self-hosted : le if: de la tâche refuse les PR de dépôts tiers
-    a_pr = bool(re.search(r"(?m)^\s*pull_request:", plat))
-    for jid, corps in jobs.items():
-        ch = champs_tache(corps)
+    # self-hosted: the if: of the job rejects PRs from third-party repositories
+    has_pr = bool(re.search(r"(?m)^\s*pull_request:", flat))
+    for jid, body in jobs.items():
+        ch = job_fields(body)
         runs_on = " ".join([ch.get("runs-on", ("", []))[0]] + [l for _, l in ch.get("runs-on", ("", []))[1]])
         if "${{" in runs_on and CONDITION_FORK not in ch.get("if", ("", []))[0]:
             for m in RE_EXPR.finditer(runs_on):
                 if not re.match(r"^\s*matrix\.[A-Za-z0-9_-]+\s*$", m.group(1)):
-                    r.ajouter(nom, "self-hosted", f"runs-on calculé par une expression sans garde dans la tâche {jid} : {runs_on.strip()}")
+                    r.add(name, "self-hosted", f"runs-on computed by an unguarded expression in job {jid}: {runs_on.strip()}")
         if "self-hosted" not in runs_on:
             continue
-        if nom == "release.yml":
-            r.ajouter(nom, "self-hosted", f"la tâche {jid} ne doit pas tourner sur self-hosted")
-        elif a_pr:
+        if name == "release.yml":
+            r.add(name, "self-hosted", f"job {jid} must not run on self-hosted")
+        elif has_pr:
             cond = ch.get("if", ("", []))[0]
             if CONDITION_FORK not in cond or CONDITION_PUSH not in cond:
-                r.ajouter(
-                    nom,
+                r.add(
+                    name,
                     "self-hosted",
-                    f"le if: de la tâche self-hosted {jid} doit contenir `{CONDITION_PUSH} || {CONDITION_FORK}` (trouvé : {cond or 'aucun'})",
+                    f"the if: of the self-hosted job {jid} must contain `{CONDITION_PUSH} || {CONDITION_FORK}` (found: {cond or 'none'})",
                 )
 
     # secrets
-    if re.search(r"toJSON\(\s*secrets|secrets\s*\[|\$\{\{\s*secrets\s*\}\}", plat):
-        r.ajouter(nom, "secret", "lecture globale de `secrets` interdite")
-    autorisees = set()
-    if nom == "nuit.yml":
-        for es in etapes_par_tache.values():
-            for e in es:
-                if any("avec-banc.sh" in l for l in lignes_run(e)) and "env" in e:
-                    autorisees.update(no for no, _ in e["env"][1])
-    for no, l in lignes:
+    if re.search(r"toJSON\(\s*secrets|secrets\s*\[|\$\{\{\s*secrets\s*\}\}", flat):
+        r.add(name, "secret", "reading `secrets` as a whole is forbidden")
+    allowed_lines = set()
+    if name == "nuit.yml":
+        for steps in steps_by_job.values():
+            for e in steps:
+                if any("avec-banc.sh" in l for l in run_lines(e)) and "env" in e:
+                    allowed_lines.update(no for no, _ in e["env"][1])
+    for no, l in lines:
         for m in RE_SECRET.finditer(l):
             secret = m.group(1)
             if secret == "GITHUB_TOKEN":
                 continue
-            if nom != "nuit.yml" or not RE_SECRET_NUIT.match(secret):
-                r.ajouter(nom, "secret", f"secret interdit dans {nom} : {secret}")
+            if name != "nuit.yml" or not RE_SECRET_NIGHT.match(secret):
+                r.add(name, "secret", f"secret forbidden in {name}: {secret}")
             elif not RE_ENV_SECRET.match(l):
-                r.ajouter(nom, "secret", f"{secret} doit être lu par `env:` (NOM: ${{{{ secrets.{secret} }}}}) : {l.strip()}")
-            elif no not in autorisees:
-                r.ajouter(nom, "secret", f"{secret} doit être dans le env: d'une étape qui lance avec-banc.sh (ligne {no})")
-        if nom == "nuit.yml" and not RE_ENV_SECRET.match(l):
-            if re.search(r"NOS_(BANC|SIM)_[A-Z0-9_]*(MOT_DE_PASSE|LICENCE|UTILISATEUR)", l) and RE_SECRET_AFFICHE.search(l):
-                r.ajouter(nom, "secret", f"secret du banc écrit ou affiché : {l.strip()}")
+                r.add(name, "secret", f"{secret} must be read through `env:` (NAME: ${{{{ secrets.{secret} }}}}): {l.strip()}")
+            elif no not in allowed_lines:
+                r.add(name, "secret", f"{secret} must be in the env: of a step that runs avec-banc.sh (line {no})")
+        if name == "nuit.yml" and not RE_ENV_SECRET.match(l):
+            if re.search(r"NOS_(BANC|SIM)_[A-Z0-9_]*(MOT_DE_PASSE|LICENCE|UTILISATEUR)", l) and RE_SECRET_SHOWN.search(l):
+                r.add(name, "secret", f"testbed secret written or displayed: {l.strip()}")
 
-    # outils à version fixe, téléchargements, boîte à outils Rust
-    for l in tous_run:
+    # tools at a fixed version, downloads, Rust toolchain
+    for l in all_run:
         if re.search(r"\bcargo (\+\S+ )?install\b", l) and not re.search(r"--version[ =]\d+\.\d+\.\d+\b", l):
-            r.ajouter(nom, "outil-epingle", f"`cargo install` sans --version exacte : {l}")
+            r.add(name, "pinned-tool", f"`cargo install` without an exact --version: {l}")
         m = re.search(r"\bpip3? install\b(.*)$", l)
         if m:
-            sans_version = [x for x in m.group(1).split() if not x.startswith("-") and not re.fullmatch(r"[A-Za-z0-9_.-]+==\S+", x)]
-            if sans_version:
-                r.ajouter(nom, "outil-epingle", f"`pip install` sans version exacte (==) pour {', '.join(sans_version)} : {l}")
+            without_version = [x for x in m.group(1).split() if not x.startswith("-") and not re.fullmatch(r"[A-Za-z0-9_.-]+==\S+", x)]
+            if without_version:
+                r.add(name, "pinned-tool", f"`pip install` without an exact version (==) for {', '.join(without_version)}: {l}")
         if re.search(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b", l):
-            r.ajouter(nom, "outil-epingle", f"téléchargement exécuté sans contrôle : {l}")
+            r.add(name, "pinned-tool", f"download executed without a check: {l}")
         if re.search(r"\brustup (default|update|override)\b", l) or re.search(r"\brustup toolchain install\s+(stable|beta|nightly(?!-\d))\b", l):
-            r.ajouter(nom, "boite-a-outils", f"chaîne Rust non fixée par rust-toolchain.toml : {l}")
+            r.add(name, "toolchain", f"Rust toolchain not pinned by rust-toolchain.toml: {l}")
         if re.search(r"\bcargo \+(stable|beta)\b", l):
-            r.ajouter(nom, "boite-a-outils", f"chaîne Rust non fixée : {l}")
-    for no, l in lignes:
+            r.add(name, "toolchain", f"Rust toolchain not pinned: {l}")
+    for no, l in lines:
         if re.search(r"\bnightly\b(?!-\d{4}-\d{2}-\d{2})", l):
-            r.ajouter(nom, "nightly", f"chaîne nightly sans date fixe : {l.strip()}")
+            r.add(name, "nightly", f"nightly toolchain without a fixed date: {l.strip()}")
         if re.match(r"^\s*toolchain:\s*['\"]?(stable|beta|nightly)", l):
-            r.ajouter(nom, "boite-a-outils", f"chaîne Rust non fixée : {l.strip()}")
+            r.add(name, "toolchain", f"Rust toolchain not pinned: {l.strip()}")
 
 
 def main(argv: List[str]) -> int:
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    dossier = argv[0]
-    if not os.path.isdir(dossier):
-        print(f"verifier_workflows.py : dossier absent : {dossier}", file=sys.stderr)
+    folder = argv[0]
+    if not os.path.isdir(folder):
+        print(f"verifier_workflows.py: folder missing: {folder}", file=sys.stderr)
         return 2
-    r = Rapport()
-    absents = []
-    for nom in FICHIERS:
-        chemin = os.path.join(dossier, nom)
-        if not os.path.isfile(chemin):
-            absents.append(nom)
+    r = Report()
+    absent = []
+    for name in FILES:
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            absent.append(name)
             continue
-        with open(chemin, "r", encoding="utf-8") as f:
-            verifier_fichier(nom, f.read(), r)
-    if absents:
-        print(f"verifier_workflows.py : workflow absent : {', '.join(absents)}", file=sys.stderr)
+        with open(path, "r", encoding="utf-8") as f:
+            check_file(name, f.read(), r)
+    if absent:
+        print(f"verifier_workflows.py: workflow missing: {', '.join(absent)}", file=sys.stderr)
         return 2
-    for l in r.lignes:
+    for l in r.lines:
         print(l)
-    if r.lignes:
-        print(f"ECHEC : {len(r.lignes)} violation(s)")
+    if r.lines:
+        print(f"FAILURE: {len(r.lines)} violation(s)")
         return 1
-    print("OK : ci.yml, nuit.yml et release.yml sont conformes.")
+    print("OK: ci.yml, nuit.yml and release.yml are compliant.")
     return 0
 
 

@@ -1069,12 +1069,18 @@ fn verify_recursive_bound(
         NodeKind::List | NodeKind::LeavesList => {
             let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
             let n = if schema.kind() == NodeKind::List {
-                tree.roots()
+                // Only the children of the parent are looked at: a scan of the whole tree
+                // per list schema node made this check quadratic (46 s on a real router).
+                let siblings = if parent.depth() == 0 {
+                    tree.roots()
+                } else {
+                    tree.obtain(parent)
+                        .map(|view| view.children())
+                        .unwrap_or_default()
+                };
+                siblings
                     .into_iter()
-                    .chain(tree.browse().map(|(_, v)| v))
-                    .filter(|v| {
-                        v.schema().id() == schema.id() && v.path().parent().as_ref() == Some(parent)
-                    })
+                    .filter(|v| v.schema().id() == schema.id())
                     .count()
             } else {
                 tree.obtain(&p).map(|v| v.children().len()).unwrap_or(0)

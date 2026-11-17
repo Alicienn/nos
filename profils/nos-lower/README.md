@@ -1,18 +1,18 @@
-# Profil nos-lower
+# nos-lower profile
 
-Ce profil permet à un NOS du haut de piloter un NOS du bas comme un équipement NETCONF ordinaire
-(contrat WP1001, section 3). Le profil reconnaît un nœud dont le `<hello>` annonce une capacité
-`urn:nos:params:xml:ns:yang:nos-lsa*`. Les modèles sont demandés au nœud par `get-schema`.
+This profile lets an upper NOS drive a lower NOS like an ordinary NETCONF device
+(contract WP1001, section 3). The profile recognises a node whose `<hello>` advertises a capability
+`urn:nos:params:xml:ns:yang:nos-lsa*`. The models are requested from the node with `get-schema`.
 
-Choix des modèles : le haut ne garde que les modèles de service du bas, listés dans `departure`
-(ici le motif `example-rfs-*`, nom inventé pour les tests). Les modules internes du bas (`tailf-*`,
-`nos-*`, `ietf-*`) sont dans `exclude` : ils ne sont pas implémentés par le haut mais restent
-résolus comme modules d'import seul. La carte de répartition de WP1001 (section 4) peut surcharger
-la liste `departure` (ou `include`).
+Model selection: the upper node keeps only the lower node's service models, listed in `departure`
+(here the pattern `example-rfs-*`, a name invented for the tests). The lower node's internal modules (`tailf-*`,
+`nos-*`, `ietf-*`) are in `exclude`: they are not implemented by the upper node but are still
+resolved as import-only modules. The distribution map of WP1001 (section 4) can override the
+`departure` list (or `include`).
 
-Les modifications ciblent `candidate`, avec verrou, validation avant commit et commit confirmé.
+Changes target `candidate`, with a lock, validation before commit and confirmed commit.
 
-Limites : motifs `include` à adapter aux vrais modèles de service ; aucun secret n'est accepté
-dans ce fichier (les clés inconnues sont refusées) ; non confirmé sur un vrai nœud du bas.
+Limits: `include` patterns to adapt to the real service models; no secret is accepted
+in this file (unknown keys are rejected); not confirmed on a real lower node.
 
-Filtre de lecture : un seul filtre, sur le conteneur de service inventé `vlan-service`, à remplacer par les racines des vrais modèles de service.
+Read filter: a single filter, on the invented service container `vlan-service`, to be replaced with the roots of the real service models.

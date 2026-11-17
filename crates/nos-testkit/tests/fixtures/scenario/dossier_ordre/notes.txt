@@ -1,1 +1,1 @@
-Ce fichier n'est pas un scénario : charger_dossier ne lit que les fichiers *.yaml.
+This file is not a scenario: charger_dossier only reads the *.yaml files.

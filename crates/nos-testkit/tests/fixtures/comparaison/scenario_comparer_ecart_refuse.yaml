@@ -1,6 +1,6 @@
 version: 1
 name: comparer_ecart_refuse
-description: Les deux simulateurs recoivent des editions differentes, mais le scenario attend l'identite.
+description: The two simulators receive different edits, but the scenario expects identity.
 exigences: [BRIEF-TEST-5, BRIEF-BANC-3]
 banc: false
 cibles:

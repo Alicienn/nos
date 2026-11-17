@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_capabilities
-description: "Étape gnmi capabilities : version et encodages annoncés"
+description: "gnmi capabilities step: version and encodings announced"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.2-MUST-1]
 cibles:
   eq:

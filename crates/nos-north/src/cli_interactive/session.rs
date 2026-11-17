@@ -777,6 +777,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
+        if devices::is_list_line(line) {
+            return (self.show_devices_list().await, false);
+        }
         if let Some(analysis) = devices::parse(line) {
             return (self.line_device(analysis).await, false);
         }
@@ -1094,6 +1097,7 @@ impl SessionCli {
                     false,
                 )
             }
+            Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
             Ok(CliCommand::Show { .. }) => self.display(line).await,
             Ok(CliCommand::Empty) => (String::new(), false),
             Ok(_) => ("Commande non prise en charge.\r\n".to_owned(), false),
@@ -1529,6 +1533,7 @@ impl SessionCli {
             Ok(DeviceLine::Action(request)) => match self.request_device(request).await {
                 Ok(text) | Err(text) => text,
             },
+            Ok(DeviceLine::GenerateProfile { id, name }) => self.generate_profile(id, name).await,
             Ok(_) if self.context.mode != ModeCli::Configuration => {
                 "Erreur : commande réservée au mode configuration\r\n".to_owned()
             }
@@ -1540,6 +1545,60 @@ impl SessionCli {
                 self.waiting().removal(id);
                 String::new()
             }
+        }
+    }
+
+    /// `show devices list`: the inventory as a table. Needs read access to the server tree.
+    async fn show_devices_list(&self) -> String {
+        let core = &self.listeners_context.core;
+        let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if core
+            .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
+            .is_err()
+        {
+            return "Erreur : accès refusé\r\n".to_owned();
+        }
+        match core.list_inventory(&self.info.identity).await {
+            Ok(rows) => devices::render_list(&rows),
+            Err(e) => format!(
+                "Erreur : {}
+",
+                rendered_error(&e)
+            ),
+        }
+    }
+
+    /// `devices device <id> generate-profile <name>`: write-right check, then core call.
+    /// Available in operational and configuration modes; no `commit` needed.
+    async fn generate_profile(&self, id: nos_store::engine::DeviceId, name: String) -> String {
+        let target = crate::tls::NorthboundTarget::Device {
+            id: id.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        let core = &self.listeners_context.core;
+        if core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let options = crate::tls::OptionsProfilNord {
+            name,
+            brand: None,
+            model: None,
+            family: None,
+            overwrite: false,
+        };
+        match core
+            .generer_profil(&self.info.identity, &id, &options)
+            .await
+        {
+            Ok(outcome) => outcome.text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            Err(e) => format!("Erreur : {}\r\n", rendered_error(&e)),
         }
     }
 
@@ -1622,6 +1681,67 @@ impl SessionCli {
             .await;
         output.push_str(&sequence);
         (output, close)
+    }
+
+    /// `rollback configuration <n>`: `n` counts commits back from the most recent one
+    /// (`1` = the commit before the latest state). The configuration of that commit is loaded
+    /// into the candidate; `commit` then applies it.
+    async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
+        let Ok(count) = usize::try_from(steps) else {
+            return (
+                "Erreur : numéro de commit invalide
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let core = &self.listeners_context.core;
+        let log = match core
+            .history_log(&self.info.identity, count.saturating_add(1))
+            .await
+        {
+            Ok(log) => log,
+            Err(e) => {
+                return (
+                    format!(
+                        "Erreur : {}
+",
+                        rendered_error(&e)
+                    ),
+                    false,
+                );
+            }
+        };
+        let Some(commit) = log.get(count) else {
+            return (
+                "Erreur : pas assez de commits dans l'historique
+"
+                .to_owned(),
+                false,
+            );
+        };
+        let target = commit.number_value;
+        match core.rollback_candidate(&self.info.identity, target).await {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (
+                    format!(
+                        "Retour arrière vers le commit {target} préparé ; commit pour l'appliquer.
+"
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (
+                format!(
+                    "Erreur : {}
+",
+                    rendered_error(&e)
+                ),
+                false,
+            ),
+        }
     }
 
     async fn commit_candidate(
@@ -2152,6 +2272,24 @@ module ex-cli {
             fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
                 Box::pin(std::future::ready(Ok(Vec::new())))
             }
+            fn list_inventory(
+                &self,
+                _: &Identity,
+            ) -> FutureCore<'_, Vec<crate::tls::DeviceSummary>> {
+                let row = |name: &str, address: &str, port: u16, profile: &str| {
+                    crate::tls::DeviceSummary {
+                        id: DeviceId::new(name).unwrap(),
+                        address: Some(address.to_owned()),
+                        port: Some(port),
+                        profile: Some(profile.to_owned()),
+                        sync: None,
+                    }
+                };
+                Box::pin(std::future::ready(Ok(vec![
+                    row("nos-low-1", "172.31.252.3", 830, "nos-lower"),
+                    row("sim-a1", "172.31.252.11", 2830, "j10-sim"),
+                ])))
+            }
             fn read_config(
                 &self,
                 _: &Identity,
@@ -2337,6 +2475,36 @@ module ex-cli {
 
         async fn send(s: &mut SessionCli, b: &[u8]) -> String {
             String::from_utf8_lossy(&s.receive_bytes(b).await.bytes).into_owned()
+        }
+
+        #[tokio::test]
+        async fn show_devices_list_writes_name_address_port_and_profile() {
+            let (mut s, c) = session();
+
+            let output = send(&mut s, b"show devices list\r").await;
+
+            for expected in [
+                "NAME",
+                "ADDRESS",
+                "PORT",
+                "PROFILE",
+                "nos-low-1",
+                "172.31.252.3",
+                "830",
+                "nos-lower",
+                "sim-a1",
+                "172.31.252.11",
+                "2830",
+                "j10-sim",
+            ] {
+                assert!(output.contains(expected), "{expected} absent : {output:?}");
+            }
+            assert!(!output.contains("Erreur"), "{output:?}");
+            assert!(c.g().calls.is_empty(), "no configuration read");
+            // Same command from the configuration mode, with `do`.
+            send(&mut s, b"configure\r").await;
+            let output = send(&mut s, b"do show devices list\r").await;
+            assert!(output.contains("sim-a1"), "{output:?}");
         }
 
         #[tokio::test]

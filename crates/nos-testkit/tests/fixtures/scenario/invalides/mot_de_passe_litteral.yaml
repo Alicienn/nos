@@ -1,6 +1,6 @@
 version: 1
 name: mot_de_passe_litteral
-description: Le mot de passe d'une cible est écrit en clair au lieu d'une référence (défaut sémantique)
+description: The password of a target is written in clear instead of a reference (semantic defect)
 exigences: [BRIEF-TEST-4, BRIEF-SEC-5]
 cibles:
   equipement:

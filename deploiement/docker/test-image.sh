@@ -11,27 +11,27 @@ nettoyer() {
 }
 trap nettoyer EXIT INT TERM
 
-command -v docker >/dev/null || { echo "docker est requis pour ce contrôle" >&2; exit 127; }
+command -v docker >/dev/null || { echo "docker is required for this check" >&2; exit 127; }
 docker info >/dev/null
 
-echo "Construction de l'image nos-server:essai"
+echo "Building the image nos-server:essai"
 docker build -q -t nos-server:essai -f "$racine/deploiement/docker/Dockerfile" "$racine"
 
 uid="$(docker run --rm --entrypoint id nos-server:essai -u)"
-[[ "$uid" != 0 ]] || { echo "l'image tourne en root" >&2; exit 1; }
+[[ "$uid" != 0 ]] || { echo "the image runs as root" >&2; exit 1; }
 docker run --rm --entrypoint python nos-server:essai -c \
   'import grpc, google.protobuf, ncs; assert grpc.__version__ == "1.85.1"; assert google.protobuf.__version__ == "7.36.2"; print(ncs.__nos_compat__)'
 
 if docker run --rm --entrypoint nos-server nos-server:essai --version; then
-  echo "option --version disponible"
+  echo "option --version available"
 else
-  echo "le binaire ne fournit pas encore --version" >&2
+  echo "the binary does not provide --version yet" >&2
   exit 1
 fi
 
 if docker run --rm --entrypoint sh nos-server:essai -c \
   'grep -rlIE "BEGIN [A-Z ]*PRIVATE KEY|mot_de_passe: *[^$ ]" /opt /etc/nos 2>/dev/null | grep -q .'; then
-  echo "un secret a été détecté dans l'image" >&2
+  echo "a secret was detected in the image" >&2
   exit 1
 fi
 
@@ -78,7 +78,7 @@ for noeud in nos-1 nos-2 nos-3; do
     fi
     sleep 1
   done
-  [[ "$sain" == true ]] || { echo "$noeud n'est pas sain" >&2; exit 1; }
+  [[ "$sain" == true ]] || { echo "$noeud is not healthy" >&2; exit 1; }
 done
 
-echo "Vérifications image terminées. Les contrôles de réplication sont bloqués : le binaire ne raccorde pas encore Raft."
+echo "Image checks finished. The replication checks are blocked: the binary does not wire up Raft yet."

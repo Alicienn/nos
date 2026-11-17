@@ -1,11 +1,11 @@
 # Fuzzing (`cargo-fuzz`)
 
-Paquet `nos-fuzz`, hors du workspace racine (`exclude = ["fuzz"]`). Onze cibles minimales (corps vide) dans
-`fuzz_targets/` : `fuzz_xml`, `fuzz_yang`, `fuzz_netconf_trame`, `fuzz_netconf_serveur`, `fuzz_xpath`,
-`fuzz_template`, `fuzz_json`, `fuzz_restconf_uri`, `fuzz_cli`, `fuzz_gnmi`, `fuzz_paquet_meta`. Le WP de chaque
-lecteur remplit sa cible.
+Package `nos-fuzz`, outside the root workspace (`exclude = ["fuzz"]`). Eleven minimal targets (empty body) in
+`fuzz_targets/`: `fuzz_xml`, `fuzz_yang`, `fuzz_netconf_trame`, `fuzz_netconf_serveur`, `fuzz_xpath`,
+`fuzz_template`, `fuzz_json`, `fuzz_restconf_uri`, `fuzz_cli`, `fuzz_gnmi`, `fuzz_paquet_meta`. The WP of each
+reader fills in its target.
 
-`cargo-fuzz` exige la chaîne **nightly** : `cargo +nightly fuzz ...` (installée par la CI, WP020).
+`cargo-fuzz` requires the **nightly** toolchain: `cargo +nightly fuzz ...` (installed by CI, WP020).
 
 ```sh
 cargo +nightly fuzz build <cible>
@@ -13,6 +13,6 @@ rm -rf target/fuzz-corpus/<cible> && mkdir -p target/fuzz-corpus/<cible>
 cargo +nightly fuzz run <cible> target/fuzz-corpus/<cible> -- -max_total_time=60
 ```
 
-Le corpus est construit dans `target/fuzz-corpus/<cible>`, jamais dans le dépôt (CATALOGUE §1.4). 60 s au plus par
-cible dans un `done_when` ; les campagnes longues tournent dans `nuit.yml` (WP020). `cargo check --manifest-path
-fuzz/Cargo.toml` vérifie que les cibles compilent avec la chaîne stable.
+The corpus is built in `target/fuzz-corpus/<cible>`, never in the repository (CATALOGUE §1.4). At most 60 s per
+target in a `done_when`; long campaigns run in `nuit.yml` (WP020). `cargo check --manifest-path
+fuzz/Cargo.toml` checks that the targets compile with the stable toolchain.

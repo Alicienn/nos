@@ -147,6 +147,37 @@ impl NacmEquipements {
         request: &DeviceRequest,
     ) -> Result<(), NorthError> {
         let tokens = Self::tokens(request);
+        let access = match request.action() {
+            nos_north::tls::AccessAction::Read => AccessType::Read,
+            nos_north::tls::AccessAction::Write => AccessType::Exec,
+            nos_north::tls::AccessAction::Execution => AccessType::Exec,
+        };
+        self.authorize_tokens(identity, tokens, access)
+    }
+
+    /// Allows or refuses a device command that is not a [`DeviceRequest`] (for example
+    /// `generate-profile`): the four tokens are `devices device <name> <verb>`, access `exec`.
+    pub fn authorize_command(
+        &self,
+        identity: &Identity,
+        device_name: &str,
+        verb: &str,
+    ) -> Result<(), NorthError> {
+        let tokens = vec![
+            "devices".to_owned(),
+            "device".to_owned(),
+            device_name.to_owned(),
+            verb.to_owned(),
+        ];
+        self.authorize_tokens(identity, tokens, AccessType::Exec)
+    }
+
+    fn authorize_tokens(
+        &self,
+        identity: &Identity,
+        tokens: Vec<String>,
+        access: AccessType,
+    ) -> Result<(), NorthError> {
         let groups = self
             .groupes_utilisateur
             .get(&identity.name)
@@ -155,11 +186,6 @@ impl NacmEquipements {
         let mut groupes_session = groups;
         groupes_session.push("__nacm_all_users__".to_owned());
         let session = SessionNacm::authenticated(identity.name.clone(), groupes_session);
-        let access = match request.action() {
-            nos_north::tls::AccessAction::Read => AccessType::Read,
-            nos_north::tls::AccessAction::Write => AccessType::Exec,
-            nos_north::tls::AccessAction::Execution => AccessType::Exec,
-        };
         let request = NacmRequest {
             module: "nos-north".to_owned(),
             path_or_operation: tokens.join(" "),
@@ -333,6 +359,31 @@ mod tests {
         );
         assert!(
             nacm.authorize(&identity("alice"), &sync_request("r1"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn generate_profile_token_is_checked_with_exec_access() {
+        let value = yaml(
+            "cmd_exec_default: permit
+groups: {lecteurs: [bob]}
+rules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', generate-profile], access: exec, action: deny}]
+",
+        );
+        let Ok(nacm) = NacmEquipements::from_yaml(&value) else {
+            panic!("politique valide");
+        };
+        assert!(
+            nacm.authorize_command(&identity("bob"), "r1", "generate-profile")
+                .is_err()
+        );
+        assert!(
+            nacm.authorize_command(&identity("alice"), "r1", "generate-profile")
+                .is_ok()
+        );
+        assert!(
+            nacm.authorize(&identity("bob"), &sync_request("r1"))
                 .is_ok()
         );
     }

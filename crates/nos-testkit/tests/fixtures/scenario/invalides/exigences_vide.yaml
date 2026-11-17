@@ -1,6 +1,6 @@
 version: 1
 name: exigences_vide
-description: La liste des exigences est vide (défaut structurel)
+description: The requirement list is empty (structural defect)
 exigences: []
 cibles:
   sim:

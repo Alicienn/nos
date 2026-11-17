@@ -3,7 +3,7 @@ module ex-ext-hom-usage {
   namespace "urn:nos-test:ext-hom-usage";
   prefix hu;
 
-  // Les préfixes d'import sont croisés exprès : "b" désigne le module ex-ext-hom-a.
+  // The import prefixes are crossed on purpose: "b" designates the module ex-ext-hom-a.
   import ex-ext-hom-a {
     prefix b;
   }

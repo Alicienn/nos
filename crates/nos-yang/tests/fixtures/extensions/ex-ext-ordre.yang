@@ -7,7 +7,7 @@ module ex-ext-ordre {
     prefix def;
   }
 
-  description "Extensions dispersées, dans un ordre qui n'est pas alphabétique (inventé).";
+  description "Scattered extensions, in an order that is not alphabetical (invented).";
 
   container zeta {
     def:etiquette;

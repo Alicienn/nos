@@ -1,6 +1,6 @@
 [package]
 name = "nos-devices"
-description = "Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte"
+description = "Inventory, encrypted credentials, synchronization, drift detection, alarms, fleet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

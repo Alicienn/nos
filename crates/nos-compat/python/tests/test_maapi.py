@@ -238,7 +238,7 @@ def test_retry_on_conflict_retries_then_propagates(fake_server, bridge_environme
     fake_server.inject_error("Apply", "CONFLIT", "conflit simule", times=2)
     assert work() == "fait"
     assert len(attempts) == 3
-    assert len(set(attempts)) == 3  # chaque essai dans une transaction neuve
+    assert len(set(attempts)) == 3  # each attempt in a new transaction
     assert fake_server.count_items("OpenTransaction") == 3
     assert fake_server.count_items("Apply") == 3
     assert fake_server.commits == 1
@@ -460,13 +460,13 @@ def test_two_threads_two_transactions(fake_server, bridge_environment):
         try:
             with ncs.maapi.single_write_trans("admin", "python") as t:
                 res["th"] = t.th
-                barrier.wait()  # les deux transactions sont ouvertes en meme temps
+                barrier.wait()  # both transactions are open at the same time
                 t.set_elem("v-" + name, path)
                 barrier.wait()
                 res["exists"] = t.exists(path)
                 res["value"] = str(t.get_elem(path))
                 t.apply()
-        except BaseException as error:  # rapporte dans le fil principal
+        except BaseException as error:  # reported in the main thread
             res["error"] = error
             barrier.abort()
 

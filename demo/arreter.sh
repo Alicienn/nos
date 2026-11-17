@@ -15,4 +15,4 @@ arreter_pid() {
 }
 arreter_pid "$dossier/serveur.pid"
 for nom in pe-paris pe-lyon pe-lille; do arreter_pid "$dossier/$nom.pid"; done
-echo "NOS et ses simulateurs sont arrêtés. Données conservées dans $dossier."
+echo "NOS and its simulators are stopped. Data kept in $dossier."

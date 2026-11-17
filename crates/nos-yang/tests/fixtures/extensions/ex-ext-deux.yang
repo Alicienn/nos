@@ -3,7 +3,7 @@ module ex-ext-deux {
   namespace "urn:nos-test:ext-deux";
   prefix deu;
 
-  description "Deux extensions dans un ordre non alphabétique (inventé).";
+  description "Two extensions in a non-alphabetical order (invented).";
 
   extension zebre {
     argument nom;

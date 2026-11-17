@@ -1,7 +1,7 @@
-# Configuration coverage.py pour les tests de l'API Python qui lancent la VM dans un processus enfant
-# (test_application.py : la VM finit par os._exit, qui tuerait pytest). Sans « patch », coverage ne mesure que
-# le processus pytest et la couverture de application.py / log.py paraît très basse (46 % au lieu de 76 %).
-# Utilisé par le done_when de WP615 : COVERAGE_RCFILE=crates/nos-compat/python/couverture-vm.rc
+# coverage.py configuration for the Python API tests that start the VM in a child process
+# (test_application.py: the VM ends with os._exit, which would kill pytest). Without "patch", coverage only measures
+# the pytest process and the coverage of application.py / log.py looks very low (46% instead of 76%).
+# Used by the done_when of WP615: COVERAGE_RCFILE=crates/nos-compat/python/couverture-vm.rc
 [run]
 branch = True
 parallel = True

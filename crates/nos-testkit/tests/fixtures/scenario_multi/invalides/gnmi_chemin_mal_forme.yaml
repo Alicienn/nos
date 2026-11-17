@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_chemin_mal_forme
-description: "Chemin gNMI dont le crochet n'est pas fermé"
+description: "gNMI path whose bracket is not closed"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_get_valeur
-description: "Étape gnmi get : valeurs lues comparées aux valeurs attendues, dans l'ordre des chemins"
+description: "gnmi get step: values read compared with the expected values, in path order"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.3-MUST-1]
 cibles:
   eq:

@@ -1,6 +1,6 @@
 version: 1
 name: restconf_sans_methode
-description: Champ obligatoire methode absent
+description: Required field methode missing
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

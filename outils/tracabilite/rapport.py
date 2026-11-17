@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Rapport de traçabilité des exigences (WP012).
+"""Requirement traceability report (WP012).
 
-    rapport.py --jalon J<N> [--racine <dossier>] [--sortie <fichier.md>]
-    rapport.py --toutes     [--racine <dossier>] [--sortie <fichier.md>]
+    rapport.py --jalon J<N> [--racine <folder>] [--sortie <file.md>]
+    rapport.py --toutes     [--racine <folder>] [--sortie <file.md>]
 
-Calcule le périmètre d'un jalon (exigences citées par les specs ``agentwork/packages/WP<N>*.md``), le compare
-aux citations des tests et des scénarios, écrit un rapport Markdown déterministe et affiche un résumé.
-Codes de sortie : 0 tout va bien ; 1 un MUST du périmètre n'est couvert par aucun test, ou une erreur de
-citation ; 2 erreur d'usage. Bibliothèque standard seulement ; réutilise ``outils/exigences/ids.py``.
+Computes the scope of a milestone (requirements cited by the specs ``agentwork/packages/WP<N>*.md``),
+compares it with the citations of the tests and scenarios, writes a deterministic Markdown report and
+prints a summary. Exit codes: 0 everything is fine; 1 a MUST of the scope is covered by no test, or a
+citation error; 2 usage error. Standard library only; reuses ``outils/exigences/ids.py``.
 """
 
 from __future__ import annotations
@@ -21,352 +21,352 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import citations  # noqa: E402
 
-ids = citations.charger_ids()
+ids = citations.load_ids()
 
-RE_JALON = re.compile(r"^J([0-8])$")
+RE_MILESTONE = re.compile(r"^J([0-8])$")
 RE_SPEC = re.compile(r"^WP(\d)")
-RE_JALON_NSO = re.compile(r"^J(\d)$")
-RUBRIQUES = (
-    "Résumé",
-    "Non couvertes MUST",
-    "Non couvertes SHOULD",
-    "Non applicables",
-    "Couvertes",
-    "Citées seulement dans le code, sans test",
-    "Références non développées",
-    "Erreurs",
+RE_NSO_MILESTONE = re.compile(r"^J(\d)$")
+SECTIONS = (
+    "Summary",
+    "Uncovered MUST",
+    "Uncovered SHOULD",
+    "Not applicable",
+    "Covered",
+    "Cited only in code, without test",
+    "Unexpanded references",
+    "Errors",
 )
 
 
-class Usage(Exception):
-    """Erreur d'usage (code 2)."""
+class UsageError(Exception):
+    """Usage error (exit code 2)."""
 
 
-class Resultat:
-    """Tout ce que le rapport affiche."""
+class Result:
+    """Everything the report displays."""
 
-    def __init__(self, etiquette: str):
-        self.etiquette = etiquette
-        self.portee: set[str] = set()
-        self.origines: dict[str, set[str]] = {}  # id -> specs qui le citent
-        self.exigences: dict = {}  # id -> ids.Exigence
-        self.couvertes: dict[str, list[citations.Citation]] = {}
-        self.non_applicables: dict[str, list[citations.Citation]] = {}
-        self.dans_le_code: dict[str, list[citations.Citation]] = {}  # citées seulement dans crates/**/src
-        self.non_developpees: set[str] = set()
-        self.erreurs: set[str] = set()
-        self.compte = {"total": 0, "couvertes": 0, "na": 0, "non_couvertes": 0, "must": 0}
-        self.listes: dict[str, list[str]] = {k: [] for k in ("must", "should", "na", "couvertes")}
-
-
-# --- niveau, tri, texte -------------------------------------------------------------------------
+    def __init__(self, label: str):
+        self.label = label
+        self.scope: set[str] = set()
+        self.origins: dict[str, set[str]] = {}  # id -> specs that cite it
+        self.requirements: dict = {}  # id -> ids.Requirement
+        self.covered: dict[str, list[citations.Citation]] = {}
+        self.not_applicable: dict[str, list[citations.Citation]] = {}
+        self.in_code: dict[str, list[citations.Citation]] = {}  # cited only in crates/**/src
+        self.unexpanded: set[str] = set()
+        self.errors: set[str] = set()
+        self.count = {"total": 0, "covered": 0, "na": 0, "uncovered": 0, "must": 0}
+        self.lists: dict[str, list[str]] = {k: [] for k in ("must", "should", "na", "covered")}
 
 
-def niveau(identifiant: str) -> str:
-    info = ids.parse_id(identifiant)
-    return info.niveau if info.kind in ("rfc", "gnmi") else "MUST"
+# --- level, sort, text --------------------------------------------------------------------------
 
 
-def cle_id(identifiant: str) -> tuple:
-    """Clé de tri uniforme : RFC, gNMI, brief, puis NSO, avec sections et rangs ordonnés."""
-    info = ids.parse_id(identifiant)
-    ordre = {"rfc": 0, "gnmi": 1, "brief": 2, "nso": 3}[info.kind]
+def level_of(identifier: str) -> str:
+    info = ids.parse_id(identifier)
+    return info.level if info.kind in ("rfc", "gnmi") else "MUST"
+
+
+def id_key(identifier: str) -> tuple:
+    """Uniform sort key: RFC, gNMI, brief, then NSO, with sections and ranks ordered."""
+    info = ids.parse_id(identifier)
+    order = {"rfc": 0, "gnmi": 1, "brief": 2, "nso": 3}[info.kind]
     if info.kind == "rfc":
-        return (ordre, int(info.groupe), "", ids.cle_section(info.section), info.niveau, "", info.rang)
+        return (order, int(info.group), "", ids.section_key(info.section), info.level, "", info.rank)
     if info.kind == "gnmi":
-        return (ordre, 0, "", ids.cle_section(info.section), info.niveau, "", info.rang)
-    return (ordre, 0, info.groupe, (0, "", ()), "", info.sujet, info.rang)
+        return (order, 0, "", ids.section_key(info.section), info.level, "", info.rank)
+    return (order, 0, info.group, (0, "", ()), "", info.subject, info.rank)
 
 
-def texte_public(exigence) -> str:
-    """Texte public RFC ou brief ; chaîne vide pour gNMI et NSO (rapport sur les identifiants)."""
-    if exigence.kind == "rfc":
-        return exigence.champs.get("texte", "")
-    if exigence.kind == "brief":
-        return exigence.champs.get("exigence", "")
+def public_text(requirement) -> str:
+    """Public RFC or brief text; empty string for gNMI and NSO (report on identifiers only)."""
+    if requirement.kind == "rfc":
+        return requirement.fields.get("texte", "")
+    if requirement.kind == "brief":
+        return requirement.fields.get("exigence", "")
     return ""
 
 
-def une_ligne(texte: str) -> str:
-    return " ".join(texte.split())
+def one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
-def emplacement(c: citations.Citation) -> str:
-    return f"{c.fichier}:{c.ligne}"
+def location(c: citations.Citation) -> str:
+    return f"{c.file}:{c.line}"
 
 
-# --- lecture du dépôt ---------------------------------------------------------------------------
+# --- reading the repository ---------------------------------------------------------------------
 
 
-def charger_exigences(racine: Path, res: Resultat) -> list[str]:
-    dossier = racine / "connaissances" / "exigences"
-    if not dossier.is_dir():
-        raise Usage(f"dossier d'exigences absent : {dossier}")
-    exigences, problemes = ids.charger_avec_problemes(dossier)
-    for p in problemes:
+def load_requirements(root: Path, res: Result) -> list[str]:
+    folder = root / "connaissances" / "exigences"
+    if not folder.is_dir():
+        raise UsageError(f"requirements folder absent: {folder}")
+    requirements, problems = ids.load_with_problems(folder)
+    for p in problems:
         try:
-            nom = Path(p.fichier).relative_to(racine).as_posix()
+            name = Path(p.file).relative_to(root).as_posix()
         except ValueError:
-            nom = str(p.fichier)
-        res.erreurs.add(f"{nom}:{p.ligne}: fichier d'exigences : {p.raison}")
-    for e in exigences:
-        res.exigences.setdefault(e.id, e)
+            name = str(p.file)
+        res.errors.add(f"{name}:{p.line}: requirements file: {p.reason}")
+    for e in requirements:
+        res.requirements.setdefault(e.id, e)
         if e.kind == "nso":
-            valeur = e.champs.get("jalon", "").strip()
-            if not (re.fullmatch(r"J[1-8]", valeur) or valeur == "après v1.0"):
+            value = e.fields.get("jalon", "").strip()
+            if not (re.fullmatch(r"J[1-8]", value) or value == "après v1.0"):
                 try:
-                    nom = Path(e.fichier).relative_to(racine).as_posix()
+                    name = Path(e.file).relative_to(root).as_posix()
                 except ValueError:
-                    nom = str(e.fichier)
-                res.erreurs.add(f"{nom}:{e.ligne}: jalon NSO invalide pour {e.id} : {valeur!r} (J1 à J8 ou « après v1.0 »)")
-    return list(res.exigences)
+                    name = str(e.file)
+                res.errors.add(f"{name}:{e.line}: invalid NSO milestone for {e.id}: {value!r} (J1 to J8 or \"après v1.0\")")
+    return list(res.requirements)
 
 
-def classer_citations(toutes: list[citations.Citation], res: Resultat) -> None:
-    """Contrôle chaque citation et range les bonnes dans ``couvertes`` et ``non_applicables``."""
-    groupes = (ids.RE_REF_RFC, ids.RE_REF_BRIEF_THEME, ids.RE_REF_BRIEF_INTERVALLE, ids.RE_REF_NSO, ids.RE_REF_GNMI)
-    for c in toutes:
-        lieu = emplacement(c)
-        if c.sorte == citations.SANS_EXIGENCE:
-            res.erreurs.add(f"{lieu}: citation sans exigence (« aucune exigence » n'est admis que sous outils/)")
+def classify_citations(everything: list[citations.Citation], res: Result) -> None:
+    """Check every citation and file the good ones under ``covered`` and ``not_applicable``."""
+    groups = (ids.RE_REF_RFC, ids.RE_REF_BRIEF_THEME, ids.RE_REF_BRIEF_RANGE, ids.RE_REF_NSO, ids.RE_REF_GNMI)
+    for c in everything:
+        place = location(c)
+        if c.kind == citations.NO_REQUIREMENT:
+            res.errors.add(f"{place}: citation without requirement (\"no requirement\" is only accepted under outils/)")
         elif c.id == "":
-            res.erreurs.add(f"{lieu}: citation vide ({c.sorte}: sans identifiant)")
-        elif ids.est_valide(c.id):
-            if c.id not in res.exigences:
-                res.erreurs.add(f"{lieu}: identifiant inconnu : {c.id}")
-            elif c.sorte == citations.EXIGENCE_NA:
-                if c.raison.strip() == "":
-                    res.erreurs.add(f"{lieu}: exigence-na sans raison : {c.id}")
+            res.errors.add(f"{place}: empty citation ({c.kind}: without identifier)")
+        elif ids.is_valid(c.id):
+            if c.id not in res.requirements:
+                res.errors.add(f"{place}: unknown identifier: {c.id}")
+            elif c.kind == citations.REQUIREMENT_NA:
+                if c.reason.strip() == "":
+                    res.errors.add(f"{place}: exigence-na without reason: {c.id}")
                 else:
-                    res.non_applicables.setdefault(c.id, []).append(c)
-            elif citations.est_test(c.fichier):
-                res.couvertes.setdefault(c.id, []).append(c)
-            else:  # code de production : ne couvre pas
-                res.dans_le_code.setdefault(c.id, []).append(c)
-        elif any(g.fullmatch(c.id) for g in groupes):
-            res.erreurs.add(f"{lieu}: citation trop large : {c.id} (citer un identifiant précis)")
+                    res.not_applicable.setdefault(c.id, []).append(c)
+            elif citations.is_test(c.file):
+                res.covered.setdefault(c.id, []).append(c)
+            else:  # production code: does not cover
+                res.in_code.setdefault(c.id, []).append(c)
+        elif any(g.fullmatch(c.id) for g in groups):
+            res.errors.add(f"{place}: citation too broad: {c.id} (cite a precise identifier)")
         else:
-            res.erreurs.add(f"{lieu}: identifiant invalide : {c.id}")
+            res.errors.add(f"{place}: invalid identifier: {c.id}")
 
 
-def jalon_nso(exigence) -> int | None:
-    m = RE_JALON_NSO.match(exigence.champs.get("jalon", "").strip())
-    return int(m.group(1)) if m else None  # « après v1.0 » : hors de tout jalon
+def nso_milestone(requirement) -> int | None:
+    m = RE_NSO_MILESTONE.match(requirement.fields.get("jalon", "").strip())
+    return int(m.group(1)) if m else None  # "après v1.0": outside any milestone
 
 
-def porter(racine: Path, jalon: int, connus: list[str], res: Resultat) -> None:
-    """Périmètre du jalon : références des en-têtes des specs ``WP<jalon>*.md``, développées."""
-    specs_du_jalon = 0
-    specs_avec_liste = 0
-    for chemin in sorted((racine / "agentwork" / "packages").glob("WP*.md")):
-        m = RE_SPEC.match(chemin.name)
-        if not m or int(m.group(1)) != jalon:
+def compute_scope(root: Path, milestone: int, known: list[str], res: Result) -> None:
+    """Scope of the milestone: references in the headers of the ``WP<milestone>*.md`` specs, expanded."""
+    milestone_specs = 0
+    specs_with_list = 0
+    for path in sorted((root / "agentwork" / "packages").glob("WP*.md")):
+        m = RE_SPEC.match(path.name)
+        if not m or int(m.group(1)) != milestone:
             continue
-        specs_du_jalon += 1
-        nom_wp = chemin.name.split("-", 1)[0]
-        relatif = chemin.relative_to(racine).as_posix()
+        milestone_specs += 1
+        wp_name = path.name.split("-", 1)[0]
+        relative = path.relative_to(root).as_posix()
         try:
-            lignes = chemin.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as e:
-            res.erreurs.add(f"{relatif}:1: spec illisible : {e}")
+            res.errors.add(f"{relative}:1: unreadable spec: {e}")
             continue
-        if not lignes or lignes[0].strip() != "---":
+        if not lines or lines[0].strip() != "---":
             continue
-        fin = next((i for i in range(1, len(lignes)) if lignes[i].strip() == "---"), len(lignes))
-        trouve = citations.liste_exigences(lignes[1:fin])
-        if trouve is None:
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), len(lines))
+        found = citations.requirements_list(lines[1:end])
+        if found is None:
             continue
-        specs_avec_liste += 1
-        no, refs = trouve
+        specs_with_list += 1
+        no, refs = found
         no += 1
         for ref in refs:
             try:
-                developpe = ids.developper(ref, connus)
-            except ids.ErreurId as e:
-                if str(e).startswith("aucune exigence pour"):
-                    res.non_developpees.add(f"{ref} (section ou intervalle sans MUST ni SHOULD, {nom_wp})")
+                expanded = ids.expand(ref, known)
+            except ids.IdError as e:
+                if str(e).startswith("no requirement for"):
+                    res.unexpanded.add(f"{ref} (section or range without MUST or SHOULD, {wp_name})")
                 else:
-                    res.erreurs.add(f"{relatif}:{no}: référence de spec non résolue : {ref} ({e})")
+                    res.errors.add(f"{relative}:{no}: unresolved spec reference: {ref} ({e})")
                 continue
-            if not developpe:
-                res.non_developpees.add(f"{ref} (non développée, {nom_wp})")
+            if not expanded:
+                res.unexpanded.add(f"{ref} (not expanded, {wp_name})")
                 continue
-            if not ids.est_valide(ref) and ids.RE_REF_NSO.fullmatch(ref):
-                developpe = [i for i in developpe if (j := jalon_nso(res.exigences[i])) is not None and j <= jalon]
-            for i in developpe:
-                res.portee.add(i)
-                res.origines.setdefault(i, set()).add(nom_wp)
-    if specs_du_jalon == 0:
-        res.erreurs.add(f"agentwork/packages: périmètre vide : aucune spec WP{jalon}*.md pour J{jalon}")
-    elif specs_avec_liste == 0:
-        res.erreurs.add(
-            f"agentwork/packages: périmètre vide : aucune des {specs_du_jalon} specs de J{jalon} "
-            "n'a de champ exigences:"
+            if not ids.is_valid(ref) and ids.RE_REF_NSO.fullmatch(ref):
+                expanded = [i for i in expanded if (j := nso_milestone(res.requirements[i])) is not None and j <= milestone]
+            for i in expanded:
+                res.scope.add(i)
+                res.origins.setdefault(i, set()).add(wp_name)
+    if milestone_specs == 0:
+        res.errors.add(f"agentwork/packages: empty scope: no spec WP{milestone}*.md for J{milestone}")
+    elif specs_with_list == 0:
+        res.errors.add(
+            f"agentwork/packages: empty scope: none of the {milestone_specs} specs of J{milestone} "
+            "has an exigences: field"
         )
 
 
-# --- calcul et écriture -------------------------------------------------------------------------
+# --- computation and writing --------------------------------------------------------------------
 
 
-def construire(racine: Path, jalon: int | None) -> Resultat:
-    res = Resultat("toutes les exigences" if jalon is None else f"J{jalon}")
-    connus = charger_exigences(racine, res)
-    classer_citations(citations.collecter(racine), res)
-    if jalon is None:
-        res.portee = set(connus)
+def build(root: Path, milestone: int | None) -> Result:
+    res = Result("all requirements" if milestone is None else f"J{milestone}")
+    known = load_requirements(root, res)
+    classify_citations(citations.collect(root), res)
+    if milestone is None:
+        res.scope = set(known)
     else:
-        porter(racine, jalon, connus, res)
+        compute_scope(root, milestone, known, res)
 
-    for identifiant in sorted(res.portee, key=cle_id):
-        res.compte["total"] += 1
-        if identifiant in res.couvertes:
-            res.compte["couvertes"] += 1
-            res.listes["couvertes"].append(identifiant)
-        elif identifiant in res.non_applicables:
-            res.compte["na"] += 1
-            res.listes["na"].append(identifiant)
+    for identifier in sorted(res.scope, key=id_key):
+        res.count["total"] += 1
+        if identifier in res.covered:
+            res.count["covered"] += 1
+            res.lists["covered"].append(identifier)
+        elif identifier in res.not_applicable:
+            res.count["na"] += 1
+            res.lists["na"].append(identifier)
         else:
-            res.compte["non_couvertes"] += 1
-            if niveau(identifiant) == "MUST":
-                res.compte["must"] += 1
-                res.listes["must"].append(identifiant)
+            res.count["uncovered"] += 1
+            if level_of(identifier) == "MUST":
+                res.count["must"] += 1
+                res.lists["must"].append(identifier)
             else:
-                res.listes["should"].append(identifiant)
+                res.lists["should"].append(identifier)
     return res
 
 
-def code_de_sortie(res: Resultat, toutes: bool) -> int:
-    if res.erreurs:
+def exit_code(res: Result, all_requirements: bool) -> int:
+    if res.errors:
         return 1
-    if not toutes and res.compte["must"]:
+    if not all_requirements and res.count["must"]:
         return 1
     return 0
 
 
-def resume(res: Resultat) -> str:
-    c = res.compte
+def summary(res: Result) -> str:
+    c = res.count
     return (
-        f"{res.etiquette} : {c['total']} exigences, {c['couvertes']} couvertes, {c['na']} non applicables, "
-        f"{c['non_couvertes']} non couvertes dont {c['must']} MUST"
+        f"{res.label}: {c['total']} requirements, {c['covered']} covered, {c['na']} not applicable, "
+        f"{c['uncovered']} uncovered of which {c['must']} MUST"
     )
 
 
-def _ligne_exigence(res: Resultat, identifiant: str, avec_origine: bool) -> str:
-    texte = une_ligne(texte_public(res.exigences[identifiant]))
-    ligne = f"- `{identifiant}`"
-    if texte:
-        ligne += f" — {texte}"
-    if avec_origine and res.origines.get(identifiant):
-        ligne += f" [{', '.join(sorted(res.origines[identifiant]))}]"
-    return ligne
+def _requirement_line(res: Result, identifier: str, with_origin: bool) -> str:
+    text = one_line(public_text(res.requirements[identifier]))
+    line = f"- `{identifier}`"
+    if text:
+        line += f" — {text}"
+    if with_origin and res.origins.get(identifier):
+        line += f" [{', '.join(sorted(res.origins[identifier]))}]"
+    return line
 
 
-MAX_LIEUX = 3
+MAX_PLACES = 3
 
 
-def _lieux(liste: list[citations.Citation]) -> str:
-    """Les premiers emplacements (triés par fichier puis ligne) et le nombre total de citations."""
-    uniques = sorted({(c.fichier, c.ligne) for c in liste})
-    vus = ", ".join(f"{f}:{n}" for f, n in uniques[:MAX_LIEUX])
-    reste = len(uniques) - MAX_LIEUX
-    return f"{len(uniques)} citation(s) : {vus}" + (f", … (+{reste})" if reste > 0 else "")
+def _places(items: list[citations.Citation]) -> str:
+    """The first locations (sorted by file then line) and the total number of citations."""
+    unique = sorted({(c.file, c.line) for c in items})
+    seen = ", ".join(f"{f}:{n}" for f, n in unique[:MAX_PLACES])
+    rest = len(unique) - MAX_PLACES
+    return f"{len(unique)} citation(s): {seen}" + (f", … (+{rest})" if rest > 0 else "")
 
 
-def ecrire(res: Resultat, toutes: bool) -> str:
-    c = res.compte
-    out = [f"# Rapport de traçabilité — {res.etiquette}", ""]
+def render_report(res: Result, all_requirements: bool) -> str:
+    c = res.count
+    out = [f"# Traceability report — {res.label}", ""]
 
-    out += [f"## {RUBRIQUES[0]}", ""]
+    out += [f"## {SECTIONS[0]}", ""]
     out += [
-        f"- Exigences du périmètre : {c['total']}",
-        f"- Couvertes : {c['couvertes']}",
-        f"- Non applicables : {c['na']}",
-        f"- Non couvertes : {c['non_couvertes']} (dont {c['must']} MUST)",
-        f"- Références non développées : {len(res.non_developpees)}",
-        f"- Erreurs : {len(res.erreurs)}",
-        f"- Verdict : {'échec' if code_de_sortie(res, toutes) else 'réussite'}",
+        f"- Requirements in scope: {c['total']}",
+        f"- Covered: {c['covered']}",
+        f"- Not applicable: {c['na']}",
+        f"- Uncovered: {c['uncovered']} (of which {c['must']} MUST)",
+        f"- Unexpanded references: {len(res.unexpanded)}",
+        f"- Errors: {len(res.errors)}",
+        f"- Verdict: {'failure' if exit_code(res, all_requirements) else 'success'}",
         "",
     ]
 
-    for titre, cle in ((RUBRIQUES[1], "must"), (RUBRIQUES[2], "should")):
-        out += [f"## {titre}", ""]
-        out += [_ligne_exigence(res, i, not toutes) for i in res.listes[cle]] or ["aucune"]
+    for title, key in ((SECTIONS[1], "must"), (SECTIONS[2], "should")):
+        out += [f"## {title}", ""]
+        out += [_requirement_line(res, i, not all_requirements) for i in res.lists[key]] or ["none"]
         out.append("")
 
-    out += [f"## {RUBRIQUES[3]}", ""]
+    out += [f"## {SECTIONS[3]}", ""]
     out += [
-        f"- `{i}` — {_lieux_na(res.non_applicables[i])}" for i in res.listes["na"]
-    ] or ["aucune"]
+        f"- `{i}` — {_places_na(res.not_applicable[i])}" for i in res.lists["na"]
+    ] or ["none"]
     out.append("")
 
-    out += [f"## {RUBRIQUES[4]}", ""]
-    out += [f"- `{i}` — {_lieux(res.couvertes[i])}" for i in res.listes["couvertes"]] or ["aucune"]
+    out += [f"## {SECTIONS[4]}", ""]
+    out += [f"- `{i}` — {_places(res.covered[i])}" for i in res.lists["covered"]] or ["none"]
     out.append("")
 
-    out += [f"## {RUBRIQUES[5]}", ""]
-    code_seul = [i for i in res.listes["must"] + res.listes["should"] if i in res.dans_le_code]
-    out += [f"- `{i}` — {_lieux(res.dans_le_code[i])}" for i in sorted(code_seul, key=cle_id)] or ["aucune"]
+    out += [f"## {SECTIONS[5]}", ""]
+    code_only = [i for i in res.lists["must"] + res.lists["should"] if i in res.in_code]
+    out += [f"- `{i}` — {_places(res.in_code[i])}" for i in sorted(code_only, key=id_key)] or ["none"]
     out.append("")
 
-    out += [f"## {RUBRIQUES[6]}", ""]
-    out += [f"- {r}" for r in sorted(res.non_developpees)] or ["aucune"]
+    out += [f"## {SECTIONS[6]}", ""]
+    out += [f"- {r}" for r in sorted(res.unexpanded)] or ["none"]
     out.append("")
 
-    out += [f"## {RUBRIQUES[7]}", ""]
-    out += [f"- {e}" for e in sorted(res.erreurs)] or ["aucune"]
+    out += [f"## {SECTIONS[7]}", ""]
+    out += [f"- {e}" for e in sorted(res.errors)] or ["none"]
     out.append("")
     return "\n".join(out)
 
 
-def _lieux_na(liste: list[citations.Citation]) -> str:
+def _places_na(items: list[citations.Citation]) -> str:
     return "; ".join(
-        f"{emplacement(c)} : {une_ligne(c.raison)}" for c in sorted(liste, key=lambda c: (c.fichier, c.ligne))
+        f"{location(c)}: {one_line(c.reason)}" for c in sorted(items, key=lambda c: (c.file, c.line))
     )
 
 
-# --- ligne de commande --------------------------------------------------------------------------
+# --- command line -------------------------------------------------------------------------------
 
 
-def lire_arguments(argv: list[str] | None) -> argparse.Namespace:
-    parseur = argparse.ArgumentParser(description="Rapport de traçabilité des exigences (WP012).")
-    groupe = parseur.add_mutually_exclusive_group(required=True)
-    groupe.add_argument("--jalon", help="jalon à contrôler : J0 à J8")
-    groupe.add_argument("--toutes", action="store_true", help="toutes les exigences connues")
-    parseur.add_argument("--racine", type=Path, default=Path(__file__).resolve().parents[2])
-    parseur.add_argument("--sortie", type=Path, default=None, help="fichier Markdown à écrire")
-    return parseur.parse_args(argv)
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Requirement traceability report (WP012).")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--jalon", help="milestone to check: J0 to J8")
+    group.add_argument("--toutes", action="store_true", help="all the known requirements")
+    parser.add_argument("--racine", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--sortie", type=Path, default=None, help="Markdown file to write")
+    return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    for flux in (sys.stdout, sys.stderr):
+    for stream in (sys.stdout, sys.stderr):
         try:
-            flux.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+            stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
         except (AttributeError, ValueError):
             pass
-    args = lire_arguments(argv)  # argparse sort avec le code 2 sur un usage erroné
+    args = parse_args(argv)  # argparse exits with code 2 on a wrong usage
     try:
-        jalon = None
+        milestone = None
         if args.jalon is not None:
-            m = RE_JALON.match(args.jalon.strip().upper())
+            m = RE_MILESTONE.match(args.jalon.strip().upper())
             if not m:
-                raise Usage(f"jalon mal formé : {args.jalon!r} (attendu : J0 à J8)")
-            jalon = int(m.group(1))
-        res = construire(Path(args.racine), jalon)
-    except Usage as e:
-        print(f"rapport.py : {e}", file=sys.stderr)
+                raise UsageError(f"malformed milestone: {args.jalon!r} (expected: J0 to J8)")
+            milestone = int(m.group(1))
+        res = build(Path(args.racine), milestone)
+    except UsageError as e:
+        print(f"rapport.py: {e}", file=sys.stderr)
         return 2
 
-    texte = ecrire(res, args.toutes)
+    text = render_report(res, args.toutes)
     if args.sortie is not None:
         args.sortie.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.sortie, "w", encoding="utf-8", newline="\n") as flux:
-            flux.write(texte)
+        with open(args.sortie, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
     else:
-        print(texte)
-    print(resume(res))
-    for e in sorted(res.erreurs):
-        print(f"erreur : {e}", file=sys.stderr)
-    return code_de_sortie(res, args.toutes)
+        print(text)
+    print(summary(res))
+    for e in sorted(res.errors):
+        print(f"error: {e}", file=sys.stderr)
+    return exit_code(res, args.toutes)
 
 
 if __name__ == "__main__":
