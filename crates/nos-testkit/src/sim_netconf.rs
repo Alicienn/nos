@@ -2501,7 +2501,7 @@ fn effect_of_message(ctx: &Context, xml: &str) -> Option<Effect> {
         return Some(effect);
     }
     let outages = ctx.outages.as_ref()?;
-    lock(outages).on_message(&operation_name(xml))
+    lock(outages).on_message_content(&operation_name(xml), xml)
 }
 
 /// Processes a `<rpc>`: failures, processing, latency, reply.

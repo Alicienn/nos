@@ -1,77 +1,77 @@
-# Traçabilité des exigences (WP012)
+# Requirement traceability (WP012)
 
-Rapport automatique des exigences couvertes et non couvertes. Brief : une exigence MUST non couverte bloque la
-fin du jalon qui la concerne.
+Automatic report of the covered and uncovered requirements. Brief: an uncovered MUST requirement blocks the
+end of the milestone it belongs to.
 
 ```
-python3 outils/tracabilite/rapport.py --jalon J<N> [--racine <dossier>] [--sortie <fichier.md>]
-python3 outils/tracabilite/rapport.py --toutes     [--racine <dossier>] [--sortie <fichier.md>]
+python3 outils/tracabilite/rapport.py --jalon J<N> [--racine <folder>] [--sortie <file.md>]
+python3 outils/tracabilite/rapport.py --toutes     [--racine <folder>] [--sortie <file.md>]
 ```
 
-`--racine` vaut par défaut la racine du dépôt. Sans `--sortie`, le rapport est affiché avant le résumé. Le
-résumé tient sur une ligne : `J0 : 57 exigences, 50 couvertes, 4 non applicables, 3 non couvertes dont 2 MUST`.
+`--racine` defaults to the repository root. Without `--sortie`, the report is printed before the summary.
+The summary fits on one line: `J0: 57 requirements, 50 covered, 4 not applicable, 3 uncovered of which 2 MUST`.
 
-## Codes de sortie
+## Exit codes
 
-| Code | Sens |
+| Code | Meaning |
 |---|---|
-| 0 | aucune erreur et aucun MUST du périmètre non couvert (`--toutes` : aucune erreur) |
-| 1 | au moins un MUST non couvert (`--jalon` seulement), ou une erreur de citation, de spec ou de fichier d'exigences |
-| 2 | erreur d'usage : jalon mal formé (J0 à J8), arguments manquants, dossier `connaissances/exigences/` absent |
+| 0 | no error and no uncovered MUST in the scope (`--toutes`: no error) |
+| 1 | at least one uncovered MUST (`--jalon` only), or a citation, spec or requirements-file error |
+| 2 | usage error: malformed milestone (J0 to J8), missing arguments, `connaissances/exigences/` folder absent |
 
-## Périmètre d'un jalon
+## Scope of a milestone
 
-Le périmètre de `J<N>` est l'ensemble des identifiants du champ `exigences:` de l'en-tête de **chaque** spec
-`agentwork/packages/WP<N>*.md` (le chiffre qui suit `WP` est le jalon). Les références de groupe sont
-développées par `outils/exigences/ids.py` (`developper`).
+The scope of `J<N>` is the set of identifiers of the `exigences:` field in the header of **each** spec
+`agentwork/packages/WP<N>*.md` (the digit after `WP` is the milestone). Group references are
+expanded by `outils/exigences/ids.py` (`expand`).
 
-- Une référence NSO de groupe (`NSO-DEVICE`, `NSO-TXN-ROLLBACK`) ne retient que les exigences dont la colonne
-  `jalon` est inférieure ou égale à `J<N>` (`après v1.0` n'entre jamais). Un identifiant NSO cité précisément
-  entre toujours dans le périmètre.
-- Niveau : celui de l'identifiant pour les RFC (`MUST` ou `SHOULD`), `MUST` pour `BRIEF-*` et `NSO-*`.
-- Références listées à part (« Références non développées »), sans bloquer : `gNMI-spec` et ses sections, un
-  groupe NSO qui n'a pas encore d'exigence, une section ou un intervalle RFC ou brief sans MUST ni SHOULD
-  (`RFC6241-8.2` par exemple).
-- Une référence invalide, une RFC inconnue ou un identifiant précis inconnu dans une spec est une **erreur**.
-- Avec `--jalon`, un périmètre vide (aucune spec `WP<N>*.md`, ou aucune avec un champ `exigences:`) est une
-  **erreur** (code 1).
-- Une exigence NSO dont la colonne `jalon` n'est ni `J1` à `J8` ni `après v1.0` est une **erreur** (code 1).
+- An NSO group reference (`NSO-DEVICE`, `NSO-TXN-ROLLBACK`) keeps only the requirements whose `jalon` column
+  is less than or equal to `J<N>` (`après v1.0` never enters). A precisely cited NSO identifier always
+  enters the scope.
+- Level: that of the identifier for RFCs (`MUST` or `SHOULD`), `MUST` for `BRIEF-*` and `NSO-*`.
+- References listed apart ("Unexpanded references"), without blocking: `gNMI-spec` and its sections, an NSO
+  group that has no requirement yet, an RFC or brief section or range without MUST or SHOULD
+  (`RFC6241-8.2` for example).
+- An invalid reference, an unknown RFC or an unknown precise identifier in a spec is an **error**.
+- With `--jalon`, an empty scope (no spec `WP<N>*.md`, or none with an `exigences:` field) is an
+  **error** (code 1).
+- An NSO requirement whose `jalon` column is neither `J1` to `J8` nor `après v1.0` is an **error** (code 1).
 
-## Citations reconnues
+## Recognized citations
 
-Seul un commentaire qui **commence la ligne** compte ; un texte semblable dans une chaîne de caractères est
-ignoré.
+Only a comment that **starts the line** counts; similar text inside a string is ignored.
 
-| Où | Forme |
+| Where | Form |
 |---|---|
-| Rust : `crates/**/tests/**/*.rs`, `crates/**/src/**/*.rs`, `fuzz/fuzz_targets/*.rs` | commentaire `//` suivi de `exigence: <ID>[, <ID>...]` ou de `exigence-na: <ID> <raison>` |
-| Python : `outils/**/test_*.py`, `crates/nos-compat/python/tests/**/*.py` | même chose avec `#` |
-| Scénarios : `tests/bout-en-bout/**/*.yaml` | liste `exigences:` à la colonne 0 (`[a, b]` ou liste à tirets) et commentaires `#` |
+| Rust: `crates/**/tests/**/*.rs`, `crates/**/src/**/*.rs`, `fuzz/fuzz_targets/*.rs` | `//` comment followed by `exigence: <ID>[, <ID>...]` or by `exigence-na: <ID> <reason>` |
+| Python: `outils/**/test_*.py`, `crates/nos-compat/python/tests/**/*.py` | same with `#` |
+| Scenarios: `tests/bout-en-bout/**/*.yaml` | `exigences:` list at column 0 (`[a, b]` or dash list) and `#` comments |
 
-- Une citation est un identifiant **précis**. Une référence de groupe (`RFC6241-7.5`, `BRIEF-PERF-1..9`) donne
-  l'erreur « citation trop large » ; un identifiant absent de `connaissances/exigences/` donne « identifiant
-  inconnu » ; une autre forme donne « identifiant invalide ».
-- `exigence-na` exige une raison non vide (sinon erreur, et l'exigence reste non couverte). L'exigence passe en
-  « non applicable » : elle ne bloque pas, et le rapport donne la raison et l'emplacement pour la validation
-  humaine du jalon. Une exigence à la fois citée et déclarée non applicable compte comme couverte.
-- `exigence: —` (ou `–`, `-`, `aucune`) dit explicitement qu'un test ne couvre aucune exigence. Admis
-  **seulement** dans les fichiers sous `outils/` (ni couverture ni erreur) ; ailleurs (`crates/`, `fuzz/`,
-  `tests/`) c'est l'erreur « citation sans exigence » (code 1).
-- **Seuls les tests couvrent.** Les citations dans `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`,
-  `outils/**/test_*.py` et `crates/nos-compat/python/tests/**` couvrent. Une citation dans `crates/**/src/**`
-  est lue et contrôlée (identifiant connu et précis) mais ne couvre pas : tout `src/` compte comme code de
-  production, les modules `#[cfg(test)]` ne sont pas distingués. L'exigence reste non couverte et le rapport la
-  liste aussi sous « Citées seulement dans le code, sans test ».
-- Les citations des specs (`agentwork/packages/`), des rapports et de `connaissances/` ne comptent pas.
+- A citation is a **precise** identifier. A group reference (`RFC6241-7.5`, `BRIEF-PERF-1..9`) gives the
+  error "citation too broad"; an identifier absent from `connaissances/exigences/` gives "unknown
+  identifier"; any other form gives "invalid identifier".
+- `exigence-na` requires a non-empty reason (otherwise error, and the requirement stays uncovered). The
+  requirement becomes "not applicable": it does not block, and the report gives the reason and the location
+  for the human validation of the milestone. A requirement that is both cited and declared not applicable
+  counts as covered.
+- `exigence: —` (or `–`, `-`, `aucune`) says explicitly that a test covers no requirement. Accepted
+  **only** in files under `outils/` (neither coverage nor error); elsewhere (`crates/`, `fuzz/`,
+  `tests/`) it is the error "citation without requirement" (code 1).
+- **Only tests cover.** Citations in `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`,
+  `outils/**/test_*.py` and `crates/nos-compat/python/tests/**` cover. A citation in `crates/**/src/**`
+  is read and checked (known and precise identifier) but does not cover: all of `src/` counts as production
+  code, `#[cfg(test)]` modules are not distinguished. The requirement stays uncovered and the report also
+  lists it under "Cited only in code, without test".
+- Citations in the specs (`agentwork/packages/`), in the reports and in `connaissances/` do not count.
 
-## Rapport
+## Report
 
-Markdown sans date, donc identique d'une exécution à l'autre. Rubriques : Résumé, Non couvertes MUST, Non
-couvertes SHOULD, Non applicables, Couvertes, Citées seulement dans le code sans test, Références non développées, Erreurs. Les exigences non couvertes
-portent le texte (RFC et brief seulement) et les specs qui les citent. Le texte des exigences NSO n'apparaît
-jamais. Les couvertes donnent le nombre de citations et les trois premiers emplacements.
+Markdown without a date, hence identical from one run to the next. Sections: Summary, Uncovered MUST,
+Uncovered SHOULD, Not applicable, Covered, Cited only in code without test, Unexpanded references, Errors.
+Uncovered requirements carry the text (RFC and brief only) and the specs that cite them. The text of NSO
+requirements never appears. Covered ones give the number of citations and the first three locations.
 
 ## Tests
 
-`python3 -m pytest -q outils/tracabilite` : chaque test fabrique un petit dépôt dans un dossier temporaire et
-lance `rapport.py --racine`.
+`python3 -m pytest -q outils/tracabilite`: each test builds a small repository in a temporary folder and
+runs `rapport.py --racine`.

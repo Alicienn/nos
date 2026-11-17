@@ -1,6 +1,6 @@
 version: 1
 name: retenir_utilisee_avant
-description: Variable retenue utilisée avant l'étape qui la retient
+description: Retained variable used before the step that retains it
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

@@ -134,13 +134,13 @@ class FauxServeur(object):
         self.path = os.path.join(folder, "p.sock")
         # `NOS_PONT_ADRESSE`: the path of the Unix socket (without prefix).
         self.address = self.path
-        self.jeton = secrets.token_hex(32)  # 64 caracteres hexadecimaux, comme le vrai jeton
+        self.jeton = secrets.token_hex(32)  # 64 hexadecimal characters, like the real token
         self.vm = "vm-test"
-        self.appels = []  # couples (nom de RPC, champs de la requete)
-        self.metadata = []  # metadonnees de chaque appel, meme ordre que `appels`
-        self.data = {}  # chemin -> valeur texte
-        self.refus = 0  # appels refuses pour jeton faux ou absent (non comptes dans `appels`)
-        self.commits = 0  # Appliquer sans dry-run
+        self.appels = []  # pairs (RPC name, request fields)
+        self.metadata = []  # metadata of each call, same order as `appels`
+        self.data = {}  # path -> text value
+        self.refus = 0  # calls refused for a wrong or missing token (not counted in `appels`)
+        self.commits = 0  # Appliquer without dry-run
         self.dry_run_result = "ce0 : set leaf 7"
         self.warnings = []
         self.callback_responses = []
@@ -467,7 +467,7 @@ class FauxServeur(object):
                         with self._cond:
                             self.callback_responses.append(as_dict(message.response))
                             self._cond.notify_all()
-            except Exception:  # le flux se ferme : rien a rapporter
+            except Exception:  # the stream closes: nothing to report
                 pass
             finally:
                 finished.set()
@@ -487,7 +487,7 @@ class FauxServeur(object):
 def fake_server(tmp_path_factory):
     """A fake bridge server, started, on a temporary Unix socket; stopped at the end of the test."""
     folder = str(tmp_path_factory.mktemp("s"))
-    if len(os.path.join(folder, "p.sock")) > 100:  # limite des noms de socket Unix (108 octets)
+    if len(os.path.join(folder, "p.sock")) > 100:  # limit of Unix socket names (108 bytes)
         folder = tempfile.mkdtemp(prefix="nos")
     serveur = FauxServeur(folder)
     serveur.start()

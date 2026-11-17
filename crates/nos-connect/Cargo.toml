@@ -1,6 +1,6 @@
 [package]
 name = "nos-connect"
-description = "Connexion aux équipements : NETCONF sur SSH, gNMI, OpenConfig, profils, notifications"
+description = "Device connection: NETCONF over SSH, gNMI, OpenConfig, profiles, notifications"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

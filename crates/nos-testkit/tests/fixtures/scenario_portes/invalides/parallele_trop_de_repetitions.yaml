@@ -1,6 +1,6 @@
 version: 1
 name: parallele_trop_de_repetitions
-description: "1001 répétitions : refusé"
+description: "1001 repetitions: refused"
 exigences: [BRIEF-TEST-7, BRIEF-TEST-6]
 cibles:
   nos:

@@ -122,6 +122,15 @@ pub enum Trigger {
     /// of an operation ("after receipt of `commit`, before the response") come
     /// in J2 (WP203, WP223).
     Operation(String),
+    /// On a chosen operation whose received message contains a given text
+    /// (for example an `edit-config` that writes a given value). Evaluated by
+    /// [`FailuresState::on_message_content`]; never true for [`FailuresState::on_message`].
+    Content {
+        /// Local name of the operation.
+        operation: String,
+        /// Text that the XML of the message must contain (non-empty).
+        contains: String,
+    },
     /// After `n` accepted connections (per-simulator counter): the `n+1`-th triggers,
     /// at the moment of the connection.
     AfterConnections(u64),
@@ -247,12 +256,28 @@ impl FailuresState {
     /// assert!(e.on_message("commit").is_none());
     /// ```
     pub fn on_message(&mut self, operation: &str) -> Option<Effect> {
+        self.on_message_content(operation, "")
+    }
+
+    /// Like [`FailuresState::on_message`], with the XML of the message so that a
+    /// `Trigger::Content` fault can match its text.
+    ///
+    /// ```no_run
+    /// use nos_testkit::sim_behaviors::FailuresState;
+    /// let mut e = FailuresState::new(&[]);
+    /// assert!(e.on_message_content("edit-config", "<rpc/>").is_none());
+    /// ```
+    pub fn on_message_content(&mut self, operation: &str, xml: &str) -> Option<Effect> {
         let prior = self.messages;
         self.messages = self.messages.saturating_add(1);
         self.first_one(|d, e| match d {
             Trigger::Always => *e != Effect::RefuseConnection,
             Trigger::AfterMessages(n) => prior >= *n,
             Trigger::Operation(name) => name == operation,
+            Trigger::Content {
+                operation: name,
+                contains,
+            } => name == operation && !contains.is_empty() && xml.contains(contains.as_str()),
             Trigger::AfterConnections(_) | Trigger::Step { .. } => false,
         })
     }
@@ -1042,6 +1067,26 @@ mod tests {
         let mut e = FailuresState::new(&[p]);
         assert_eq!(e.on_message("get"), Some(Effect::Silent));
         assert_eq!(e.on_message("get"), None);
+    }
+
+    #[test]
+    fn content_trigger_requires_operation_and_text() {
+        let p = Failure {
+            trigger: Trigger::Content {
+                operation: "edit-config".into(),
+                contains: "refused".into(),
+            },
+            effect: Effect::Silent,
+            repetition: Repetition::Always,
+        };
+        let mut e = FailuresState::new(&[p]);
+        assert_eq!(e.on_message("edit-config"), None);
+        assert_eq!(e.on_message_content("edit-config", "<a>fine</a>"), None);
+        assert_eq!(e.on_message_content("commit", "<a>refused</a>"), None);
+        assert_eq!(
+            e.on_message_content("edit-config", "<a>refused</a>"),
+            Some(Effect::Silent)
+        );
     }
 
     #[test]

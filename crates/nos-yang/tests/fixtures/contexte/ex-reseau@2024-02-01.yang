@@ -11,7 +11,7 @@ module ex-reseau {
     revision-date 2024-02-01;
   }
 
-  organization "Modules d'exemple inventés pour les tests de nos-yang";
+  organization "Example modules invented for the nos-yang tests";
   description "Petit modèle réseau de test (contenu inventé).";
 
   revision 2024-02-01 {
@@ -125,7 +125,7 @@ module ex-reseau {
     }
 
     container surveillance {
-      presence "Active la surveillance";
+      presence "Enables monitoring";
       leaf seuil {
         type uint8;
         mandatory true;

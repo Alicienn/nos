@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_sans_cible
-description: "Étape gnmi sans cible"
+description: "gnmi step without target"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

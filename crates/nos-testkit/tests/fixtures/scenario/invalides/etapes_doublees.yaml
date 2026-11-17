@@ -1,6 +1,6 @@
 version: 1
 name: etapes_doublees
-description: Deux étapes portent le même nom (défaut sémantique)
+description: Two steps carry the same name (semantic defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

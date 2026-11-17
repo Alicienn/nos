@@ -707,6 +707,9 @@ def _change_variables(mapping: RestMapping, steps: list[tuple[str, dict[str, str
             value = _decode(value_json.encode("utf-8"), MAX_RESPONSE_BYTES, MAX_RESPONSE_DEPTH)
         except UnicodeEncodeError:
             raise ValidationFailed(f"{resource.path}: the change value is not valid UTF-8") from None
+        # NOS encodes a list entry as RFC 7951 does: an array holding that one entry.
+        if isinstance(value, list) and len(value) == 1 and steps and steps[-1][1]:
+            value = value[0]
         if not isinstance(value, dict):
             raise ValidationFailed(f"{resource.path}: the change value must be a JSON object")
         typed = bool(resource.leaves)
@@ -729,6 +732,72 @@ def _plan_order(change: Change) -> tuple[Any, ...]:
     is_delete = change.op in (ChangeOp.DELETE, ChangeOp.REMOVE)
     depth = len(steps)
     return (1 if is_delete else 0, -depth if is_delete else depth, change.path, int(change.op), change.value_json)
+
+
+def _identity(steps: list[tuple[str, dict[str, str]]]) -> tuple[Any, ...]:
+    return tuple((name, tuple(sorted(keys.items()))) for name, keys in steps)
+
+
+def _parent_path(path: str, steps: list[tuple[str, dict[str, str]]]) -> str:
+    """The instance identifier of the node that holds the last step of `path`."""
+    wanted = _identity(steps[:-1])
+    cut = path.rfind("/")
+    while cut > 0:
+        try:
+            if _identity(parse_instance_path(path[:cut])) == wanted:
+                return path[:cut]
+        except ValidationFailed:
+            pass
+        cut = path.rfind("/", 0, cut)
+    raise ValidationFailed("malformed instance identifier")
+
+
+def _desired_node(desired: dict[str, Any] | None, steps: list[tuple[str, dict[str, str]]]) -> dict[str, Any]:
+    node: Any = desired
+    for name, keys in steps:
+        short = name.rsplit(":", 1)[-1]
+        found = None
+        if isinstance(node, dict):
+            found = next((v for k, v in node.items() if k.rsplit(":", 1)[-1] == short), None)
+        if keys and isinstance(found, list):
+            found = next(
+                (
+                    item
+                    for item in found
+                    if isinstance(item, dict) and all(str(item.get(k)) == v for k, v in keys.items())
+                ),
+                None,
+            )
+        node = found
+    if not isinstance(node, dict):
+        raise ValidationFailed("a leaf change needs the wanted configuration of its entry, which was not given")
+    return node
+
+
+def lift_leaf_changes(mapping: RestMapping, changes: list[Change], desired: dict[str, Any] | None) -> list[Change]:
+    """Turn the changes of single leaves into one `replace` of the entry that holds them.
+
+    A service updates a whole resource, not one field, so a leaf change is sent as the wanted entry. A leaf
+    change under an entry that is itself created, replaced or deleted by the same diff is absorbed by it.
+    """
+    parsed = [(change, parse_instance_path(change.path)) for change in changes]
+    entries = {_identity(steps) for _change, steps in parsed if any(r.path == plain_path(steps) for r in mapping.resources)}
+    result: list[Change] = []
+    lifted: dict[tuple[Any, ...], Change] = {}
+    for change, steps in parsed:
+        parent = steps[:-1]
+        owner = next((r for r in mapping.resources if parent and r.path == plain_path(parent)), None)
+        leaf = steps[-1][0].rsplit(":", 1)[-1]
+        if any(r.path == plain_path(steps) for r in mapping.resources) or owner is None or leaf not in owner.leaves:
+            result.append(change)
+            continue
+        key = _identity(parent)
+        if key in entries or key in lifted:
+            continue
+        node = _desired_node(desired, parent)
+        lifted[key] = Change(_parent_path(change.path, steps), ChangeOp.REPLACE, json.dumps(node), change.order)
+        result.append(lifted[key])
+    return result
 
 
 def diff_to_requests(mapping: RestMapping, changes: list[Change], base_url: str) -> list[RestRequest]:

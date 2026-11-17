@@ -1,6 +1,6 @@
 version: 1
 name: variable_env
-description: Références ${VAR} résolues à l'exécution seulement ; le contrôle statique ne lit pas l'environnement
+description: ${VAR} references resolved at run time only; the static check does not read the environment
 exigences: [BRIEF-TEST-4, BRIEF-SEC-5]
 cibles:
   nso:

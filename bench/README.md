@@ -1,41 +1,41 @@
-# bench/ : mesures de performance
+# bench/: performance measurements
 
-Ce dossier porte les objectifs chiffrés du brief, les scénarios de mesure et les résultats.
-Les mesures de J0 portent sur l'**outillage** (le simulateur d'équipements de `nos-testkit`) :
-elles ne disent rien des performances du produit. Les mesures du produit s'y ajoutent jalon par
+This folder holds the brief's numeric objectives, the measurement scenarios and the results.
+The J0 measurements concern the **tooling** (the device simulator of `nos-testkit`):
+they say nothing about the product's performance. Product measurements are added milestone by
 
-## Contenu
+## Contents
 
-- `objectifs.yaml` : les 13 objectifs du brief (`id`, `description`, `mesure`, `seuil`, `unite`, `sens`, `jalon`).
-- `scenarios/petit.yaml` : mesures rejouées à chaque fusion (moins de 2 minutes). `scenarios/gros.yaml` : mêmes types à plus grande échelle, chaque nuit (moins de 30 minutes).
-- `resultats/` : voir `resultats/README.md`.
+- `objectifs.yaml`: the 13 objectives of the brief (`id`, `description`, `mesure`, `seuil`, `unite`, `sens`, `jalon`).
+- `scenarios/petit.yaml`: measurements replayed at every merge (under 2 minutes). `scenarios/gros.yaml`: the same types at a larger scale, every night (under 30 minutes).
+- `resultats/`: see `resultats/README.md`.
 
 ## Format
 
-Scénario : clé `mesures`, liste de `{id, type, parametres, repetitions}`. Types de J0 :
-`demarrage_flotte` et `memoire_flotte` (`nombre`, `lignes`), `traitement_get_config` et
-`traitement_edit_config` (`lignes`). Chaque mesure fait une répétition de chauffe non comptée,
-puis `repetitions` échantillons.
+Scenario: key `mesures`, a list of `{id, type, parametres, repetitions}`. J0 types:
+`demarrage_flotte` and `memoire_flotte` (`nombre`, `lignes`), `traitement_get_config` and
+`traitement_edit_config` (`lignes`). Each measurement does one uncounted warm-up repetition,
+then `repetitions` samples.
 
-Résultats : `profile`, `machine`, `commit`, `mesures` (`id`, `unite`, `sens`, `echantillons`),
-triées par `id`. Pas de date : deux écritures du même contenu donnent les mêmes octets.
+Results: `profile`, `machine`, `commit`, `mesures` (`id`, `unite`, `sens`, `echantillons`),
+sorted by `id`. No date: two writes of the same content give the same bytes.
 
-## Commandes
+## Commands
 
 ```sh
 cargo run --release -p nos-testkit --bin nos-bench -- --petit
 cargo run --release -p nos-testkit --bin nos-bench -- --gros --machine banc-1
 ```
 
-Options : `--scenarios`, `--sortie` (défaut `bench/resultats/local/<profile>.yaml`),
-`--reference` (défaut : `bench/resultats/j<N>/<profile>.yaml` au plus grand `N`),
-`--machine` (défaut : variable `NOS_BENCH_MACHINE`, sinon le nom d'hôte), `--commit`.
+Options: `--scenarios`, `--sortie` (default `bench/resultats/local/<profile>.yaml`),
+`--reference` (default: `bench/resultats/j<N>/<profile>.yaml` with the largest `N`),
+`--machine` (default: the `NOS_BENCH_MACHINE` variable, otherwise the host name), `--commit`.
 
-Codes de sortie : 0 aucun recul (ou aucune référence), 1 recul, 2 usage ou erreur, 3 référence
-incompatible.
+Exit codes: 0 no regression (or no reference), 1 regression, 2 usage or error, 3 incompatible
+reference.
 
-## Règle des 5 %
+## The 5% rule
 
-Les médianes sont comparées à la référence. Un écart strictement supérieur à 5 % dans le mauvais
-sens, ou une mesure disparue, est un recul et bloque la fusion. La référence doit venir de la
-**même machine** et du même profile, sinon code 3 : la CI doit utiliser un exécuteur dédié, toujours le même.
+Medians are compared with the reference. A difference strictly greater than 5% in the wrong
+direction, or a measurement that disappeared, is a regression and blocks the merge. The reference must come from the
+**same machine** and the same profile, otherwise exit code 3: CI must use a dedicated runner, always the same one.

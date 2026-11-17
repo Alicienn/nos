@@ -43,7 +43,7 @@ class ErreurPont(Exception):
         self.trace = trace
 
     def __str__(self):
-        return self.message or self.class_name or "erreur du pont"
+        return self.message or self.class_name or "bridge error"
 
 
 def bridge_address():
@@ -51,7 +51,7 @@ def bridge_address():
     address = _os.environ.get(VARIABLE_ADDRESS)
     if not address:
         from ncs.maagic import Error
-        raise Error("variable NOS_PONT_ADRESSE absente")
+        raise Error("variable NOS_PONT_ADRESSE missing")
     return address if address.startswith("unix:") else "unix:" + address
 
 
@@ -63,7 +63,7 @@ def read_token():
             value = _os.environ.pop(VARIABLE_TOKEN, None)
             if not value:
                 from ncs.maagic import Error
-                raise Error("variable NOS_PONT_JETON absente")
+                raise Error("variable NOS_PONT_JETON missing")
             _token = value
         return _token
 
@@ -115,7 +115,7 @@ def convert_error(error):
     code = getattr(error, "code", 0)
     if code == 0 and not getattr(error, "message", "") and not getattr(error, "class_name", ""):
         return None
-    message = getattr(error, "message", "") or getattr(error, "class_name", "") or "erreur du pont"
+    message = getattr(error, "message", "") or getattr(error, "class_name", "") or "bridge error"
     from ncs.maagic import Error
     if code == 2:
         from ncs.maapi import ConflictError
@@ -161,15 +161,15 @@ class ClientPont(object):
             response = appel(request, timeout=timeout, metadata=((TOKEN_METADATA, self._token),))
         except self._grpc.RpcError as error:
             code = error.code()
-            details = "echec de l'appel au pont"
+            details = "bridge call failed"
             if code == self._grpc.StatusCode.UNAVAILABLE:
                 raise ConnectionError(details) from None
             if code == self._grpc.StatusCode.DEADLINE_EXCEEDED:
                 raise TimeoutError(details) from None
             from ncs.maagic import Error
             if code == self._grpc.StatusCode.UNAUTHENTICATED:
-                raise Error("jeton refuse par le serveur") from None
-            raise Error("appel du pont refuse (%s)" % getattr(code, "name", "protocole")) from None
+                raise Error("token refused by the server") from None
+            raise Error("bridge call refused (%s)" % getattr(code, "name", "protocole")) from None
         business = convert_error(getattr(response, "error", None))
         if business is not None:
             raise business

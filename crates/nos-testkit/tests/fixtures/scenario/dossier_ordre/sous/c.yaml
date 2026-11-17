@@ -1,2 +1,2 @@
-ceci: [n'est pas du YAML valide
-  et le sous-dossier ne doit jamais être lu (charger_dossier n'est pas récursif)
+this: [is not valid YAML
+  and the subfolder must never be read (charger_dossier is not recursive)

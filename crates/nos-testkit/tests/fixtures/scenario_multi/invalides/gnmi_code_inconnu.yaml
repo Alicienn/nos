@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_code_inconnu
-description: "Code gRPC attendu inconnu"
+description: "Unknown expected gRPC code"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

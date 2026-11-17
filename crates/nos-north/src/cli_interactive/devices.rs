@@ -26,6 +26,14 @@ pub enum DeviceLine {
     Removal(DeviceId),
     /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
+    /// `devices device <id> generate-profile <profile-name>`: reads the device and writes a
+    /// proposed declarative profile on the server (immediate, needs the write right).
+    GenerateProfile {
+        /// Device to read.
+        id: DeviceId,
+        /// Name of the profile to write (`[a-z0-9][a-z0-9-]*`, 63 characters at most).
+        name: String,
+    },
 }
 
 /// A field of the record.
@@ -39,6 +47,18 @@ pub enum DeviceField {
     Profile(String),
     /// `identifiers <variable user> <variable word de password>`.
     Credentials(String, String),
+}
+
+/// True if `name` is a profile name: `[a-z0-9][a-z0-9-]*`, 63 characters at most.
+pub fn valid_profile_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes.len() <= 63
 }
 
 /// True if `name` is an environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, 64 characters at most.
@@ -131,7 +151,7 @@ pub fn completer_equipements(
         }
         let mut actions = vec!["check-sync", "compare-config"];
         if permitted_writing {
-            actions.extend(["ssh", "sync-from"]);
+            actions.extend(["ssh", "sync-from", "generate-profile"]);
         }
         proposals.extend(complete(&actions, path_prefix, ProposalKind::Command));
         return Some(proposals);
@@ -290,7 +310,7 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     let word = word?;
     let kind = match word.as_str() {
         "address" | "port" | "profil" | "identifiants" | "ssh" | "sync-from" | "check-sync"
-        | "compare-config" => word.as_str(),
+        | "compare-config" | "generate-profile" => word.as_str(),
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
@@ -342,6 +362,17 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                 DeviceRequest::RecoverHostKeys(ident),
             )),
             _ => Err(usage("devices device <nom> ssh fetch-host-keys")),
+        },
+        "generate-profile" => match args {
+            [name] if valid_profile_name(name) => Ok(DeviceLine::GenerateProfile {
+                id: ident,
+                name: (*name).to_owned(),
+            }),
+            [_] => Err(
+                "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus, commence par une lettre minuscule ou un chiffre)"
+                    .to_owned(),
+            ),
+            _ => Err(usage("devices device <nom> generate-profile <nom-profil>")),
         },
         "sync-from" | "check-sync" | "compare-config" if !args.is_empty() => {
             Err(usage(&format!("devices device <nom> {kind}")))

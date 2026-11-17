@@ -1,6 +1,6 @@
 version: 1
 name: cible_inconnue
-description: Une étape vise une cible qui n'est pas déclarée (défaut sémantique)
+description: A step targets a target that is not declared (semantic defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_sous_commande_inconnue
-description: "Sous-commande gnmi inconnue"
+description: "Unknown gnmi subcommand"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:

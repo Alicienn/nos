@@ -1,6 +1,6 @@
 version: 1
 name: comparer_deux_simulateurs
-description: Deux simulateurs recoivent la meme edition, leurs captures sont comparees.
+description: Two simulators receive the same edit, their captures are compared.
 exigences: [BRIEF-TEST-5, BRIEF-BANC-3]
 banc: false
 cibles:

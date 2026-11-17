@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Mesure 20 applications CLI nos-server sur un simulateur NETCONF local sans latence.
+"""Measures 20 nos-server CLI applications on a local NETCONF simulator without latency.
 
-Linux/WSL seulement. L'identifiant NOS_SIM_UTILISATEUR et le secret
-NOS_SIM_MOT_DE_PASSE sont lus dans l'environnement. Les valeurs de repli
-"bench" et "local-only" sont factices et réservées au simulateur local.
-Le champ JSON `version` est le commit HEAD au démarrage de la mesure.
+Linux/WSL only. The identifier NOS_SIM_UTILISATEUR and the secret
+NOS_SIM_MOT_DE_PASSE are read from the environment. The fallback values
+"bench" and "local-only" are fake and reserved to the local simulator.
+The JSON field `version` is the HEAD commit at the start of the measurement.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def run(args: list[str], *, cwd: pathlib.Path = ROOT, env: dict[str, str] | None
                             check=False, timeout=timeout)
     if result.returncode:
         raise RuntimeError(
-            f"commande en échec ({result.returncode}): {' '.join(args)}\n"
+            f"command failed ({result.returncode}): {' '.join(args)}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return result.stdout
@@ -126,7 +126,7 @@ def main() -> None:
             while time.monotonic() < deadline:
                 if sim_build.poll() is not None:
                     out, err = sim_build.communicate()
-                    raise RuntimeError(f"simulateur local terminé au démarrage\n{out}\n{err}")
+                    raise RuntimeError(f"local simulator terminated at startup\n{out}\n{err}")
                 ready = subprocess.run(["bash", "-lc", f"</dev/tcp/127.0.0.1/{port}"], capture_output=True)
                 if ready.returncode == 0:
                     # stdout is emitted after the bind; read the first line without waiting for the process to end.
@@ -139,7 +139,7 @@ def main() -> None:
                     break
                 time.sleep(0.1)
             if not fingerprint:
-                raise RuntimeError("le simulateur local n'a pas démarré dans les 180 secondes")
+                raise RuntimeError("the local simulator did not start within 180 seconds")
 
             data = temp / "donnees"
             cache = pathlib.Path(cache_temp.name)

@@ -1,14 +1,14 @@
-"""Collecte des citations d'exigences dans le dépôt (WP012).
+"""Collection of the requirement citations in the repository (WP012).
 
-Une citation est un commentaire de début de ligne :
+A citation is a comment at the start of a line:
 
-- Rust    : ``//`` suivi de ``exigence: <ID>[, <ID>...]`` ou de ``exigence-na: <ID> <raison>`` ;
-- Python  : même chose avec ``#`` ;
-- scénario YAML : la liste ``exigences:`` en tête de fichier (colonne 0) et les commentaires ``#``.
+- Rust    : ``//`` followed by ``exigence: <ID>[, <ID>...]`` or by ``exigence-na: <ID> <reason>``;
+- Python  : the same with ``#``;
+- YAML scenario: the ``exigences:`` list at the top of the file (column 0) and the ``#`` comments.
 
-Seuls les commentaires qui commencent la ligne (après les blancs) comptent : un texte de ce genre dans une
-chaîne de caractères n'est jamais une citation. Ce module ne contrôle pas les identifiants (c'est le rôle de
-``rapport.py``) ; il renvoie ce qu'il a lu, avec fichier et ligne. Bibliothèque standard seulement.
+Only comments that start the line (after whitespace) count: text of this kind inside a string is never
+a citation. This module does not check the identifiers (that is the job of ``rapport.py``); it returns
+what it read, with file and line. Standard library only.
 """
 
 from __future__ import annotations
@@ -19,167 +19,168 @@ import sys
 from pathlib import Path
 from typing import Iterable, NamedTuple
 
-EXIGENCE = "exigence"
-EXIGENCE_NA = "exigence-na"
-SANS_EXIGENCE = "sans-exigence"  # « aucune exigence » écrit hors de `outils/` : erreur
-# Valeurs qui disent « ce test ne couvre aucune exigence » (usage existant dans les tests de WP003) ;
-# admises seulement dans les fichiers sous `outils/`.
-AUCUNE = {"—", "–", "-", "aucune"}
+REQUIREMENT = "exigence"
+REQUIREMENT_NA = "exigence-na"
+NO_REQUIREMENT = "no-requirement"  # "no requirement" written outside `outils/`: error
+# Values that say "this test covers no requirement" (existing usage in the WP003 tests); only accepted
+# in files under `outils/`. The marker words are the ones already used in the repository's tests.
+NONE_VALUES = {"—", "–", "-", "aucune"}
 
 
-def est_test(fichier: str) -> bool:
-    """Vrai si une citation dans ce fichier (chemin relatif) vaut couverture : un test, pas du code de production.
+def is_test(file: str) -> bool:
+    """True if a citation in this file (relative path) counts as coverage: a test, not production code.
 
-    Couvrent : `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`, `outils/**/test_*.py` et
-    `crates/nos-compat/python/tests/**`. Tout `crates/**/src/**` est du code de production (les modules
-    `#[cfg(test)]` de `src/` ne sont pas distingués).
+    These cover: `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`, `outils/**/test_*.py` and
+    `crates/nos-compat/python/tests/**`. Everything in `crates/**/src/**` is production code (the
+    `#[cfg(test)]` modules of `src/` are not distinguished).
     """
-    if "/src/" in fichier:
+    if "/src/" in file:
         return False
-    return fichier.startswith(("crates/", "fuzz/", "tests/", "outils/"))
+    return file.startswith(("crates/", "fuzz/", "tests/", "outils/"))
 
-# Emplacements des citations, relatifs à la racine du dépôt (FIXÉ par la spec de WP012).
-MOTIFS = {
+# Locations of the citations, relative to the repository root (FIXED by the WP012 spec).
+PATTERNS = {
     "rust": ["crates/**/tests/**/*.rs", "crates/**/src/**/*.rs", "fuzz/fuzz_targets/*.rs"],
     "python": ["outils/**/test_*.py", "crates/nos-compat/python/tests/**/*.py"],
     "yaml": ["tests/bout-en-bout/**/*.yaml"],
 }
 
-_MARQUE = {"rust": r"//[/!]*", "python": r"#", "yaml": r"#"}
-_RE_COMMENTAIRE = {
-    sorte: re.compile(rf"^\s*{marque}\s*exigence(-na)?\s*:\s*(.*?)\s*$") for sorte, marque in _MARQUE.items()
+_MARK = {"rust": r"//[/!]*", "python": r"#", "yaml": r"#"}
+_RE_COMMENT = {
+    kind: re.compile(rf"^\s*{mark}\s*exigence(-na)?\s*:\s*(.*?)\s*$") for kind, mark in _MARK.items()
 }
-_RE_CLE_EXIGENCES = re.compile(r"^exigences:\s*(.*?)\s*$")
-_RE_ELEMENT_BLOC = re.compile(r"^\s+-\s*(.*?)\s*$")
+# Key of the spec headers (specs are written in French and keep this key).
+_RE_REQUIREMENTS_KEY = re.compile(r"^exigences:\s*(.*?)\s*$")
+_RE_BLOCK_ITEM = re.compile(r"^\s+-\s*(.*?)\s*$")
 
 
 class Citation(NamedTuple):
-    """Une citation relevée : identifiant (ou référence), sorte, emplacement et raison (``exigence-na``)."""
+    """A citation found: identifier (or reference), kind, location and reason (``exigence-na``)."""
 
     id: str
-    sorte: str  # EXIGENCE ou EXIGENCE_NA
-    fichier: str  # chemin relatif à la racine, séparateur « / »
-    ligne: int
-    raison: str = ""
+    kind: str  # REQUIREMENT or REQUIREMENT_NA
+    file: str  # path relative to the root, separator "/"
+    line: int
+    reason: str = ""
 
 
-def charger_ids():
-    """Charge ``outils/exigences/ids.py`` par son chemin (module partagé de WP009, jamais recopié)."""
-    nom = "nos_exigences_ids"
-    if nom in sys.modules:
-        return sys.modules[nom]
-    chemin = Path(__file__).resolve().parent.parent / "exigences" / "ids.py"
-    spec = importlib.util.spec_from_file_location(nom, chemin)
-    if spec is None or spec.loader is None:  # pragma: no cover - dépôt incomplet
-        raise ImportError(f"ids.py introuvable : {chemin}")
+def load_ids():
+    """Load ``outils/exigences/ids.py`` by its path (shared WP009 module, never copied)."""
+    name = "nos_requirements_ids"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent.parent / "exigences" / "ids.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:  # pragma: no cover - incomplete repository
+        raise ImportError(f"ids.py not found: {path}")
     module = importlib.util.module_from_spec(spec)
-    sys.modules[nom] = module  # nécessaire aux dataclasses du module
+    sys.modules[name] = module  # needed by the dataclasses of the module
     spec.loader.exec_module(module)
     return module
 
 
-def _sans_commentaire(texte: str) -> str:
-    return re.sub(r"\s+#.*$", "", texte).strip()
+def _without_comment(text: str) -> str:
+    return re.sub(r"\s+#.*$", "", text).strip()
 
 
-def _nettoyer(element: str) -> str:
-    return element.strip().strip("'\"").strip()
+def _clean(item: str) -> str:
+    return item.strip().strip("'\"").strip()
 
 
-def liste_exigences(lignes: list[str]) -> tuple[int, list[str]] | None:
-    """Lit le champ ``exigences:`` (colonne 0) d'une liste de lignes : forme ``[a, b]`` ou liste à tirets.
+def requirements_list(lines: list[str]) -> tuple[int, list[str]] | None:
+    """Read the ``exigences:`` field (column 0) of a list of lines: form ``[a, b]`` or dash list.
 
-    Renvoie ``(numéro de ligne, éléments)`` pour la première occurrence, ou ``None`` s'il n'y en a pas.
+    Returns ``(line number, items)`` for the first occurrence, or ``None`` if there is none.
     """
-    for i, ligne in enumerate(lignes):
-        m = _RE_CLE_EXIGENCES.match(ligne)
+    for i, line in enumerate(lines):
+        m = _RE_REQUIREMENTS_KEY.match(line)
         if not m:
             continue
-        reste = _sans_commentaire(m.group(1))
-        if reste.startswith("["):
-            tampon = reste
+        rest = _without_comment(m.group(1))
+        if rest.startswith("["):
+            buffer = rest
             j = i
-            while "]" not in tampon and j + 1 < len(lignes):
+            while "]" not in buffer and j + 1 < len(lines):
                 j += 1
-                tampon += " " + _sans_commentaire(lignes[j])
-            interieur = tampon[1 : tampon.index("]")] if "]" in tampon else tampon[1:]
-            elements = [_nettoyer(e) for e in interieur.split(",")]
-            return i + 1, [e for e in elements if e]
-        if reste == "":
-            elements = []
+                buffer += " " + _without_comment(lines[j])
+            inside = buffer[1 : buffer.index("]")] if "]" in buffer else buffer[1:]
+            items = [_clean(e) for e in inside.split(",")]
+            return i + 1, [e for e in items if e]
+        if rest == "":
+            items = []
             j = i + 1
-            while j < len(lignes):
-                mb = _RE_ELEMENT_BLOC.match(lignes[j])
+            while j < len(lines):
+                mb = _RE_BLOCK_ITEM.match(lines[j])
                 if not mb:
-                    if lignes[j].strip() == "" or lignes[j].lstrip().startswith("#"):
+                    if lines[j].strip() == "" or lines[j].lstrip().startswith("#"):
                         j += 1
                         continue
                     break
-                elements.append(_nettoyer(_sans_commentaire(mb.group(1))))
+                items.append(_clean(_without_comment(mb.group(1))))
                 j += 1
-            return i + 1, [e for e in elements if e]
-        return i + 1, [_nettoyer(reste)]
+            return i + 1, [e for e in items if e]
+        return i + 1, [_clean(rest)]
     return None
 
 
-def citations_des_lignes(lignes: Iterable[str], sorte_fichier: str, fichier: str) -> list[Citation]:
-    """Relève les citations d'un fichier déjà lu ligne par ligne (``sorte_fichier`` : rust, python, yaml)."""
-    lignes = list(lignes)
-    trouvees: list[Citation] = []
-    motif = _RE_COMMENTAIRE[sorte_fichier]
-    for no, ligne in enumerate(lignes, start=1):
-        m = motif.match(ligne)
+def citations_from_lines(lines: Iterable[str], file_kind: str, file: str) -> list[Citation]:
+    """Collect the citations of a file already read line by line (``file_kind``: rust, python, yaml)."""
+    lines = list(lines)
+    found: list[Citation] = []
+    pattern = _RE_COMMENT[file_kind]
+    for no, line in enumerate(lines, start=1):
+        m = pattern.match(line)
         if not m:
             continue
-        valeur = m.group(2)
-        if valeur in AUCUNE:  # « aucune exigence » écrit explicitement
-            if not fichier.startswith("outils/"):  # admis seulement dans les outils
-                trouvees.append(Citation("", SANS_EXIGENCE, fichier, no))
+        value = m.group(2)
+        if value in NONE_VALUES:  # "no requirement" written explicitly
+            if not file.startswith("outils/"):  # only accepted in the tools
+                found.append(Citation("", NO_REQUIREMENT, file, no))
             continue
-        if m.group(1):  # exigence-na: <ID> <raison>
-            morceaux = valeur.split(None, 1)
-            identifiant = morceaux[0] if morceaux else ""
-            raison = morceaux[1].strip() if len(morceaux) > 1 else ""
-            trouvees.append(Citation(identifiant, EXIGENCE_NA, fichier, no, raison))
+        if m.group(1):  # exigence-na: <ID> <reason>
+            pieces = value.split(None, 1)
+            identifier = pieces[0] if pieces else ""
+            reason = pieces[1].strip() if len(pieces) > 1 else ""
+            found.append(Citation(identifier, REQUIREMENT_NA, file, no, reason))
         else:
-            identifiants = [e for e in re.split(r"[,\s]+", valeur) if e]
-            if not identifiants:
-                trouvees.append(Citation("", EXIGENCE, fichier, no))
-            for identifiant in identifiants:
-                trouvees.append(Citation(identifiant, EXIGENCE, fichier, no))
-    if sorte_fichier == "yaml":
-        entete = liste_exigences(lignes)
-        if entete is not None:
-            no, elements = entete  # `exigences: []` ne donne aucune citation, sans erreur
-            for identifiant in elements:
-                trouvees.append(Citation(identifiant, EXIGENCE, fichier, no))
-    return trouvees
+            identifiers = [e for e in re.split(r"[,\s]+", value) if e]
+            if not identifiers:
+                found.append(Citation("", REQUIREMENT, file, no))
+            for identifier in identifiers:
+                found.append(Citation(identifier, REQUIREMENT, file, no))
+    if file_kind == "yaml":
+        header = requirements_list(lines)
+        if header is not None:
+            no, items = header  # `exigences: []` gives no citation, without error
+            for identifier in items:
+                found.append(Citation(identifier, REQUIREMENT, file, no))
+    return found
 
 
-def fichiers_a_lire(racine: Path) -> list[tuple[Path, str]]:
-    """Fichiers qui portent des citations, triés, sans doublon : ``[(chemin, sorte)]``."""
-    racine = Path(racine)
-    vus: set[Path] = set()
-    resultat: list[tuple[Path, str]] = []
-    for sorte, motifs in MOTIFS.items():
-        for motif in motifs:
-            for chemin in sorted(racine.glob(motif)):
-                if chemin.is_file() and chemin not in vus:
-                    vus.add(chemin)
-                    resultat.append((chemin, sorte))
-    resultat.sort(key=lambda t: t[0].relative_to(racine).as_posix())
-    return resultat
+def files_to_read(root: Path) -> list[tuple[Path, str]]:
+    """Files that carry citations, sorted, without duplicates: ``[(path, kind)]``."""
+    root = Path(root)
+    seen: set[Path] = set()
+    result: list[tuple[Path, str]] = []
+    for kind, patterns in PATTERNS.items():
+        for pattern in patterns:
+            for path in sorted(root.glob(pattern)):
+                if path.is_file() and path not in seen:
+                    seen.add(path)
+                    result.append((path, kind))
+    result.sort(key=lambda t: t[0].relative_to(root).as_posix())
+    return result
 
 
-def collecter(racine: Path) -> list[Citation]:
-    """Toutes les citations du dépôt, dans l'ordre (fichier, ligne). Un fichier illisible est ignoré."""
-    racine = Path(racine)
-    toutes: list[Citation] = []
-    for chemin, sorte in fichiers_a_lire(racine):
-        relatif = chemin.relative_to(racine).as_posix()
+def collect(root: Path) -> list[Citation]:
+    """All the citations of the repository, in (file, line) order. An unreadable file is ignored."""
+    root = Path(root)
+    everything: list[Citation] = []
+    for path, kind in files_to_read(root):
+        relative = path.relative_to(root).as_posix()
         try:
-            with open(chemin, encoding="utf-8", errors="replace") as flux:
-                toutes += citations_des_lignes(flux, sorte, relatif)
+            with open(path, encoding="utf-8", errors="replace") as stream:
+                everything += citations_from_lines(stream, kind, relative)
         except OSError:
             continue
-    return toutes
+    return everything

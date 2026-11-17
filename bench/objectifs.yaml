@@ -1,90 +1,91 @@
 # Performance targets of the brief (v1.0). The values come from the brief; none is invented.
 objectifs:
   - id: BRIEF-PERF-1
-    description: Vérifier les écarts de 10 000 équipements inchangés prend au plus 120 secondes.
+    description: Checking drift on 10,000 unchanged devices takes at most 120 seconds.
     mesure: ecarts_10000_inchanges
     seuil: 120
     unite: s
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-2
-    description: Synchroniser 1 000 équipements de 50 000 lignes chacun prend au plus 600 secondes.
+    description: Synchronizing 1,000 devices of 50,000 lines each takes at most 600 seconds.
     mesure: synchro_1000x50000_lignes
     seuil: 600
     unite: s
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-2
-    description: Le surcoût propre à l'outil pendant la synchronisation reste sous 10 % du temps total.
+    description: The tool's own overhead during synchronization stays under 10% of the total time.
     mesure: synchro_surcout_outil
     seuil: 10
     unite: "%"
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-3
-    description: Une petite transaction ajoute au plus 50 millisecondes de surcoût.
+    description: A small transaction adds at most 50 milliseconds of overhead.
     mesure: transaction_petite_surcout
     seuil: 50
     unite: ms
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-4
-    description: Déployer un service sur 500 équipements prend au plus 180 secondes.
+    description: Deploying a service on 500 devices takes at most 180 seconds.
     mesure: service_deploiement_500
     seuil: 180
     unite: s
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-5
-    description: Modifier un paramètre d'un service sur 500 équipements prend au plus 30 secondes.
+    description: Changing one parameter of a service on 500 devices takes at most 30 seconds.
     mesure: service_modif_parametre_500
     seuil: 30
     unite: s
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-5
-    description: Une modification de service ne touche aucun équipement non concerné.
+    description: A service change touches no device that is not concerned.
     mesure: service_modif_equipements_non_concernes_touches
     seuil: 0
     unite: nombre
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-6
-    description: Le démarrage avec 10 000 équipements prend au plus 30 secondes.
+    description: Starting with 10,000 devices takes at most 30 seconds.
     mesure: demarrage_10000
     seuil: 30
     unite: s
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-7
-    description: Une mise à jour de structure ne provoque aucune coupure de service.
+    description: A schema update causes no service interruption.
     mesure: maj_structure_coupures
     seuil: 0
     unite: nombre
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-8
-    description: La mémoire résidente ne dépasse jamais le plafond réglé (excès égal à zéro).
+    description: Resident memory never exceeds the configured cap (excess equal to zero).
     mesure: memoire_depassement_plafond
     seuil: 0
     unite: octets
     direction: plus_petit_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
-    description: La vérification des écarts est au moins 5 fois plus rapide que NSO.
+    description: Drift checking is at least 5 times faster than with NSO.
     mesure: nso_ratio_ecarts
     seuil: 5
     unite: ratio
     direction: plus_grand_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
-    description: La modification de service est au moins 5 fois plus rapide que NSO.
+    description: Changing a service is at least 5 times faster than with NSO.
     mesure: nso_ratio_modif_service
     seuil: 5
     unite: ratio
     direction: plus_grand_meilleur
     jalon: J8
   - id: BRIEF-PERF-9
+    description: All the other measurements are at least as fast as with NSO.
     mesure: nso_ratio_minimum_autres
     seuil: 1
     unite: ratio

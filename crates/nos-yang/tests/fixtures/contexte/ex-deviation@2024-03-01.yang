@@ -8,7 +8,7 @@ module ex-deviation {
     revision-date 2024-02-01;
   }
 
-  description "Déviations du modèle réseau de test (contenu inventé).";
+  description "Deviations of the test network model (invented content).";
 
   revision 2024-03-01 {
     description "Révision de test.";
