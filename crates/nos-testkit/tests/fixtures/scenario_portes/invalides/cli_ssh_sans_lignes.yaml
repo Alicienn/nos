@@ -1,6 +1,6 @@
 version: 1
 name: cli_ssh_sans_lignes
-description: Champ obligatoire lignes absent
+description: Required field lignes missing
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

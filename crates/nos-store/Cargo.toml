@@ -1,6 +1,6 @@
 [package]
 name = "nos-store"
-description = "Stockage transactionnel (redb), historique, empreintes, audit, export Git, réplication Raft"
+description = "Transactional storage (redb), history, fingerprints, audit, Git export, Raft replication"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

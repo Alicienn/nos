@@ -5,7 +5,7 @@ module nos-alarmes-compat {
 
   organization "NOS";
   description
-    "Modèle autonome des alarmes exposées pour les outils de supervision réseau.";
+    "Standalone model of the alarms exposed for the network monitoring tools.";
 
   identity alarm-type;
   identity connection-failure { base alarm-type; }

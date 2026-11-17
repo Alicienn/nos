@@ -184,6 +184,9 @@ pub enum ModelSource {
     /// Models announced by `Capabilities` gNMI (J5); YAML `capabilities-gnmi`. Only the gNMI transport
     /// admits it. Capabilities only gives **names**: the YANG text comes from the repository or the cache.
     GnmiCapabilities,
+    /// Models shipped in the `yang/` folder of the adapter package; YAML `adapter`. Only the
+    /// `adapter` transport admits it, and the `adapter` transport requires it.
+    Adapter,
 }
 
 /// Module selection (patterns with `*`, see [`matches_pattern`]).
@@ -308,10 +311,12 @@ pub enum ProfileTransport {
     Gnmi(GnmiProfileParameters),
     /// Command line, through a plugin.
     Cli(CliProfileParameters),
+    /// External adapter package; it must be the only transport of the profile.
+    Adapter(ProfileAdapterSettings),
 }
 
 impl ProfileTransport {
-    /// YAML name of the transport: `netconf`, `gnmi` or `cli`.
+    /// YAML name of the transport: `netconf`, `gnmi`, `cli` or `adapter`.
     ///
     /// ```
     /// use nos_connect::profile::{NetconfParameters, ProfileTransport};
@@ -322,6 +327,7 @@ impl ProfileTransport {
             ProfileTransport::Netconf(_) => "netconf",
             ProfileTransport::Gnmi(_) => "gnmi",
             ProfileTransport::Cli(_) => "cli",
+            ProfileTransport::Adapter(_) => "adapter",
         }
     }
 }
@@ -405,6 +411,52 @@ pub struct CliProfileParameters {
     pub port: u16,
 }
 
+/// Adapter parameters of the profile (YAML `transport` with `type: adapter`).
+///
+/// The profile names the adapter package and its settings. It never holds a secret:
+/// `credential_refs` maps a credential name to the **name** of an environment variable.
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use nos_connect::profile::ProfileAdapterSettings;
+/// let p = ProfileAdapterSettings {
+///     package: "example-adapter".to_owned(),
+///     port: Some(161),
+///     settings: serde_json::json!({ "timeout_s": 5 }),
+///     credential_refs: BTreeMap::new(),
+/// };
+/// assert_eq!(p.port, Some(161));
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileAdapterSettings {
+    /// Adapter package name: 1 to 64 characters among letters, digits, `-`, `_` and `.`, starting
+    /// with a letter or a digit.
+    pub package: String,
+    /// Port of the device, when the adapter needs one.
+    pub port: Option<u16>,
+    /// Free settings for the adapter: a JSON object of at most 64 KiB and 16 nested levels. Keys that
+    /// look like secrets are refused at the first level.
+    pub settings: serde_json::Value,
+    /// Credential name to environment variable name (`[A-Za-z_][A-Za-z0-9_]*`).
+    pub credential_refs: BTreeMap<String, String>,
+}
+
+/// Maximum serialized size of the adapter `settings`.
+const ADAPTER_SETTINGS_BYTES_MAX: usize = 64 * 1024;
+/// Maximum nesting of containers in the adapter `settings`.
+const ADAPTER_SETTINGS_DEPTH_MAX: usize = 16;
+/// First-level `settings` keys refused because they look like secrets (compared in lower case).
+const ADAPTER_SECRET_KEYS: [&str; 8] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "community",
+    "secret",
+    "token",
+    "private_key",
+    "api_key",
+];
+
 /// Confirmed commit requested by the profile (RFC 6241 §8.4.1).
 ///
 /// ```
@@ -439,6 +491,8 @@ pub enum WriteStrategy {
     RunningDirect,
     /// `set-gnmi`: a single `SetRequest` (gNMI transport only).
     SetGnmi,
+    /// `adapter`: the adapter package owns the write sequence (adapter transport only).
+    Adapter,
 }
 
 /// Git repository of models at a frozen revision (YAML `modules.git_repository`).
@@ -751,6 +805,9 @@ impl DeviceProfile {
         if let Some(strategy) = &self.extensions.write_strategy {
             return Ok(strategy.clone());
         }
+        if self.has_adapter() {
+            return Ok(WriteStrategy::Adapter);
+        }
         Ok(match self.target_datastore {
             IdDatastore::Candidate => WriteStrategy::CandidateCommit {
                 confirmed_commit: None,
@@ -765,6 +822,14 @@ impl DeviceProfile {
                 ));
             }
         })
+    }
+
+    /// Whether one of the transports is the `adapter` one.
+    fn has_adapter(&self) -> bool {
+        self.extensions
+            .transports
+            .iter()
+            .any(|t| matches!(t, ProfileTransport::Adapter(_)))
     }
 
     /// Static validation of the structure, **without network** or file; called by
@@ -834,6 +899,7 @@ impl DeviceProfile {
                         }
                     }
                 }
+                ProfileTransport::Adapter(p) => validate_adapter_settings(&self.name, p)?,
                 ProfileTransport::Cli(p) if p.plugin.trim().is_empty() => {
                     return Err(invalid(
                         &self.name,
@@ -844,6 +910,36 @@ impl DeviceProfile {
                 }
                 _ => {}
             }
+        }
+        let has_adapter = self.has_adapter();
+        if has_adapter {
+            if self.extensions.transports.len() != 1 {
+                return Err(invalid(
+                    &self.name,
+                    None,
+                    Some("transports"),
+                    "the adapter transport must be the only transport",
+                ));
+            }
+            if !matches!(
+                self.extensions.write_strategy,
+                None | Some(WriteStrategy::Adapter)
+            ) {
+                return Err(invalid(
+                    &self.name,
+                    None,
+                    Some("write_strategy"),
+                    "an adapter profile uses the write strategy of its adapter",
+                ));
+            }
+        }
+        if has_adapter != (self.modules.source == ModelSource::Adapter) {
+            return Err(invalid(
+                &self.name,
+                None,
+                Some("modules.source"),
+                "modules.source: adapter and the adapter transport require each other",
+            ));
         }
         let strategy = self.effective_write_strategy()?;
         let a_gnmi = self
@@ -880,6 +976,14 @@ impl DeviceProfile {
                     None,
                     Some("strategie_ecriture"),
                     "running-direct exige un transport NETCONF et datastore_cible: running",
+                ));
+            }
+            WriteStrategy::Adapter if !has_adapter => {
+                return Err(invalid(
+                    &self.name,
+                    None,
+                    Some("write_strategy"),
+                    "the adapter strategy requires the adapter transport",
                 ));
             }
             WriteStrategy::SetGnmi if !a_gnmi => {
@@ -1216,27 +1320,35 @@ impl DeviceProfile {
             ));
         }
         let modules_yaml = raw.modules.unwrap_or_default();
+        let modules_source_is_adapter = modules_yaml.source.as_deref() == Some("adapter");
         let modules = SelectionModules {
             source: match modules_yaml.source.as_deref().unwrap_or("get-schema") {
                 "get-schema" => ModelSource::GetSchema,
                 "depot-git" => ModelSource::GitRepository,
                 "capacites-gnmi" => ModelSource::GnmiCapabilities,
+                "adapter" => ModelSource::Adapter,
                 v => {
                     return Err(invalid(
                         "(texte)",
                         None,
                         Some("modules.source"),
                         format!(
-                            "valeur « {v} » invalide ; valeurs permises : get-schema, depot-git, capacites-gnmi"
+                            "valeur « {v} » invalide ; valeurs permises : get-schema, depot-git, capacites-gnmi, adapter"
                         ),
                     ));
                 }
             },
-            departure: required(modules_yaml.departure, "modules.depart")?,
+            departure: if modules_source_is_adapter {
+                modules_yaml.departure.unwrap_or_default()
+            } else {
+                required(modules_yaml.departure, "modules.depart")?
+            },
             include: modules_yaml.include.unwrap_or_default(),
             exclude: modules_yaml.exclude.unwrap_or_default(),
         };
-        if modules.departure.is_empty() || modules.departure.iter().any(String::is_empty) {
+        if !modules_source_is_adapter
+            && (modules.departure.is_empty() || modules.departure.iter().any(String::is_empty))
+        {
             return Err(invalid(
                 "(texte)",
                 None,
@@ -1366,6 +1478,17 @@ impl DeviceProfile {
                         port: port.unwrap_or(22),
                     })
                 }
+                TransportYaml::Adapter {
+                    package,
+                    port,
+                    settings,
+                    credential_refs,
+                } => ProfileTransport::Adapter(ProfileAdapterSettings {
+                    package,
+                    port,
+                    settings: settings.unwrap_or_else(|| serde_json::json!({})),
+                    credential_refs,
+                }),
                 TransportYaml::Gnmi {
                     port,
                     encoding,
@@ -1403,6 +1526,28 @@ impl DeviceProfile {
                     })
                 }
             });
+        }
+        if transports
+            .iter()
+            .any(|t| matches!(t, ProfileTransport::Adapter(_)))
+        {
+            for (present, field) in [
+                (datastore_raw.is_some(), "target_datastore"),
+                (raw.acquire_lock.is_some(), "acquire_lock"),
+                (
+                    raw.validate_before_commit.is_some(),
+                    "validate_before_commit",
+                ),
+            ] {
+                if present {
+                    return Err(invalid(
+                        "(texte)",
+                        None,
+                        Some(field),
+                        format!("{field} does not apply to an adapter profile"),
+                    ));
+                }
+            }
         }
         let write_strategy = raw
             .write_strategy
@@ -1624,6 +1769,9 @@ impl DeviceProfile {
     /// # fn exemple(p: &DeviceProfile, c: &Capabilities) -> bool { p.recognizes(c) }
     /// ```
     pub fn recognizes(&self, capabilities: &Capabilities) -> bool {
+        if self.has_adapter() {
+            return false;
+        }
         self.recognition.iter().all(|pattern| {
             capabilities
                 .all_of_them
@@ -1902,6 +2050,14 @@ enum TransportYaml {
         plugin: String,
         port: Option<u16>,
     },
+    Adapter {
+        #[serde(deserialize_with = "yaml_budget_string")]
+        package: String,
+        port: Option<u16>,
+        settings: Option<serde_json::Value>,
+        #[serde(default, deserialize_with = "yaml_budget_map_string_string")]
+        credential_refs: BTreeMap<String, String>,
+    },
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2116,6 +2272,107 @@ fn relative_path_valid(text: &str) -> bool {
 struct YamlTimeouts {
     connection_s: Option<u32>,
     response_s: Option<u32>,
+}
+
+/// Whether `value` nests more than `remaining` levels of containers.
+fn json_nesting_exceeds(value: &serde_json::Value, remaining: usize) -> bool {
+    match value {
+        serde_json::Value::Array(items) => {
+            remaining == 0 || items.iter().any(|v| json_nesting_exceeds(v, remaining - 1))
+        }
+        serde_json::Value::Object(map) => {
+            remaining == 0 || map.values().any(|v| json_nesting_exceeds(v, remaining - 1))
+        }
+        _ => false,
+    }
+}
+
+/// Static checks of the adapter transport. No message repeats a value of the profile.
+fn validate_adapter_settings(
+    profile: &str,
+    adapter: &ProfileAdapterSettings,
+) -> Result<(), ConnectionError> {
+    let package = &adapter.package;
+    let mut package_chars = package.chars();
+    let package_valid = package.len() <= 64
+        && package_chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && package_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !package_valid {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.package"),
+            "the package name must have 1 to 64 characters among letters, digits, '-', '_' and '.', starting with a letter or a digit",
+        ));
+    }
+    if adapter.port == Some(0) {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.port"),
+            "the port must not be 0",
+        ));
+    }
+    let serde_json::Value::Object(settings) = &adapter.settings else {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.settings"),
+            "the settings must be a mapping",
+        ));
+    };
+    if json_nesting_exceeds(&adapter.settings, ADAPTER_SETTINGS_DEPTH_MAX) {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.settings"),
+            format!("the settings nest more than {ADAPTER_SETTINGS_DEPTH_MAX} levels"),
+        ));
+    }
+    let size = serde_json::to_string(&adapter.settings).map_or(usize::MAX, |text| text.len());
+    if size > ADAPTER_SETTINGS_BYTES_MAX {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.settings"),
+            format!("the settings exceed {ADAPTER_SETTINGS_BYTES_MAX} bytes"),
+        ));
+    }
+    if settings
+        .keys()
+        .any(|key| ADAPTER_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str()))
+    {
+        return Err(invalid(
+            profile,
+            None,
+            Some("transport.settings"),
+            "a settings key looks like a secret; name the environment variable in credential_refs instead",
+        ));
+    }
+    for (name, variable) in &adapter.credential_refs {
+        let name_valid = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        let mut variable_chars = variable.chars();
+        let variable_valid = variable.len() <= 128
+            && variable_chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && variable_chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !name_valid || !variable_valid {
+            return Err(invalid(
+                profile,
+                None,
+                Some("transport.credential_refs"),
+                "credential_refs maps a credential name to an environment variable name ([A-Za-z_][A-Za-z0-9_]*)",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn required<T>(value: Option<T>, field: &str) -> Result<T, ConnectionError> {

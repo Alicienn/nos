@@ -1,6 +1,6 @@
 [package]
 name = "nos-devices"
-description = "Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte"
+description = "Inventory, encrypted credentials, synchronization, drift detection, alarms, fleet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,6 +19,9 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 aes-gcm.workspace = true
+yaml_serde.workspace = true
+serde.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "nos-connect"
-description = "Connexion aux équipements : NETCONF sur SSH, gNMI, OpenConfig, profils, notifications"
+description = "Device connection: NETCONF over SSH, gNMI, OpenConfig, profiles, notifications"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,12 +20,17 @@ tonic = { workspace = true, features = ["tls-aws-lc"] }
 rustls.workspace = true
 x509-parser.workspace = true
 sha2.workspace = true
+regex.workspace = true
 tokio-rustls.workspace = true
+hyper.workspace = true
 hyper-util.workspace = true
+http-body-util = "0.1"
+bytes = "1"
 tower.workspace = true
 rustls-pki-types.workspace = true
 prost.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 yaml_serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

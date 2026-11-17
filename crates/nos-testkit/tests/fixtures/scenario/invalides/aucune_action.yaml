@@ -1,6 +1,6 @@
 version: 1
 name: aucune_action
-description: Une étape ne porte aucune clé d'action (défaut structurel)
+description: A step carries no action key (structural defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

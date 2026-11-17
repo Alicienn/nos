@@ -15,6 +15,8 @@ use nos_server::{assembly::Server, config, observability};
 
 struct LeaderTasksServer {
     server: Arc<Server>,
+    /// Two-stage LSA queue of a top node: its scheduler runs on the Raft leader only.
+    lsa: Option<Arc<nos_server::lsa_wiring::TopWiring>>,
 }
 
 impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
@@ -45,11 +47,22 @@ impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
         _term: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), nos_server::cluster::TaskErrorCategory>> + Send + '_>>
     {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let Some(lsa) = &self.lsa {
+                lsa.start_queue()
+                    .await
+                    .map_err(|_| nos_server::cluster::TaskErrorCategory::Startup)?;
+            }
+            Ok(())
+        })
     }
 
     fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+        Box::pin(async move {
+            if let Some(lsa) = &self.lsa {
+                lsa.stop_queue().await;
+            }
+        })
     }
 }
 
@@ -327,6 +340,29 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         j4.admit_community_profiles,
         &j4.profile_support_levels,
     )?);
+    // LSA: a top node mounts its lower nodes and runs the two-stage queue; a lower node only serves
+    // `nos-lsa` (already part of its core). Without the `lsa:` section nothing is built.
+    let lsa_top = match j4.lsa.as_ref() {
+        Some(lsa) if lsa.role == config::LsaRole::Top => {
+            let settings = nos_server::lsa_wiring::lsa_settings(lsa, &j4.j8.commit_queue)?;
+            let targets: Arc<dyn nos_server::lsa_wiring::LowerTargets> = base.clone();
+            let top = nos_server::lsa_wiring::TopWiring::open(
+                lsa,
+                targets,
+                base.shared_store(),
+                settings,
+                j4.j8.cluster.as_ref().map(|cluster| cluster.name.as_str()),
+            )?;
+            base.attach_lsa_top(Arc::clone(&top));
+            tracing::info!(nodes = top.map().nodes().len(), "LSA: top role active");
+            Some(top)
+        }
+        Some(_) => {
+            tracing::info!("LSA: lower role, nos-lsa extension served by the core");
+            None
+        }
+        None => None,
+    };
     let cluster_node = if let Some(cluster) = &j4.j8.cluster {
         let authority = read_pem_j8(&cluster.authority)?;
         let certificate = read_pem_j8(&cluster.certificate)?;
@@ -371,6 +407,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 base.shared_store(),
                 Arc::new(LeaderTasksServer {
                     server: Arc::clone(&base),
+                    lsa: lsa_top.clone(),
                 }),
                 Arc::new(ClusterServerAlarms),
             )
@@ -378,6 +415,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         ))
     } else {
         base.resume_at_startup().await?;
+        // Without a cluster this node is its own leader: the queue starts at once.
+        if let Some(top) = &lsa_top {
+            top.start_queue().await?;
+        }
         None
     };
     if let Some(node) = &cluster_node {
@@ -425,16 +466,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
         builder_schema = source_ncs.clone().add_to_builder(builder_schema)?;
-        for (name, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
-            let path = source_ncs.folder().join(format!("{name}.yang"));
-            let metadata = std::fs::metadata(&path)
-                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
-            if metadata.len() > 16 * 1024 * 1024 {
-                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
+        schema_sources_collect(source_ncs.folder(), &mut sources_yang)?;
+    }
+    if let Some(compat) = j4.compat.as_ref() {
+        for path in &compat.package_paths {
+            if path.is_dir() {
+                schema_sources_collect(path, &mut sources_yang)?;
             }
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
-            sources_yang.insert((name.to_owned(), revision.map(str::to_owned)), text);
         }
     }
     let schema = builder_schema
@@ -492,6 +530,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             _ = signal_interrupt.recv() => break,
             _ = signal_terminate.recv() => break,
             _ = signal_hangup.recv() => {
+                if let Some(top) = &lsa_top {
+                    // An invalid map is refused and the old one stays active.
+                    match top.reload() {
+                        Ok(nodes) => tracing::info!(nodes, "LSA map reloaded by SIGHUP"),
+                        Err(error) => tracing::warn!(error = %error, "LSA map reload refused; previous map kept"),
+                    }
+                }
                 if j4.compat.is_some() {
                     use nos_north::commands::PackagesEngine;
                     match base.reload_packages(false).await {
@@ -525,6 +570,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(bridge) = python_bridge {
         bridge.stop().await;
     }
+    // Stop the LSA scheduler after its in-flight calls, then cut the link to the server.
+    if let Some(top) = lsa_top {
+        top.stop_queue().await;
+        base.detach_lsa_top();
+    }
     if let Some(node) = cluster_node {
         Arc::try_unwrap(node)
             .map_err(|_| anyhow::anyhow!("le nœud Raft est encore référencé à l'arrêt"))?
@@ -532,6 +582,59 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             .await?;
     }
     Ok(())
+}
+
+/// Reads every `*.yang` file under `folder` (depth at most 6, 16 MiB per file) and records its
+/// text under `(module name, revision)`, from a `name@revision.yang` file name, or `(name, None)`.
+fn schema_sources_collect(
+    folder: &std::path::Path,
+    sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+) -> anyhow::Result<()> {
+    fn walk(
+        folder: &std::path::Path,
+        depth: usize,
+        sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+    ) -> anyhow::Result<()> {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(_) if depth > 0 => return Ok(()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("lecture du dossier YANG {}", folder.display()));
+            }
+        };
+        let mut paths: Vec<std::path::PathBuf> =
+            entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                if depth < 6 {
+                    walk(&path, depth + 1, sources)?;
+                }
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("yang") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let key = match stem.split_once('@') {
+                Some((name, revision)) => (name.to_owned(), Some(revision.to_owned())),
+                None => (stem.to_owned(), None),
+            };
+            let metadata = std::fs::metadata(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            if metadata.len() > 16 * 1024 * 1024 {
+                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
+            }
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            sources.entry(key).or_insert(text);
+        }
+        Ok(())
+    }
+    walk(folder, 0, sources)
 }
 
 fn read_pem_j8(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
@@ -994,6 +1097,33 @@ mod tests {
             "r1",
             "sync-from"
         ])));
+    }
+
+    #[test]
+    fn schema_sources_reads_package_yang_files() {
+        let root = std::env::temp_dir().join(format!("nos-schema-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let yang = root.join("example-package").join("src").join("yang");
+        std::fs::create_dir_all(&yang).expect("dossier temporaire créé");
+        std::fs::write(yang.join("example-svc.yang"), "module example-svc {}").expect("écriture");
+        std::fs::write(
+            yang.join("example-types@2025-01-01.yang"),
+            "module example-types {}",
+        )
+        .expect("écriture");
+        std::fs::write(yang.join("notes.txt"), "pas du YANG").expect("écriture");
+        let mut sources = std::collections::HashMap::new();
+        schema_sources_collect(&root, &mut sources).expect("lecture");
+        assert_eq!(sources.len(), 2);
+        assert_eq!(
+            sources
+                .get(&("example-svc".to_owned(), None))
+                .map(String::as_str),
+            Some("module example-svc {}")
+        );
+        assert!(sources.contains_key(&("example-types".to_owned(), Some("2025-01-01".to_owned()))));
+        assert!(schema_sources_collect(&root.join("absent"), &mut sources).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

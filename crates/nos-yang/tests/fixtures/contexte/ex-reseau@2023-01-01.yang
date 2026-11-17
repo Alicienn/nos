@@ -3,7 +3,7 @@ module ex-reseau {
   namespace "urn:exemple:reseau";
   prefix res;
 
-  description "Révision ancienne du modèle réseau de test (contenu inventé).";
+  description "Old revision of the test network model (invented content).";
 
   revision 2023-01-01 {
     description "Première révision.";

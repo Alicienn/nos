@@ -367,6 +367,49 @@ pub fn observe_package_state(package: &str, state: &str) {
     *measures.packages.entry((package, state)).or_default() = 1;
 }
 
+/// Counters of one adapter package, as exposed by the `nos_adapter_*_total` metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterMeasure {
+    /// Package name (the only label; never a path or a device).
+    pub adapter: String,
+    /// Restarts of the adapter process.
+    pub restarts: u64,
+    /// Notification streams that had to be replaced after the adapter was lost.
+    pub lost_streams: u64,
+    /// Notifications dropped before delivery.
+    pub dropped_notifications: u64,
+}
+
+/// Provider of adapter counters, read each time the metrics are written.
+pub type AdapterMeasureSource = dyn Fn() -> Vec<AdapterMeasure> + Send + Sync;
+
+type WeakMeasureSource = std::sync::Weak<AdapterMeasureSource>;
+
+fn adapter_sources() -> &'static Mutex<Vec<WeakMeasureSource>> {
+    static SOURCES: OnceLock<Mutex<Vec<WeakMeasureSource>>> = OnceLock::new();
+    SOURCES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers a provider of adapter counters. Only a weak reference is kept: the provider
+/// disappears with the server that owns it.
+pub fn register_adapter_measures(source: &std::sync::Arc<AdapterMeasureSource>) {
+    let mut sources = adapter_sources()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    sources.retain(|known| known.strong_count() > 0);
+    sources.push(std::sync::Arc::downgrade(source));
+}
+
+fn adapter_measures() -> Vec<AdapterMeasure> {
+    let live: Vec<std::sync::Arc<AdapterMeasureSource>> = adapter_sources()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect();
+    live.iter().flat_map(|source| source()).collect()
+}
+
 const SAMPLE_WINDOW: usize = 4096;
 
 fn add_sample(samples: &mut std::collections::VecDeque<f64>, value: f64) {
@@ -1038,6 +1081,42 @@ fn metrics_registry(
     registry.register(Box::new(connections))?;
     registry.register(Box::new(startup))?;
     registry.register(Box::new(rss))?;
+    let adapter_restarts = IntCounterVec::new(
+        Opts::new(
+            "nos_adapter_restarts_total",
+            "Restarts of each adapter process",
+        ),
+        &["adapter"],
+    )?;
+    let adapter_lost_streams = IntCounterVec::new(
+        Opts::new(
+            "nos_adapter_lost_streams_total",
+            "Adapter notification streams lost then replaced",
+        ),
+        &["adapter"],
+    )?;
+    let adapter_dropped = IntCounterVec::new(
+        Opts::new(
+            "nos_adapter_dropped_notifications_total",
+            "Adapter notifications dropped before delivery",
+        ),
+        &["adapter"],
+    )?;
+    for measure in adapter_measures() {
+        let label = profile_label(&measure.adapter);
+        adapter_restarts
+            .with_label_values(&[&label])
+            .inc_by(measure.restarts);
+        adapter_lost_streams
+            .with_label_values(&[&label])
+            .inc_by(measure.lost_streams);
+        adapter_dropped
+            .with_label_values(&[&label])
+            .inc_by(measure.dropped_notifications);
+    }
+    registry.register(Box::new(adapter_restarts))?;
+    registry.register(Box::new(adapter_lost_streams))?;
+    registry.register(Box::new(adapter_dropped))?;
     Ok(registry)
 }
 

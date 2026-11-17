@@ -1,0 +1,315 @@
+{
+  "format": 1,
+  "mib": "NOS-TEST-MIB",
+  "yang_module": "nos-test-mib",
+  "nodes": [
+    {
+      "path": "/nos-test-mib:nos-test-system",
+      "kind": "scalars",
+      "oid": "1.3.6.1.3.99998.1.1",
+      "columns": [
+        {
+          "leaf": "nos-test-sys-name",
+          "oid": "1.3.6.1.3.99998.1.1.1",
+          "smi_type": "NosTestName",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-descr",
+          "oid": "1.3.6.1.3.99998.1.1.2",
+          "smi_type": "DisplayString",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-enabled",
+          "oid": "1.3.6.1.3.99998.1.1.3",
+          "smi_type": "TruthValue",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-uptime",
+          "oid": "1.3.6.1.3.99998.1.1.4",
+          "smi_type": "TimeTicks",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-address",
+          "oid": "1.3.6.1.3.99998.1.1.5",
+          "smi_type": "IpAddress",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-object-id",
+          "oid": "1.3.6.1.3.99998.1.1.6",
+          "smi_type": "OBJECT IDENTIFIER",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-load",
+          "oid": "1.3.6.1.3.99998.1.1.7",
+          "smi_type": "Gauge32",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-retries",
+          "oid": "1.3.6.1.3.99998.1.1.8",
+          "smi_type": "Unsigned32",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-vlan",
+          "oid": "1.3.6.1.3.99998.1.1.9",
+          "smi_type": "Integer32",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-mode",
+          "oid": "1.3.6.1.3.99998.1.1.10",
+          "smi_type": "INTEGER",
+          "access": "read-write",
+          "sensitive": false,
+          "enum": {
+            "auto": 1,
+            "manual": 2
+          }
+        },
+        {
+          "leaf": "nos-test-sys-options",
+          "oid": "1.3.6.1.3.99998.1.1.11",
+          "smi_type": "BITS",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-percent",
+          "oid": "1.3.6.1.3.99998.1.1.12",
+          "smi_type": "NosTestPercent",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-flags",
+          "oid": "1.3.6.1.3.99998.1.1.13",
+          "smi_type": "NosTestFlags",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-rx-packets",
+          "oid": "1.3.6.1.3.99998.1.1.14",
+          "smi_type": "Counter32",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-rx-bytes",
+          "oid": "1.3.6.1.3.99998.1.1.15",
+          "smi_type": "Counter64",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-sys-password",
+          "oid": "1.3.6.1.3.99998.1.1.16",
+          "smi_type": "OCTET STRING",
+          "access": "read-write",
+          "sensitive": true
+        },
+        {
+          "leaf": "nos-test-sys-http-port",
+          "oid": "1.3.6.1.3.99998.1.1.17",
+          "smi_type": "Unsigned32",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-http-port-2",
+          "oid": "1.3.6.1.3.99998.1.1.18",
+          "smi_type": "Unsigned32",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-sys-state",
+          "oid": "1.3.6.1.3.99998.1.1.19",
+          "smi_type": "NosTestState",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        }
+      ]
+    },
+    {
+      "path": "/nos-test-mib:nos-test-ports/nos-test-port-entry",
+      "kind": "table",
+      "oid": "1.3.6.1.3.99998.1.2.1.1",
+      "index": [
+        "nos-test-port-index"
+      ],
+      "rowstatus": "1.3.6.1.3.99998.1.2.1.1.7",
+      "columns": [
+        {
+          "leaf": "nos-test-port-index",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.1",
+          "smi_type": "Integer32",
+          "access": "not-accessible",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-port-name",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.2",
+          "smi_type": "NosTestName",
+          "access": "read-create",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-port-state",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.3",
+          "smi_type": "NosTestState",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-port-mtu",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.4",
+          "smi_type": "Integer32",
+          "access": "read-create",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-port-rx-octets",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.5",
+          "smi_type": "Counter64",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-port-speed",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.6",
+          "smi_type": "Gauge32",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-port-row-status",
+          "oid": "1.3.6.1.3.99998.1.2.1.1.7",
+          "smi_type": "RowStatus",
+          "access": "read-create",
+          "sensitive": false,
+          "enum": {
+            "active": 1,
+            "notInService": 2,
+            "notReady": 3,
+            "createAndGo": 4,
+            "createAndWait": 5,
+            "destroy": 6
+          }
+        }
+      ]
+    },
+    {
+      "path": "/nos-test-mib:nos-test-ports/nos-test-port-entry",
+      "kind": "table",
+      "oid": "1.3.6.1.3.99998.1.2.2.1",
+      "index": [
+        "nos-test-port-index"
+      ],
+      "columns": [
+        {
+          "leaf": "nos-test-port-in-errors",
+          "oid": "1.3.6.1.3.99998.1.2.2.1.1",
+          "smi_type": "Counter32",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        },
+        {
+          "leaf": "nos-test-port-out-errors",
+          "oid": "1.3.6.1.3.99998.1.2.2.1.2",
+          "smi_type": "Counter32",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        }
+      ]
+    },
+    {
+      "path": "/nos-test-mib:nos-test-addresses/nos-test-addr-entry",
+      "kind": "table",
+      "oid": "1.3.6.1.3.99998.1.3.1.1",
+      "index": [
+        "nos-test-addr-port-index",
+        "nos-test-addr-value"
+      ],
+      "rowstatus": "1.3.6.1.3.99998.1.3.1.1.4",
+      "columns": [
+        {
+          "leaf": "nos-test-addr-port-index",
+          "oid": "1.3.6.1.3.99998.1.3.1.1.1",
+          "smi_type": "Integer32",
+          "access": "not-accessible",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-addr-value",
+          "oid": "1.3.6.1.3.99998.1.3.1.1.2",
+          "smi_type": "IpAddress",
+          "access": "not-accessible",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-addr-prefix-length",
+          "oid": "1.3.6.1.3.99998.1.3.1.1.3",
+          "smi_type": "Unsigned32",
+          "access": "read-create",
+          "sensitive": false
+        },
+        {
+          "leaf": "nos-test-addr-row-status",
+          "oid": "1.3.6.1.3.99998.1.3.1.1.4",
+          "smi_type": "RowStatus",
+          "access": "read-create",
+          "sensitive": false,
+          "enum": {
+            "active": 1,
+            "notInService": 2,
+            "notReady": 3,
+            "createAndGo": 4,
+            "createAndWait": 5,
+            "destroy": 6
+          }
+        }
+      ]
+    }
+  ],
+  "notifications": [
+    {
+      "name": "nos-test-port-change",
+      "oid": "1.3.6.1.3.99998.2.1",
+      "kind": "event",
+      "severity": "indeterminate",
+      "payload": [
+        "1.3.6.1.3.99998.1.2.1.1.2",
+        "1.3.6.1.3.99998.1.2.1.1.3"
+      ]
+    }
+  ]
+}

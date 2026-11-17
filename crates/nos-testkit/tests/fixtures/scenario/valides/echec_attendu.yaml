@@ -1,6 +1,6 @@
 version: 1
 name: echec_attendu
-description: Valide pour le contrôle statique mais en échec à l'exécution (attente fausse)
+description: Valid for the static check but failing at run time (wrong expectation)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

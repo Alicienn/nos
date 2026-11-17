@@ -233,7 +233,7 @@ class Bits(object):
     @staticmethod
     def _check_position(position):
         if not isinstance(position, int) or isinstance(position, bool) or position < 0:
-            raise ValueError("position de bit invalide")
+            raise ValueError("invalid bit position")
 
 
 class Node(object):
@@ -263,7 +263,7 @@ class Node(object):
     def _th(self):
         transaction = self._trans()
         if transaction is None:
-            raise BackendError("objet sans transaction")
+            raise BackendError("object without a transaction")
         return transaction.th
 
     def _maapi(self):
@@ -781,7 +781,7 @@ def _resolve_child(cs_node, requested, inherited_module):
 def _schema_child_at(base, cs_node, name, inherited_module, backend):
     actual, module = _resolve_child(cs_node, name, inherited_module)
     if actual is None:
-        raise AttributeError("noeud sans enfant %r" % name)
+        raise AttributeError("node without child %r" % name)
     node = _schema(base.rstrip("/") + "/" + actual, backend)
     return node, actual, module
 
@@ -800,7 +800,7 @@ def _normalize_keys(args, cs_node):
     else:
         values = tuple(args)
     if len(values) != len(cs_node.keys):
-        raise ValueError("nombre de cles invalide")
+        raise ValueError("invalid number of keys")
     return values
 
 
@@ -858,14 +858,14 @@ def _output_name(node, name_type):
 def _navigate_segment(node, segment):
     match = _SEGMENT.match(segment)
     if not match:
-        raise Error("segment de chemin invalide : " + segment)
+        raise Error("invalid path segment: " + segment)
     name, key_text = match.groups()
     local = name.split(":", 1)[-1].replace("-", "_")
     attribute = name.split(":", 1)[0] + "__" + local if ":" in name else local
     child = getattr(node, attribute)
     if key_text is not None:
         if not isinstance(child, List):
-            raise Error("le noeud n'est pas une liste : " + name)
+            raise Error("the node is not a list: " + name)
         raw = key_text[1:-1]
         values = re.findall(r'"([^"]*)"|([^ ]+)', raw)
         keys = tuple(a or b for a, b in values)
@@ -935,7 +935,7 @@ def get_trans(node_or_trans):
         return node_or_trans
     if isinstance(node_or_trans, Node) and node_or_trans._trans() is not None:
         return node_or_trans._trans()
-    raise BackendError("objet sans transaction")
+    raise BackendError("object without a transaction")
 
 
 def get_maapi(obj_ref):
@@ -946,7 +946,7 @@ def get_maapi(obj_ref):
         maapi = obj_ref._maapi()
         if maapi is not None:
             return maapi
-    raise BackendError("objet sans Maapi")
+    raise BackendError("object without Maapi")
 
 
 def get_node_path(node):
@@ -964,7 +964,7 @@ def as_pyval(mobj, name_type=3, include_operations=False, enum_as_string=True):
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-12. See entry `ncs.maagic`, function `as_pyval`."""
     if name_type not in (NODE_NAME_FULL, NODE_NAME_SHORT, NODE_NAME_PY_FULL, NODE_NAME_PY_SHORT):
-        raise ValueError("name_type invalide")
+        raise ValueError("invalid name_type")
     if isinstance(mobj, Leaf):
         value = mobj.get_value()
         if value is None:

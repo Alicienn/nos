@@ -1468,6 +1468,12 @@ pub trait Engine {
         id: &DeviceId,
     ) -> impl Future<Output = Result<DriftReport, NorthError>> + Send;
 
+    /// Extra explanation printed by `check-sync` after a drift line (for an adapter device: the
+    /// signature received and the one expected). Default: none.
+    fn drift_detail(&self, _id: &DeviceId) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+
     /// The kept copy of the device (`version: None`) or its config just after
     /// commit `version` (`Store::read_version`). `Ok(None)`: no config (never synchronized, or not
     /// yet at this version). No connection.
@@ -2751,6 +2757,9 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                 output,
                 "{id} : écart avec la copie ({count} changement(s) ; voir compare-config)"
             );
+            if let Some(detail) = engine.drift_detail(&id).await {
+                let _ = writeln!(output, "{id} : {detail}");
+            }
             ExitCode::Drift
         }
         SyncState::NeverSynced => {

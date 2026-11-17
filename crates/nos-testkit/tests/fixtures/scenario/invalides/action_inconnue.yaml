@@ -1,6 +1,6 @@
 version: 1
 name: action_inconnue
-description: Une étape porte une action que le format ne connaît pas (défaut structurel)
+description: A step carries an action the format does not know (structural defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

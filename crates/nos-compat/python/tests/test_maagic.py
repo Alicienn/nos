@@ -220,7 +220,7 @@ def _prepare(faux, data=None):
         def appel(request, context):
             autre = exclusifs.get(_canonical(request.path))
             if autre is not None:
-                faux.data.pop(autre, None)  # le serveur applique l'exclusivite des cas
+                faux.data.pop(autre, None)  # the server applies the exclusivity of the cases
             return original(request, context)
 
         setattr(faux, "_rpc_" + name, appel)
@@ -322,7 +322,7 @@ def test_names_with_dashes_underscored(fake_server, bridge_environment):
         top = ncs.maagic.get_root(t).top
         assert top.listen_ports == 8443
         assert top.ex__listen_ports == 8443
-        assert top.keep_alive == "oui"  # un souligne YANG reste un souligne
+        assert top.keep_alive == "oui"  # a YANG underscore stays an underscore
         assert top.sub.max_conns == 5
         top.listen_ports = 9000
     assert _writes(fake_server) == [("/ex:top/ex:listen-ports", "9000")]
@@ -334,9 +334,9 @@ def test_module_prefix_and_name_collision(fake_server, bridge_environment):
     _prepare(fake_server, {"/ex:top/value": "vx", "/ex:top/ox:value": "vo", "/ex:top/port": "80"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
-        assert top.value == "vx"  # sans prefixe : le module charge en premier
+        assert top.value == "vx"  # without prefix: the module loaded first
         assert top.ex__value == "vx"
-        assert top.ox__value == "vo"  # avec prefixe : le bon module
+        assert top.ox__value == "vo"  # with prefix: the right module
         assert top.ex__port == 80
         with pytest.raises(AttributeError):
             top.zz__value
@@ -393,7 +393,7 @@ def test_read_absent_leaf_gives_none(fake_server, bridge_environment):
         top = ncs.maagic.get_root(t).top
         assert top.mtu is None
         assert top.enabled is None
-        assert top.desc == ""  # une chaine vide presente n'est pas une feuille absente
+        assert top.desc == ""  # a present empty string is not an absent leaf
         assert top.desc is not None
 
 
@@ -411,7 +411,7 @@ def test_write_by_assignment_and_type_error(fake_server, bridge_environment):
         with pytest.raises(ncs.maagic.Error) as info:
             top.port = "abc"
         assert isinstance(info.value, ncs.maagic.Error)
-    assert fake_server.data["/ex:top/port"] == "42"  # rien d'ecrit par l'echec
+    assert fake_server.data["/ex:top/port"] == "42"  # nothing written by the failure
     assert "abc" not in fake_server.data.values()
 
 
@@ -422,7 +422,7 @@ def test_deletion_by_del(fake_server, bridge_environment):
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         local = top.port
-        del local  # ne supprime que la variable Python
+        del local  # only deletes the Python variable
         assert fake_server.count_items("Delete") == 0
         assert fake_server.data["/ex:top/port"] == "8080"
         del top.port
@@ -433,7 +433,7 @@ def test_deletion_by_del(fake_server, bridge_environment):
     assert "/ex:top/port" not in fake_server.data
     assert "/ex:top/lst{k1}/port" not in fake_server.data
     assert "/ex:top/pres/level" not in fake_server.data
-    assert fake_server.data["/ex:top/name"] == "r1"  # le voisin reste
+    assert fake_server.data["/ex:top/name"] == "r1"  # the neighbor stays
     assert fake_server.data["/ex:top/lst{k2}/port"] == "2"
 
 
@@ -518,7 +518,7 @@ def test_list_absent_element_keyerror(fake_server, bridge_environment):
             top.link["a", "zz"]
         assert "zz" not in top.lst
         assert "k1" in top.lst
-    assert fake_server.count_items("Create") == 0  # lire une entree absente ne la cree pas
+    assert fake_server.count_items("Create") == 0  # reading an absent entry does not create it
 
 
 # exigence: NSO-PYAPI-MAAGIC-10
@@ -670,7 +670,7 @@ def test_choice_case(fake_server, bridge_environment):
         assert _case_name(top.mode) == "by-ip"
         assert top.ip == "192.0.2.1"
         assert top.host is None
-        top.host = "h1"  # ecrire dans l'autre cas change de cas
+        top.host = "h1"  # writing in the other case changes the case
         assert _writes(fake_server) == [("/ex:top/ex:host", "h1")]
         assert _case_name(top.mode) == "by-name"
         assert top.ip is None
@@ -724,7 +724,7 @@ def test_get_node_and_cd(fake_server, bridge_environment):
     _prepare(fake_server, {"/ex:top/lst{k1}/port": "8080", "/ex:top/lst{k2}/port": "9090",
                              "/ex:top/sub/x": "one"})
     with _transaction() as t:
-        n = ncs.maagic.get_node(t, "/ex:top/lst{k1}")  # chemin absolu avec une transaction
+        n = ncs.maagic.get_node(t, "/ex:top/lst{k1}")  # absolute path with a transaction
         assert isinstance(n, ncs.maagic.ListElement)
         assert _canonical(ncs.maagic.get_node_path(n)) == _canonical("/ex:top/lst{k1}")
         assert n.port == 8080
@@ -736,12 +736,12 @@ def test_get_node_and_cd(fake_server, bridge_environment):
         assert isinstance(neighbor, ncs.maagic.ListElement)
         assert _canonical(ncs.maagic.get_node_path(neighbor)) == _canonical("/ex:top/lst{k2}")
         assert neighbor.port == 9090
-        assert isinstance(ncs.maagic.cd(n, "/ex:top/sub"), ncs.maagic.Container)  # absolu depuis un noeud
+        assert isinstance(ncs.maagic.cd(n, "/ex:top/sub"), ncs.maagic.Container)  # absolute from a node
         top = ncs.maagic.get_node(t, "/ex:top")
-        assert ncs.maagic.cd(top, "lst{k1}").port == 8080  # relatif vers un enfant
-        assert ncs.maagic.get_node(sub, "../lst{k2}").port == 9090  # relatif avec un noeud
+        assert ncs.maagic.cd(top, "lst{k1}").port == 8080  # relative to a child
+        assert ncs.maagic.get_node(sub, "../lst{k2}").port == 9090  # relative with a node
         with pytest.raises((ncs.maagic.Error, ValueError, TypeError)):
-            ncs.maagic.get_node(t, "lst{k1}")  # relatif : il faut un noeud en premier argument
+            ncs.maagic.get_node(t, "lst{k1}")  # relative: a node is needed as first argument
 
 
 # exigence: NSO-PYAPI-MAAGIC-13
@@ -754,7 +754,7 @@ def test_get_node_path_and_node_comparison(fake_server, bridge_environment):
         autre = root.top.lst["k2"]
         path = ncs.maagic.get_node_path(a)
         assert isinstance(path, str)
-        assert path == ncs.maagic.get_node_path(b)  # on ne s'appuie pas sur `==` entre noeuds
+        assert path == ncs.maagic.get_node_path(b)  # we do not rely on `==` between nodes
         assert _canonical(path) == _canonical("/ex:top/lst{k1}")
         assert ncs.maagic.get_node_path(autre) != path
         assert ncs.maagic.get_node_path(root) in (None, "/")
@@ -816,7 +816,7 @@ def test_as_pyval_variants(fake_server, bridge_environment):
         assert default_value["e"] is True
         assert default_value["max_conns"] == 5
         assert default_value["st"] == "up" and type(default_value["st"]) is str
-        assert default_value.get("oper") is None  # operationnel : None sans include_oper
+        assert default_value.get("oper") is None  # operational: None without include_oper
         liste = default_value["items"]
         assert isinstance(liste, list)
         assert [element["v"] for element in liste] == ["a", "b"]
@@ -843,7 +843,7 @@ def test_as_pyval_variants(fake_server, bridge_environment):
 def test_actions_and_trees_in_memory_unsupported(fake_server, bridge_environment):
     _prepare(fake_server)
     with _transaction() as t:
-        root = ncs.maagic.get_root(t)  # le reste de l'API marche : seuls ces noms sont refuses
+        root = ncs.maagic.get_root(t)  # the rest of the API works: only these names are refused
         assert root.top is not None
         appels = [
             ("get_memory_root", lambda: ncs.maagic.get_memory_root(t)),
@@ -884,13 +884,13 @@ def test_schema_cached_one_call_per_node(fake_server, bridge_environment):
             assert root.top.cache.c1 == 8080
         for _ in range(100):
             assert root.top.cache.cl["k1"].port == 1
-        assert root.top.cache.cl["k2"].port == 2  # autre cle, meme noeud de schema
+        assert root.top.cache.cl["k2"].port == 2  # other key, same schema node
         counts = per_node()
-        assert propres <= set(counts)  # chaque noeud a bien ete demande au serveur
-        assert max(counts.values()) == 1  # ... une seule fois
+        assert propres <= set(counts)  # each node was indeed requested from the server
+        assert max(counts.values()) == 1  # ... only once
         assert counts[_canonical("/ex:top/cache/cl/port")] == 1
     avant = fake_server.count_items("Schema")
-    with _transaction() as t2:  # le cache vaut pour la duree du processus
+    with _transaction() as t2:  # the cache is valid for the lifetime of the process
         assert ncs.maagic.get_root(t2).top.cache.cl["k1"].port == 1
     assert fake_server.count_items("Schema") == avant
 

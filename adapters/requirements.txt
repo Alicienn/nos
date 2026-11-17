@@ -1,0 +1,8 @@
+# Runtime dependencies of the Python adapters. Permissive licences only (see the WP1112 contract, section 4).
+# Versions marked "installed" were found on the project machine (Python 3.12) and tested there.
+grpcio>=1.85.1        # installed 1.85.1, Apache-2.0
+protobuf>=7.36.2      # installed 7.36.2, BSD-3-Clause
+PyYAML>=6.0.3         # installed 6.0.3, MIT
+# Tests
+pytest>=9.2.0         # installed 9.2.0, MIT
+coverage>=7.17.2      # installed 7.17.2, Apache-2.0

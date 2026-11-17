@@ -1,6 +1,6 @@
 version: 1
 name: programme_ls
-description: Une étape lance un programme qui n'est pas un binaire nos-* (défaut sémantique)
+description: A step launches a program that is not a nos-* binary (semantic defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

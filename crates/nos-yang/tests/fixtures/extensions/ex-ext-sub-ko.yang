@@ -4,7 +4,7 @@ submodule ex-ext-sub-ko {
     prefix p;
   }
 
-  // Le préfixe "def" n'est importé que par le module parent : il est inconnu ici.
+  // The "def" prefix is imported only by the parent module: it is unknown here.
   container zone-sub {
     def:marque "prefixe-du-parent";
     leaf g {

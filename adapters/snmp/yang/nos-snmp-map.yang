@@ -1,0 +1,39 @@
+module nos-snmp-map {
+  yang-version 1.1;
+  namespace "urn:nos:snmp:map";
+  prefix snmpmap;
+
+  description
+    "Extension statements that record, on YANG nodes, the SNMP object each node comes from.
+     Written for the NOS SNMP adapter; contains no vendor content.";
+
+  extension oid {
+    argument value;
+    description "Dotted OID of the scalar, table or column.";
+  }
+
+  extension smi-type {
+    argument value;
+    description "SMI syntax of the object, for example Integer32 or DisplayString.";
+  }
+
+  extension access {
+    argument value;
+    description "MAX-ACCESS of the object.";
+  }
+
+  extension rowstatus {
+    argument value;
+    description "Dotted OID of the RowStatus column of the table.";
+  }
+
+  extension sensitive {
+    argument value;
+    description "true when the value is a secret and must never be read back or logged.";
+  }
+
+  extension display-hint {
+    argument value;
+    description "DISPLAY-HINT of the textual convention the typedef comes from.";
+  }
+}

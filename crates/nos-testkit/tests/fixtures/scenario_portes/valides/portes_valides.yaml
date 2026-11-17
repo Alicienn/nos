@@ -1,6 +1,6 @@
 version: 1
 name: portes_valides
-description: Les trois nouveaux types d'étapes, leurs attendus et la clé retenir
+description: The three new step types, their expectations and the retain key
 exigences: [BRIEF-TEST-4, RFC8040-5.2-MUST-2, NSO-NB-JSONRPC-03]
 cibles:
   nos:

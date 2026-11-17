@@ -20,13 +20,14 @@ tracing.workspace = true
 tonic = { workspace = true, features = ["tls-aws-lc"] }
 prost.workspace = true
 serde_json.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
 rustls.workspace = true
 sha2.workspace = true
 tokio-rustls.workspace = true
 # gNMI simulator (WP511, WP502 contract § 6.4): TLS server over TCP stream and control client.
 tokio-stream.workspace = true
-hyper-util.workspace = true
+hyper-util = { workspace = true, features = ["server", "server-auto", "http1", "tokio"] }
+http-body-util = "0.1"
 tower.workspace = true
 rustls-pki-types.workspace = true
 # FixtureTls::generer (WP502 contract): in-memory test certificates; nos-testkit is never shipped (BRIEF-TECH-13).

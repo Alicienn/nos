@@ -1,5 +1,5 @@
-// Module volontairement cassé : l'énoncé inconnu en début de ligne est la ligne fautive.
-// Les tests retrouvent son numéro de ligne en cherchant ce mot au début d'une ligne.
+// Deliberately broken module: the unknown statement at the start of a line is the faulty line.
+// The tests find its line number by looking for this word at the start of a line.
 module ex-cassee {
   yang-version 1.1;
   namespace "urn:exemple:cassee";

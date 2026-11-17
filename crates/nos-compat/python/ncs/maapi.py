@@ -800,7 +800,7 @@ class Maapi(object):
         if self._active_session_id:
             return self._active_session_id
         from ncs.maagic import Error
-        raise Error("aucune session utilisateur n'est ouverte")
+        raise Error("no user session is open")
 
     def _require_write(self, th):
         """Refuses a write if the identifier belongs to a read transaction."""

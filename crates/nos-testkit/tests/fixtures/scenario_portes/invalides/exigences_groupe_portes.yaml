@@ -1,6 +1,6 @@
 version: 1
 name: exigences_groupe_portes
-description: Identifiant d'exigence en groupe
+description: Requirement identifier in a group
 exigences: [RFC8040]
 cibles:
   nos:

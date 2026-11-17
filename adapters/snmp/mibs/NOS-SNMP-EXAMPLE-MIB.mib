@@ -1,0 +1,117 @@
+NOS-SNMP-EXAMPLE-MIB DEFINITIONS ::= BEGIN
+
+-- Invented example MIB for the NOS SNMP adapter tests. It describes a project-authored synthetic model.
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE, Integer32, Counter64, experimental
+        FROM SNMPv2-SMI
+    DisplayString, TruthValue, RowStatus
+        FROM SNMPv2-TC
+    MODULE-COMPLIANCE, OBJECT-GROUP, NOTIFICATION-GROUP
+        FROM SNMPv2-CONF;
+
+nosSnmpExample MODULE-IDENTITY
+    LAST-UPDATED "202611160000Z"
+    ORGANIZATION "NOS project (example)"
+    CONTACT-INFO "none"
+    DESCRIPTION  "Invented example module."
+    ::= { experimental 99999 }
+
+exampleObjects       OBJECT IDENTIFIER ::= { nosSnmpExample 1 }
+exampleNotifications OBJECT IDENTIFIER ::= { nosSnmpExample 2 }
+
+exampleHostName OBJECT-TYPE
+    SYNTAX      DisplayString (SIZE (0..64))
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Host name of the device."
+    ::= { exampleObjects 1 }
+
+exampleLocation OBJECT-TYPE
+    SYNTAX      DisplayString (SIZE (0..255))
+    MAX-ACCESS  read-write
+    STATUS      current
+    DESCRIPTION "Free text location."
+    ::= { exampleObjects 2 }
+
+exampleIfTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF ExampleIfEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Interfaces of the device."
+    ::= { exampleObjects 3 }
+
+exampleIfEntry OBJECT-TYPE
+    SYNTAX      ExampleIfEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One interface."
+    INDEX       { exampleIfIndex }
+    ::= { exampleIfTable 1 }
+
+ExampleIfEntry ::= SEQUENCE {
+    exampleIfIndex     Integer32,
+    exampleIfName      DisplayString,
+    exampleIfMtu       Integer32,
+    exampleIfAdmin     INTEGER,
+    exampleIfRowStatus RowStatus,
+    exampleIfSecret    OCTET STRING,
+    exampleIfInOctets  Counter64
+}
+
+exampleIfIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..2147483647)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "Interface index."
+    ::= { exampleIfEntry 1 }
+
+exampleIfName OBJECT-TYPE
+    SYNTAX      DisplayString (SIZE (0..32))
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Interface name."
+    ::= { exampleIfEntry 2 }
+
+exampleIfMtu OBJECT-TYPE
+    SYNTAX      Integer32 (68..9216)
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Maximum transmission unit."
+    ::= { exampleIfEntry 3 }
+
+exampleIfAdmin OBJECT-TYPE
+    SYNTAX      INTEGER { up(1), down(2) }
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Administrative state."
+    ::= { exampleIfEntry 4 }
+
+exampleIfRowStatus OBJECT-TYPE
+    SYNTAX      RowStatus
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Row status."
+    ::= { exampleIfEntry 5 }
+
+exampleIfSecret OBJECT-TYPE
+    SYNTAX      OCTET STRING (SIZE (0..64))
+    MAX-ACCESS  read-create
+    STATUS      current
+    DESCRIPTION "Shared secret of the interface (write only in practice)."
+    ::= { exampleIfEntry 6 }
+
+exampleIfInOctets OBJECT-TYPE
+    SYNTAX      Counter64
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Received octets."
+    ::= { exampleIfEntry 7 }
+
+exampleLinkChange NOTIFICATION-TYPE
+    OBJECTS     { exampleIfName, exampleIfAdmin }
+    STATUS      current
+    DESCRIPTION "An interface changed administrative state."
+    ::= { exampleNotifications 1 }
+
+END

@@ -1,6 +1,6 @@
 [package]
 name = "nos-north"
-description = "Portes d'entrée : RESTCONF, serveur NETCONF, JSON-RPC, CLI interactive, NACM, TLS"
+description = "Northbound doors: RESTCONF, NETCONF server, JSON-RPC, interactive CLI, NACM, TLS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

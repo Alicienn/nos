@@ -1318,7 +1318,7 @@ async fn hello_capabilities_in_uri_complete() {
     assert!(!capabilities.is_empty());
     for c in &capabilities {
         assert!(
-            c.starts_with("urn:ietf:params:"),
+            c.starts_with("urn:ietf:params:") || c.starts_with("urn:nos:params:"),
             "capacité qui n'est pas une URI complète : {c}"
         );
         assert!(!c.starts_with(':'), "forme courte interdite : {c}");

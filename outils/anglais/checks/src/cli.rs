@@ -127,6 +127,7 @@ fn detect(args: &[String]) -> Result<i32, String> {
             "--exceptions",
             "--scope",
             "--exclude",
+            "--include",
             "--format",
             "--out",
         ],
@@ -140,6 +141,7 @@ fn detect(args: &[String]) -> Result<i32, String> {
         value(args, "--exceptions")?.as_deref().map(Path::new),
         &scopes,
         &repeated(args, "--exclude")?,
+        &repeated(args, "--include")?,
         out.as_deref(),
         &format,
     )
