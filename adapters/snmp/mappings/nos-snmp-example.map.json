@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "mib": "NOS-SNMP-EXAMPLE-MIB",
+  "yang_module": "nos-snmp-example",
+  "nodes": [
+    {
+      "path": "/nos-snmp-example:device",
+      "kind": "scalars",
+      "oid": "1.3.6.1.3.99999.1",
+      "columns": [
+        {"leaf": "hostname", "oid": "1.3.6.1.3.99999.1.1", "smi_type": "DisplayString", "access": "read-write", "sensitive": false},
+        {"leaf": "location", "oid": "1.3.6.1.3.99999.1.2", "smi_type": "DisplayString", "access": "read-write", "sensitive": false}
+      ]
+    },
+    {
+      "path": "/nos-snmp-example:device/interface",
+      "kind": "table",
+      "oid": "1.3.6.1.3.99999.1.3.1",
+      "index": ["index"],
+      "rowstatus": "1.3.6.1.3.99999.1.3.1.5",
+      "columns": [
+        {"leaf": "index", "oid": "1.3.6.1.3.99999.1.3.1.1", "smi_type": "Integer32", "access": "not-accessible", "sensitive": false},
+        {"leaf": "name", "oid": "1.3.6.1.3.99999.1.3.1.2", "smi_type": "DisplayString", "access": "read-create", "sensitive": false},
+        {"leaf": "mtu", "oid": "1.3.6.1.3.99999.1.3.1.3", "smi_type": "Integer32", "access": "read-create", "sensitive": false},
+        {"leaf": "admin", "oid": "1.3.6.1.3.99999.1.3.1.4", "smi_type": "INTEGER", "access": "read-create", "sensitive": false, "enum": {"up": 1, "down": 2}},
+        {"leaf": "secret", "oid": "1.3.6.1.3.99999.1.3.1.6", "smi_type": "OCTET STRING", "access": "read-create", "sensitive": true},
+        {"leaf": "in-octets", "oid": "1.3.6.1.3.99999.1.3.1.7", "smi_type": "Counter64", "access": "read-only", "sensitive": false, "state": true}
+      ]
+    }
+  ],
+  "notifications": [
+    {
+      "name": "link-change",
+      "oid": "1.3.6.1.3.99999.2.1",
+      "kind": "alarm",
+      "severity": "minor",
+      "payload": ["1.3.6.1.3.99999.1.3.1.2", "1.3.6.1.3.99999.1.3.1.4"]
+    }
+  ]
+}

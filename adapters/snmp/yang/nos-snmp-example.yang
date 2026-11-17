@@ -1,0 +1,113 @@
+module nos-snmp-example {
+  yang-version 1.1;
+  namespace "urn:nos:snmp:example";
+  prefix snmpex;
+
+  import nos-snmp-map {
+    prefix snmpmap;
+  }
+
+  description
+    "Hand-written YANG for the invented NOS-SNMP-EXAMPLE-MIB.";
+
+  container device {
+    leaf hostname {
+      snmpmap:oid "1.3.6.1.3.99999.1.1";
+      snmpmap:smi-type "DisplayString";
+      snmpmap:access "read-write";
+      type string {
+        length "0..64";
+      }
+    }
+
+    leaf location {
+      snmpmap:oid "1.3.6.1.3.99999.1.2";
+      snmpmap:smi-type "DisplayString";
+      snmpmap:access "read-write";
+      type string {
+        length "0..255";
+      }
+    }
+
+    list interface {
+      snmpmap:oid "1.3.6.1.3.99999.1.3.1";
+      snmpmap:rowstatus "1.3.6.1.3.99999.1.3.1.5";
+      key "index";
+
+      leaf index {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.1";
+        snmpmap:smi-type "Integer32";
+        type int32 {
+          range "1..2147483647";
+        }
+      }
+
+      leaf name {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.2";
+        snmpmap:smi-type "DisplayString";
+        snmpmap:access "read-create";
+        type string {
+          length "0..32";
+        }
+      }
+
+      leaf mtu {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.3";
+        snmpmap:smi-type "Integer32";
+        snmpmap:access "read-create";
+        type int32 {
+          range "68..9216";
+        }
+      }
+
+      leaf admin {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.4";
+        snmpmap:smi-type "INTEGER";
+        snmpmap:access "read-create";
+        type enumeration {
+          enum up {
+            value 1;
+          }
+          enum down {
+            value 2;
+          }
+        }
+      }
+
+      leaf secret {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.6";
+        snmpmap:smi-type "OCTET STRING";
+        snmpmap:access "read-create";
+        snmpmap:sensitive "true";
+        type string {
+          length "0..64";
+        }
+      }
+
+      leaf in-octets {
+        snmpmap:oid "1.3.6.1.3.99999.1.3.1.7";
+        snmpmap:smi-type "Counter64";
+        snmpmap:access "read-only";
+        config false;
+        type uint64;
+      }
+    }
+  }
+
+  notification link-change {
+    snmpmap:oid "1.3.6.1.3.99999.2.1";
+    leaf name {
+      type string;
+    }
+    leaf admin {
+      type enumeration {
+        enum up {
+          value 1;
+        }
+        enum down {
+          value 2;
+        }
+      }
+    }
+  }
+}

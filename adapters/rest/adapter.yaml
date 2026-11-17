@@ -1,0 +1,26 @@
+name: rest
+version: 0.1.0
+protocol: nos.adapter.v1
+runtime:
+  type: process
+  executable: bin/nos-rest-adapter
+yang_dir: yang
+settings_schema:
+  mapping:
+    type: string
+    required: true
+  base_url:
+    type: string
+    required: true
+  verify_tls:
+    type: boolean
+    required: false
+  timeout_s:
+    type: number
+    required: false
+  auth:
+    type: string
+    required: false
+  token_url:
+    type: string
+    required: false

@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Launcher of the MIB to YANG converter."""
+
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(here, ".."))
+
+from nos_snmp.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

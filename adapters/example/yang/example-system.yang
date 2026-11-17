@@ -1,0 +1,42 @@
+module example-system {
+  yang-version 1.1;
+  namespace "urn:nos:example:system";
+  prefix exs;
+
+  description
+    "Invented example model served by the in-memory example adapter.";
+
+  container system {
+    leaf hostname {
+      type string {
+        length "1..64";
+      }
+    }
+    leaf location {
+      type string;
+    }
+    list interface {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf mtu {
+        type uint16 {
+          range "68..9216";
+        }
+        default 1500;
+      }
+      leaf enabled {
+        type boolean;
+        default true;
+      }
+    }
+  }
+
+  container system-state {
+    config false;
+    leaf uptime-seconds {
+      type uint64;
+    }
+  }
+}
