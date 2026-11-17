@@ -1,0 +1,209 @@
+# Configuration
+
+The daemon (`nos-server servir`) reads a YAML file. One-shot commands are tuned with options and environment
+variables.
+
+Complete files serve as examples in `banc/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
+`j7.yaml` (operations), `j8.yaml` (cluster and commit queue), `j10-top.yaml`, `j10-lower-1.yaml` and
+`j10-lower-2.yaml` (layered architecture).
+
+## General rules
+
+- **An unknown key is an error.** The server refuses to start rather than ignore a typo. (The sections `nacm`,
+  `audit`, `alarms`, `direct_drifts`, `git`, `rules` and `waves` are the exception: see
+  [Operations sections](#operations-sections-j7).)
+- **`${VARIABLE}`** is replaced by the value of the environment variable.
+- **No secret in the file.** Certificates and keys are named by their path.
+- To check a file without starting the server:
+
+```sh
+nos-server --verify-config config.yaml
+```
+
+## Minimal example
+
+```yaml
+version: 1
+listeners:
+  restconf:
+    address: 127.0.0.1
+    port: 8888
+    certificate: /etc/nos/tls/server.pem
+    key: /etc/nos/tls/server.key
+    client_certificate: non
+  netconf:
+    address: 127.0.0.1
+    port: 830
+    host_key: /etc/nos/ssh/host.key
+  cli:
+    address: 127.0.0.1
+    port: 2024
+    host_key: /etc/nos/ssh/host.key
+metrics:
+  address: 127.0.0.1:9464
+```
+
+The three entry points (`restconf`, `netconf`, `cli`) are required by `servir`.
+
+## Sections
+
+### Paths
+
+| Key | Role | Default |
+|---|---|---|
+| `data` | Folder of the store and of the history | `./nos-donnees` |
+| `cache_schemas` | Cache of the downloaded YANG models. Refused if inside the repository | outside the repository |
+| `profiles` | Folder of the device profiles | `./profils` |
+| `profile_registry` | File of the profile registry | `registre.yaml` in the profiles folder |
+| `admit_community_profiles` | Accept the profiles of the `communautaire` level | `true` |
+
+The `--donnees`, `--cache-schemas` and `--profils` options of `servir` come before the file.
+
+### `listeners.restconf` (RESTCONF and JSON-RPC, HTTPS)
+
+| Key | Role | Default |
+|---|---|---|
+| `address` | Listen address | required |
+| `port` | Port | `8888` |
+| `certificate`, `key` | TLS certificate and private key of the server | required |
+| `client_certificate` | Client certificate policy: `non`, `accepter` or `exiger` | `non` |
+| `client_authority` | Authority that signs the client certificates. Required when client certificates are enabled | none |
+| `certificate_rules` | Rules that map a certificate to a user (`fingerprint`, `user`, `common_name`, `san`) | empty |
+| `jsonrpc_session_timeout_s` | Idle time before a JSON-RPC session is closed | `1800` |
+
+### `listeners.netconf` and `listeners.cli` (SSH)
+
+| Key | Role | Default |
+|---|---|---|
+| `address` | Listen address | required |
+| `port` | Port | `830` (NETCONF), `2024` (CLI) |
+| `host_key` | SSH host key (ed25519). The file must exist | required |
+| `nom_hote` | Name shown by the CLI (`cli` only) | none |
+
+### `limits`
+
+| Key | Role | Default |
+|---|---|---|
+| `max_size_mib` | Maximum size of a message, in MiB | `16` |
+| `sessions_max` | Maximum number of open sessions | `1000` |
+| `jsonrpc_requests_per_session` | Maximum number of requests per JSON-RPC session | `10000` |
+
+### `authentication`
+
+| Key | Role | Default |
+|---|---|---|
+| `cache_duration_s` | Duration of the authentication cache, in seconds | `300` |
+
+Users are managed with the `nos-server utilisateur` command and kept in `utilisateurs.json` in the data folder.
+Passwords are hashed with Argon2.
+
+### `metrics`
+
+| Key | Role | Default |
+|---|---|---|
+| `address` | `IP:port` address of the Prometheus exporter | none |
+| `tls` | Reserved for listening outside the loopback | `false` |
+
+In this binary the exporter listens only on the loopback (`127.0.0.1`). A remote address is refused.
+
+### `compat` (NSO packages and Python services)
+
+| Key | Role | Default |
+|---|---|---|
+| `package_paths` | Folders where packages are searched. Each path must exist | required |
+| `state_directory` | State folder of the loader and of the Python bridge | required |
+| `emulated_ncs_version` | Version announced to packages, for example `"6.1.21"` | required |
+| `ned_id_profiles` | Mapping between a NED identifier and a device profile | empty |
+| `python.command` | Python interpreter | `python3` |
+| `python.timeouts_s` | `connection` (10), `new_session` (30), `request` (120), `action` (240), `stopping` (1) | in brackets |
+| `python.memory_limit_mib` | Maximum memory of a Python VM | `1024` |
+| `python.simultaneous_callbacks` | Number of callbacks handled at the same time | `8` |
+| `python.relaunch` | `initial_s` (1), `cap_s` (60), `failures_before_failed` (5) | in brackets |
+
+See [Services and packages](services-and-packages.md).
+
+### Operations sections (J7)
+
+The sections `nacm`, `audit`, `alarms`, `direct_drifts`, `git`, `rules` and `waves` are accepted and kept by the
+configuration loader as free values. In the current assembly, the daemon reads the content of `nacm` (see
+[Operations](operations.md)); the other modules (audit log, alarms, Git export, rules, waves) are implemented as
+libraries and are not tuned from these sections yet. Reference example: `banc/config/j7.yaml`.
+
+### Scale (J8)
+
+| Section | Keys | Defaults |
+|---|---|---|
+| `cluster` | `name`, `node_id`, `address`, `pairs` (`id`, `address`), `create`, `certificate`, `key`, `authority`, `timeouts` | `timeouts`: `heartbeat_ms` 500, `election_min_ms` 1500, `election_max_ms` 3000, `write_s` 10 |
+| `commit_queue` | `activated_by_default`, `retry_delay_s`, `parallelism`, `default_mode`, `default_error_option` | `false`, 30, 16, `atomique`, `continuer` |
+| `fleet` | `max_memory_mib`, `max_connections`, `max_parallelism` | 512, 256, 64 |
+| `update` | `restart_command` | empty |
+| `server` | `control_socket` | `./nos-controle.sock` |
+
+`default_mode` is `atomique` or `non-atomique`. `default_error_option` is `continuer`, `retour` or `arret`.
+
+Without a `cluster` section the server runs alone. With it, mutual TLS between nodes is required.
+
+### Layered architecture (J10): `lsa`
+
+| Key | Role | Default |
+|---|---|---|
+| `role` | `top` or `lower` | required |
+| `map` | Path of the placement map. Required with `top`, refused with `lower` | none |
+| `connect_timeout_s` | Connection timeout to a lower node, 1 to 600 | `10` |
+| `request_timeout_s` | Request timeout to a lower node, 1 to 3600 | `60` |
+| `poll_interval_ms` | How often the top node polls the status of a queue item, 10 to 60000 | `500` |
+| `deep_by_default` | Use the deep mode of `sync-from`, `check-sync` and `compare-config` by default | `false` |
+
+No key that can hold a secret is allowed in this section: the credentials of the lower nodes are in the
+inventory. Without an `lsa` section, the server behaves as a stand-alone node. See
+[Layered architecture](lsa.md).
+
+### Southbound adapters (J11): `adapters`
+
+| Key | Role | Default |
+|---|---|---|
+| `directory` | Folder that holds the adapter packages | required |
+| `state_directory` | Folder where the supervisor creates its private socket folder | `adapters-state` in the data folder |
+| `startup_timeout_s` | Time an adapter has to start | `30` |
+| `health_interval_s` | Delay between two health checks | `10` |
+| `restart` | `initial_s` (1), `max_s` (60), `start_failures` (5) | in brackets |
+| `rpc_deadlines` | One deadline in seconds per call: `describe_s`, `connect_s`, `disconnect_s`, `get_config_s`, `get_state_s`, `prepare_s`, `commit_s`, `abort_s`, `revert_s`, `fingerprint_s`, `action_s`, `notifications_open_s`, `ping_s` | none (protocol defaults) |
+| `max_message_bytes` | Maximum size of a message with an adapter | 16 MiB |
+| `allow_best_effort` | Allow, in transactions, devices whose adapter cannot undo a change (`best-effort` guarantee) | `false` |
+
+Delays are between 1 second and one day. Without an `adapters` section, no external adapter is started. See
+[Southbound adapters](adapters.md).
+
+## Environment variables
+
+### Server
+
+| Variable | Role |
+|---|---|
+| `NOS_DONNEES`, `NOS_PROFILS`, `NOS_CACHE_SCHEMAS` | Folders (see above) |
+| `NOS_CLE_MAITRESSE` | Master key for credential encryption (32 bytes in base64) |
+| `NOS_CLE_MAITRESSE_FICHIER` | File, outside the repository, that holds the master key |
+| `NOS_PAQUETS` | Folder of the service packages (same as `--paquets`) |
+| `NOS_SUBSTITUT` | File of the declarative service substitute (same as `--substitut`) |
+| `NOS_MODELES_NCS` | Folder of the compatibility YANG models, provided outside the repository |
+| `NOS_METRIQUES` | `IP:port` address of the Prometheus exporter for a one-shot command |
+| `NOS_METRIQUES_FICHIER` | File where to write the metrics at the end of a command |
+| `NOS_OTLP_ENDPOINT` | Destination of the OpenTelemetry traces (same as `--otlp`) |
+| `NOS_LOG` | Log level (default `info`) |
+
+### Transactions
+
+| Variable | Option | Role |
+|---|---|---|
+| `NOS_DELAI_PREPARATION` | `--delai-preparation` | Delay of the prepare phase, in seconds |
+| `NOS_DELAI_DECISION` | `--delai-decision` | Delay of the decision phase |
+| `NOS_DELAI_CONFIRMATION` | `--delai-confirmation` | Default delay of a confirmed commit |
+| `NOS_PARALLELISME` | `--parallelisme` | Number of devices handled at the same time |
+| `NOS_DELAI_VERROU` | `--delai-verrou` | Maximum wait for a lock |
+
+The command-line option wins over the variable, which wins over the default.
+
+### Compatibility
+
+`NCS_RELOAD_PACKAGES` (`true`, `force`, `false`) is accepted so that existing scripts do not break. It has no
+effect: package paths are read again at each start.
