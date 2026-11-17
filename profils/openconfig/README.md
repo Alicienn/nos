@@ -1,11 +1,11 @@
-# Profils OpenConfig
+# OpenConfig profiles
 
-Ce répertoire décrit les modules utilisés par le catalogue OpenConfig sans embarquer
-leurs fichiers YANG. Le code prend en charge les interfaces, les VLAN, BGP et le
-routage statique, sous réserve que le profil d'équipement déclare les modules requis.
+This directory describes the modules used by the OpenConfig catalogue without bundling
+their YANG files. The code supports interfaces, VLANs, BGP and
+static routing, provided the device profile declares the required modules.
 
-Le dépôt officiel est indiqué dans `catalogue.yaml`. Sa révision et les révisions YANG
-exactes restent à fixer par le loader de modèles WP501/WP528 avant le premier usage
-avec des modèles fournis par l'opérateur. Les profils Juniper et Arista du banc peuvent ajouter leurs
-propres déviations dans leur section `openconfig.deviations` ; aucune déviation de
-constructeur n'est codée en dur ici.
+The official repository is given in `catalogue.yaml`. Its revision and the exact YANG
+revisions remain to be pinned by the WP501/WP528 model loader before the first use
+with operator-supplied models. Catalogue profiles can add their
+own deviations in their `openconfig.deviations` section; no vendor
+deviation is hard-coded here.
