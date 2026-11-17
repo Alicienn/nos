@@ -80,7 +80,7 @@ impl fmt::Display for PositionTemplate {
 /// ```
 /// use nos_services::errors::TemplateLimit;
 ///
-/// assert_eq!(TemplateLimit::Iterations.to_string(), "nombre d'itérations");
+/// assert_eq!(TemplateLimit::Iterations.to_string(), "number of iterations");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TemplateLimit {

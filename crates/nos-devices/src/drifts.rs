@@ -174,7 +174,7 @@ impl DriftReport {
 
     /// Text in the style of `compare-config`: **empty** when there is no difference
     /// (`NSO-DEVICE-COMPARE-01`). Otherwise, for each change in the order of
-    /// [`sorted_changes`](RapportEcarts::changements_tries), lines ending with `\n`:
+    /// [`sorted_changes`](DriftReport::sorted_changes), lines ending with `\n`:
     ///
     /// - `ModifiedValue`: `- <path> = <former>` then `+ <path> = <new_value>` (values in
     ///   canonical form, `DataValue::canonical_form`);

@@ -62,7 +62,7 @@ fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
 /// use nos_compat::errors::CompatError;
 ///
 /// let e = CompatError::DependencyCycle { packages: vec!["a".to_owned(), "b".to_owned()] };
-/// assert_eq!(e.to_string(), "cycle de dépendances entre paquets : a -> b -> a");
+/// assert_eq!(e.to_string(), "dependency cycle between packages: a -> b -> a");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CompatError {
