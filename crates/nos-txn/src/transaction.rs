@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument;
 
-async fn join_everything<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+pub(crate) async fn join_everything<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
     let mut in_progress: Vec<Option<Pin<Box<F>>>> =
         futures.into_iter().map(|f| Some(Box::pin(f))).collect();
     let mut outputs: Vec<Option<F::Output>> = (0..in_progress.len()).map(|_| None).collect();
@@ -1140,6 +1140,7 @@ pub struct Transaction {
     _modifications: BTreeMap<DeviceId, ModificationTarget>,
     _returns: BTreeMap<DeviceId, ReturnTarget>,
     annexes: BTreeMap<String, Option<Vec<u8>>>,
+    allow_best_effort: bool,
 }
 
 impl Transaction {
@@ -1156,7 +1157,23 @@ impl Transaction {
             _modifications: BTreeMap::new(),
             _returns: BTreeMap::new(),
             annexes: BTreeMap::new(),
+            allow_best_effort: false,
         }
+    }
+
+    /// Allows (or forbids, the default) external participants whose guarantee is
+    /// [`Guarantee::BestEffort`](crate::participant::Guarantee::BestEffort): they cannot be
+    /// undone and always commit last.
+    ///
+    /// ```
+    /// use nos_txn::transaction::Transaction;
+    ///
+    /// let t = Transaction::new_value().avec_allow_best_effort(true);
+    /// let _ = t.id();
+    /// ```
+    pub fn avec_allow_best_effort(mut self, allow: bool) -> Transaction {
+        self.allow_best_effort = allow;
+        self
     }
 
     /// Transaction identifier (the same in the markers, the message
@@ -1318,6 +1335,13 @@ impl Transaction {
                 .obtain(id)
                 .map_err(|e| TxnError::Device(Box::new(e)))?
                 .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
+            let participant = ctx
+                .participants
+                .as_ref()
+                .and_then(|registry| registry.participant_for(id));
+            if participant.is_none() && ctx.participants.is_some() {
+                crate::participant::require_ssh_host_key(&eq)?;
+            }
             let schema = ctx.provider.schema(&eq)?;
             let settings = ctx.provider.settings(&eq)?;
             let copy = ctx
@@ -1363,6 +1387,21 @@ impl Transaction {
                         report,
                     });
                 }
+            }
+            if let Some(participant) = &participant {
+                results.push(crate::participant::plan_external(
+                    &crate::participant::ExternalRequest {
+                        participant,
+                        device: id,
+                        transaction: self.id,
+                        allow_best_effort: self.allow_best_effort,
+                        copy: &copy,
+                        desired: &desired,
+                        settings: &settings,
+                        timeout: ctx.settings.prepare_timeout,
+                    },
+                )?);
+                continue;
             }
             let mut plan = match prepare_plan(
                 id,
@@ -1681,6 +1720,7 @@ impl Transaction {
             });
         }
         let mut lines: Vec<DeviceLine> = Vec::new();
+        let mut external_lines: Vec<crate::participant::ExternalLine> = Vec::new();
         let mut ids = BTreeSet::new();
         for pe in plan.devices.iter().filter(|e| !e.plan.is_empty()) {
             let id = &pe.sequence.device;
@@ -1729,6 +1769,35 @@ impl Transaction {
                     present: Some(copy.version),
                     branches,
                 });
+            }
+            if crate::participant::is_external_plan(pe) {
+                let participant = ctx
+                    .participants
+                    .as_ref()
+                    .and_then(|registry| registry.participant_for(id))
+                    .ok_or_else(|| crate::participant::missing_participant(id))?;
+                let guarantee = participant.guarantee();
+                if guarantee == crate::participant::Guarantee::BestEffort && !self.allow_best_effort
+                {
+                    return Err(crate::errors::ExternalTxnError::BestEffortRefused {
+                        device: id.clone(),
+                        guarantee: guarantee.report_label(),
+                    }
+                    .into_txn_error());
+                }
+                if plan.confirmed.is_some() {
+                    return Err(TxnError::UnsupportedConfirmation {
+                        devices: vec![id.clone()],
+                    });
+                }
+                ids.insert(id.clone());
+                external_lines.push(crate::participant::ExternalLine {
+                    plan: pe.clone(),
+                    participant,
+                    copy,
+                    schema,
+                });
+                continue;
             }
             let target = if let Some(key) = ctx.master_key {
                 Inventory::ssh_target_with(&eq, key).map_err(|e| TxnError::Device(Box::new(e)))?
@@ -1814,8 +1883,37 @@ impl Transaction {
                 });
             }
         }
+        for line in &external_lines {
+            let device = &line.plan.plan.device;
+            let current = ctx
+                .store
+                .read_config(device, &line.schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::ExpiredPlan {
+                    device: device.clone(),
+                    base: line.plan.plan.version_base,
+                    present: None,
+                })?;
+            if current.version != line.plan.plan.version_base {
+                return Err(TxnError::TransactionConflict {
+                    device: device.clone(),
+                    base: line.plan.plan.version_base,
+                    present: Some(current.version),
+                    branches: Vec::new(),
+                });
+            }
+            if let Some(t) = open_transactions.iter().find(|t| t.device == *device) {
+                return Err(TxnError::UnfinishedTransaction {
+                    device: device.clone(),
+                    transaction: t.id,
+                    commit: t.commit,
+                });
+            }
+        }
+        crate::participant::check_externals_in_sync(&external_lines, ctx.settings.prepare_timeout)
+            .await?;
         let mut markers_set = Vec::new();
-        for (pe, _, _, _, _, _) in &lines {
+        for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
             let msg = start_target_message(
                 plan.id,
                 &pe.plan.device,
@@ -1846,7 +1944,12 @@ impl Transaction {
         }
         let mut guard_interruption = TransactionInterruptionGuard {
             id: plan.id,
-            devices: lines.iter().map(|l| l.0.plan.device.clone()).collect(),
+            devices: plan
+                .devices
+                .iter()
+                .filter(|p| !p.plan.is_empty())
+                .map(|p| p.plan.device.clone())
+                .collect(),
             active: true,
         };
         let waiting_confirmation = if let Some(timeout) = plan.confirmed {
@@ -1879,6 +1982,7 @@ impl Transaction {
         } else {
             None
         };
+        let book = crate::participant::ExternalBook::new_value(plan.id);
         let mut prepared_list: Vec<DevicePrepare<C::Session>> = Vec::new();
         let mut abandon_failures = BTreeSet::new();
         let sync_control = Arc::new(
@@ -1887,7 +1991,7 @@ impl Transaction {
                 ctx.settings.parallelism,
             ),
         );
-        let tasks = join_everything(
+        let netconf_tasks = join_everything(
             lines
                 .iter()
                 .map(|(pe, eq, target, copy, schema, settings)| {
@@ -1916,8 +2020,15 @@ impl Transaction {
                   }
                 })
                 .collect(),
-        )
-        .await;
+        );
+        let (tasks, external_outcomes) = tokio::join!(
+            netconf_tasks,
+            crate::participant::prepare_externals(
+                &book,
+                &external_lines,
+                ctx.settings.prepare_timeout
+            )
+        );
         let mut cause: Option<TxnError> = None;
         for ((pe, eq, target, copy, schema, settings), outcome) in lines.iter().zip(tasks) {
             match outcome {
@@ -1974,6 +2085,13 @@ impl Transaction {
                         }
                     }
                 }
+            }
+        }
+        for outcome in external_outcomes {
+            if let Err(error) = outcome
+                && cause.is_none()
+            {
+                cause = Some(error.into_txn_error());
             }
         }
         if cause.is_none() {
@@ -2097,7 +2215,23 @@ impl Transaction {
                     .find_map(|(_, outcome)| outcome.err());
             }
         }
+        if cause.is_none()
+            && !external_lines.is_empty()
+            && let Err(error) = crate::participant::commit_externals(
+                &book,
+                &external_lines,
+                ctx.settings.decision_timeout,
+            )
+            .await
+        {
+            cause = Some(error.into_txn_error());
+        }
         if let Some(cause) = cause {
+            for device in
+                crate::participant::rollback_externals(&book, ctx.settings.prepare_timeout).await
+            {
+                abandon_failures.insert(device);
+            }
             for (pe, eq, target, copy, schema, settings, ready) in prepared_list {
                 let params = DeviceParameters {
                     device: &eq,
@@ -2195,7 +2329,14 @@ impl Transaction {
             });
             sent.insert(pe.plan.device.clone(), ready.sent.clone());
         }
-        for (key, bytes) in &plan.annexes {
+        let (external_changes, external_annexes) =
+            crate::participant::external_changes(&book, &external_lines)?;
+        changes.extend(external_changes);
+        let mut annexes = plan.annexes.clone();
+        for (key, bytes) in external_annexes {
+            annexes.entry(key).or_insert(Some(bytes));
+        }
+        for (key, bytes) in &annexes {
             changes.push(DeviceChange::Annex {
                 key: key.clone(),
                 bytes: bytes.clone(),
@@ -2250,6 +2391,7 @@ impl Transaction {
                     }
                 };
                 if !cause.copy_certainly_unchanged() {
+                    book.release();
                     for (_, _, _, _, _, _, ready) in prepared_list {
                         let _ = ready.session.close().await;
                     }
@@ -2269,6 +2411,10 @@ impl Transaction {
                     return Err(cause);
                 }
                 let mut failed_items = BTreeSet::new();
+                failed_items.extend(
+                    crate::participant::rollback_externals(&book, ctx.settings.prepare_timeout)
+                        .await,
+                );
                 for (pe, eq, target, mut copy, schema, settings, ready) in prepared_list {
                     let reading_invalid = read_current_copy_or_keep(
                         ctx.store.read_config(&pe.plan.device, &schema),
@@ -2333,6 +2479,7 @@ impl Transaction {
             }
             let _ = ready.session.close().await;
         }
+        book.release();
         let outcome = TransactionResult::WasApplied { version };
         span_root.in_scope(|| drop(_guard));
         guard_interruption.active = false;
