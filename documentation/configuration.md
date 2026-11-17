@@ -1,172 +1,209 @@
 # Configuration
 
-Le démon (`nos-server servir`) lit un fichier YAML. Les commandes ponctuelles se règlent avec des options et
-des variables d'environnement.
+The daemon (`nos-server servir`) reads a YAML file. One-shot commands are tuned with options and environment
+variables.
 
-Des fichiers complets servent d'exemples dans `banc/config/` : `j4.yaml` (portes), `j6.yaml` (paquets et
-Python), `j7.yaml` (exploitation), `j8.yaml` (grappe et file de commits).
+Complete files serve as examples in `banc/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
+`j7.yaml` (operations), `j8.yaml` (cluster and commit queue), `j10-top.yaml`, `j10-lower-1.yaml` and
+`j10-lower-2.yaml` (layered architecture).
 
-## Règles générales
+## General rules
 
-- **Une clé inconnue est une erreur.** Le serveur refuse de démarrer plutôt que d'ignorer une faute de frappe.
-- **`${VARIABLE}`** est remplacé par la valeur de la variable d'environnement.
-- **Aucun secret dans le fichier.** Les certificats et les clés sont désignés par leur chemin.
-- Pour contrôler un fichier sans démarrer le serveur :
+- **An unknown key is an error.** The server refuses to start rather than ignore a typo. (The sections `nacm`,
+  `audit`, `alarms`, `direct_drifts`, `git`, `rules` and `waves` are the exception: see
+  [Operations sections](#operations-sections-j7).)
+- **`${VARIABLE}`** is replaced by the value of the environment variable.
+- **No secret in the file.** Certificates and keys are named by their path.
+- To check a file without starting the server:
 
 ```sh
-nos-server --verifier-config config.yaml
+nos-server --verify-config config.yaml
 ```
 
-## Exemple minimal
+## Minimal example
 
 ```yaml
 version: 1
-portes:
+listeners:
   restconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 8888
-    certificat: /etc/nos/tls/serveur.pem
-    cle: /etc/nos/tls/serveur.cle
-    certificat_client: non
+    certificate: /etc/nos/tls/server.pem
+    key: /etc/nos/tls/server.key
+    client_certificate: non
   netconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 830
-    cle_hote: /etc/nos/ssh/hote.cle
+    host_key: /etc/nos/ssh/host.key
   cli:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 2024
-    cle_hote: /etc/nos/ssh/hote.cle
-metriques:
-  adresse: 127.0.0.1:9464
+    host_key: /etc/nos/ssh/host.key
+metrics:
+  address: 127.0.0.1:9464
 ```
 
-Les trois portes (`restconf`, `netconf`, `cli`) sont obligatoires pour `servir`.
+The three entry points (`restconf`, `netconf`, `cli`) are required by `servir`.
 
 ## Sections
 
-### Chemins
+### Paths
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `donnees` | Dossier du magasin et de l'historique | `./nos-donnees` |
-| `cache_schemas` | Cache des modèles YANG téléchargés. Refusé s'il est dans le dépôt | hors du dépôt |
-| `profils` | Dossier des profils d'équipements | `./profils` |
-| `registre_profils` | Fichier du registre des profils | `registre.yaml` du dossier des profils |
-| `admettre_profils_communautaires` | Accepter les profils de niveau `communautaire` | `true` |
+| `data` | Folder of the store and of the history | `./nos-donnees` |
+| `cache_schemas` | Cache of the downloaded YANG models. Refused if inside the repository | outside the repository |
+| `profiles` | Folder of the device profiles | `./profils` |
+| `profile_registry` | File of the profile registry | `registre.yaml` in the profiles folder |
+| `admit_community_profiles` | Accept the profiles of the `communautaire` level | `true` |
 
-Les options `--donnees`, `--cache-schemas` et `--profils` de `servir` passent avant le fichier.
+The `--donnees`, `--cache-schemas` and `--profils` options of `servir` come before the file.
 
-### `portes.restconf` (RESTCONF et JSON-RPC, HTTPS)
+### `listeners.restconf` (RESTCONF and JSON-RPC, HTTPS)
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `adresse` | Adresse d'écoute | obligatoire |
+| `address` | Listen address | required |
 | `port` | Port | `8888` |
-| `certificat`, `cle` | Certificat et clé privée TLS du serveur | obligatoires |
-| `certificat_client` | Demander un certificat client : `non` ou `exiger` | `non` |
-| `autorite_clients` | Autorité qui signe les certificats clients. Obligatoire si les certificats clients sont activés | — |
-| `regles_certificat` | Règles qui associent un certificat à un utilisateur (`empreinte`, `utilisateur`, `nom_commun`, `san`) | vide |
-| `delai_session_jsonrpc_s` | Durée d'inactivité d'une session JSON-RPC | voir `j4.yaml` (1800) |
+| `certificate`, `key` | TLS certificate and private key of the server | required |
+| `client_certificate` | Client certificate policy: `non`, `accepter` or `exiger` | `non` |
+| `client_authority` | Authority that signs the client certificates. Required when client certificates are enabled | none |
+| `certificate_rules` | Rules that map a certificate to a user (`fingerprint`, `user`, `common_name`, `san`) | empty |
+| `jsonrpc_session_timeout_s` | Idle time before a JSON-RPC session is closed | `1800` |
 
-### `portes.netconf` et `portes.cli` (SSH)
+### `listeners.netconf` and `listeners.cli` (SSH)
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `adresse` | Adresse d'écoute | obligatoire |
+| `address` | Listen address | required |
 | `port` | Port | `830` (NETCONF), `2024` (CLI) |
-| `cle_hote` | Clé d'hôte SSH (ed25519). Le fichier doit exister | obligatoire |
-| `nom_hote` | Nom affiché par la CLI (`cli` seulement) | — |
+| `host_key` | SSH host key (ed25519). The file must exist | required |
+| `nom_hote` | Name shown by the CLI (`cli` only) | none |
 
-### `limites`
+### `limits`
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `taille_max_mio` | Taille maximale d'un message, en Mio | `16` |
-| `sessions_max` | Nombre maximal de sessions ouvertes | `1000` |
-| `requetes_par_session_jsonrpc` | Nombre maximal de requêtes par session JSON-RPC | `10000` |
+| `max_size_mib` | Maximum size of a message, in MiB | `16` |
+| `sessions_max` | Maximum number of open sessions | `1000` |
+| `jsonrpc_requests_per_session` | Maximum number of requests per JSON-RPC session | `10000` |
 
-### `authentification`
+### `authentication`
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `duree_cache_s` | Durée du cache d'authentification, en secondes | `300` |
+| `cache_duration_s` | Duration of the authentication cache, in seconds | `300` |
 
-Les utilisateurs sont gérés par la commande `nos-server utilisateur` et gardés dans `utilisateurs.json`, dans
-le dossier des données. Les mots de passe sont hachés avec Argon2.
+Users are managed with the `nos-server utilisateur` command and kept in `utilisateurs.json` in the data folder.
+Passwords are hashed with Argon2.
 
-### `metriques`
+### `metrics`
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `adresse` | Adresse `IP:port` de l'exporteur Prometheus | — |
-| `tls` | Réservé à l'écoute hors de la boucle locale | `false` |
+| `address` | `IP:port` address of the Prometheus exporter | none |
+| `tls` | Reserved for listening outside the loopback | `false` |
 
-Dans ce binaire, l'exporteur n'écoute que sur la boucle locale (`127.0.0.1`). Une adresse distante est
-refusée.
+In this binary the exporter listens only on the loopback (`127.0.0.1`). A remote address is refused.
 
-### `compat` (paquets NSO et services Python)
+### `compat` (NSO packages and Python services)
 
-| Clé | Rôle | Défaut |
+| Key | Role | Default |
 |---|---|---|
-| `chemins_paquets` | Dossiers où chercher les paquets. Chaque chemin doit exister | obligatoire |
-| `repertoire_etat` | Dossier d'état du chargeur et du pont Python | obligatoire |
-| `version_ncs_emulee` | Version annoncée aux paquets, par exemple `"6.1.21"` | obligatoire |
-| `ned_id_profils` | Correspondance entre un identifiant de NED et un profil d'équipement | vide |
-| `python.commande` | Interpréteur Python | `python3` |
-| `python.delais_s` | `connexion` (10), `nouvelle_session` (30), `requete` (120), `action` (240), `arret` (1) | entre parenthèses |
-| `python.limite_memoire_mio` | Mémoire maximale d'une VM Python | `1024` |
-| `python.rappels_simultanes` | Nombre de rappels traités en même temps | `8` |
-| `python.relance` | `initiale_s` (1), `plafond_s` (60), `echecs_avant_en_echec` (5) | entre parenthèses |
+| `package_paths` | Folders where packages are searched. Each path must exist | required |
+| `state_directory` | State folder of the loader and of the Python bridge | required |
+| `emulated_ncs_version` | Version announced to packages, for example `"6.1.21"` | required |
+| `ned_id_profiles` | Mapping between a NED identifier and a device profile | empty |
+| `python.command` | Python interpreter | `python3` |
+| `python.timeouts_s` | `connection` (10), `new_session` (30), `request` (120), `action` (240), `stopping` (1) | in brackets |
+| `python.memory_limit_mib` | Maximum memory of a Python VM | `1024` |
+| `python.simultaneous_callbacks` | Number of callbacks handled at the same time | `8` |
+| `python.relaunch` | `initial_s` (1), `cap_s` (60), `failures_before_failed` (5) | in brackets |
 
-Voir [Services et paquets](services-et-paquets.md).
+See [Services and packages](services-and-packages.md).
 
-### Exploitation (J7)
+### Operations sections (J7)
 
-Les sections `nacm`, `audit`, `alarmes`, `ecarts_direct`, `git`, `regles` et `vagues` sont décrites dans
-[Exploitation](exploitation.md). Exemple complet : `banc/config/j7.yaml`.
+The sections `nacm`, `audit`, `alarms`, `direct_drifts`, `git`, `rules` and `waves` are accepted and kept by the
+configuration loader as free values. In the current assembly, the daemon reads the content of `nacm` (see
+[Operations](operations.md)); the other modules (audit log, alarms, Git export, rules, waves) are implemented as
+libraries and are not tuned from these sections yet. Reference example: `banc/config/j7.yaml`.
 
-### Échelle (J8)
+### Scale (J8)
 
-| Section | Clés | Défauts |
+| Section | Keys | Defaults |
 |---|---|---|
-| `grappe` | `nom`, `id_noeud`, `adresse`, `pairs` (`id`, `adresse`), `creer`, `certificat`, `cle`, `autorite`, `delais` | `delais` : `battement_ms` 500, `election_min_ms` 1500, `election_max_ms` 3000, `ecriture_s` 10 |
-| `file_commits` | `activee_par_defaut`, `delai_nouvel_essai_s`, `parallelisme`, `mode_par_defaut`, `option_erreur_par_defaut` | `false`, 30, 16, `atomique`, `continuer` |
-| `flotte` | `memoire_max_mio`, `connexions_max`, `parallelisme_max` | 512, 256, 64 |
-| `mise_a_jour` | `commande_redemarrage` | vide |
-| `serveur` | `socket_controle` | `./nos-controle.sock` |
+| `cluster` | `name`, `node_id`, `address`, `pairs` (`id`, `address`), `create`, `certificate`, `key`, `authority`, `timeouts` | `timeouts`: `heartbeat_ms` 500, `election_min_ms` 1500, `election_max_ms` 3000, `write_s` 10 |
+| `commit_queue` | `activated_by_default`, `retry_delay_s`, `parallelism`, `default_mode`, `default_error_option` | `false`, 30, 16, `atomique`, `continuer` |
+| `fleet` | `max_memory_mib`, `max_connections`, `max_parallelism` | 512, 256, 64 |
+| `update` | `restart_command` | empty |
+| `server` | `control_socket` | `./nos-controle.sock` |
 
-Sans section `grappe`, le serveur tourne seul. Avec elle, le TLS mutuel entre nœuds est obligatoire.
+`default_mode` is `atomique` or `non-atomique`. `default_error_option` is `continuer`, `retour` or `arret`.
 
-## Variables d'environnement
+Without a `cluster` section the server runs alone. With it, mutual TLS between nodes is required.
 
-### Serveur
+### Layered architecture (J10): `lsa`
 
-| Variable | Rôle |
+| Key | Role | Default |
+|---|---|---|
+| `role` | `top` or `lower` | required |
+| `map` | Path of the placement map. Required with `top`, refused with `lower` | none |
+| `connect_timeout_s` | Connection timeout to a lower node, 1 to 600 | `10` |
+| `request_timeout_s` | Request timeout to a lower node, 1 to 3600 | `60` |
+| `poll_interval_ms` | How often the top node polls the status of a queue item, 10 to 60000 | `500` |
+| `deep_by_default` | Use the deep mode of `sync-from`, `check-sync` and `compare-config` by default | `false` |
+
+No key that can hold a secret is allowed in this section: the credentials of the lower nodes are in the
+inventory. Without an `lsa` section, the server behaves as a stand-alone node. See
+[Layered architecture](lsa.md).
+
+### Southbound adapters (J11): `adapters`
+
+| Key | Role | Default |
+|---|---|---|
+| `directory` | Folder that holds the adapter packages | required |
+| `state_directory` | Folder where the supervisor creates its private socket folder | `adapters-state` in the data folder |
+| `startup_timeout_s` | Time an adapter has to start | `30` |
+| `health_interval_s` | Delay between two health checks | `10` |
+| `restart` | `initial_s` (1), `max_s` (60), `start_failures` (5) | in brackets |
+| `rpc_deadlines` | One deadline in seconds per call: `describe_s`, `connect_s`, `disconnect_s`, `get_config_s`, `get_state_s`, `prepare_s`, `commit_s`, `abort_s`, `revert_s`, `fingerprint_s`, `action_s`, `notifications_open_s`, `ping_s` | none (protocol defaults) |
+| `max_message_bytes` | Maximum size of a message with an adapter | 16 MiB |
+| `allow_best_effort` | Allow, in transactions, devices whose adapter cannot undo a change (`best-effort` guarantee) | `false` |
+
+Delays are between 1 second and one day. Without an `adapters` section, no external adapter is started. See
+[Southbound adapters](adapters.md).
+
+## Environment variables
+
+### Server
+
+| Variable | Role |
 |---|---|
-| `NOS_DONNEES`, `NOS_PROFILS`, `NOS_CACHE_SCHEMAS` | Dossiers (voir plus haut) |
-| `NOS_CLE_MAITRESSE` | Clé maîtresse du chiffrement des identifiants (32 octets en base 64) |
-| `NOS_CLE_MAITRESSE_FICHIER` | Fichier, hors du dépôt, qui contient la clé maîtresse |
-| `NOS_PAQUETS` | Dossier des paquets de services (équivalent de `--paquets`) |
-| `NOS_SUBSTITUT` | Fichier du substitut déclaratif de services (équivalent de `--substitut`) |
-| `NOS_MODELES_NCS` | Dossier des modèles YANG de compatibilité, fournis hors du dépôt |
-| `NOS_METRIQUES` | Adresse `IP:port` de l'exporteur Prometheus pour une commande ponctuelle |
-| `NOS_METRIQUES_FICHIER` | Fichier où écrire les métriques à la fin d'une commande |
-| `NOS_OTLP_ENDPOINT` | Destination des traces OpenTelemetry (équivalent de `--otlp`) |
-| `NOS_LOG` | Niveau des journaux (défaut `info`) |
+| `NOS_DONNEES`, `NOS_PROFILS`, `NOS_CACHE_SCHEMAS` | Folders (see above) |
+| `NOS_CLE_MAITRESSE` | Master key for credential encryption (32 bytes in base64) |
+| `NOS_CLE_MAITRESSE_FICHIER` | File, outside the repository, that holds the master key |
+| `NOS_PAQUETS` | Folder of the service packages (same as `--paquets`) |
+| `NOS_SUBSTITUT` | File of the declarative service substitute (same as `--substitut`) |
+| `NOS_MODELES_NCS` | Folder of the compatibility YANG models, provided outside the repository |
+| `NOS_METRIQUES` | `IP:port` address of the Prometheus exporter for a one-shot command |
+| `NOS_METRIQUES_FICHIER` | File where to write the metrics at the end of a command |
+| `NOS_OTLP_ENDPOINT` | Destination of the OpenTelemetry traces (same as `--otlp`) |
+| `NOS_LOG` | Log level (default `info`) |
 
 ### Transactions
 
-| Variable | Option | Rôle |
+| Variable | Option | Role |
 |---|---|---|
-| `NOS_DELAI_PREPARATION` | `--delai-preparation` | Délai de la phase de préparation, en secondes |
-| `NOS_DELAI_DECISION` | `--delai-decision` | Délai de la phase de décision |
-| `NOS_DELAI_CONFIRMATION` | `--delai-confirmation` | Délai par défaut d'un commit confirmé |
-| `NOS_PARALLELISME` | `--parallelisme` | Nombre d'équipements traités en même temps |
-| `NOS_DELAI_VERROU` | `--delai-verrou` | Attente maximale d'un verrou |
+| `NOS_DELAI_PREPARATION` | `--delai-preparation` | Delay of the prepare phase, in seconds |
+| `NOS_DELAI_DECISION` | `--delai-decision` | Delay of the decision phase |
+| `NOS_DELAI_CONFIRMATION` | `--delai-confirmation` | Default delay of a confirmed commit |
+| `NOS_PARALLELISME` | `--parallelisme` | Number of devices handled at the same time |
+| `NOS_DELAI_VERROU` | `--delai-verrou` | Maximum wait for a lock |
 
-L'option de la ligne de commande passe avant la variable, qui passe avant le défaut.
+The command-line option wins over the variable, which wins over the default.
 
-### Compatibilité
+### Compatibility
 
-`NCS_RELOAD_PACKAGES` (`true`, `force`, `false`) est acceptée pour ne pas casser les scripts existants. Elle
-n'a pas d'effet : les chemins des paquets sont relus à chaque démarrage.
+`NCS_RELOAD_PACKAGES` (`true`, `force`, `false`) is accepted so that existing scripts do not break. It has no
+effect: package paths are read again at each start.

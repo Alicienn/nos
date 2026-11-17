@@ -1,130 +1,142 @@
 # Architecture
 
-Le dépôt est un workspace Cargo. Chaque module est une crate. Le résultat est un seul binaire :
-`nos-server`.
+The repository is a Cargo workspace. Each module is a crate. The result is a single binary: `nos-server`.
 
-## Les modules
+## The modules
 
-| # | Crate | Rôle |
+| # | Crate | Role |
 |---|---|---|
-| M1 | `nos-yang` | Charger, compiler et interroger les modèles YANG (libyang 3 par la crate `yang3`) |
-| M2 | `nos-data` | Arbre de données typé, chemins, fusion, différence, validation, XPath, codecs XML et JSON |
-| M3 | `nos-store` | Stockage sur disque (`redb`), historique, empreintes, audit, export Git, réplication Raft |
-| M4 | `nos-txn` | Transactions sur plusieurs équipements : plan, application, verrous, commit confirmé, vagues, règles |
-| M5 | `nos-devices` | Inventaire, identifiants chiffrés, synchronisation, détection d'écarts, alarmes, flotte |
-| M6 | `nos-connect` | Connecteurs NETCONF et gNMI, profils d'équipements, OpenConfig, interface des plugins CLI |
-| M7 | `nos-services` | Templates XML, mémoire de service, cycle de vie, recalcul partiel, prévisualisation |
-| M8 | `nos-north` | Portes d'entrée : RESTCONF, serveur NETCONF, JSON-RPC, CLI interactive, NACM, TLS |
-| M9 | `nos-compat` | Chargement des paquets NSO, modèles de compatibilité, pont vers l'API Python |
-| — | `nos-server` | Le binaire : assemblage, configuration, observabilité, grappe, mise à jour |
-| — | `nos-testkit` | Simulateur d'équipements, scénarios, comparaison, kit de conformité, mesures |
+| M1 | `nos-yang` | Load, compile and query the YANG models (libyang 3 through the `yang3` crate) |
+| M2 | `nos-data` | Typed data tree, paths, merge, difference, validation, XPath, XML and JSON codecs |
+| M3 | `nos-store` | Storage on disk (`redb`), history, fingerprints, audit, Git export, Raft replication |
+| M4 | `nos-txn` | Transactions on several devices: plan, apply, locks, confirmed commit, waves, rules, commit queues |
+| M5 | `nos-devices` | Inventory, encrypted credentials, synchronisation, drift detection, alarms, fleet, placement of devices on lower nodes |
+| M6 | `nos-connect` | NETCONF and gNMI connectors, device profiles, OpenConfig, CLI plugin interface |
+| M7 | `nos-services` | XML templates, service memory, life cycle, partial recomputation, preview, dispatch across stages |
+| M8 | `nos-north` | Entry points: RESTCONF, NETCONF server (with the `nos-lsa` module), JSON-RPC, interactive CLI, NACM, TLS |
+| M9 | `nos-compat` | Loading of NSO packages, compatibility models, bridge to the Python API |
+| — | `nos-adapter` | Southbound adapters: the `nos.adapter.v1` protocol, packages, supervisor, built-in `cli`, `tl1` and `restconf` adapters |
+| — | `nos-server` | The binary: assembly, configuration, observability, cluster, update, wiring of the layered architecture |
+| — | `nos-testkit` | Device simulator, scenarios, comparison, conformance kit, measurements |
 
-Le cœur, celui sur lequel le projet est jugé, est **M2, M4 et M7**. Ses seuils de qualité sont plus hauts.
+The core, the part on which the project is judged, is **M2, M4 and M7**. Its quality thresholds are higher.
 
-## Les couches
+## The layers
 
 ```text
-        RESTCONF      JSON-RPC      NETCONF      CLI SSH      commandes
+        RESTCONF      JSON-RPC      NETCONF      CLI SSH      commands
             \            |             |            |            /
              +-----------+------ nos-north (M8) ----+-----------+
                                     |
-                              nos-server (assemblage)
+                              nos-server (assembly)
                                     |
         +---------------------------+---------------------------+
         |                           |                           |
   nos-services (M7)           nos-txn (M4)               nos-compat (M9)
-  templates, mémoire          plan, application          paquets, Python
+  templates, memory           plan, apply                packages, Python
         |                           |                           |
         +-------------+-------------+                           |
                       |                                         |
-               nos-devices (M5) ---------- nos-connect (M6) ----+--> équipements
-               inventaire, écarts          NETCONF, gNMI, profils
-                      |
-        +-------------+-------------+
+               nos-devices (M5) ---------- nos-connect (M6) ----+--> devices
+               inventory, drifts           NETCONF, gNMI, profiles
+                      |                    nos-adapter -------------> devices
+        +-------------+-------------+      (CLI, TL1, REST, SNMP, ...)
         |             |             |
   nos-store (M3)  nos-data (M2)  nos-yang (M1)
-  disque, Raft    arbre, diff    modèles YANG
+  disk, Raft      tree, diff     YANG models
 ```
 
-## Les contrats
+In a layered deployment, a top node reaches a lower node through the same NETCONF connector as any other
+device; see [Layered architecture](lsa.md).
 
-Un module n'utilise un autre module **qu'à travers son contrat**. Les contrats sont dans `contrats/` : des
-traits Rust et le comportement attendu, cas limites compris. Seul un humain peut les modifier.
+## The contracts
 
-Cette règle a deux effets :
+A module uses another module **only through its contract**. The contracts are in `contrats/`: Rust traits and
+the expected behaviour, edge cases included. Only a human may change them. The contracts of J10 and J11 are
+still proposals in `agentwork/propositions/contrats/`.
 
-- une bibliothèque externe reste cachée derrière un contrat. `libyang` n'est visible que dans `nos-yang`,
-  `redb` que dans `nos-store` ;
-- un agent peut travailler sur un module en ne lisant que les contrats de ses voisins.
+This rule has two effects:
 
-## Le trajet d'une transaction
+- an external library stays hidden behind a contract. `libyang` is visible only in `nos-yang`, `redb` only in
+  `nos-store`;
+- an agent can work on a module by reading only the contracts of its neighbours.
 
-Prenons `nos-server equipement r1 appliquer --set /ex-conf:conf/description=nouvelle`.
+## The path of a transaction
 
-1. **Analyse** (`nos-north`) : la ligne de commande devient une modification typée. Le chemin est vérifié
-   contre le modèle YANG.
-2. **Plan** (`nos-txn`, avec `nos-data`) : la modification est appliquée à la copie de la configuration. La
-   différence entre l'ancienne et la nouvelle copie donne le plan, avec son empreinte. Cette étape est une
-   fonction pure : aucune connexion.
-3. **Contrôles** (`nos-txn`) : validation YANG (`must`, `when`, `leafref`), règles de sécurité, droits NACM.
-4. **Verrous** (`nos-txn`) : seuls les équipements touchés sont verrouillés. Deux transactions sur des
-   équipements différents ne se bloquent jamais.
-5. **Intention** (`nos-store`) : la transaction est notée sur disque **avant** tout envoi. Après un arrêt
-   brutal, le serveur sait donc ce qui était en cours.
-6. **Envoi** (`nos-connect`) : sur chaque équipement, `lock`, `edit-config`, `validate`, `commit`, selon les
-   réglages du profil. Si un équipement refuse, les autres sont restaurés.
-7. **Vérification** (`nos-devices`) : la configuration est relue et comparée à la configuration voulue.
-8. **Clôture** (`nos-store`) : la nouvelle copie devient un commit de l'historique, avec l'auteur, le message
-   et l'identifiant de transaction.
+Take `nos-server equipement r1 appliquer --set /ex-conf:conf/description=new`.
 
-L'engagement central du projet tient à l'étape 2 : **le plan affiché est exactement ce qui est envoyé**.
+1. **Parsing** (`nos-north`): the command line becomes a typed change. The path is checked against the YANG
+   model.
+2. **Plan** (`nos-txn`, with `nos-data`): the change is applied to the copy of the configuration. The difference
+   between the old and the new copy gives the plan, with its fingerprint. This step is a pure function: no
+   connection.
+3. **Checks** (`nos-txn`): YANG validation (`must`, `when`, `leafref`), safety rules, NACM rights.
+4. **Locks** (`nos-txn`): only the devices touched are locked. Two transactions on different devices never
+   block each other.
+5. **Intent** (`nos-store`): the transaction is noted on disk **before** anything is sent. After a hard stop,
+   the server therefore knows what was in progress.
+6. **Send** (`nos-connect`, or `nos-adapter` for an adapter device): on each device, `lock`, `edit-config`,
+   `validate`, `commit`, depending on the profile settings. If one device refuses, the others are restored.
+7. **Check** (`nos-devices`): the configuration is read back and compared with the wanted configuration.
+8. **Close** (`nos-store`): the new copy becomes a commit of the history, with the author, the message and the
+   transaction identifier.
 
-## Le stockage
+The central commitment of the project sits in step 2: **the plan shown is exactly what is sent**.
 
-- Le magasin est transactionnel et pur Rust (`redb`), caché derrière le contrat de M3.
-- Il garde tout l'historique : on peut relire la configuration d'un équipement à n'importe quel instant.
-- Chaque branche de l'arbre porte une empreinte. Comparer deux configurations revient souvent à comparer
-  deux empreintes, ce qui rend la détection d'écarts rapide.
-- Le format a été conçu dès J1 pour la réplication Raft de J8.
+## Storage
 
-## Les services Python
+- The store is transactional and pure Rust (`redb`), hidden behind the contract of M3.
+- It keeps the whole history: the configuration of a device can be read at any instant.
+- Each branch of the tree carries a fingerprint. Comparing two configurations often means comparing two
+  fingerprints, which makes drift detection fast.
+- The format was designed from J1 for the Raft replication of J8.
 
-Le code Python d'un paquet tourne dans un processus séparé, relié au serveur par gRPC (`tonic`). Le serveur
-surveille ces processus et les relance. Un plantage du code Python ne fait pas tomber le serveur.
+## Python services and adapters
 
-## Choix techniques
+The Python code of a package runs in a separate process, linked to the server by gRPC (`tonic`). The server
+watches these processes and restarts them. A crash of the Python code does not bring the server down.
 
-| Sujet | Choix |
+Southbound adapters follow the same idea: each process adapter is a separate process that speaks the
+`nos.adapter.v1` gRPC protocol over a private Unix socket, under the supervision of the server
+([Southbound adapters](adapters.md)).
+
+## Technical choices
+
+| Subject | Choice |
 |---|---|
-| Langage | Rust stable, édition 2024, `unsafe` interdit dans le workspace |
-| Asynchrone | `tokio` |
-| YANG | libyang 3 par `yang3` |
-| SSH et NETCONF | `russh`, XML avec `quick-xml` |
-| HTTP et TLS | `axum`, `rustls` |
+| Language | Stable Rust, edition 2024, `unsafe` forbidden in the workspace |
+| Asynchronous | `tokio` |
+| YANG | libyang 3 through `yang3` |
+| SSH and NETCONF | `russh`, XML with `quick-xml` |
+| HTTP and TLS | `axum`, `rustls` |
 | gRPC | `tonic`, `prost` |
-| Stockage | `redb` |
-| Réplication | `openraft` |
-| Suivi | `tracing`, OpenTelemetry, Prometheus |
-| Sécurité | `aes-gcm` (identifiants), `argon2` (mots de passe), `x509-parser` |
+| Storage | `redb` |
+| Replication | `openraft` |
+| Tracking | `tracing`, OpenTelemetry, Prometheus |
+| Security | `aes-gcm` (credentials), `argon2` (passwords), `x509-parser` |
+| Formats and hashing | `serde`, `yaml_serde`, `sha2`, `regex` |
 | Git | `gix` |
 
-Les règles de lint du workspace interdisent `unwrap()` et `expect()` dans le code, et demandent une
-documentation pour chaque élément public.
+The lint rules of the workspace forbid `unwrap()` and `expect()` in the code, and warn about every public item
+without documentation (a warning fails the Clippy check).
 
-## Feuille de route
+## Roadmap
 
-| Jalon | Contenu |
+| Milestone | Content |
 |---|---|
-| J0 | Banc de test et outillage |
-| J1 | Tranche fine : un équipement, plan, application, vérification, écart |
-| J2 | Tout ou rien : plusieurs équipements, verrous, retour en arrière, commit confirmé |
-| J3 | Services : templates, mémoire de service, prévisualisation, redéploiement |
-| J4 | Portes d'entrée : RESTCONF, NETCONF, JSON-RPC, CLI |
-| J5 | Multi-constructeurs : Juniper, Arista, OpenConfig, gNMI, kit de conformité |
-| J6 | Compatibilité avec les paquets NSO, API Python |
-| J7 | Exploitation : NACM, audit, alarmes, notifications, vagues, règles, Git |
-| J8 | Échelle : 10 000 équipements simulés, plusieurs serveurs, mises à jour sans coupure |
-| v1.0 | J0 à J8 terminés et validés |
+| J0 | Testbed and tooling |
+| J1 | Thin slice: one device, plan, apply, check, drift |
+| J2 | All or nothing: several devices, locks, rollback, confirmed commit |
+| J3 | Services: templates, service memory, preview, redeploy |
+| J4 | Entry points: RESTCONF, NETCONF, JSON-RPC, CLI |
+| J5 | Multi-vendor: Juniper, Arista, OpenConfig, gNMI, conformance kit |
+| J6 | Compatibility with NSO packages, Python API |
+| J7 | Operations: NACM, audit, alarms, notifications, waves, rules, Git |
+| J8 | Scale: 10,000 simulated devices, several servers, updates without downtime |
+| J9 | The code base and the public formats move to English |
+| J10 | Layered architecture: a top node drives lower nodes |
+| J11 | Generic southbound adapters: contract, supervisor, Python SDK, SNMP, REST, RESTCONF, CLI and TL1 adapters |
+| v1.0 | Milestones finished and validated |
 
-Un jalon est terminé quand tous ses scénarios de bout en bout passent **et** qu'un humain l'a validé. Le
-détail est dans [BRIEF-AGENTS.md](../BRIEF-AGENTS.md).
+A milestone is finished when all its end-to-end scenarios pass **and** a human has validated it. The details are
+in [BRIEF-AGENTS.md](../BRIEF-AGENTS.md).
