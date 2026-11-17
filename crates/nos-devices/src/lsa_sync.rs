@@ -312,7 +312,7 @@ impl DeepCompareReport {
 /// use nos_store::engine::Store;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let store = Arc::new(Store::en_memoire()?);
+/// let store = Arc::new(Store::in_memory()?);
 /// let _sync = LsaSync::new(store);
 /// # Ok(()) }
 /// ```
