@@ -21,6 +21,7 @@ from nos_adapter import (
     FingerprintValue,
     NativeStep,
     NotConnected,
+    NotSupported,
     Notification,
     NotificationKind,
     Plan,
@@ -32,6 +33,8 @@ from nos_adapter.testing import FakeDevice
 
 ROOT = "example-system:system"
 STATE_ROOT = "example-system:system-state"
+RESET_COUNTERS = "/example-system:system/reset-counters"
+COUNTER_NAMES = ("in-packets", "out-packets")
 _SEGMENT = re.compile(r"/([^/\[]+)((?:\[[^\]]*\])*)")
 _KEY = re.compile(r"\[([^=\]]+)=(?:'([^']*)'|\"([^\"]*)\")\]")
 _LEAVES = {"hostname": str, "location": str}
@@ -140,6 +143,7 @@ class _Session:
         self.device = device
         self.pending: dict[str, tuple[list[Change], dict[str, Any]]] = {}
         self.reverts: dict[str, dict[str, Any]] = {}
+        self.counters: dict[str, int] = {name: 0 for name in COUNTER_NAMES}
 
 
 class ExampleAdapter(Adapter):
@@ -163,6 +167,7 @@ class ExampleAdapter(Adapter):
             fingerprint_cheap=True,
             notifications=True,
             state_data=True,
+            actions=True,
             native_plan_language="example-cli",
         )
 
@@ -187,8 +192,10 @@ class ExampleAdapter(Adapter):
         return self._session(device).device.snapshot()
 
     async def get_state(self, device: str, paths: list[str]) -> dict[str, Any]:
-        self._session(device)
-        return {STATE_ROOT: {"uptime-seconds": int(time.monotonic() - self._started)}}
+        sess = self._session(device)
+        for name in COUNTER_NAMES:
+            sess.counters[name] += 1  # the invented device counts one packet per read
+        return {STATE_ROOT: {"uptime-seconds": int(time.monotonic() - self._started), **sess.counters}}
 
     async def prepare(self, device: str, transaction_id: str, changes: list[Change], desired_config: dict[str, Any] | None, dry_run: bool) -> Plan:
         sess = self._session(device)
@@ -227,6 +234,23 @@ class ExampleAdapter(Adapter):
         before = sess.reverts.pop(revert_token, None)
         if before is not None:
             sess.device.restore(copy.deepcopy(before))
+
+    def external_change(self, device: str, hostname: str) -> None:
+        """Change the hostname without any transaction and queue a `CONFIG_CHANGE` notification."""
+        sess = self._session(device)
+        sess.device.config.setdefault(ROOT, {})["hostname"] = hostname
+        self._queue.put_nowait(
+            Notification(device, next(self._seq), int(time.time() * 1000), NotificationKind.CONFIG_CHANGE,
+                         payload_json=json.dumps({"origin": "out-of-band"}))
+        )
+
+    async def action(self, device: str, path: str, input: dict[str, Any]) -> dict[str, Any]:
+        sess = self._session(device)
+        if path != RESET_COUNTERS:
+            raise NotSupported(f"unknown action {path!r}")
+        cleared = len(sess.counters)
+        sess.counters = {name: 0 for name in COUNTER_NAMES}
+        return {"example-system:counters-cleared": cleared}
 
     async def fingerprint(self, device: str) -> FingerprintValue:
         sess = self._session(device)

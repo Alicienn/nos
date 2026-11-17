@@ -31,11 +31,27 @@ module example-system {
         default true;
       }
     }
+
+    action reset-counters {
+      description
+        "Clear the packet counters of the system.";
+      output {
+        leaf counters-cleared {
+          type uint32;
+        }
+      }
+    }
   }
 
   container system-state {
     config false;
     leaf uptime-seconds {
+      type uint64;
+    }
+    leaf in-packets {
+      type uint64;
+    }
+    leaf out-packets {
       type uint64;
     }
   }

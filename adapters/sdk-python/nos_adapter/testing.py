@@ -9,6 +9,7 @@ import os
 import secrets as _secrets
 import shutil
 import tempfile
+from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
 import grpc
@@ -17,6 +18,17 @@ from nos_adapter._proto import nos_adapter_v1_pb2 as pb
 from nos_adapter._proto import nos_adapter_v1_pb2_grpc as pb_grpc
 from nos_adapter.adapter import Adapter
 from nos_adapter.server import MAX_MESSAGE_BYTES, TOKEN_METADATA, start_server
+
+
+@dataclass(frozen=True)
+class JournalEntry:
+    """One call seen by the harness: the RPC name and the device (empty when not device-bound).
+
+    Requests are never stored, so a journal cannot hold a secret.
+    """
+
+    rpc: str
+    device: str = ""
 
 
 class AdapterHarness:
@@ -34,6 +46,7 @@ class AdapterHarness:
         self._channel: grpc.aio.Channel | None = None
         self._stub: pb_grpc.AdapterStub | None = None
         self.socket_path = ""
+        self.journal: list[JournalEntry] = []
 
     async def __aenter__(self) -> "AdapterHarness":
         self._dir = tempfile.mkdtemp(prefix="nos-adapter-")
@@ -63,6 +76,7 @@ class AdapterHarness:
     async def call(self, rpc: str, request: Any, token: str | None = None) -> Any:
         """Call a unary RPC by name (`"Describe"`, ...); `token` overrides the valid token."""
         assert self._stub is not None
+        self.journal.append(JournalEntry(rpc, str(getattr(request, "device", ""))))
         return await getattr(self._stub, rpc)(request, metadata=self._meta(token))
 
     async def describe(self) -> pb.DescribeResponse:
@@ -150,6 +164,7 @@ class AdapterHarness:
     async def notifications(self, devices: list[str] | None = None) -> AsyncIterator[pb.Notification]:
         """Stream notifications; stop iterating (or break) to cancel."""
         assert self._stub is not None
+        self.journal.append(JournalEntry("Notifications", ""))
         call = self._stub.Notifications(
             pb.NotificationsRequest(devices=devices or []), metadata=self._meta(None)
         )

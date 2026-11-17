@@ -9,8 +9,10 @@ import logging
 import os
 import signal
 import time
+import sys
 import traceback
-from collections import defaultdict
+import unicodedata
+from collections import defaultdict, deque
 from typing import Any
 
 import grpc
@@ -27,6 +29,10 @@ MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_PATH_BYTES = 4096
 MAX_CHANGES = 100_000
 SOCKET_MODE = 0o600
+NOTIFICATION_QUEUE_SIZE = 1024
+MAX_STEP_BYTES = 4096
+MAX_TEXT_BYTES = 1024
+EXIT_BAD_ENVIRONMENT = 2
 
 ENV_SOCKET = "NOS_ADAPTER_SOCKET"
 ENV_TOKEN = "NOS_ADAPTER_TOKEN"
@@ -40,12 +46,42 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-class _Servicer(pb_grpc.AdapterServicer):
+def clean_text(text: str, limit: int, keep: str = "") -> str:
+    """Drop control and format characters (except those in `keep`); cut to `limit` UTF-8 bytes.
+
+    A cut text ends with an ellipsis. Texts sent to NOS go through this function.
+    """
+    out = []
+    for ch in str(text):
+        if unicodedata.category(ch) in ("Cc", "Cf"):
+            if ch in keep:
+                out.append(ch)
+            elif ch in "\n\t\r":
+                out.append(" ")
+            continue
+        out.append(ch)
+    cleaned = "".join(out)
+    raw = cleaned.encode("utf-8")
+    if len(raw) <= limit:
+        return cleaned
+    ellipsis = "\u2026"
+    head = raw[: limit - len(ellipsis.encode("utf-8"))].decode("utf-8", "ignore")
+    return head + ellipsis
+
+
+class Servicer(pb_grpc.AdapterServicer):
     """Translates protocol messages to `Adapter` calls and back."""
 
-    def __init__(self, adapter: Adapter, token: str) -> None:
+    def __init__(
+        self,
+        adapter: Adapter,
+        token: str,
+        notification_queue_size: int = NOTIFICATION_QUEUE_SIZE,
+    ) -> None:
         self._adapter = adapter
         self._token = token.encode("utf-8")
+        self._queue_size = max(1, int(notification_queue_size))
+        self.dropped_notifications = 0
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._connected: set[str] = set()
         self._secrets: set[bytes] = set()
@@ -61,6 +97,20 @@ class _Servicer(pb_grpc.AdapterServicer):
         if not hmac.compare_digest(given, self._token):
             await context.abort(grpc.StatusCode.UNAUTHENTICATED, "bad or missing adapter token")
 
+    @property
+    def connected_devices(self) -> list[str]:
+        return sorted(self._connected)
+
+    async def close_devices(self) -> None:
+        """Disconnect every connected device (used at shutdown); failures are only logged."""
+        for device in self.connected_devices:
+            try:
+                async with self._locks[device]:
+                    await asyncio.wait_for(self._adapter.disconnect(device), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                _log.error("disconnect of %s failed: %s", device, self._mask(repr(exc)))
+            self._connected.discard(device)
+
     def _mask(self, text: str) -> str:
         for secret in self._secrets:
             if secret:
@@ -71,7 +121,7 @@ class _Servicer(pb_grpc.AdapterServicer):
         if isinstance(exc, AdapterFault):
             return pb.AdapterFault(
                 code=int(exc.code),
-                message=exc.message,
+                message=clean_text(self._mask(exc.message), MAX_TEXT_BYTES),
                 effect=int(exc.effect),
                 retryable=exc.retryable,
             )
@@ -197,9 +247,15 @@ class _Servicer(pb_grpc.AdapterServicer):
             )
             return R(
                 token=plan.token,
-                plan=[pb.NativeStep(text=s.text, sensitive=s.sensitive) for s in plan.steps],
+                plan=[
+                    pb.NativeStep(
+                        text=clean_text(self._mask(s.text), MAX_STEP_BYTES, "\n\t"),
+                        sensitive=s.sensitive,
+                    )
+                    for s in plan.steps
+                ],
                 nothing_to_do=plan.nothing_to_do,
-                warnings=list(plan.warnings),
+                warnings=[clean_text(self._mask(w), MAX_TEXT_BYTES) for w in plan.warnings],
             )
         return await self._call(context, "prepare", request.device, pb.PrepareResponse, run)
 
@@ -246,48 +302,93 @@ class _Servicer(pb_grpc.AdapterServicer):
 
     async def Notifications(self, request, context):
         await self._check_token(context)
+        pending: deque[Any] = deque()
+        wake = asyncio.Event()
+        state: dict[str, Any] = {"done": False, "error": None}
+
+        async def produce() -> None:
+            try:
+                async for note in self._adapter.notifications(list(request.devices)):
+                    if len(pending) >= self._queue_size:
+                        pending.popleft()
+                        self.dropped_notifications += 1
+                    pending.append(note)
+                    wake.set()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                state["error"] = exc
+            finally:
+                state["done"] = True
+                wake.set()
+
+        producer = asyncio.ensure_future(produce())
         try:
-            async for note in self._adapter.notifications(list(request.devices)):
-                yield pb.Notification(
-                    device=note.device,
-                    sequence=note.sequence,
-                    time_ms=note.time_ms,
-                    kind=int(note.kind),
-                    severity=int(note.severity),
-                    payload_json=note.payload_json,
-                    native_text=note.native_text,
+            while True:
+                while pending:
+                    note = pending.popleft()
+                    yield pb.Notification(
+                        device=note.device,
+                        sequence=note.sequence,
+                        time_ms=note.time_ms,
+                        kind=int(note.kind),
+                        severity=int(note.severity),
+                        payload_json=note.payload_json,
+                        native_text=clean_text(
+                            self._mask(note.native_text), MAX_STEP_BYTES, "\n\t"
+                        ),
+                    )
+                if state["done"]:
+                    break
+                wake.clear()
+                if pending or state["done"]:
+                    continue
+                await wake.wait()
+        finally:
+            producer.cancel()
+            try:
+                await producer
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        exc = state["error"]
+        if exc is not None:
+            if isinstance(exc, AdapterFault):
+                code = (
+                    grpc.StatusCode.UNIMPLEMENTED
+                    if exc.code == FaultCode.NOT_SUPPORTED
+                    else grpc.StatusCode.UNAVAILABLE
                 )
-        except AdapterFault as exc:
-            code = (
-                grpc.StatusCode.UNIMPLEMENTED
-                if exc.code == FaultCode.NOT_SUPPORTED
-                else grpc.StatusCode.UNAVAILABLE
-            )
-            await context.abort(code, exc.message)
+                await context.abort(code, clean_text(self._mask(exc.message), MAX_TEXT_BYTES))
+            _log.error("notification stream failed: %s", self._mask(repr(exc)))
+            await context.abort(grpc.StatusCode.INTERNAL, "internal adapter error")
 
     async def Ping(self, request, context):
         await self._check_token(context)
         return pb.PingResponse(adapter_time_ms=_now_ms(), devices_connected=len(self._connected))
 
 
-def build_server(adapter: Adapter, socket_path: str, token: str) -> grpc.aio.Server:
-    """Create (not start) a gRPC server for `adapter` listening on the Unix socket `socket_path`."""
+def _build(adapter: Adapter, socket_path: str, token: str) -> tuple[grpc.aio.Server, Servicer]:
     server = grpc.aio.server(
         options=[
             ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES),
             ("grpc.max_send_message_length", MAX_MESSAGE_BYTES),
         ]
     )
-    pb_grpc.add_AdapterServicer_to_server(_Servicer(adapter, token), server)
+    servicer = Servicer(adapter, token)
+    pb_grpc.add_AdapterServicer_to_server(servicer, server)
     server.add_insecure_port(f"unix:{socket_path}")
-    return server
+    return server, servicer
 
 
-async def start_server(adapter: Adapter, socket_path: str, token: str) -> grpc.aio.Server:
-    """Start a server with the socket created in mode 0600; return it."""
+def build_server(adapter: Adapter, socket_path: str, token: str) -> grpc.aio.Server:
+    """Create (not start) a gRPC server for `adapter` listening on the Unix socket `socket_path`."""
+    return _build(adapter, socket_path, token)[0]
+
+
+async def _start(adapter: Adapter, socket_path: str, token: str) -> tuple[grpc.aio.Server, Servicer]:
     old_mask = os.umask(0o177)
     try:
-        server = build_server(adapter, socket_path, token)
+        server, servicer = _build(adapter, socket_path, token)
         await server.start()
     finally:
         os.umask(old_mask)
@@ -295,7 +396,12 @@ async def start_server(adapter: Adapter, socket_path: str, token: str) -> grpc.a
         os.chmod(socket_path, SOCKET_MODE)
     except OSError:
         pass
-    return server
+    return server, servicer
+
+
+async def start_server(adapter: Adapter, socket_path: str, token: str) -> grpc.aio.Server:
+    """Start a server with the socket created in mode 0600; return it."""
+    return (await _start(adapter, socket_path, token))[0]
 
 
 async def _watch_parent(stop: asyncio.Event) -> None:
@@ -313,8 +419,11 @@ async def _watch_parent(stop: asyncio.Event) -> None:
 async def _serve(adapter: Adapter) -> None:
     socket_path = os.environ.get(ENV_SOCKET, "")
     token = os.environ.pop(ENV_TOKEN, "")
-    if not socket_path or not token:
-        raise SystemExit(f"{ENV_SOCKET} and {ENV_TOKEN} must be set")
+    missing = [n for n, v in ((ENV_SOCKET, socket_path), (ENV_TOKEN, token)) if not v]
+    if missing:
+        sys.stderr.write("nos_adapter: missing environment variable: " + ", ".join(missing) + "\n")
+        sys.stderr.flush()
+        raise SystemExit(EXIT_BAD_ENVIRONMENT)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -323,13 +432,14 @@ async def _serve(adapter: Adapter) -> None:
             loop.add_signal_handler(sig, stop.set)
         except (NotImplementedError, RuntimeError):
             pass
-    server = await start_server(adapter, socket_path, token)
+    server, servicer = await _start(adapter, socket_path, token)
     watcher = asyncio.create_task(_watch_parent(stop))
     try:
         await stop.wait()
     finally:
         watcher.cancel()
         await server.stop(grace=2)
+        await servicer.close_devices()
         try:
             os.unlink(socket_path)
         except OSError:
