@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nos_connect::subscriptions::{ResynchronizationCause, ObservedChange};
 use nos_connect::notifications::DateTime;
+use nos_connect::subscriptions::{ObservedChange, ResynchronizationCause};
 use nos_data::path::DataPath;
 use nos_data::value::DataValue;
 use nos_devices::direct_drifts::{
-    ExpectedConfiguration, ChangeContent, DirectDriftDetector, DriftEvent,
-    LocalTransactionId, ResynchronizationPattern, ChangeNotification, TelemetryOffer,
-    DetectorSettings, Resynchronizer, ChangeSource, ExpectedValue, choose_source,
+    ChangeContent, ChangeNotification, ChangeSource, DetectorSettings, DirectDriftDetector,
+    DriftEvent, ExpectedConfiguration, ExpectedValue, LocalTransactionId, ResynchronizationPattern,
+    Resynchronizer, TelemetryOffer, choose_source,
 };
 use nos_devices::errors::DriftError;
 use nos_store::engine::DeviceId;
@@ -47,11 +47,7 @@ impl ExpectedMemory {
 
 impl ExpectedConfiguration for ExpectedMemory {
     // exigence: BRIEF-TEST-3
-    fn value_expected(
-        &self,
-        eq: &DeviceId,
-        path: &DataPath,
-    ) -> Result<ExpectedValue, DriftError> {
+    fn value_expected(&self, eq: &DeviceId, path: &DataPath) -> Result<ExpectedValue, DriftError> {
         self.reads
             .lock()
             .map_err(|_| DriftError::ReadConfiguration {
@@ -75,11 +71,7 @@ impl ExpectedConfiguration for ExpectedMemory {
     fn is_configuration(&self, eq: &DeviceId, path: &DataPath) -> bool {
         self.configuration
             .lock()
-            .map(|c| {
-                c.get(&(eq.clone(), path.clone()))
-                    .copied()
-                    .unwrap_or(true)
-            })
+            .map(|c| c.get(&(eq.clone(), path.clone())).copied().unwrap_or(true))
             .unwrap_or(false)
     }
 }
@@ -145,13 +137,7 @@ fn change(path: &DataPath, value: Option<DataValue>) -> ObservedChange {
 }
 
 // exigence: BRIEF-TEST-3
-fn detector(
-    damping: Duration,
-) -> (
-    DirectDriftDetector,
-    Arc<ExpectedMemory>,
-    Arc<MemoryResync>,
-) {
+fn detector(damping: Duration) -> (DirectDriftDetector, Arc<ExpectedMemory>, Arc<MemoryResync>) {
     let expected_value = Arc::new(ExpectedMemory::default());
     let resync = Arc::new(MemoryResync::default());
     let mut settings = DetectorSettings::by_default();
@@ -494,14 +480,14 @@ fn test_drift_fallback_periodic_polling() {
 fn test_drift_fleet_10k_without_change() {
     let expected_value = Arc::new(ExpectedMemory::default());
     let resync = Arc::new(MemoryResync::default());
-    let mut detector =
-        DirectDriftDetector::new(DetectorSettings::by_default(), expected_value, resync.clone());
+    let mut detector = DirectDriftDetector::new(
+        DetectorSettings::by_default(),
+        expected_value,
+        resync.clone(),
+    );
     for n in 0..10_000 {
         detector
-            .start(
-                eq(&format!("routeur-{n}")),
-                ChangeSource::GnmiOnChange,
-            )
+            .start(eq(&format!("routeur-{n}")), ChangeSource::GnmiOnChange)
             .unwrap_or_else(|e| panic!("démarrage du suivi de flotte: {e:?}"));
     }
 

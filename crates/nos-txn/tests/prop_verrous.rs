@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use nos_store::engine::DeviceId;
 use nos_txn::errors::TxnError;
-use nos_txn::tracked::IdTransaction;
 use nos_txn::locks::LockManager;
+use nos_txn::tracked::IdTransaction;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 

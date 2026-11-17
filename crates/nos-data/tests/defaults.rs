@@ -9,15 +9,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::defaults::{
-    CapabilityWithDefaults, DefaultMode, full_form, explicit_form, reduced_form,
-    view_recovery,
+    CapabilityWithDefaults, DefaultMode, explicit_form, full_form, reduced_form, view_recovery,
 };
 use nos_data::errors::DataError;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -376,11 +375,7 @@ fn t03_complete_under_presence() {
     let expected = more(base_defaults(), {
         let mut e = entry_a_with_defaults();
         e.push(line(&format!("{p}/surveillance"), None, false));
-        e.push(line(
-            &format!("{p}/surveillance/periode"),
-            Some("30"),
-            true,
-        ));
+        e.push(line(&format!("{p}/surveillance/periode"), Some("30"), true));
         e.push(line(&format!("{G}/journal"), None, false));
         e.push(line(&format!("{G}/journal/taille"), Some("1024"), true));
         e
@@ -423,7 +418,10 @@ fn t04_complete_non_default_case() {
 fn t05_complete_mandatory_without_default() {
     // `pace-imposed` is never added; `pace` is (default of the typedef).
     let c = full_form(&tree());
-    assert!(c.obtain(&cur_path(&format!("{G}/allure-imposee"))).is_none());
+    assert!(
+        c.obtain(&cur_path(&format!("{G}/allure-imposee")))
+            .is_none()
+    );
     assert_eq!(
         leaf(&c, &format!("{G}/allure")),
         Some(("lent".to_owned(), true))
@@ -450,7 +448,10 @@ fn t06_complete_non_empty_leaf_list() {
         entries(&c, "/t-donnees:racine/serveurs"),
         vec![("ntp9".to_owned(), false)]
     );
-    assert!(c.obtain(&cur_path(&format!("{R}/serveurs[.='ntp1']"))).is_none());
+    assert!(
+        c.obtain(&cur_path(&format!("{R}/serveurs[.='ntp1']")))
+            .is_none()
+    );
     // The other defaults are still added.
     assert_eq!(
         leaf(&c, &format!("{R}/actif")),
@@ -578,11 +579,7 @@ fn t12_explicit_removes_marks() {
 fn t13_idempotence() {
     for (name, a) in all() {
         let c = full_form(&a);
-        assert_eq!(
-            content(&full_form(&c)),
-            content(&c),
-            "complète sur {name}"
-        );
+        assert_eq!(content(&full_form(&c)), content(&c), "complète sur {name}");
         let r = reduced_form(&a);
         assert_eq!(
             content(&reduced_form(&r)),
@@ -644,7 +641,10 @@ fn t16_recovery_trim() {
     let v = view_recovery(&a, DefaultMode::Reduce);
     assert_eq!(content(&v), content(&reduced_form(&a)));
     assert!(v.obtain(&cur_path(&format!("{}/mtu", i("a")))).is_none());
-    assert!(v.obtain(&cur_path(&format!("{}/description", i("a")))).is_some());
+    assert!(
+        v.obtain(&cur_path(&format!("{}/description", i("a"))))
+            .is_some()
+    );
 }
 
 // T17
@@ -701,7 +701,10 @@ fn parse(uri: &str) -> Result<Option<CapabilityWithDefaults>, DataError> {
 
 fn must_be_refused(uri: &str) {
     match parse(uri) {
-        Err(DataError::InvalidCapability { uri: received_entry, .. }) => {
+        Err(DataError::InvalidCapability {
+            uri: received_entry,
+            ..
+        }) => {
             assert_eq!(received_entry, uri);
         }
         other => panic!("{uri} : CapaciteInvalide attendue, obtenu {other:?}"),
@@ -823,11 +826,7 @@ fn t20_no_false_drift_trim() {
     // Kept copy: `active` written explicitly at its default value.
     let mut kept = tree();
     txt(&mut kept, &format!("{R}/actif"), "true");
-    txt(
-        &mut kept,
-        &format!("{}/description", i("a")),
-        "lien amont",
-    );
+    txt(&mut kept, &format!("{}/description", i("a")), "lien amont");
     txt(&mut kept, &format!("{}/mtu", i("a")), "1500");
 
     // Read from a device in `trim` mode: no default value.

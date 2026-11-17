@@ -105,17 +105,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use nos_yang::context::{YangContext, SchemaNodeId};
-use nos_yang::schema::{NodeKind, TypeKind, NodeSchema};
+use nos_yang::context::{SchemaNodeId, YangContext};
+use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 
-use crate::tree::{DataTree, Position, NodeView};
-use crate::path::{DataPath, Step, Predicate};
 use crate::errors::DataError;
-use crate::merge::{Edition, OperationKind, Insertion, NodeEdition};
-use crate::value::DataValue;
+use crate::merge::{Edition, Insertion, NodeEdition, OperationKind};
+use crate::path::{DataPath, Predicate, Step};
+use crate::tree::{DataTree, NodeView, Position};
 use crate::validation::Scope;
+use crate::value::DataValue;
 
 const NS_NETCONF_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 const NS_YANG_1: &str = "urn:ietf:params:xml:ns:yang:1";
@@ -828,11 +828,7 @@ struct FrameElem<'s> {
     attr_val: Option<String>,
 }
 
-fn update_edition_paths(
-    nodes: &mut [NodeEdition],
-    former: &DataPath,
-    new_value: &DataPath,
-) {
+fn update_edition_paths(nodes: &mut [NodeEdition], former: &DataPath, new_value: &DataPath) {
     for ed in nodes {
         if former.is_prefix_of(&ed.path) {
             let remains = &ed.path.steps()[former.depth()..];
@@ -865,11 +861,7 @@ struct Decoder<'s> {
 }
 
 impl<'s> Decoder<'s> {
-    fn new(
-        schema: &'s Arc<YangContext>,
-        options: &'s DecodingOptions,
-        mode_edition: bool,
-    ) -> Self {
+    fn new(schema: &'s Arc<YangContext>, options: &'s DecodingOptions, mode_edition: bool) -> Self {
         Decoder {
             schema,
             options,
@@ -939,8 +931,7 @@ impl<'s> Decoder<'s> {
             if k_str == "xmlns" {
                 self.spaces.fix_by_default(v_str.into_owned());
             } else if let Some(pref) = k_str.strip_prefix("xmlns:") {
-                self.spaces
-                    .bind_prefix(pref.to_owned(), v_str.into_owned());
+                self.spaces.bind_prefix(pref.to_owned(), v_str.into_owned());
             } else {
                 attributes_raw.push((k_str.to_owned(), v_str.into_owned()));
             }
@@ -1095,12 +1086,9 @@ impl<'s> Decoder<'s> {
         };
 
         let Some(s_node) = schema_node else {
-            let unknown_path =
-                parent_path.join(Step::simple(Some(&mod_info.name), local_tag));
+            let unknown_path = parent_path.join(Step::simple(Some(&mod_info.name), local_tag));
             if self.options.unknown_fields == Unknowns::Reject {
-                return Err(DataError::UnknownPath {
-                    path: unknown_path,
-                });
+                return Err(DataError::UnknownPath { path: unknown_path });
             } else {
                 self.depth_ignored = 1;
                 self.ignored_fields.push(ElementIgnore {
@@ -1134,8 +1122,7 @@ impl<'s> Decoder<'s> {
             }
         };
 
-        let path_elem_base =
-            parent_path.join(Step::simple(Some(s_node.module()), s_node.name()));
+        let path_elem_base = parent_path.join(Step::simple(Some(s_node.module()), s_node.name()));
 
         if self.options.scope == Scope::Config && !s_node.is_config() {
             return Err(DataError::NodeNotConfig {
@@ -1908,7 +1895,11 @@ impl<'s> Decoder<'s> {
                     }
 
                     if frame.path != child_entry {
-                        update_edition_paths(&mut frame.revision_children, &frame.path, &child_entry);
+                        update_edition_paths(
+                            &mut frame.revision_children,
+                            &frame.path,
+                            &child_entry,
+                        );
                     }
                 }
 
@@ -1920,7 +1911,8 @@ impl<'s> Decoder<'s> {
                     verify_choice_and_duplicate(parent, s_node, &child_entry)?;
 
                     if self.mode_edition {
-                        let mut ordered_children = Vec::with_capacity(frame.revision_children.len());
+                        let mut ordered_children =
+                            Vec::with_capacity(frame.revision_children.len());
                         for (name_k, val_k) in &sorted_keys {
                             let child_k =
                                 child_entry.join(Step::simple(Some(s_node.module()), name_k));
@@ -2537,10 +2529,7 @@ fn format_value_with_prefixes(
     }
 }
 
-fn find_schema_node<'c>(
-    path: &DataPath,
-    ctx: &'c YangContext,
-) -> Option<NodeSchema<'c>> {
+fn find_schema_node<'c>(path: &DataPath, ctx: &'c YangContext) -> Option<NodeSchema<'c>> {
     let mut current: Option<NodeSchema<'c>> = None;
     for step in path.steps() {
         match current {
@@ -2929,8 +2918,7 @@ fn write_revision_node(
                         out.push('"');
                     }
                     Predicate::DataValue(v) => {
-                        let val_formatted =
-                            format_insert_value(v, s_node, &prefixes_map, &n.path)?;
+                        let val_formatted = format_insert_value(v, s_node, &prefixes_map, &n.path)?;
                         out.push_str(" yang:value=\"");
                         out.push_str(&escape_attribute(&val_formatted));
                         out.push('"');
@@ -2948,8 +2936,7 @@ fn write_revision_node(
                         out.push('"');
                     }
                     Predicate::DataValue(v) => {
-                        let val_formatted =
-                            format_insert_value(v, s_node, &prefixes_map, &n.path)?;
+                        let val_formatted = format_insert_value(v, s_node, &prefixes_map, &n.path)?;
                         out.push_str(" yang:value=\"");
                         out.push_str(&escape_attribute(&val_formatted));
                         out.push('"');
@@ -3201,8 +3188,14 @@ mod tests {
         spaces.bind_prefix("tk".to_owned(), "urn:test:key".to_owned());
 
         // Valid keys with apostrophes and quotes
-        let k1 =
-            parse_yang_key("[nom='alpha'][id='12']", list_schema, &spaces, &cur_path, &ctx).unwrap();
+        let k1 = parse_yang_key(
+            "[nom='alpha'][id='12']",
+            list_schema,
+            &spaces,
+            &cur_path,
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(
             k1,
             Predicate::Keys(vec![
@@ -3211,15 +3204,27 @@ mod tests {
             ])
         );
 
-        let k2 = parse_yang_key(r#"[nom="l'un"][id="42"]"#, list_schema, &spaces, &cur_path, &ctx)
-            .unwrap();
+        let k2 = parse_yang_key(
+            r#"[nom="l'un"][id="42"]"#,
+            list_schema,
+            &spaces,
+            &cur_path,
+            &ctx,
+        )
+        .unwrap();
         match k2 {
             Predicate::Keys(keys) => assert_eq!(keys[0].1, "l'un"),
             _ => panic!("attendu Cles"),
         }
 
-        let k3 =
-            parse_yang_key("[tk:nom='x'][tk:id='1']", list_schema, &spaces, &cur_path, &ctx).unwrap();
+        let k3 = parse_yang_key(
+            "[tk:nom='x'][tk:id='1']",
+            list_schema,
+            &spaces,
+            &cur_path,
+            &ctx,
+        )
+        .unwrap();
         match k3 {
             Predicate::Keys(keys) => assert_eq!(keys[0].0, "nom"),
             _ => panic!("attendu Cles"),
@@ -3260,25 +3265,19 @@ mod tests {
             Predicate::DataValue("val1".to_owned()),
         ));
         let xml_path =
-            format_value_with_prefixes(&DataValue::InstanceIdentifier(cur_path), &prefixes).unwrap();
+            format_value_with_prefixes(&DataValue::InstanceIdentifier(cur_path), &prefixes)
+                .unwrap();
         assert_eq!(xml_path, "/p:items[.='val1']");
 
         let keys = vec![("k".to_owned(), "val'quote".to_owned())];
-        let ch2 = DataPath::root().join(Step::new_value(
-            Some("m"),
-            "table",
-            Predicate::Keys(keys),
-        ));
+        let ch2 = DataPath::root().join(Step::new_value(Some("m"), "table", Predicate::Keys(keys)));
         let xml_path2 =
             format_value_with_prefixes(&DataValue::InstanceIdentifier(ch2), &prefixes).unwrap();
         assert_eq!(xml_path2, r#"/p:table[p:k="val'quote"]"#);
 
         let cles3 = vec![("k".to_owned(), "val'quote\"double".to_owned())];
-        let ch3 = DataPath::root().join(Step::new_value(
-            Some("m"),
-            "table",
-            Predicate::Keys(cles3),
-        ));
+        let ch3 =
+            DataPath::root().join(Step::new_value(Some("m"), "table", Predicate::Keys(cles3)));
         assert!(
             format_value_with_prefixes(&DataValue::InstanceIdentifier(ch3), &prefixes).is_err()
         );
@@ -3308,14 +3307,18 @@ mod tests {
         spaces.fix_by_default("urn:test:iid".to_owned());
 
         // Must start with /
-        assert!(translate_instance_identifier_lexical("sans-slash", &spaces, &cur_path, &ctx).is_err());
+        assert!(
+            translate_instance_identifier_lexical("sans-slash", &spaces, &cur_path, &ctx).is_err()
+        );
         // Unclosed predicate
         assert!(
-            translate_instance_identifier_lexical("/ti:cible[k='v'", &spaces, &cur_path, &ctx).is_err()
+            translate_instance_identifier_lexical("/ti:cible[k='v'", &spaces, &cur_path, &ctx)
+                .is_err()
         );
         // Undeclared prefix
         assert!(
-            translate_instance_identifier_lexical("/inconnu:cible", &spaces, &cur_path, &ctx).is_err()
+            translate_instance_identifier_lexical("/inconnu:cible", &spaces, &cur_path, &ctx)
+                .is_err()
         );
         // Predicate with undeclared prefix
         assert!(
@@ -3324,11 +3327,13 @@ mod tests {
         );
         // Valid resolution without step prefix (uses default namespace)
         let translation =
-            translate_instance_identifier_lexical("/cible[k='v']", &spaces, &cur_path, &ctx).unwrap();
+            translate_instance_identifier_lexical("/cible[k='v']", &spaces, &cur_path, &ctx)
+                .unwrap();
         assert_eq!(translation, "/test-iid:cible[k='v']");
         // Positional / leaf-list predicate
         let translation_pos =
-            translate_instance_identifier_lexical("/ti:cible[.='v']", &spaces, &cur_path, &ctx).unwrap();
+            translate_instance_identifier_lexical("/ti:cible[.='v']", &spaces, &cur_path, &ctx)
+                .unwrap();
         assert_eq!(translation_pos, "/test-iid:cible[.='v']");
         // Translation in resoudre_valeur_texte
         let res = resolve_text_value(s_leaf, "simple", &spaces, &cur_path, &ctx).unwrap();
@@ -3539,15 +3544,16 @@ mod tests {
             &cur_path,
             &ctx,
         );
-        assert!(matches!(
-            err_junk,
-            Err(DataError::InvalidValue { .. })
-        ));
+        assert!(matches!(err_junk, Err(DataError::InvalidValue { .. })));
 
         // Closing bracket ']' inside a quoted value
-        let ok_bracket =
-            translate_instance_identifier_lexical("/ti2:element[nom='a]b']", &spaces, &cur_path, &ctx)
-                .unwrap();
+        let ok_bracket = translate_instance_identifier_lexical(
+            "/ti2:element[nom='a]b']",
+            &spaces,
+            &cur_path,
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(ok_bracket, "/test-iid2:element[nom='a]b']");
     }
 
@@ -3645,7 +3651,9 @@ mod tests {
                     value: Some(val_tcp_ll),
                     operation: Some(OperationKind::Merge),
                     insertion: Some(Insertion {
-                        position: Position::After(Predicate::DataValue("test-mod-id:tcp".to_owned())),
+                        position: Position::After(Predicate::DataValue(
+                            "test-mod-id:tcp".to_owned(),
+                        )),
                     }),
                     children: Vec::new(),
                 },
@@ -3660,8 +3668,7 @@ mod tests {
 
         // Decode round trip
         let (ed_relue, _) =
-            decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default())
-                .unwrap();
+            decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default()).unwrap();
         assert_eq!(ed_relue.roots, edition.roots);
     }
 
@@ -3845,8 +3852,7 @@ mod tests {
 
         // Decode round trip and strict equality of the edit
         let (ed_relue, _) =
-            decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default())
-                .unwrap();
+            decode_xml_edition_detailed(&ctx, xml.as_bytes(), &DecodingOptions::default()).unwrap();
         assert_eq!(ed_relue.roots, edition.roots);
     }
 
@@ -3955,8 +3961,7 @@ mod tests {
                 .unwrap(),
         );
 
-        let cur_path =
-            DataPath::root().join(Step::simple(Some("test-sort-defauts"), "statut"));
+        let cur_path = DataPath::root().join(Step::simple(Some("test-sort-defauts"), "statut"));
         let mut tree = DataTree::new(ctx.clone());
         let s_status = ctx.node("/test-sort-defauts:statut").unwrap();
         let val = DataValue::from_lexical(s_status, "test-sort-defauts:actif").unwrap();

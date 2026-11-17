@@ -25,24 +25,25 @@ mod tests {
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex};
 
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::codec_json::{
-        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
     use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
-    use nos_north::restconf::data::{self, RestconfResponse, RestconfRequest};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+    use nos_north::restconf::data::{self, RestconfRequest, RestconfResponse};
     use nos_north::restconf::operations;
     use nos_north::restconf::request::HttpMethod;
     use nos_north::tls::{
-        Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
-        FutureCore, Identity, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
-        NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        Authenticator, Core, Datastore, FutureCore, Identity, Listener, ListenerLimits,
+        ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+        NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+        ReadVersion,
     };
-    use nos_store::history_log::CommitSummary;
     use nos_store::engine::DeviceId;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_store::history_log::CommitSummary;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, TestCaseError, any, prop_assert, prop_oneof,
     };
@@ -217,10 +218,7 @@ module ex-dev {
             .map_err(|e| NorthError::Data(Box::new(e)))
         }
 
-        fn tree_server(
-            &self,
-            path: &DataPath,
-        ) -> Result<Option<DataTree>, NorthError> {
+        fn tree_server(&self, path: &DataPath) -> Result<Option<DataTree>, NorthError> {
             let mut c = path.clone();
             let is_action = c
                 .last_step()
@@ -243,27 +241,16 @@ module ex-dev {
             }
         }
 
-        fn tree_device(
-            &self,
-            path: &DataPath,
-        ) -> Result<Option<DataTree>, NorthError> {
-            let copy = self
-                .copy_sim1
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
+        fn tree_device(&self, path: &DataPath) -> Result<Option<DataTree>, NorthError> {
+            let copy = self.copy_sim1.lock().map(|g| g.clone()).unwrap_or_default();
             let Some(host_name) = copy else {
                 return Ok(None);
             };
             let xml = format!(
                 "<systeme xmlns=\"urn:nos:test:ex-dev\"><nom-hote>{host_name}</nom-hote></systeme>"
             );
-            let tree = decoder_xml(
-                &self.device,
-                xml.as_bytes(),
-                &DecodingOptions::default(),
-            )
-            .map_err(|e| NorthError::Data(Box::new(e)))?;
+            let tree = decoder_xml(&self.device, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
             if path.is_root() || tree.obtain(path).is_some() {
                 Ok(Some(tree))
             } else {
@@ -352,11 +339,7 @@ module ex-dev {
             not_expected()
         }
 
-        fn release_lock(
-            &self,
-            _identity: &Identity,
-            _datastore: Datastore,
-        ) -> FutureCore<'_, ()> {
+        fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             not_expected()
         }
 
@@ -403,14 +386,10 @@ module ex-dev {
                 "/ex-ops:calculer" => {
                     self.output(&entry, r#"{"ex-ops:output":{"resultat":42,"texte":"ok"}}"#)
                 }
-                "/ex-ops:echouer" => Err(protocol_error(
-                    ErrorLabel::OperationFailed,
-                    "panne simulée",
-                )),
-                "/ex-ops:occuper" => Err(protocol_error(
-                    ErrorLabel::InUse,
-                    "ressource occupée",
-                )),
+                "/ex-ops:echouer" => {
+                    Err(protocol_error(ErrorLabel::OperationFailed, "panne simulée"))
+                }
+                "/ex-ops:occuper" => Err(protocol_error(ErrorLabel::InUse, "ressource occupée")),
                 "/ncs:devices/device[name='sim1']/sync-from" => {
                     if let Ok(mut g) = self.copy_sim1.lock() {
                         *g = Some(SIMULATED_HOST_NAME.to_owned());
@@ -583,10 +562,7 @@ module ex-dev {
         let calls = b.core.calls();
         assert_eq!(calls.len(), 1, "la RPC est exécutée une fois : {calls:?}");
         assert_eq!(calls[0].operation, "/ex-ops:reset");
-        assert_eq!(
-            calls[0].device, None,
-            "RPC du serveur : aucun équipement"
-        );
+        assert_eq!(calls[0].device, None, "RPC du serveur : aucun équipement");
     }
 
     // exigence: RFC8040-3.6.1-MUST-2

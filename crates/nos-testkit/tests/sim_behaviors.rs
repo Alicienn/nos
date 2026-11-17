@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nos_testkit::sim_behaviors::{
-    Random, Behaviors, Trigger, Effect, BehaviorsError, FailuresState, ConfigGenerator,
-    Latency, Failure, Quirks, Repetition,
+    Behaviors, BehaviorsError, ConfigGenerator, Effect, Failure, FailuresState, Latency, Quirks,
+    Random, Repetition, Trigger,
 };
 use nos_testkit::sim_netconf::{
-    Authentication, ConfigSimulator, SimulatorHandle, Simulator, VersionBase,
+    Authentication, ConfigSimulator, Simulator, SimulatorHandle, VersionBase,
 };
 use nos_testkit::sim_store::{
-    Datastore, SimulatedStore, NS_NETCONF_BASE, NodeXml, OperationDefault, ErrorOption, TagError,
+    Datastore, ErrorOption, NS_NETCONF_BASE, NodeXml, OperationDefault, SimulatedStore, TagError,
 };
 use proptest::prelude::*;
 use russh::keys::PublicKeyOrCertificate;
@@ -236,11 +236,8 @@ impl Ssh {
     }
 
     async fn connect(address: SocketAddr, id: &Id) -> Res<Ssh> {
-        match tokio::time::timeout(
-            Duration::from_secs(20),
-            Self::connect_internal(address, id),
-        )
-        .await
+        match tokio::time::timeout(Duration::from_secs(20), Self::connect_internal(address, id))
+            .await
         {
             Ok(outcome) => outcome,
             Err(_) => Err("délai de connexion SSH dépassé".into()),
@@ -419,11 +416,7 @@ fn yaml_complete() -> Res<()> {
             by_kio: ms(1),
         },
         outages: vec![
-            failure(
-                Trigger::AfterMessages(3),
-                Effect::Silent,
-                Repetition::Once,
-            ),
+            failure(Trigger::AfterMessages(3), Effect::Silent, Repetition::Once),
             failure(
                 Trigger::Operation("commit".into()),
                 Effect::RpcError {
@@ -463,16 +456,8 @@ pannes:
   - {declencheur: {operation: commit}, effet: {erreur_rpc: {tag: in-use, message: "occupé"}}, repetition: toujours}
 "#;
     let expected = vec![
-        failure(
-            Trigger::Always,
-            Effect::CutConnection,
-            Repetition::Always,
-        ),
-        failure(
-            Trigger::AfterMessages(5),
-            Effect::Silent,
-            Repetition::Once,
-        ),
+        failure(Trigger::Always, Effect::CutConnection, Repetition::Always),
+        failure(Trigger::AfterMessages(5), Effect::Silent, Repetition::Once),
         failure(
             Trigger::Operation("edit-config".into()),
             Effect::Timeout(ms(1500)),
@@ -615,10 +600,7 @@ fn yaml_invalid() {
             "pannes:\n  - declencheur: toujours\n    effet:\n      delai_ms: -1\n    repetition: toujours\n",
             "delai",
         ),
-        (
-            "quirks:\n  versions_base: [\"2.0\"]\n",
-            "versions_base",
-        ),
+        ("quirks:\n  versions_base: [\"2.0\"]\n", "versions_base"),
         (
             "pannes:\n  - declencheur: parfois\n    effet: muet\n    repetition: toujours\n",
             "declencheur",
@@ -1047,10 +1029,7 @@ fn deterministic_generator() {
     assert_ne!(config_a, config_c);
 }
 
-fn nodes_on_path<'a>(
-    root: &'a NodeXml,
-    segments: &[(Option<String>, String)],
-) -> Vec<&'a NodeXml> {
+fn nodes_on_path<'a>(root: &'a NodeXml, segments: &[(Option<String>, String)]) -> Vec<&'a NodeXml> {
     let mut current_items = vec![root];
     for (space, name) in segments {
         current_items = current_items
@@ -1063,8 +1042,7 @@ fn nodes_on_path<'a>(
 }
 
 fn child_text<'a>(node: &'a NodeXml, name: &str) -> Option<&'a str> {
-    node
-        .children
+    node.children
         .iter()
         .find(|e| e.name == name)?
         .text
@@ -1131,8 +1109,7 @@ fn generator_schema() -> Res<()> {
     }
     let edition = NodeXml::element(Some(NS_NETCONF_BASE), "config").with_child(current);
 
-    let mut store =
-        SimulatedStore::new(schema.clone(), Some(Arc::new(config.clone())), false)?;
+    let mut store = SimulatedStore::new(schema.clone(), Some(Arc::new(config.clone())), false)?;
     store
         .edit(
             1,
@@ -1153,9 +1130,8 @@ fn generator_schema() -> Res<()> {
     let same_keys: Vec<&&NodeXml> = entries
         .iter()
         .filter(|e| {
-            keys.iter().all(|k| {
-                child_text(e, k).is_some() && child_text(e, k) == child_text(entry, k)
-            })
+            keys.iter()
+                .all(|k| child_text(e, k).is_some() && child_text(e, k) == child_text(entry, k))
         })
         .collect();
     assert_eq!(same_keys.len(), 1, "une seule entrée par jeu de clés");
@@ -1282,10 +1258,7 @@ async fn effect_outage() -> Res<()> {
         Some("initial"),
         "la config ne doit pas être modifiée"
     );
-    assert!(
-        wait_sessions(&sim, 0).await,
-        "la session doit être fermée"
-    );
+    assert!(wait_sessions(&sim, 0).await, "la session doit être fermée");
     sim.stop().await;
     Ok(())
 }
@@ -1425,10 +1398,7 @@ async fn effect_close_after_response() -> Res<()> {
         matches!(sequence, Read::Closed),
         "le canal doit se fermer après la réponse, obtenu {sequence:?}"
     );
-    assert!(
-        wait_sessions(&sim, 0).await,
-        "la session doit être fermée"
-    );
+    assert!(wait_sessions(&sim, 0).await, "la session doit être fermée");
     sim.stop().await;
     Ok(())
 }
@@ -1498,10 +1468,9 @@ async fn quirk_attributes() -> Res<()> {
         let (identifier, response) = ssh.rpc_response(&body).await?;
         assert_eq!(response.name, "rpc-reply");
         assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-        let present = response
-            .attributes
-            .iter()
-            .any(|a| a.namespace_names.as_deref() == Some("urn:x") && a.name == "y" && a.value == "1");
+        let present = response.attributes.iter().any(|a| {
+            a.namespace_names.as_deref() == Some("urn:x") && a.name == "y" && a.value == "1"
+        });
         assert!(present, "attribut x:y=\"1\" absent de la réponse à {body}");
     }
     sim.stop().await;

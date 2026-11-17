@@ -1,9 +1,9 @@
 //! Execution of the gNMI steps of the scenario engine.
 use crate::scenario::Expected;
 use crate::sim_gnmi::{
-    ControlPath, GnmiControlClient, ConfigGnmiSimulator, GetRequest, SetRequest,
-    ControlEncoding, FixtureTls, UpdateControl, ModeDatastore, GnmiControlParameters,
-    GnmiSimulatorHandle, ControlValue, TlsControlVerification, grpc_code_name,
+    ConfigGnmiSimulator, ControlEncoding, ControlPath, ControlValue, FixtureTls, GetRequest,
+    GnmiControlClient, GnmiControlParameters, GnmiSimulatorHandle, ModeDatastore, SetRequest,
+    TlsControlVerification, UpdateControl, grpc_code_name,
 };
 use serde_json::Value;
 
@@ -45,9 +45,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
             }
             if let Some(ps) = paths {
                 for p in ps {
-                    if p.as_str()
-                        .is_none_or(|s| ControlPath::parse(s).is_err())
-                    {
+                    if p.as_str().is_none_or(|s| ControlPath::parse(s).is_err()) {
                         e.push("gnmi.get : chemin mal formé".into());
                     }
                 }
@@ -102,9 +100,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
         if a.values.is_some() && name != "get" {
             e.push("valeurs ne s'applique qu'à get".into());
         }
-        if (a.version_gnmi.is_some() || !a.encodings_contain.is_empty())
-            && name != "capabilities"
-        {
+        if (a.version_gnmi.is_some() || !a.encodings_contain.is_empty()) && name != "capabilities" {
             e.push("version/encodages ne s'appliquent qu'à capabilities".into());
         }
         if a.code_grpc.is_some() && a.ok {
@@ -203,7 +199,7 @@ pub(super) async fn execute(
             };
             match c
                 .read(&GetRequest {
-                    paths: paths,
+                    paths,
                     encoding: enc_short,
                     ..Default::default()
                 })
@@ -244,7 +240,7 @@ pub(super) async fn execute(
                             .cloned()
                             .ok_or_else(|| "valeur Set absente".to_string())?;
                         out.push(UpdateControl {
-                            path: path,
+                            path,
                             value: ControlValue::json_ietf(&value),
                         });
                     }
@@ -317,8 +313,7 @@ fn command_paths(v: &Value) -> String {
                 paths.extend(
                     xs.iter()
                         .filter_map(|x| {
-                            x.as_str()
-                                .or_else(|| x.get("path").and_then(Value::as_str))
+                            x.as_str().or_else(|| x.get("path").and_then(Value::as_str))
                         })
                         .map(str::to_owned),
                 );

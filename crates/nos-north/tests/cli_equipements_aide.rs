@@ -16,21 +16,21 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_json::OperationTree;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
 use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, DeviceRequest,
-    NorthConfirmationState, FutureCore, Identity, InfoSession, ListenerLimits, Method,
-    NorthboundModification, NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, DeviceResult,
-    NorthboundLock, ReadVersion,
+    AccessAction, Authenticator, Core, Datastore, DeviceRequest, DeviceResult, FutureCore,
+    Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+    NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+    NorthboundModification, NorthboundTarget, ReadVersion,
 };
+use nos_store::engine::{DeviceId, Timestamp};
 use nos_store::history_log::CommitSummary;
-use nos_store::engine::{Timestamp, DeviceId};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------- YANG model
 
@@ -106,11 +106,7 @@ struct DeviceCore {
     erreur_liste: Mutex<bool>,
 }
 
-fn protocol_error(
-    label: ErrorLabel,
-    message: &str,
-    app_tag: Option<&str>,
-) -> NorthError {
+fn protocol_error(label: ErrorLabel, message: &str, app_tag: Option<&str>) -> NorthError {
     NorthError::Protocol {
         error_type: ErrorType::Application,
         label,

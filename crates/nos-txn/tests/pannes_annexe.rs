@@ -8,7 +8,7 @@
 //! confirmation (2nd `commit`), a first trigger consumes the provisional commit.
 
 use nos_txn::transaction::{
-    IssueResumption, TransactionSettings, resume_transactions, multiple_unfinished_transactions,
+    IssueResumption, TransactionSettings, multiple_unfinished_transactions, resume_transactions,
 };
 
 use std::collections::BTreeMap;
@@ -21,30 +21,30 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver,
+    Capabilities, ClientNetconf, Connector, ExchangeObserver, NetconfConnector,
 };
 use nos_connect::netconf_transport::SshTarget;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::DataTree;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::tree::DataTree;
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{ConfigStored, Timestamp, DeviceId, Store, CommitNumber};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml};
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::IdTransaction;
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, Clock, OptionsTransaction, TransactionReport,
-    TransactionResult, Transaction,
+    Clock, DeviceProvider, OptionsTransaction, Transaction, TransactionContext, TransactionReport,
+    TransactionResult,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp325t";
 const MODULE_NAME: &str = "nos-wp325t";
@@ -255,11 +255,13 @@ impl DeviceProvider for BenchProvider {
 
     fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError> {
         match Capabilities::from_uris(&device.capabilities) {
-            Ok(c) => self.profile.effective_settings(&c).map_err(|_| {
-                TxnError::DeviceNotSynchronized {
-                    device: device.id.clone(),
-                }
-            }),
+            Ok(c) => {
+                self.profile
+                    .effective_settings(&c)
+                    .map_err(|_| TxnError::DeviceNotSynchronized {
+                        device: device.id.clone(),
+                    })
+            }
             Err(_) => Err(TxnError::DeviceNotSynchronized {
                 device: device.id.clone(),
             }),
@@ -432,12 +434,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             sims.insert(spec.name.clone(), sim);
@@ -450,10 +447,7 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -526,7 +520,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -564,11 +561,10 @@ impl Bench {
 
     /// Commits written since the start of the testbed, from the oldest to the most recent.
     fn commits(&self) -> Vec<CommitSummary> {
-        let mut commits: Vec<CommitSummary> =
-            ok(self.store.log(&LogFilter::default()), "journal")
-                .into_iter()
-                .filter(|c| c.number_value > self.base)
-                .collect();
+        let mut commits: Vec<CommitSummary> = ok(self.store.log(&LogFilter::default()), "journal")
+            .into_iter()
+            .filter(|c| c.number_value > self.base)
+            .collect();
         commits.reverse();
         commits
     }
@@ -730,7 +726,8 @@ fn assert_none_annex_in_commits(bench: &Bench) {
 }
 
 fn requested_of<'a>(names: &[&'a str]) -> Vec<(&'a str, NodeXml)> {
-    names.iter()
+    names
+        .iter()
         .map(|n| (*n, config_of(&format!("nouvelle-{n}"))))
         .collect()
 }
@@ -852,9 +849,7 @@ async fn failure_device_silent_no_annex() {
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let e = failure(txn.apply(&ctx, &plan, &options).await);
     match &e {
-        TxnError::DeviceFailure {
-            device, source, ..
-        } => {
+        TxnError::DeviceFailure { device, source, .. } => {
             assert_eq!(device.as_str(), "r3");
             assert!(
                 matches!(source.cause(), ConnectionError::TimeoutExceeded { duration, .. }
@@ -927,19 +922,12 @@ async fn failure_abrupt_stop_before_final_commit_no_annex() {
         &bench.provider,
         &bench.clock,
     );
-    let report = ok(
-        resume_transactions(&ctx, "alice", false).await,
-        "reprise",
-    );
+    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
     let issues: Vec<(String, IssueResumption)> = report
         .transactions
         .iter()
         .filter(|t| t.id == id)
-        .flat_map(|t| {
-            t.devices
-                .iter()
-                .map(|(e, i)| (e.as_str().to_owned(), *i))
-        })
+        .flat_map(|t| t.devices.iter().map(|(e, i)| (e.as_str().to_owned(), *i)))
         .collect();
     assert_eq!(
         issues,
@@ -1027,7 +1015,10 @@ async fn failure_two_concurrent_transactions_same_key() {
     assert_ne!(v1, v2, "deux commits finaux distincts");
     // the final value is that of one of the two, whole, and comes from the most recent commit
     let ultimate = present(bench.annex(KEY), "annexe finale");
-    assert!(ultimate == value_1 || ultimate == value_2, "valeur mélangée");
+    assert!(
+        ultimate == value_1 || ultimate == value_2,
+        "valeur mélangée"
+    );
     let last = v1.max(v2);
     assert_eq!(
         ok(bench.store.commit_number_annex(KEY), "numéro de l'annexe"),

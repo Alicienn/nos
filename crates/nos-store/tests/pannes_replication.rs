@@ -2,9 +2,9 @@
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
-    engine::{DeviceChange, ReplicatedWrite, Timestamp, Store, NewCommit},
+    engine::{DeviceChange, NewCommit, ReplicatedWrite, Store, Timestamp},
     replication::network::NodeCertificates,
-    replication::{ConfigCluster, RaftTimeouts, Cluster, PairConfigure, Role},
+    replication::{Cluster, ConfigCluster, PairConfigure, RaftTimeouts, Role},
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use tokio::{

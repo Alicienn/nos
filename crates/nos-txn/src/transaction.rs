@@ -105,7 +105,7 @@ fn commit_transaction_event(
 ) -> Result<nos_store::audit::AuditEvent, nos_store::errors::AuditError> {
     use nos_data::diff::ChangeKind;
     use nos_store::audit::{
-        TouchPath, AuditEvent, EventKind, ActorIdentity, OperationPath, EntryListener,
+        ActorIdentity, AuditEvent, EntryListener, EventKind, OperationPath, TouchPath,
     };
     let actor = ActorIdentity::new_value(author, EntryListener::Internal)?;
     let mut event_item = AuditEvent::new(timestamp, actor, EventKind::Commit);
@@ -167,8 +167,8 @@ impl Drop for TransactionInterruptionGuard {
         if self.active {
             tracing::error!(
                 transaction_id = %self.id,
-                devices = self.devices.len(),
-                effect = "incertain",
+                equipements = self.devices.len(),
+                effet = "incertain",
                 "transaction interrompue avant sa clôture"
             );
         }
@@ -192,8 +192,8 @@ async fn cancel_or_resume<C: Connector>(
         // confirmed-commit 1.0 reverts to the previous state at session close;
         // it has neither persist-id nor cancel-commit cross-session.
         let _ = ready.session.close().await;
-        let target = Inventory::ssh_target(params.device)
-            .map_err(|e| TxnError::Device(Box::new(e)))?;
+        let target =
+            Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
         let resumption = crate::application::ResumptionParameters {
             device: params.device,
             target: &target,
@@ -220,8 +220,7 @@ async fn cancel_or_resume<C: Connector>(
         return outcome;
     }
 
-    let target =
-        Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
+    let target = Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
     let resumption = crate::application::ResumptionParameters {
         device: params.device,
         target: &target,
@@ -256,16 +255,16 @@ use nos_connect::profile::EffectiveSettings;
 use nos_data::tree::IdDatastore;
 use nos_devices::identifiers::MasterKey;
 use nos_devices::inventory::{Device, Inventory};
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
 use nos_yang::context::YangContext;
 
 use crate::application::SentMessage;
 use crate::errors::{EffectOnDevice, TxnError};
-use crate::plan::{ModificationTarget, PlanFingerprint, Plan, prepare_plan};
+use crate::plan::{ModificationTarget, Plan, PlanFingerprint, prepare_plan};
 use crate::tracked::{
-    Chronology, TransactionState, BrandKind, IdTransaction, UnfinishedTransaction,
-    parse_message, start_message,
+    BrandKind, Chronology, IdTransaction, TransactionState, UnfinishedTransaction, parse_message,
+    start_message,
 };
 
 /// Tracking scope: transaction plan computation (without connection).
@@ -529,7 +528,9 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
             let verdicts = set.evaluate(plan, context).map_err(TxnError::Rules)?;
             let blocking_items = crate::rules::blocking_rules(&verdicts);
             if !blocking_items.is_empty() {
-                return Err(TxnError::BlockedPlan { rules: blocking_items });
+                return Err(TxnError::BlockedPlan {
+                    rules: blocking_items,
+                });
             }
         }
         Ok(())
@@ -903,7 +904,7 @@ impl PlanTransaction {
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
     /// for (key, size) in p.annexes() {
-    ///     println!("{cle} : {taille:?}");
+    ///     println!("{key} : {size:?}");
     /// }
     /// # }
     /// ```
@@ -922,9 +923,7 @@ impl PlanTransaction {
     /// # }
     /// ```
     pub fn plan_of(&self, device: &DeviceId) -> Option<&DevicePlan> {
-        self.devices
-            .iter()
-            .find(|e| &e.sequence.device == device)
+        self.devices.iter().find(|e| &e.sequence.device == device)
     }
 
     /// Summary: the lines of `Plan::summary` for each device, prefixed by `<équipement> : `
@@ -961,11 +960,7 @@ impl PlanTransaction {
             self.fingerprint
         );
         for e in &self.devices {
-            s.push_str(&format!(
-                "\n--- {}\n{}",
-                e.sequence.device,
-                e.display()
-            ));
+            s.push_str(&format!("\n--- {}\n{}", e.sequence.device, e.display()));
         }
         s
     }
@@ -1175,11 +1170,7 @@ impl Transaction {
     /// t.modify(e, c)?;
     /// # Ok(()) }
     /// ```
-    pub fn modify(
-        &mut self,
-        device: DeviceId,
-        target: ModificationTarget,
-    ) -> Result<(), TxnError> {
+    pub fn modify(&mut self, device: DeviceId, target: ModificationTarget) -> Result<(), TxnError> {
         if self._modifications.contains_key(&device) {
             return Err(TxnError::DeviceAlreadyModified { device });
         }
@@ -1314,18 +1305,14 @@ impl Transaction {
                 .inventory
                 .obtain(id)
                 .map_err(|e| TxnError::Device(Box::new(e)))?
-                .ok_or_else(|| TxnError::UnknownDevice {
-                    device: id.clone(),
-                })?;
+                .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
             let schema = ctx.provider.schema(&eq)?;
             let settings = ctx.provider.settings(&eq)?;
             let copy = ctx
                 .store
                 .read_config(id, &schema)
                 .map_err(TxnError::Storage)?
-                .ok_or_else(|| TxnError::DeviceNotSynchronized {
-                    device: id.clone(),
-                })?;
+                .ok_or_else(|| TxnError::DeviceNotSynchronized { device: id.clone() })?;
             let desired = match target {
                 CM::Wanted(a) => a.clone(),
                 CM::Edition(ed) => {
@@ -1350,10 +1337,8 @@ impl Transaction {
                 // container is explicitly present in the requested tree. The normalized tree of the
                 // validator materializes certain virtual ancestors; let's not confuse them with
                 // an explicit request for an empty container.
-                let presents: std::collections::BTreeSet<String> = desired
-                    .browse()
-                    .map(|(path, _)| path.to_string())
-                    .collect();
+                let presents: std::collections::BTreeSet<String> =
+                    desired.browse().map(|(path, _)| path.to_string()).collect();
                 report.errors.retain(|error| {
                     !matches!(
                         error.kind,
@@ -1601,9 +1586,7 @@ impl Transaction {
         plan: &PlanTransaction,
         options: &OptionsTransaction,
     ) -> Result<TransactionReport, TxnError> {
-        use crate::application::{
-            DeviceReady, DeviceParameters, confirm_device, prepare_device,
-        };
+        use crate::application::{DeviceParameters, DeviceReady, confirm_device, prepare_device};
         use crate::confirmed::{MarkWait, wait_message};
         use nos_data::diff::diff;
         use nos_store::engine::{DeviceChange, NewCommit};
@@ -1699,9 +1682,7 @@ impl Transaction {
                 .inventory
                 .obtain(id)
                 .map_err(|e| TxnError::Device(Box::new(e)))?
-                .ok_or_else(|| TxnError::UnknownDevice {
-                    device: id.clone(),
-                })?;
+                .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
             let schema = ctx.provider.schema(&eq)?;
             let settings = ctx.provider.settings(&eq)?;
             if schema.fingerprint() != pe.plan.fingerprint_schema {
@@ -1738,15 +1719,14 @@ impl Transaction {
                 });
             }
             let target = if let Some(key) = ctx.master_key {
-                Inventory::ssh_target_with(&eq, key)
-                    .map_err(|e| TxnError::Device(Box::new(e)))?
+                Inventory::ssh_target_with(&eq, key).map_err(|e| TxnError::Device(Box::new(e)))?
             } else {
                 Inventory::ssh_target(&eq).map_err(|e| TxnError::Device(Box::new(e)))?
             };
             ids.insert(id.clone());
             lines.push((pe.clone(), eq, target, copy, schema, settings));
         }
-        let span_root = tracing::info_span!("transaction", transaction_id = %plan.id, fingerprint_plan = %plan.fingerprint);
+        let span_root = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.fingerprint);
         let _guard = ctx
             .locks
             .acquire(&ids, plan.id, ctx.settings.lock_timeout)
@@ -1860,8 +1840,7 @@ impl Transaction {
         let waiting_confirmation = if let Some(timeout) = plan.confirmed {
             let now = ctx.clock.now();
             let until = Timestamp(
-                now
-                    .0
+                now.0
                     .saturating_add(timeout.as_millis().min(u64::MAX as u128) as u64),
             );
             let mut devices: Vec<_> = lines
@@ -1904,10 +1883,10 @@ impl Transaction {
                   let token = plan.token.clone();
                   let sync_control = Arc::clone(&sync_control);
                   async move {
-                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, device = %pe.plan.device);
-                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, device = %pe.plan.device);
-                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, device = %pe.plan.device);
-                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, device = %pe.plan.device);
+                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.device);
                     let params = DeviceParameters {
                         device: eq,
                         target,
@@ -2069,19 +2048,16 @@ impl Transaction {
                                         pe.sequence.mode,
                                         ModeProtection::ConfirmedCandidate { with_persist: true }
                                     )
-                                    && let Ok(mut session) =
-                                        ctx.connector.open(target, None).await
+                                    && let Ok(mut session) = ctx.connector.open(target, None).await
                                 {
                                     let cancellation =
                                         session.cancel_commit(Some(params.token)).await;
                                     if cancellation
                                         .as_ref()
                                         .is_err_and(|e| rpc_no_operation_pending(e.cause()))
-                                        && let Ok(reread_entry) = crate::application::reread_device(
-                                            &mut session,
-                                            &params,
-                                        )
-                                        .await
+                                        && let Ok(reread_entry) =
+                                            crate::application::reread_device(&mut session, &params)
+                                                .await
                                     {
                                         let corresponds = nos_devices::drifts::compare(
                                             &pe.plan.desired,
@@ -2174,10 +2150,7 @@ impl Transaction {
             guard_interruption.active = false;
             return Ok(TransactionReport {
                 id: plan.id,
-                outcome: TransactionResult::Waiting {
-                    until,
-                    persist_id,
-                },
+                outcome: TransactionResult::Waiting { until, persist_id },
                 devices: plan
                     .devices
                     .iter()
@@ -2192,15 +2165,16 @@ impl Transaction {
         let mut changes = Vec::new();
         let mut sent = BTreeMap::new();
         for (pe, _, _, copy, _, _, ready) in &prepared_list {
-            let reread_entry = ready
-                .reread_entry
-                .as_ref()
-                .ok_or_else(|| TxnError::UnverifiedApplication {
-                    device: pe.plan.device.clone(),
-                    source: Box::new(nos_devices::errors::DeviceError::InventoryInvalid {
-                        reason: "relecture absente".into(),
-                    }),
-                })?;
+            let reread_entry =
+                ready
+                    .reread_entry
+                    .as_ref()
+                    .ok_or_else(|| TxnError::UnverifiedApplication {
+                        device: pe.plan.device.clone(),
+                        source: Box::new(nos_devices::errors::DeviceError::InventoryInvalid {
+                            reason: "relecture absente".into(),
+                        }),
+                    })?;
             let d = diff(&copy.tree, reread_entry).map_err(TxnError::Data)?;
             changes.push(DeviceChange::Config {
                 device: pe.plan.device.clone(),
@@ -2430,11 +2404,7 @@ pub fn device_failure_message(
 /// assert!(m.ends_with(" : clôture (annulée)"));
 /// # }
 /// ```
-pub fn closure_device_message(
-    id: IdTransaction,
-    device: &DeviceId,
-    reason: &str,
-) -> String {
+pub fn closure_device_message(id: IdTransaction, device: &DeviceId, reason: &str) -> String {
     format!(
         "transaction {id} : équipement {device} : clôture ({})",
         reason.replace(['\n', '\r'], " ")
@@ -2468,11 +2438,7 @@ pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
             reason: s.to_owned(),
         }
     };
-    Some(DeviceMark {
-        id,
-        device,
-        kind,
-    })
+    Some(DeviceMark { id, device, kind })
 }
 
 /// All lifelines to resolve, **per (transaction, device) pair**, from
@@ -2730,8 +2696,7 @@ pub async fn resume_transactions<C: Connector>(
 ) -> Result<ResumptionReport, TxnError> {
     use crate::application::ResumptionParameters;
     use nos_store::engine::NewCommit;
-    let confirmation_states =
-        crate::confirmed::confirmations_state(ctx.store, ctx.clock.now())?;
+    let confirmation_states = crate::confirmed::confirmations_state(ctx.store, ctx.clock.now())?;
     let opened_items = multiple_unfinished_transactions(ctx.store)?;
     if opened_items.is_empty() {
         return Ok(ResumptionReport {
@@ -2894,14 +2859,9 @@ pub async fn resume_transactions<C: Connector>(
                     closures.push(no);
                     results.push((t.device, IssueResumption::Restored));
                 }
-                Err(TxnError::ManualChangeDetected {
-                    device,
-                    difference,
-                }) => {
+                Err(TxnError::ManualChangeDetected { device, difference }) => {
                     reason = "changement manuel détecté".to_owned();
-                    report
-                        .manual_changes
-                        .push((id, device.clone(), difference));
+                    report.manual_changes.push((id, device.clone(), difference));
                     results.push((device, IssueResumption::ToResolve));
                 }
                 Err(_) => results.push((t.device, IssueResumption::ToResolve)),
@@ -2918,7 +2878,10 @@ pub async fn resume_transactions<C: Connector>(
     Ok(report)
 }
 
-fn token_resumption(states: &[crate::confirmed::ConfirmationInProgress], id: IdTransaction) -> String {
+fn token_resumption(
+    states: &[crate::confirmed::ConfirmationInProgress],
+    id: IdTransaction,
+) -> String {
     states
         .iter()
         .find(|state| state.brand.id == id)
@@ -2986,7 +2949,7 @@ mod tests {
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-01
     #[test]
     fn catch_up_confirmation_recognizes_only_rpc_no_wait() {
-        use nos_connect::errors::{RpcError, RpcLabel, RpcSeverity, RpcErrorType};
+        use nos_connect::errors::{RpcError, RpcErrorType, RpcLabel, RpcSeverity};
         let rpc = |message: &str| ConnectionError::Rpc {
             device: "r1".into(),
             errors: vec![RpcError {
@@ -3003,9 +2966,7 @@ mod tests {
             "aucune opération en attente"
         )));
         assert!(!rpc_no_operation_pending(&rpc("permission denied")));
-        assert!(!rpc_no_operation_pending(
-            &ConnectionError::ClosedSession
-        ));
+        assert!(!rpc_no_operation_pending(&ConnectionError::ClosedSession));
     }
 
     // exigence: NSO-TXN-ATOMIQUE-01
@@ -3032,11 +2993,7 @@ mod tests {
             nos_store::engine::Timestamp(2),
         )
         .unwrap();
-        assert!(
-            multiple_unfinished_transactions(&store)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(multiple_unfinished_transactions(&store).unwrap().is_empty());
     }
 
     // exigence: NSO-TXN-ATOMIQUE-01
@@ -3125,8 +3082,7 @@ mod tests {
         };
         let locks = crate::locks::LockManager::new();
         let clock = SystemClock;
-        let ctx =
-            TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
 
         let id_wait = IdTransaction::from_value(701);
         let dev_wait = DeviceId::new("attente-absent").unwrap();
@@ -3190,7 +3146,12 @@ mod tests {
         store
             .validate_commit(NewCommit {
                 author: "alice".into(),
-                message: start_target_message(id_without_copy, &dev_without_copy, &fingerprint, &target),
+                message: start_target_message(
+                    id_without_copy,
+                    &dev_without_copy,
+                    &fingerprint,
+                    &target,
+                ),
                 timestamp: Timestamp(5),
                 changes: Vec::new(),
             })
@@ -3269,13 +3230,8 @@ mod tests {
     #[test]
     fn displays_targets_steps_and_report_do_not_disclose_configuration() {
         let device = DeviceId::new("routeur-test").unwrap();
-        let schema = Arc::new(
-            nos_yang::context::ContextBuilder::new()
-                .compile()
-                .unwrap(),
-        );
-        let difference =
-            nos_data::diff::Difference::from_changes(schema.clone(), vec![]).unwrap();
+        let schema = Arc::new(nos_yang::context::ContextBuilder::new().compile().unwrap());
+        let difference = nos_data::diff::Difference::from_changes(schema.clone(), vec![]).unwrap();
         let target = ReturnTarget {
             device: device.clone(),
             target: nos_data::tree::DataTree::new(schema.clone()),
@@ -3311,10 +3267,7 @@ mod tests {
                 },
                 "commit",
             ),
-            (
-                TransactionStep::Cancel { with_persist: true },
-                "persist-id",
-            ),
+            (TransactionStep::Cancel { with_persist: true }, "persist-id"),
             (
                 TransactionStep::Cancel {
                     with_persist: false,
@@ -3381,7 +3334,7 @@ mod tests {
                 .display()
                 .contains("transaction : 1 équipement(s)")
         );
-        assert!(format!("{plan_transaction:?}").contains("devices: 1"));
+        assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
 
         let report = TransactionReport {
             id: IdTransaction::from_value(1),
@@ -3454,11 +3407,8 @@ mod tests {
                 changes: vec![nos_store::engine::DeviceChange::Config {
                     device: device.clone(),
                     base: None,
-                    difference: nos_data::diff::Difference::from_changes(
-                        schema.clone(),
-                        vec![],
-                    )
-                    .unwrap(),
+                    difference: nos_data::diff::Difference::from_changes(schema.clone(), vec![])
+                        .unwrap(),
                 }],
             })
             .unwrap();
@@ -3504,8 +3454,7 @@ mod tests {
         };
         let locks = crate::locks::LockManager::new();
         let clock = SystemClock;
-        let ctx =
-            TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
         let master_key = nos_devices::identifiers::MasterKey::from_bytes([7; 32]);
         let encrypted_context =
             TransactionContext::new(&store, &connector, &locks, &provider, &clock)
@@ -3533,8 +3482,7 @@ mod tests {
             .build()
             .unwrap();
         let mut different_device = plan.clone();
-        different_device.devices[0].sequence.device =
-            DeviceId::new("autre-routeur").unwrap();
+        different_device.devices[0].sequence.device = DeviceId::new("autre-routeur").unwrap();
         assert!(matches!(
             runtime.block_on(transaction.apply(
                 &ctx,
@@ -3673,8 +3621,7 @@ mod tests {
         let provider = TestProvider { schema };
         let locks = crate::locks::LockManager::new();
         let clock = SystemClock;
-        let ctx =
-            TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
         let options = OptionsTransaction::new_items("alice", "annexe seule");
         let mut transaction = Transaction::new_value();
         transaction.write_annex("service/a", vec![1, 2, 3]);
@@ -3692,10 +3639,7 @@ mod tests {
             report.outcome,
             TransactionResult::WasApplied { .. }
         ));
-        assert_eq!(
-            store.read_annex("service/a").unwrap(),
-            Some(vec![1, 2, 3])
-        );
+        assert_eq!(store.read_annex("service/a").unwrap(), Some(vec![1, 2, 3]));
 
         let empty = Transaction::new_value();
         let plan_empty = PlanTransaction {
@@ -3745,8 +3689,7 @@ mod tests {
         let provider = TestProvider { schema };
         let locks = crate::locks::LockManager::new();
         let clock = SystemClock;
-        let ctx =
-            TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
         let mut transaction = Transaction::new_value();
         transaction.write_annex("", vec![1]);
         assert!(matches!(

@@ -104,7 +104,7 @@ def _start_vm():
     Statut : J6 (WP615). Exigence : NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-VM-06. Voir fiche `ncs.application`, classe `Application`.
     """
     from ncs._proto import pont_python_pb2 as _problem
-    from ncs import log as _log
+    from ncs import log as _log_mod
     from ncs.maapi import Maapi, Transaction
     from ncs.maagic import get_node, get_root
 
@@ -130,7 +130,7 @@ def _start_vm():
             if not isinstance(instance, Application):
                 raise TypeError("la classe annoncée ne dérive pas de Application")
             instance._vm_component = description.component
-            instance.log = _log.Log(_JournalApplication(description.component))
+            instance.log = _log_mod.Log(_JournalApplication(description.component))
             try:
                 instance.setup()
             except BaseException as exc:
@@ -183,7 +183,7 @@ def _start_vm():
             transaction = Transaction(service._maapi_owner, th=context.transaction)
             service._current_trans = transaction
             service._current_maapi = transaction.maapi
-            service.log = _log.Log(_JournalApplication(service._servicepoint))
+            service.log = _log_mod.Log(_JournalApplication(service._servicepoint))
             root = get_root(transaction, shared=True)
             properties = [(p.name, p.value) for p in request.properties]
             kind = message.WhichOneof("body")

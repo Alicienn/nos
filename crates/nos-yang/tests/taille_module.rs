@@ -7,7 +7,8 @@ const MIB: usize = 1024 * 1024;
 const MAX_MODULE: usize = 64 * MIB;
 
 fn module_size(size: usize) -> String {
-    let path_prefix = "module m { namespace \"urn:m\"; prefix m; leaf a { type string; description \"";
+    let path_prefix =
+        "module m { namespace \"urn:m\"; prefix m; leaf a { type string; description \"";
     let suffix = "\"; } }\n";
     assert!(size >= path_prefix.len() + suffix.len());
     let description_size = size - path_prefix.len() - suffix.len();
@@ -27,10 +28,7 @@ fn tm_module_twenty_mib_accepted() {
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
     let context = context.expect("un module YANG valide de 20 Mio doit compiler");
-    assert_eq!(
-        context.node("/m:a").expect("nœud /m:a présent").name(),
-        "a"
-    );
+    assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
@@ -59,10 +57,7 @@ fn tm_module_exactly_64_mib_accepted_or_refused_without_panic() {
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
     match outcome {
-        Ok(context) => assert_eq!(
-            context.node("/m:a").expect("nœud /m:a présent").name(),
-            "a"
-        ),
+        Ok(context) => assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a"),
         Err(YangError::Syntax { message, .. }) => assert!(
             !message.contains("67108864") && !message.contains("taille maximale"),
             "le module exact ne doit pas être refusé pour sa taille : {message}"

@@ -5,7 +5,7 @@ use russh::ChannelMsg;
 use russh::client::{self, Handler};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
 
-use super::{Action, Target, Failure, Step, Engine, waiting, execution};
+use super::{Action, Engine, Failure, Step, Target, execution, waiting};
 
 struct HostVerify {
     fingerprint: String,
@@ -184,18 +184,19 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
     let config = Arc::new(client::Config::default());
     let mut handle = tokio::time::timeout(
         timeout,
-        client::connect(config, (host.as_str(), port), HostVerify { fingerprint: pin }),
+        client::connect(
+            config,
+            (host.as_str(), port),
+            HostVerify { fingerprint: pin },
+        ),
     )
     .await
     .map_err(|_| execution(step, "délai de connexion SSH dépassé"))?
     .map_err(|_| execution(step, "connexion SSH ou vérification de clé d'hôte refusée"))?;
-    let auth = tokio::time::timeout(
-        timeout,
-        handle.authenticate_password(user, password),
-    )
-    .await
-    .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
-    .map_err(|_| execution(step, "authentification SSH impossible"))?;
+    let auth = tokio::time::timeout(timeout, handle.authenticate_password(user, password))
+        .await
+        .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
+        .map_err(|_| execution(step, "authentification SSH impossible"))?;
     if !auth.success() {
         return Err(execution(step, "authentification SSH refusée"));
     }
@@ -203,10 +204,13 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
         .await
         .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
         .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
-    tokio::time::timeout(timeout, channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
-        .await
-        .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
-        .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
+    tokio::time::timeout(
+        timeout,
+        channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]),
+    )
+    .await
+    .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+    .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
     tokio::time::timeout(timeout, channel.request_shell(true))
         .await
         .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
@@ -328,10 +332,13 @@ async fn connect(
         .await
         .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
         .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
-    tokio::time::timeout(timeout, channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]))
-        .await
-        .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
-        .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
+    tokio::time::timeout(
+        timeout,
+        channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]),
+    )
+    .await
+    .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+    .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
     tokio::time::timeout(timeout, channel.request_shell(true))
         .await
         .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
@@ -530,7 +537,10 @@ mod tests {
     #[test]
     fn prompt_final_compares_exactly_expected_mode() {
         assert!(super::prompt_recognized("nos(config)#", Some("(config)#")));
-        assert!(super::prompt_recognized("nos(config)#", Some("nos(config)#")));
+        assert!(super::prompt_recognized(
+            "nos(config)#",
+            Some("nos(config)#")
+        ));
         assert!(!super::prompt_recognized("nos(config)#", Some("(oper)#")));
         assert!(!super::prompt_recognized("nos#", Some("(config)#")));
     }

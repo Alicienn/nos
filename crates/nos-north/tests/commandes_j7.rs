@@ -1,12 +1,12 @@
 //! Acceptance tests of the J7 operations commands of `nos-north`.
 
 use nos_north::commands::{
-    CommandJ7, CommandsJ7, CommandContext, AlarmFilterJ7, AuditFilterJ7, PaginationJ7,
+    AlarmFilterJ7, AuditFilterJ7, CommandContext, CommandJ7, CommandsJ7, PaginationJ7,
 };
 use nos_north::errors::CommandErrorJ7;
 use nos_north::nacm::{
-    DecisionNacm, NacmRuleList, NacmEngine, NacmRule, RulesInForce, SessionNacm, AccessType,
-    NacmRuleType,
+    AccessType, DecisionNacm, NacmEngine, NacmRule, NacmRuleList, NacmRuleType, RulesInForce,
+    SessionNacm,
 };
 
 fn context(exec_default: DecisionNacm) -> Option<(SessionNacm, NacmEngine)> {
@@ -96,7 +96,10 @@ fn command_alarm_ack() {
         },
         &authorized_context,
     );
-    assert!(acknowledgement.is_ok(), "l'acquittement autorisé doit réussir");
+    assert!(
+        acknowledgement.is_ok(),
+        "l'acquittement autorisé doit réussir"
+    );
 
     let fixture_refused = context(DecisionNacm::Refused);
     assert!(

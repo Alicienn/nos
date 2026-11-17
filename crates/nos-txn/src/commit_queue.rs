@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 
 use crate::errors::CommitQueueError;
 use crate::plan::PlanFingerprint;
@@ -193,9 +193,7 @@ impl std::fmt::Debug for ItemState {
     /// Never displays the cause of a lock, which may come from a remote peer.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Waiting { wait } => {
-                f.debug_struct("EnAttente").field("attend", wait).finish()
-            }
+            Self::Waiting { wait } => f.debug_struct("EnAttente").field("attend", wait).finish(),
             Self::InProgress => f.write_str("EnCours"),
             Self::Locked { .. } => f.write_str("Verrouille([cause expurgée])"),
         }
@@ -333,13 +331,7 @@ pub enum AlarmQueue {
 /// Interface for raising and clearing queue alarms.
 pub trait AlarmQueueSignal: Send + Sync {
     /// Raises an alarm for an item and optionally a device.
-    fn raise(
-        &self,
-        alarm: AlarmQueue,
-        element: IdElement,
-        device: Option<&DeviceId>,
-        text: &str,
-    );
+    fn raise(&self, alarm: AlarmQueue, element: IdElement, device: Option<&DeviceId>, text: &str);
 
     /// Clears the matching alarm.
     fn erase(&self, alarm: AlarmQueue, element: IdElement, device: Option<&DeviceId>);
@@ -510,10 +502,8 @@ fn read_field<'a>(
 }
 
 fn read_text(b: &[u8], p: &mut usize, max: usize) -> Result<String, CommitQueueError> {
-    String::from_utf8(read_field(b, p, max)?.to_vec()).map_err(|_| {
-        CommitQueueError::CorruptQueue {
-            reason: "texte UTF-8 invalide".to_owned(),
-        }
+    String::from_utf8(read_field(b, p, max)?.to_vec()).map_err(|_| CommitQueueError::CorruptQueue {
+        reason: "texte UTF-8 invalide".to_owned(),
     })
 }
 
@@ -1257,7 +1247,11 @@ impl CommitQueue {
         _executor: &dyn QueueExecutor<C>,
     ) -> Result<QueueResumptionReport, CommitQueueError> {
         let mut report = QueueResumptionReport::default();
-        let ids: Vec<_> = keep(&self.inner.data).active_items.keys().copied().collect();
+        let ids: Vec<_> = keep(&self.inner.data)
+            .active_items
+            .keys()
+            .copied()
+            .collect();
         for id in ids {
             if let Some(e) = self.state(id) {
                 match e {
@@ -1391,13 +1385,7 @@ mod tests {
             _text: &str,
         ) {
         }
-        fn erase(
-            &self,
-            _alarm: AlarmQueue,
-            _element: IdElement,
-            _device: Option<&DeviceId>,
-        ) {
-        }
+        fn erase(&self, _alarm: AlarmQueue, _element: IdElement, _device: Option<&DeviceId>) {}
     }
 
     fn element() -> InternalItem {
@@ -1437,8 +1425,8 @@ mod tests {
 
     fn new_queue() -> (Arc<Store>, CommitQueue) {
         let store = Arc::new(Store::in_memory().unwrap());
-        let file = CommitQueue::open(store.clone(), QueueSettings::default(), Arc::new(Alarms))
-            .unwrap();
+        let file =
+            CommitQueue::open(store.clone(), QueueSettings::default(), Arc::new(Alarms)).unwrap();
         (store, file)
     }
 
@@ -1544,8 +1532,8 @@ mod tests {
             .contains("expurgée")
         );
         assert!(!format!("{terminated:?}").contains("secret"));
-        assert!(format!("{:?}", WaitResult::Timeout).contains("Delai"));
-        assert!(format!("{:?}", Deposition::Identifier(IdElement(3))).contains("Identifiant"));
+        assert!(format!("{:?}", WaitResult::Timeout).contains("Timeout"));
+        assert!(format!("{:?}", Deposition::Identifier(IdElement(3))).contains("Identifier"));
         let full_queue = FullQueue {
             elements: 1,
             limit_items: 2,
@@ -1638,10 +1626,7 @@ mod tests {
         data.active_items.insert(IdElement(1), old);
         let mut new = element();
         new.element.id = IdElement(2);
-        assert_eq!(
-            compute_wait(&data, &new.element),
-            vec![IdElement(1)]
-        );
+        assert_eq!(compute_wait(&data, &new.element), vec![IdElement(1)]);
         new.element.changes.clear();
         assert!(compute_wait(&data, &new.element).is_empty());
     }
@@ -1675,9 +1660,7 @@ mod tests {
     fn actions_filter_and_delete_with_view_notification() {
         let (_store, file) = new_queue();
         let eq = DeviceId::new("r1").unwrap();
-        let id = file
-            .add_lock(std::slice::from_ref(&eq), false)
-            .unwrap();
+        let id = file.add_lock(std::slice::from_ref(&eq), false).unwrap();
         assert_eq!(
             file.list_entries(QueueFilter {
                 device: Some(eq),
@@ -1800,9 +1783,7 @@ mod tests {
         let (_store, file) = new_queue();
         let r1 = DeviceId::new("r1").unwrap();
         let r2 = DeviceId::new("r2").unwrap();
-        let atomic = file
-            .add_lock(&[r1.clone(), r2.clone()], false)
-            .unwrap();
+        let atomic = file.add_lock(&[r1.clone(), r2.clone()], false).unwrap();
         file.define_atomic(atomic, Mode::Atomic).unwrap();
         assert_eq!(file.purge(std::slice::from_ref(&r1)).unwrap(), 0);
         assert!(file.state(atomic).is_some());

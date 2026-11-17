@@ -23,16 +23,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::value::DataValue;
 use nos_yang::context::YangContext;
 
-use crate::errors::{SubscriptionError, RejectionIndices};
-use crate::gnmi::{GnmiPath, ClientGnmi, GnmiEncoding, GnmiPrefix};
+use crate::errors::{RejectionIndices, SubscriptionError};
+use crate::gnmi::{ClientGnmi, GnmiEncoding, GnmiPath, GnmiPrefix};
 use crate::notifications::{
-    DateTime, SubscriptionState, SubscriptionIdentifier, SessionId, SessionNotifications,
-    GNMI_RECEIVED_SIZE_MAX_BYTES,
+    DateTime, GNMI_RECEIVED_SIZE_MAX_BYTES, SessionId, SessionNotifications,
+    SubscriptionIdentifier, SubscriptionState,
 };
 
 const XML_SIZE_MAX: usize = 16 * 1024 * 1024;
@@ -79,8 +79,7 @@ fn xml_error() -> SubscriptionError {
 }
 
 fn escape_attribute_xml(text: &str) -> String {
-    text
-        .replace('&', "&amp;")
+    text.replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -425,9 +424,9 @@ impl SubscriptionTrigger {
             Self::Periodic { period_cs, .. } if *period_cs == 0 || *period_cs > 8_640_000 => {
                 Err(SubscriptionError::InvalidRequest)
             }
-            Self::OnChange {
-                damping_cs, ..
-            } if *damping_cs > 8_640_000 => Err(SubscriptionError::InvalidRequest),
+            Self::OnChange { damping_cs, .. } if *damping_cs > 8_640_000 => {
+                Err(SubscriptionError::InvalidRequest)
+            }
             _ => Ok(()),
         }
     }
@@ -787,12 +786,8 @@ impl fmt::Debug for UpdateContent {
     /// Without the values: number of nodes or of changes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            UpdateContent::Complete(tree) => {
-                f.debug_tuple("Complet").field(&tree.size()).finish()
-            }
-            UpdateContent::Delta(changes) => {
-                f.debug_tuple("Delta").field(&changes.len()).finish()
-            }
+            UpdateContent::Complete(tree) => f.debug_tuple("Complet").field(&tree.size()).finish(),
+            UpdateContent::Delta(changes) => f.debug_tuple("Delta").field(&changes.len()).finish(),
         }
     }
 }
@@ -1391,10 +1386,7 @@ impl SubscriptionManager {
             SubscriptionRequest::YangPush { trigger, .. } => trigger.verify()?,
             SubscriptionRequest::Gnmi(d) => {
                 d.mode.verify()?;
-                if d.paths.is_empty()
-                    || d.updates_only
-                    || d.encoding != GnmiEncoding::JsonIetf
-                {
+                if d.paths.is_empty() || d.updates_only || d.encoding != GnmiEncoding::JsonIetf {
                     return Err(SubscriptionError::InvalidRequest);
                 }
             }
@@ -1409,12 +1401,12 @@ impl SubscriptionManager {
         let id = SubscriptionIdentifier(self.next_id);
         let id_device = if let SubscriptionRequest::Gnmi(d) = &request {
             let device_id = DeviceSubscriptionId(id.0.min(u32::MAX as u64) as u32);
-            let client = self
-                .client
-                .as_mut()
-                .ok_or_else(|| SubscriptionError::AbsentCapability {
-                    capability: "gNMI Subscribe".to_owned(),
-                })?;
+            let client =
+                self.client
+                    .as_mut()
+                    .ok_or_else(|| SubscriptionError::AbsentCapability {
+                        capability: "gNMI Subscribe".to_owned(),
+                    })?;
             let (mode, interval) = match d.mode {
                 ModeGnmi::OnChange => (1, 0),
                 ModeGnmi::Sample { interval } => {
@@ -1585,7 +1577,10 @@ impl SubscriptionManager {
                     reason: "session propriétaire différente".to_owned(),
                 });
             }
-            if matches!(&self.established_flag[i].request, SubscriptionRequest::Gnmi(_)) {
+            if matches!(
+                &self.established_flag[i].request,
+                SubscriptionRequest::Gnmi(_)
+            ) {
                 self.gnmi_stream = None;
             } else if let Some(session) = self.session.as_mut() {
                 let request = format!(
@@ -1695,8 +1690,7 @@ impl SubscriptionManager {
                     Ok(Some(response)) => {
                         use prost::Message;
                         if response.encoded_len() > limit {
-                            return self
-                                .event_loss(ResynchronizationCause::UnreadableUpdate);
+                            return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                         }
                         match response.response {
                             Some(
@@ -1706,9 +1700,7 @@ impl SubscriptionManager {
                             ) => {
                                 if let Some(a) = self.established_flag.first_mut() {
                                     a.state = SubscriptionState::Active;
-                                    return Some(SubscriptionEvent::Synced {
-                                        subscription: a.id,
-                                    });
+                                    return Some(SubscriptionEvent::Synced { subscription: a.id });
                                 }
                             }
                             Some(crate::gnmi::protocole::subscribe_response::Response::Update(
@@ -1729,9 +1721,8 @@ impl SubscriptionManager {
                                 ) {
                                     Ok(tree) => tree,
                                     Err(_) => {
-                                        return self.event_loss(
-                                            ResynchronizationCause::UnreadableUpdate,
-                                        );
+                                        return self
+                                            .event_loss(ResynchronizationCause::UnreadableUpdate);
                                     }
                                 };
                                 let mut changes = Vec::new();
@@ -1744,16 +1735,11 @@ impl SubscriptionManager {
                                     if deletion.origin != crate::gnmi::GnmiOrigin::Native {
                                         absolute.origin = deletion.origin.clone();
                                     }
-                                    let Ok(path) = absolute.to_data_path(&self.schema)
-                                    else {
-                                        return self.event_loss(
-                                            ResynchronizationCause::UnreadableUpdate,
-                                        );
+                                    let Ok(path) = absolute.to_data_path(&self.schema) else {
+                                        return self
+                                            .event_loss(ResynchronizationCause::UnreadableUpdate);
                                     };
-                                    changes.push(ObservedChange {
-                                        path,
-                                        value: None,
-                                    });
+                                    changes.push(ObservedChange { path, value: None });
                                 }
                                 let Some(a) = self.established_flag.first() else {
                                     continue;
@@ -1763,9 +1749,7 @@ impl SubscriptionManager {
                                 self.queue.push_back(SubscriptionEvent::Update {
                                     subscription: id,
                                     device,
-                                    time: DateTime::from_nanos(
-                                        notification.timestamp_ns.max(0),
-                                    ),
+                                    time: DateTime::from_nanos(notification.timestamp_ns.max(0)),
                                     content: UpdateContent::Delta(changes),
                                 });
                                 return self.queue.pop_front();
@@ -1813,7 +1797,11 @@ impl SubscriptionManager {
                     | NotificationState::Modified { .. }
                     | NotificationState::ReplayTerminated { .. } => continue,
                 };
-                let Some(a) = self.established_flag.iter_mut().find(|a| a.device_id == id_device) else {
+                let Some(a) = self
+                    .established_flag
+                    .iter_mut()
+                    .find(|a| a.device_id == id_device)
+                else {
                     continue;
                 };
                 a.state = nouvel_etat;
@@ -1872,8 +1860,7 @@ impl SubscriptionManager {
                     ) {
                         Ok(tree) => tree,
                         Err(_) => {
-                            return self
-                                .event_loss(ResynchronizationCause::UnreadableUpdate);
+                            return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                         }
                     };
                     return Some(SubscriptionEvent::Update {
@@ -1923,17 +1910,12 @@ impl SubscriptionManager {
                             OperationPatch::Delete | OperationPatch::Remove
                         ) {
                             let Ok(path) = DataPath::parse(&edit.target) else {
-                                return self
-                                    .event_loss(ResynchronizationCause::UnreadableUpdate);
+                                return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                             };
-                            changes.push(ObservedChange {
-                                path,
-                                value: None,
-                            });
+                            changes.push(ObservedChange { path, value: None });
                         } else if let Some(value_xml) = edit.value {
                             let Ok(path) = DataPath::parse(&edit.target) else {
-                                return self
-                                    .event_loss(ResynchronizationCause::UnreadableUpdate);
+                                return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                             };
                             let lexical = String::from_utf8_lossy(&value_xml);
                             let mut tree = DataTree::new(self.schema.clone());
@@ -1947,21 +1929,18 @@ impl SubscriptionManager {
                                     xml.as_bytes(),
                                     &nos_data::codec_xml::DecodingOptions::default(),
                                 ) else {
-                                    return self.event_loss(
-                                        ResynchronizationCause::UnreadableUpdate,
-                                    );
+                                    return self
+                                        .event_loss(ResynchronizationCause::UnreadableUpdate);
                                 };
                                 tree = decodage;
                             } else if tree.define_text(&path, &lexical).is_err() {
-                                return self
-                                    .event_loss(ResynchronizationCause::UnreadableUpdate);
+                                return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                             }
                             for root in tree.roots() {
                                 collect_leaves(root, &mut Vec::new(), &mut changes);
                             }
                         } else {
-                            return self
-                                .event_loss(ResynchronizationCause::UnreadableUpdate);
+                            return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                         }
                     }
                     return Some(SubscriptionEvent::Update {
@@ -2306,10 +2285,9 @@ mod tests {
         .expect("session d'abonnement créée");
         let mut limits = SubscriptionLimits::by_default();
         limits.max_subscriptions = 1;
-        let mut manager =
-            SubscriptionManager::on_netconf(session, schema_test(), limits)
-                .await
-                .expect("gestionnaire NETCONF créé");
+        let mut manager = SubscriptionManager::on_netconf(session, schema_test(), limits)
+            .await
+            .expect("gestionnaire NETCONF créé");
         let established = manager
             .establish(
                 SubscriptionRequest::YangPush {
@@ -2363,18 +2341,13 @@ mod tests {
         assert!(matches!(
             modified.request,
             SubscriptionRequest::YangPush {
-                trigger: SubscriptionTrigger::OnChange {
-                    damping_cs: 5,
-                    ..
-                },
+                trigger: SubscriptionTrigger::OnChange { damping_cs: 5, .. },
                 ..
             }
         ));
-        manager
-            .queue
-            .push_back(SubscriptionEvent::Synced {
-                subscription: established.id,
-            });
+        manager.queue.push_back(SubscriptionEvent::Synced {
+            subscription: established.id,
+        });
         manager
             .delete(established.id, SessionId(1))
             .await
@@ -2467,7 +2440,10 @@ mod tests {
         ));
         assert!(matches!(
             manager
-                .modify(SubscriptionIdentifier(9), SubscriptionModification::default())
+                .modify(
+                    SubscriptionIdentifier(9),
+                    SubscriptionModification::default()
+                )
                 .await,
             Err(SubscriptionError::UnknownSubscription { id: 9 })
         ));
@@ -2478,8 +2454,7 @@ mod tests {
             Err(SubscriptionError::UnknownSubscription { id: 9 })
         ));
         assert_eq!(
-            manager
-                .publish_change(&DataPath::root(), &DataValue::Chain("x".to_owned())),
+            manager.publish_change(&DataPath::root(), &DataValue::Chain("x".to_owned())),
             Err(SubscriptionError::InvalidFilter {
                 reason: "chemin vide".to_owned()
             })

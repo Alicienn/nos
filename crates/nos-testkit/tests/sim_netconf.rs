@@ -30,14 +30,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::sim_netconf::{
-    Authentication, HostKey, SharedHostKey, ConfigSimulator, FrameDecoder, HelloError,
-    LogError, SimulatorError, FrameError, LogMessage, ModuleYang, SimulatorHandle,
-    NetconfProcessor, ProcessorResponse, Direction, Simulator, VersionBase, encode_frame,
-    log_from_yaml, log_to_yaml,
+    Authentication, ConfigSimulator, Direction, FrameDecoder, FrameError, HelloError, HostKey,
+    LogError, LogMessage, ModuleYang, NetconfProcessor, ProcessorResponse, SharedHostKey,
+    Simulator, SimulatorError, SimulatorHandle, VersionBase, encode_frame, log_from_yaml,
+    log_to_yaml,
 };
 use nos_testkit::sim_store::{
-    XmlAttribute, LightPath, Datastore, ListDefinition, RpcError, SimulatedStore,
-    NS_NETCONF_BASE, NodeXml, LightSchema, Severity, TagError, ErrorType,
+    Datastore, ErrorType, LightPath, LightSchema, ListDefinition, NS_NETCONF_BASE, NodeXml,
+    RpcError, Severity, SimulatedStore, TagError, XmlAttribute,
 };
 use proptest::prelude::*;
 use russh::client::{self, Msg};
@@ -187,10 +187,7 @@ mod help {
         }
 
         pub fn candidate(&self) -> NodeXml {
-            self.store
-                .lock()
-                .unwrap()
-                .snapshot(Datastore::Candidate)
+            self.store.lock().unwrap().snapshot(Datastore::Candidate)
         }
     }
 
@@ -282,11 +279,7 @@ mod help {
         data.named_children(Some(NS_IF), "interfaces")
             .iter()
             .flat_map(|i| i.named_children(Some(NS_IF), "interface"))
-            .find(|e| {
-                e.child(Some(NS_IF), "name")
-                    .and_then(|n| n.text.as_deref())
-                    == Some(name)
-            })
+            .find(|e| e.child(Some(NS_IF), "name").and_then(|n| n.text.as_deref()) == Some(name))
             .and_then(|e| e.child(Some(NS_IF), leaf))
             .and_then(|f| f.text.clone())
     }
@@ -422,11 +415,18 @@ mod help {
         .await
         .expect("délai de connexion")
         .unwrap();
-        Connection { handle, fingerprint }
+        Connection {
+            handle,
+            fingerprint,
+        }
     }
 
     /// Connection authenticated by password.
-    pub async fn connection_password(address: SocketAddr, user: &str, password: &str) -> Connection {
+    pub async fn connection_password(
+        address: SocketAddr,
+        user: &str,
+        password: &str,
+    ) -> Connection {
         let mut connection = connect(address).await;
         let outcome = connection
             .handle
@@ -564,8 +564,7 @@ mod help {
         let caps = capabilities(&tree);
         let hello_client = hello_xml(caps_client, None);
         assert!(
-            flow.send(&encoder(VersionBase::V1_0, &hello_client))
-                .await,
+            flow.send(&encoder(VersionBase::V1_0, &hello_client)).await,
             "envoi du hello"
         );
         let version = if caps.iter().any(|c| c == CAP_11) && caps_client.contains(&CAP_11) {
@@ -681,13 +680,8 @@ fn version_base_urn() {
 #[test]
 fn config_default() {
     let (user, password) = identifiers();
-    let config = ConfigSimulator::new_value(
-        "sim-00001",
-        Authentication::Password {
-            user,
-            password,
-        },
-    );
+    let config =
+        ConfigSimulator::new_value("sim-00001", Authentication::Password { user, password });
     assert_eq!(config.name, "sim-00001");
     assert_eq!(config.listen, "127.0.0.1:0".parse::<SocketAddr>().unwrap());
     assert!(matches!(config.host_key, HostKey::Generated));
@@ -811,10 +805,7 @@ fn frame_multiple_messages_in_send() {
         decoder.push(&bytes).unwrap(),
         vec!["<a/>".to_string(), "<b/>".to_string()]
     );
-    assert_eq!(
-        decoder.push(&third[5..]).unwrap(),
-        vec!["<c/>".to_string()]
-    );
+    assert_eq!(decoder.push(&third[5..]).unwrap(), vec!["<c/>".to_string()]);
 }
 
 // exigence: RFC6242-4.1-MUST-1
@@ -826,15 +817,10 @@ fn frame_pass_to_11() {
     let mut decoder = FrameDecoder::new(VersionBase::V1_0, 1024);
     let mut bytes = b"<hello/>]]>]]>".to_vec();
     bytes.extend(encoder(VersionBase::V1_1, "<rpc/>"));
-    assert_eq!(
-        decoder.push(&bytes).unwrap(),
-        vec!["<hello/>".to_string()]
-    );
+    assert_eq!(decoder.push(&bytes).unwrap(), vec!["<hello/>".to_string()]);
     decoder.switch_to(VersionBase::V1_1);
     assert_eq!(
-        decoder
-            .push(&encoder(VersionBase::V1_1, "<b/>"))
-            .unwrap(),
+        decoder.push(&encoder(VersionBase::V1_1, "<b/>")).unwrap(),
         vec!["<rpc/>".to_string(), "<b/>".to_string()]
     );
 }
@@ -1034,10 +1020,7 @@ fn log_yaml_read_and_errors() {
         "- [: :",
     ] {
         assert!(
-            matches!(
-                log_from_yaml(bad),
-                Err(LogError::Yaml { .. })
-            ),
+            matches!(log_from_yaml(bad), Err(LogError::Yaml { .. })),
             "devrait être refusé : {bad}"
         );
     }
@@ -1227,7 +1210,10 @@ fn rpc_attribute_escaped() {
     // Attribute values are returned unaltered.
     let b = bench(&config_with(|_| {}));
     let (response, _) = b.rpc(1, "m&amp;1 &lt;x&gt;", GET_CONFIG_RUNNING);
-    assert_eq!(attribute(&response, "message-id").as_deref(), Some("m&1 <x>"));
+    assert_eq!(
+        attribute(&response, "message-id").as_deref(),
+        Some("m&1 <x>")
+    );
 }
 
 // exigence: RFC6241-4.1-MUST-2, RFC6241-4.3-MUST-1
@@ -1421,10 +1407,7 @@ fn edit_config_options() {
 </config></edit-config>";
     verify_ok(&b.response(existing));
     assert_eq!(b.running(), prior, "default-operation none ne modifie rien");
-    assert_eq!(
-        leaf_of(&b.running(), "e1", "mtu").as_deref(),
-        Some("1500")
-    );
+    assert_eq!(leaf_of(&b.running(), "e1", "mtu").as_deref(), Some("1500"));
     // ... and a missing location gives data-missing (application type).
     let none_one = EDIT_E3.replace(
         "<config>",
@@ -1610,18 +1593,12 @@ fn lock_unlock_ok() {
     let b = bench(&config_with(|_| {}));
     verify_ok(&b.response("<lock><target><running/></target></lock>"));
     assert_eq!(
-        b.store
-            .lock()
-            .unwrap()
-            .lock_holder(Datastore::Running),
+        b.store.lock().unwrap().lock_holder(Datastore::Running),
         Some(1)
     );
     verify_ok(&b.response("<unlock><target><running/></target></unlock>"));
     assert_eq!(
-        b.store
-            .lock()
-            .unwrap()
-            .lock_holder(Datastore::Running),
+        b.store.lock().unwrap().lock_holder(Datastore::Running),
         None
     );
     // Unlock without a lock: an rpc-error.
@@ -1670,7 +1647,10 @@ fn commit_and_discard() {
 
     // Without candidate: operation-not-supported for both.
     let without = bench(&config_with(|c| c.with_candidate = false));
-    verify_error(&without.response("<commit/>"), TagError::OperationNotSupported);
+    verify_error(
+        &without.response("<commit/>"),
+        TagError::OperationNotSupported,
+    );
     verify_error(
         &without.response("<discard-changes/>"),
         TagError::OperationNotSupported,
@@ -2199,10 +2179,7 @@ async fn startup_invalid_configuration() {
         NodeXml::parse(&format!("<config xmlns=\"{BASE}\"/>")).unwrap(),
     ));
     let outcome = Simulator::start(config).await;
-    assert!(matches!(
-        outcome,
-        Err(SimulatorError::Configuration { .. })
-    ));
+    assert!(matches!(outcome, Err(SimulatorError::Configuration { .. })));
 }
 
 // exigence: BRIEF-BANC-2
@@ -2270,8 +2247,7 @@ async fn ssh_close_session_closed() {
     assert!(
         !log.iter().any(|m| m.direction == Direction::Sent
             && m.session_id == session.id
-            && attribute(&NodeXml::parse(&m.xml).unwrap(), "message-id").as_deref()
-                == Some("2")),
+            && attribute(&NodeXml::parse(&m.xml).unwrap(), "message-id").as_deref() == Some("2")),
         "le rpc suivant close-session ne doit pas recevoir de réponse"
     );
     sim.stop().await;
@@ -2525,7 +2501,10 @@ async fn log_messages() {
     let tree_received = NodeXml::parse(&received.xml).unwrap();
     let tree_sent = NodeXml::parse(&sent.xml).unwrap();
     assert_eq!(tree_received.name, "rpc");
-    assert_eq!(attribute(&tree_received, "message-id").as_deref(), Some("1"));
+    assert_eq!(
+        attribute(&tree_received, "message-id").as_deref(),
+        Some("1")
+    );
     assert_eq!(tree_sent.name, "rpc-reply");
     assert_eq!(attribute(&tree_sent, "message-id").as_deref(), Some("1"));
     assert!(received.instant_ms <= sent.instant_ms);
@@ -2577,7 +2556,8 @@ async fn log_bytes_received() {
         other => panic!("réponse attendue : {other:?}"),
     };
     let log = wait_log(&sim, |j| {
-        j.iter().any(|m| m.direction == Direction::Sent && m.xml == response)
+        j.iter()
+            .any(|m| m.direction == Direction::Sent && m.xml == response)
     })
     .await;
     let received = log
@@ -2622,7 +2602,8 @@ async fn log_bytes_received_10() {
         other => panic!("réponse attendue : {other:?}"),
     };
     let log = wait_log(&sim, |j| {
-        j.iter().any(|m| m.direction == Direction::Sent && m.xml == response)
+        j.iter()
+            .any(|m| m.direction == Direction::Sent && m.xml == response)
     })
     .await;
     let received = log
@@ -2698,8 +2679,11 @@ async fn stop_close_listen_and_sessions() {
     let (config, user, password) = config_password();
     let sim = start(config).await;
     let address = sim.address();
-    let mut session =
-        open_session(connection_password(address, &user, &password).await, &[CAP_11]).await;
+    let mut session = open_session(
+        connection_password(address, &user, &password).await,
+        &[CAP_11],
+    )
+    .await;
     let _ = session.rpc(GET_CONFIG_RUNNING).await;
     sim.stop().await;
     // Open sessions are closed.

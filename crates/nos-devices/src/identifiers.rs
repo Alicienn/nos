@@ -126,22 +126,20 @@ impl MasterKey {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let meta = std::fs::metadata(&path).map_err(|_| {
-                        DeviceError::InvalidMasterKey {
+                    let meta =
+                        std::fs::metadata(&path).map_err(|_| DeviceError::InvalidMasterKey {
                             reason: "fichier illisible".to_owned(),
-                        }
-                    })?;
+                        })?;
                     if meta.permissions().mode() & 0o077 != 0 {
                         return Err(DeviceError::InvalidMasterKey {
                             reason: "fichier lisible par le groupe ou les autres".to_owned(),
                         });
                     }
                 }
-                let content = std::fs::read_to_string(&path).map_err(|_| {
-                    DeviceError::InvalidMasterKey {
+                let content =
+                    std::fs::read_to_string(&path).map_err(|_| DeviceError::InvalidMasterKey {
                         reason: "fichier illisible".to_owned(),
-                    }
-                })?;
+                    })?;
                 Self::from_base64(content.trim())
             }
             (None, None) => Err(DeviceError::AbsentMasterKey {
@@ -317,11 +315,7 @@ pub fn encrypt(
     key: &MasterKey,
     device: &DeviceId,
 ) -> Result<EncryptedCredentials, DeviceError> {
-    if user.is_empty()
-        || password.is_empty()
-        || user.len() > 1024
-        || password.len() > 1024
-    {
+    if user.is_empty() || password.is_empty() || user.len() > 1024 || password.len() > 1024 {
         return Err(DeviceError::InvalidModification {
             device: device.clone(),
             field: "identifiants".to_owned(),
@@ -339,11 +333,10 @@ pub fn encrypt(
         .map_err(|_| DeviceError::InvalidMasterKey {
             reason: "générateur aléatoire indisponible".to_owned(),
         })?;
-    let cipher = Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| {
-        DeviceError::InvalidMasterKey {
+    let cipher =
+        Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| DeviceError::InvalidMasterKey {
             reason: "clé AES invalide".to_owned(),
-        }
-    })?;
+        })?;
     let aad = [
         b"nos-identifiants-v1\0".as_slice(),
         device.as_str().as_bytes(),
@@ -430,10 +423,7 @@ pub fn decrypt(
     if pos != plain.len() || user.is_empty() || password.is_empty() {
         return Err(err());
     }
-    Ok(PlainCredentials {
-        user,
-        password,
-    })
+    Ok(PlainCredentials { user, password })
 }
 
 #[cfg(test)]

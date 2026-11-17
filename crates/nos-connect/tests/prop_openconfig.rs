@@ -9,15 +9,15 @@ use std::sync::{Arc, OnceLock};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::openconfig::{
-    Ipv4Address, CurrentFunction, Intention, IntentionBgp, IntentionInterface,
-    StaticRoutingIntent, IntentionVlan, SubInterface, BgpNeighbor, apply_deviations,
-    build_fragment, invert_deviations,
+    BgpNeighbor, CurrentFunction, Intention, IntentionBgp, IntentionInterface, IntentionVlan,
+    Ipv4Address, StaticRoutingIntent, SubInterface, apply_deviations, build_fragment,
+    invert_deviations,
 };
 use nos_connect::profile::{
-    ActionDeviation, DeviationOpenconfig, OpenconfigParameters, DeviceProfile,
+    ActionDeviation, DeviationOpenconfig, DeviceProfile, OpenconfigParameters,
 };
 use nos_data::validation::{OptionsValidation, validate};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const OC_INTERFACES: &str = r#"

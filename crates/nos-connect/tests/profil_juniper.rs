@@ -41,27 +41,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::{ConnectionError, RpcLabel};
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, OptionsEdition, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{
-    ProfileExtensions, SupportLevel, DeviceProfile, ModelSource, WriteStrategy,
-    ProfileTransport,
+    DeviceProfile, ModelSource, ProfileExtensions, ProfileTransport, SupportLevel, WriteStrategy,
 };
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_edition_xml};
 use nos_data::defaults::{DefaultMode, view_recovery};
 use nos_data::errors::DataError;
-use nos_data::merge::{Edition, OperationKind, DefaultOperation, apply_edition};
+use nos_data::merge::{DefaultOperation, Edition, OperationKind, apply_edition};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::value::DataValue;
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthentificationSim, ConfigSimulator, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthentificationSim, ConfigSimulator, ConfirmedCommitVersion, Direction,
+    Simulator, SimulatorHandle,
 };
 use nos_testkit::sim_store::{Datastore, NodeXml, TagError};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------------
 // General helpers (no unwrap or expect: the workspace lint also targets tests)
@@ -106,10 +105,7 @@ struct Temporary {
 impl Temporary {
     fn new() -> Temporary {
         let path = std::env::temp_dir().join(format!("nos-wp512t-{}", random()));
-        ok(
-            fs::create_dir_all(&path),
-            "création du dossier temporaire",
-        );
+        ok(fs::create_dir_all(&path), "création du dossier temporaire");
         Temporary { path }
     }
 }
@@ -155,13 +151,7 @@ const SIMPLE_STRATEGY: &str = "write_strategy:\n  type: candidate-commit";
 const QUIRKS: &str = "quirks:\n  namespaces: { \"junos-essai-racine\": \"http://yang.example.test/junos-essai/racine\" }";
 
 /// Complete invented profile, of which one section is replaced at a time.
-fn yaml(
-    transport: &str,
-    modules: &str,
-    strategy: &str,
-    quirks: &str,
-    addition: &str,
-) -> String {
+fn yaml(transport: &str, modules: &str, strategy: &str, quirks: &str, addition: &str) -> String {
     format!(
         "name: junos-essai\n\
          brand: juniper\n\
@@ -235,10 +225,7 @@ impl Bench {
         )));
         config.manual_clock = true;
         setting(&mut config);
-        let sim = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         Bench {
             sim,
             user,
@@ -390,10 +377,7 @@ fn p01_loading_juniper_profile_valid() {
     assert_eq!(p.brand, "juniper");
     assert_eq!(p.support_level, SupportLevel::Simulator);
     assert_eq!(p.target_datastore, IdDatastore::Candidate);
-    assert!(
-        !p.recognition.is_empty(),
-        "aucun motif de reconnaissance"
-    );
+    assert!(!p.recognition.is_empty(), "aucun motif de reconnaissance");
     assert!(!p.read_filters.is_empty(), "aucune racine de lecture");
     assert_eq!(p.modules.source, ModelSource::GetSchema);
     assert!(!p.modules.departure.is_empty(), "aucun module de départ");
@@ -473,7 +457,7 @@ fn p03_error_mandatory_field_missing() {
     assert!(profile_invalid_citing(&e, "reconnaissance"), "{e}");
     let without_filters = yaml_standard()
         .lines()
-        .filter(|l| !l.starts_with("filtres_lecture"))
+        .filter(|l| !l.starts_with("read_filters"))
         .collect::<Vec<_>>()
         .join("\n");
     let e = invalid(&without_filters);
@@ -481,7 +465,7 @@ fn p03_error_mandatory_field_missing() {
     // Without `write_strategy`, `target_datastore` remains mandatory (as in J1).
     let without_target = yaml(TRANSPORT, MODULES, "", QUIRKS, "")
         .lines()
-        .filter(|l| !l.starts_with("datastore_cible"))
+        .filter(|l| !l.starts_with("target_datastore"))
         .collect::<Vec<_>>()
         .join("\n");
     let e = invalid(&without_target);
@@ -663,9 +647,15 @@ async fn p06_sequence_candidate_simulator() {
         ["lock", "edit-config", "commit", "unlock"]
     );
     let received_list = received_contents(&bench.sim);
-    assert_eq!(received_list[0], "<lock><target><candidate/></target></lock>");
+    assert_eq!(
+        received_list[0],
+        "<lock><target><candidate/></target></lock>"
+    );
     assert_eq!(received_list[2], "<commit/>");
-    assert_eq!(received_list[3], "<unlock><target><candidate/></target></unlock>");
+    assert_eq!(
+        received_list[3],
+        "<unlock><target><candidate/></target></unlock>"
+    );
     // The computed plan is what is sent: the payload is in the frame, byte for byte.
     assert_eq!(
         received_list[1],
@@ -760,7 +750,10 @@ async fn p08_sequence_confirmed_commit_simulator() {
         format!("<commit><confirmed/><confirm-timeout>{seconds}</confirm-timeout></commit>")
     );
     assert!(!received_list[2].contains("<persist"));
-    assert_eq!(received_list[3], "<commit/>", "confirmation sans persist-id");
+    assert_eq!(
+        received_list[3], "<commit/>",
+        "confirmation sans persist-id"
+    );
     assert!(!received_list[3].contains("persist-id"));
     assert!(bench.sim.confirmation_pending().is_none(), "confirmé");
     assert_eq!(bench.sim.sessions_open(), 1, "une seule session a servi");
@@ -784,7 +777,8 @@ async fn p08_sequence_confirmed_commit_simulator() {
     let waiting = bench.sim.confirmation_pending();
     assert_eq!(waiting.map(|a| a.deadline), Some(timeout));
     assert!(running_contains(&bench.sim, "pe-junos"), "provisoire");
-    bench.sim
+    bench
+        .sim
         .advance(timeout.saturating_sub(Duration::from_secs(1)));
     assert!(running_contains(&bench.sim, "pe-junos"), "avant l'échéance");
     bench.sim.advance(Duration::from_secs(2));
@@ -843,7 +837,11 @@ fn edition_mtu(context: &Arc<YangContext>, kind: OperationKind) -> Edition {
 
 /// Mode `with-defaults` that the client retains for this profile and this device.
 fn retained_mode(profile: &DeviceProfile, capabilities: &Capabilities) -> DefaultMode {
-    ok(profile.effective_settings(capabilities), "réglages effectifs").defaults_mode
+    ok(
+        profile.effective_settings(capabilities),
+        "réglages effectifs",
+    )
+    .defaults_mode
 }
 
 fn capabilities_defaults(base: &str, also: &str) -> Capabilities {
@@ -1033,7 +1031,10 @@ fn p11_incoherent_strategy_refused() {
             QUIRKS,
             "",
         ));
-        assert!(profile_invalid_citing(&e, "delai_s"), "délai {timeout} : {e}");
+        assert!(
+            profile_invalid_citing(&e, "delai_s"),
+            "délai {timeout} : {e}"
+        );
     }
     for timeout in ["1", "3600"] {
         let p = profile_inline(&yaml(
@@ -1186,13 +1187,9 @@ fn p14_kit_fragments_under_profile_folder() {
         fs::write(temp.path.join("fragments/interface.yaml"), "a: 1\n"),
         "fragment",
     );
-    let load = ok(
-        DeviceProfile::do_load(&temp.path),
-        "profil avec fragment",
-    );
+    let load = ok(DeviceProfile::do_load(&temp.path), "profil avec fragment");
     assert_eq!(
-        load
-            .extensions
+        load.extensions
             .conformance_kit
             .as_ref()
             .map(|k| k.fragments.clone()),

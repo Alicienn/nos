@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 
 use crate::sim_behaviors::Behaviors;
 use crate::sim_netconf::{
-    HostKey, SharedHostKey, ConfigSimulator, SimulatorError, SimulatorHandle, Simulator,
+    ConfigSimulator, HostKey, SharedHostKey, Simulator, SimulatorError, SimulatorHandle,
 };
 
 /// Maximum number of simulators starting at the same time.
@@ -103,10 +103,7 @@ impl Fleet {
             let last = u64::from(port_base).saturating_add(count as u64 - 1);
             if last > u64::from(u16::MAX) {
                 return Err(SimulatorError::Configuration {
-                    reason: format!(
-                        "ports {port_base} à {last} : au-delà du port {}",
-                        u16::MAX
-                    ),
+                    reason: format!("ports {port_base} à {last} : au-delà du port {}", u16::MAX),
                 });
             }
         }
@@ -240,7 +237,7 @@ impl FleetHandle {
 /// ```no_run
 /// use nos_testkit::sim_fleet::resident_memory_bytes;
 /// if let Some(bytes) = resident_memory_bytes() {
-///     println!("{octets} octets");
+///     println!("{bytes} octets");
 /// }
 /// ```
 pub fn resident_memory_bytes() -> Option<u64> {

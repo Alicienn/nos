@@ -19,18 +19,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_devices::errors::DeviceError;
-use nos_devices::inventory::{
-    Device, Inventory, DEFAULT_PORT, CredentialsSource, device_name,
-};
+use nos_devices::inventory::{CredentialsSource, DEFAULT_PORT, Device, Inventory, device_name};
 use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-    StoreOptions,
+    CommitNumber, DeviceChange, DeviceId, NewCommit, Store, StoreOptions, Timestamp,
 };
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const PROFILE: &str = "profil-wp121t";
 const FINGERPRINT: &str = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
@@ -332,11 +329,7 @@ async fn inventory_invalid_fields() {
         assert!(e.validate().is_err(), "{name}");
     }
     assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert_eq!(
-        ok(store.last_commit(), "dernier"),
-        None,
-        "rien n'est écrit"
-    );
+    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
     // valid variable names (a letter or `_`, then letters, digits, `_`) are accepted
     let mut valid = device("r2");
     valid.identifiers = CredentialsSource::Environment {
@@ -408,11 +401,7 @@ async fn inventory_remove_absent() {
         }
         other => panic!("EquipementInconnu attendue, reçu {other:?}"),
     }
-    assert_eq!(
-        ok(store.last_commit(), "dernier"),
-        None,
-        "rien n'est écrit"
-    );
+    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
 }
 
 // exigence: NSO-DEVICE-ARBRE-01
@@ -422,20 +411,14 @@ async fn inventory_persistence() {
     let file = folder.path().join("magasin.redb");
     let r1 = device("r1");
     {
-        let store = ok(
-            Store::open(&file, StoreOptions::default()),
-            "ouvrir",
-        );
+        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
         let inventory = Inventory::on(&store);
         ok(
             inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
             "ajouter",
         );
     }
-    let store = ok(
-        Store::open(&file, StoreOptions::default()),
-        "rouvrir",
-    );
+    let store = ok(Store::open(&file, StoreOptions::default()), "rouvrir");
     let inventory = Inventory::on(&store);
     assert_eq!(ok(inventory.list_entries(), "lister"), vec![r1.clone()]);
     assert_eq!(
@@ -457,10 +440,7 @@ async fn inventory_secret_never_stored() {
     let folder = Folder::new();
     let file = folder.path().join("magasin.redb");
     {
-        let store = ok(
-            Store::open(&file, StoreOptions::default()),
-            "ouvrir",
-        );
+        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
         let inventory = Inventory::on(&store);
         let r1 = device("r1");
         ok(
@@ -515,10 +495,7 @@ async fn inventory_variable_absent() {
         "équipement",
     );
     match Inventory::ssh_target(&r1) {
-        Err(DeviceError::AbsentCredentials {
-            device,
-            variable,
-        }) => {
+        Err(DeviceError::AbsentCredentials { device, variable }) => {
             assert_eq!(device.as_str(), "r1");
             assert_eq!(variable, absent, "l'erreur nomme la variable");
         }

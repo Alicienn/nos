@@ -27,8 +27,8 @@
 
 use nos_connect::errors::ConnectionError;
 use nos_data::errors::DataError;
-use nos_store::errors::StorageError;
 use nos_store::engine::DeviceId;
+use nos_store::errors::StorageError;
 use nos_yang::errors::YangError;
 use thiserror::Error;
 

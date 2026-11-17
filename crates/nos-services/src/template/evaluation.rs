@@ -7,15 +7,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use nos_data::path::{DataPath, Predicate, Step};
 use nos_data::tree::{DataTree, NodeView};
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::value::DataValue;
-use nos_data::xpath::{XPathContext, Expression, XPathFunction, Prefixes, XPathValue};
+use nos_data::xpath::{Expression, Prefixes, XPathContext, XPathFunction, XPathValue};
 use nos_yang::context::YangContext;
 use nos_yang::schema::NodeKind;
 
-use super::{InstructionTemplate, NodeTemplate, OperationTemplate, ValueSegment, Template};
-use crate::errors::{TemplateError, TemplateLimit, PositionTemplate};
+use super::{InstructionTemplate, NodeTemplate, OperationTemplate, Template, ValueSegment};
+use crate::errors::{PositionTemplate, TemplateError, TemplateLimit};
 use crate::memory::DevicesState;
 
 /// Schemas and profiles of devices (no connection). Implemented by `nos-server` (WP323) and by the
@@ -251,10 +251,7 @@ impl Effects {
     pub fn by_device(&self) -> BTreeMap<String, Vec<DeviceEffect>> {
         let mut groups: BTreeMap<String, Vec<DeviceEffect>> = BTreeMap::new();
         for e in self.effects_of_plan() {
-            groups
-                .entry(e.device.clone())
-                .or_default()
-                .push(e.clone());
+            groups.entry(e.device.clone()).or_default().push(e.clone());
         }
         groups
     }
@@ -540,9 +537,7 @@ impl XPathFunction for NsoFunction {
                     keyed.push((index, value, node.clone()));
                 }
                 keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-                Ok(XPathValue::Nodes(
-                    keyed.into_iter().map(|x| x.2).collect(),
-                ))
+                Ok(XPathValue::Nodes(keyed.into_iter().map(|x| x.2).collect()))
             }
             _ => Err(error()),
         }
@@ -638,11 +633,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         self.static_checks_scope(n, Scope::Root)
     }
 
-    fn static_checks_scope(
-        &self,
-        n: &NodeTemplate,
-        scope: Scope,
-    ) -> Result<(), TemplateError> {
+    fn static_checks_scope(&self, n: &NodeTemplate, scope: Scope) -> Result<(), TemplateError> {
         match n {
             NodeTemplate::Element {
                 name,
@@ -698,7 +689,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     })
                 }
                 InstructionTemplate::If {
-                    branches, otherwise, ..
+                    branches,
+                    otherwise,
+                    ..
                 } => {
                     for (_, body) in branches {
                         for child in body {
@@ -784,9 +777,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     }
                 } else if matches!(scope, Scope::Other) {
                     match name.as_str() {
-                        "device" => {
-                            self.evaluate_device(attributes, children, position, depth + 1)
-                        }
+                        "device" => self.evaluate_device(attributes, children, position, depth + 1),
                         _ => Err(TemplateError::NodeUnknown {
                             position: position.clone(),
                             path: name.clone(),
@@ -797,8 +788,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         "name" => Ok(()),
                         "config" => {
                             let old = std::mem::replace(&mut self.target, DataPath::root());
-                            let result =
-                                self.evaluate_sequence(children, Scope::Config, depth + 1);
+                            let result = self.evaluate_sequence(children, Scope::Config, depth + 1);
                             self.target = old;
                             result
                         }
@@ -809,12 +799,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     }
                 } else {
                     self.evaluate_config_item(
-                        name,
-                        namespace,
-                        attributes,
-                        children,
-                        position,
-                        depth,
+                        name, namespace, attributes, children, position, depth,
                     )
                 }
             }
@@ -876,7 +861,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let Some(schema) = self.context.schemas.schema(&device) else {
             return Err(TemplateError::UnknownDevice {
                 position: pos.clone(),
-                device: device,
+                device,
             });
         };
         let Some(module) = schema.module_by_namespace(ns) else {
@@ -903,10 +888,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         };
         let op = attrs.operation.unwrap_or(self.operation_mode);
         let output_path = DataPath::from_steps(local_path.steps().to_vec());
-        let is_list = matches!(
-            target.kind(),
-            NodeKind::List | NodeKind::LeavesList
-        );
+        let is_list = matches!(target.kind(), NodeKind::List | NodeKind::LeavesList);
         if op == OperationTemplate::Deletion && !is_list {
             self.push_effect(device, output_path, op, None, None, pos)?;
             return Ok(());
@@ -946,10 +928,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 }
             }
         });
-        if matches!(
-            target.kind(),
-            NodeKind::List | NodeKind::LeavesList
-        ) {
+        if matches!(target.kind(), NodeKind::List | NodeKind::LeavesList) {
             let result = self.evaluate_list(EvaluationList {
                 attrs,
                 children,
@@ -1070,7 +1049,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 })?;
                 let entry = append_step(
                     &self.target,
-                    Step::new_value(Some(module), name, Predicate::DataValue(typed.canonical_form())),
+                    Step::new_value(
+                        Some(module),
+                        name,
+                        Predicate::DataValue(typed.canonical_form()),
+                    ),
                 );
                 let exists = self.exists_config(&device, &entry);
                 if op == OperationTemplate::Creation && exists {
@@ -1102,7 +1085,8 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 });
             };
             let NodeTemplate::Element {
-                children: kchildren, ..
+                children: kchildren,
+                ..
             } = child
             else {
                 continue;
@@ -1172,7 +1156,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             if op == OperationTemplate::Creation && self.exists_config(&device, &path) {
                 return Err(TemplateError::ExistingCreation {
                     position: pos.clone(),
-                    path: path,
+                    path,
                 });
             }
             if op == OperationTemplate::WithoutCreation && !self.exists_config(&device, &path) {
@@ -1276,10 +1260,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             }
             Step::new_value(Some(module), device_name, Predicate::Keys(guard_keys))
         };
-        let candidate_step =
-            candidate_path.steps().last().cloned().unwrap_or_else(|| {
-                Step::new_value(Some(module), device_name, Predicate::Keys(keys.to_vec()))
-            });
+        let candidate_step = candidate_path.steps().last().cloned().unwrap_or_else(|| {
+            Step::new_value(Some(module), device_name, Predicate::Keys(keys.to_vec()))
+        });
         let mut children: Vec<Step> = self
             .context
             .configs
@@ -1357,7 +1340,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 Ok(())
             }
             InstructionTemplate::If {
-                branches, otherwise, ..
+                branches,
+                otherwise,
+                ..
             } => {
                 for (cond, body) in branches {
                     let v = self.evaluate_segments(cond)?;
@@ -1539,7 +1524,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 let Some(schema) = self.context.schemas.schema(&device) else {
                     return Err(TemplateError::UnknownDevice {
                         position: position.clone(),
-                        device: device,
+                        device,
                     });
                 };
                 self.copy_node(source, &self.target.clone(), &device, &schema, position)
@@ -1691,8 +1676,8 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 || self.prefixes_compiled.clone(),
                 |module| self.prefixes_compiled.clone().with_current_module(module),
             );
-            let expression = Expression::parse(&rewritten, &prefixes)
-                .map_err(|e| self.convert_xpath(e, pos))?;
+            let expression =
+                Expression::parse(&rewritten, &prefixes).map_err(|e| self.convert_xpath(e, pos))?;
             self.expressions.insert(cache_key.clone(), expression);
         }
         let Some(expr) = self.expressions.get(&cache_key) else {
@@ -1715,7 +1700,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         for (device_name, f) in &self.compiled_functions {
             ctx = ctx.with_function(device_name, Arc::clone(f));
         }
-        let v = expr.evaluate(&ctx).map_err(|e| self.convert_xpath(e, pos))?;
+        let v = expr
+            .evaluate(&ctx)
+            .map_err(|e| self.convert_xpath(e, pos))?;
         if let XPathValue::Nodes(paths) = &v
             && paths.iter().any(|p| !is_descendant(p, root))
         {
@@ -1765,11 +1752,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             error: Box::new(e),
         }
     }
-    fn xpath_string(
-        &self,
-        v: &XPathValue,
-        p: &PositionTemplate,
-    ) -> Result<String, TemplateError> {
+    fn xpath_string(&self, v: &XPathValue, p: &PositionTemplate) -> Result<String, TemplateError> {
         let c = XPathContext::new(self.context.data, &self.node);
         v.as_chain(&c).map_err(|e| self.convert_xpath(e, p))
     }
@@ -1805,13 +1788,15 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             })?;
         let op = OperationTemplate::Merge;
         let value = if let Some(v) = source.value() {
-            Some(DataValue::from_lexical(target, &v.canonical_form()).map_err(|_| {
-                TemplateError::InvalidValue {
-                    position: pos.clone(),
-                    path: path.clone(),
-                    reason: "valeur incompatible avec le type YANG".into(),
-                }
-            })?)
+            Some(
+                DataValue::from_lexical(target, &v.canonical_form()).map_err(|_| {
+                    TemplateError::InvalidValue {
+                        position: pos.clone(),
+                        path: path.clone(),
+                        reason: "valeur incompatible avec le type YANG".into(),
+                    }
+                })?,
+            )
         } else {
             None
         };
@@ -1875,9 +1860,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             .insert((dev.clone(), path.clone()), (serial, op));
         self.effects.push(DeviceEffect {
             device: dev,
-            path: path,
+            path,
             operation: op,
-            value: value,
+            value,
             insertion,
         });
         Ok(())
@@ -2135,12 +2120,11 @@ mod tests {
             };
         };
         assert!(
-            tree
-                .define_text(
-                    &DataPath::parse("/svc:service[name='s1']/name").unwrap_or_default(),
-                    "s1"
-                )
-                .is_ok()
+            tree.define_text(
+                &DataPath::parse("/svc:service[name='s1']/name").unwrap_or_default(),
+                "s1"
+            )
+            .is_ok()
         );
         Fixture {
             tree,
@@ -2174,8 +2158,7 @@ mod tests {
         template: &Template,
         configs: Option<&DevicesState>,
     ) -> Result<Effects, TemplateError> {
-        let mut context =
-            TemplateContext::new(&f.tree, f.instance.clone(), Arc::clone(&f.schemas));
+        let mut context = TemplateContext::new(&f.tree, f.instance.clone(), Arc::clone(&f.schemas));
         if let Some(configs) = configs {
             context = context.with_configs(configs);
         }
@@ -2238,8 +2221,7 @@ mod tests {
             assert!(data.define_text(&path, "s1").is_ok());
         }
         for index in 0..500 {
-            let path =
-                DataPath::parse(&format!("/ex-ncs:devices/device[name='r{index:03}']"));
+            let path = DataPath::parse(&format!("/ex-ncs:devices/device[name='r{index:03}']"));
             assert!(path.is_ok());
             if let Ok(path) = path {
                 assert!(data.create(&path).is_ok());
@@ -2260,8 +2242,7 @@ mod tests {
         assert!(instance.is_ok(), "le chemin d'instance doit être lisible");
         if let (Ok(template), Ok(instance)) = (template, instance) {
             let names = (0..500).map(|index| format!("r{index:03}")).collect();
-            let schemas: Arc<dyn SchemasProvider> =
-                Arc::new(DeviceSchemas(device_schema, names));
+            let schemas: Arc<dyn SchemasProvider> = Arc::new(DeviceSchemas(device_schema, names));
             let context = TemplateContext::new(&data, instance, schemas);
             let effects = template.apply(&context);
             assert!(

@@ -9,12 +9,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nos_yang::library::{
-    Conformance, ModuleEntry, LibraryFormat, LibraryIdentifier, ModuleSet,
-    ModuleDirectory, SourceModules,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use nos_yang::errors::YangError;
+use nos_yang::library::{
+    Conformance, LibraryFormat, LibraryIdentifier, ModuleDirectory, ModuleEntry, ModuleSet,
+    SourceModules,
+};
 use proptest::prelude::*;
 
 const RUNNING: &str = "ietf-datastores:running";
@@ -463,10 +463,7 @@ fn b10_two_revisions() {
 #[test]
 fn b11_xml_malformed() {
     let e = failure(set_from("yl-erreur-mal-forme.xml", RUNNING));
-    assert!(
-        matches!(e, YangError::InvalidLibrary { .. }),
-        "{e:?}"
-    );
+    assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
 }
 
 // exigence: BRIEF-TEST-3
@@ -508,8 +505,11 @@ fn b11_degenerate_entries_without_panic() {
 #[test]
 fn b12_capabilities_modules_1_0() {
     let set = ModuleSet::from_capabilities(&lines("hello-capacites.txt")).expected();
-    let mut v10 =
-        ModuleEntry::new_value("ex-biblio-v10", Some("2023-05-05"), Conformance::Implemented);
+    let mut v10 = ModuleEntry::new_value(
+        "ex-biblio-v10",
+        Some("2023-05-05"),
+        Conformance::Implemented,
+    );
     v10.namespace = Some("urn:ex:biblio-v10".to_owned());
     v10.features = text(&["f1", "f2"]);
     v10.deviations = text(&["ex-biblio-dev"]);
@@ -647,9 +647,8 @@ fn b13_identifier_rfc8525() {
 // exigence: RFC7950-5.6.4-MUST-2
 #[test]
 fn b13_without_capability_yang_library() {
-    let id =
-        LibraryIdentifier::from_capabilities(&text(&["urn:ietf:params:netconf:base:1.1"]))
-            .expected();
+    let id = LibraryIdentifier::from_capabilities(&text(&["urn:ietf:params:netconf:base:1.1"]))
+        .expected();
     assert_eq!(id, None);
 }
 
@@ -965,8 +964,11 @@ fn b17_no_feature_guessed() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn b17_yang_1_0_modules_and_features() {
-    let mut v10 =
-        ModuleEntry::new_value("ex-biblio-v10", Some("2023-05-05"), Conformance::Implemented);
+    let mut v10 = ModuleEntry::new_value(
+        "ex-biblio-v10",
+        Some("2023-05-05"),
+        Conformance::Implemented,
+    );
     v10.features = text(&["f1"]);
     let set = ModuleSet::from_entries(vec![v10]).expected();
     let ctx = compile(&set);
@@ -1108,11 +1110,7 @@ impl CountedSource {
         for entry in fs::read_dir(folder_modules()).expected() {
             let path = entry.expected().path();
             let file = path.file_name().expected().to_string_lossy().into_owned();
-            let name = file
-                .split(['@', '.'])
-                .next()
-                .unwrap_or_default()
-                .to_owned();
+            let name = file.split(['@', '.']).next().unwrap_or_default().to_owned();
             table.insert(name, fs::read_to_string(&path).expected());
         }
         CountedSource {
@@ -1136,7 +1134,10 @@ impl SourceModules for CountedSource {
             .lock()
             .expected()
             .push((name.to_owned(), revision.map(str::to_owned)));
-        Ok(self.table.get(name).map(|t| (t.clone(), FormatSource::Yang)))
+        Ok(self
+            .table
+            .get(name)
+            .map(|t| (t.clone(), FormatSource::Yang)))
     }
 }
 
@@ -1276,24 +1277,14 @@ fn b22_content_id_changes_when_content_changes() {
     assert!(exists(&ctx_b, "/ex-biblio:racine/noeud-b"));
     assert_ne!(ctx_a.fingerprint(), ctx_b.fingerprint());
 
-    let id_a = ctx_a
-        .library()
-        .identifier_content()
-        .map(str::to_owned);
-    let id_b = ctx_b
-        .library()
-        .identifier_content()
-        .map(str::to_owned);
+    let id_a = ctx_a.library().identifier_content().map(str::to_owned);
+    let id_b = ctx_b.library().identifier_content().map(str::to_owned);
     assert!(id_a.is_some());
     assert!(id_b.is_some());
     assert_ne!(id_a, id_b);
 
-    let reread_a =
-        ModuleSet::from_library_xml(ctx_a.xml_library().as_bytes(), RUNNING)
-            .expected();
-    let reread_b =
-        ModuleSet::from_library_xml(ctx_b.xml_library().as_bytes(), RUNNING)
-            .expected();
+    let reread_a = ModuleSet::from_library_xml(ctx_a.xml_library().as_bytes(), RUNNING).expected();
+    let reread_b = ModuleSet::from_library_xml(ctx_b.xml_library().as_bytes(), RUNNING).expected();
     assert_ne!(reread_a.identifier_content(), reread_b.identifier_content());
 }
 
@@ -1417,8 +1408,11 @@ fn set_not_closed() -> ModuleSet {
 fn set_import_without_revision() -> ModuleSet {
     let mut bare = ModuleEntry::new_value("ex-biblio-nu", None, Conformance::ImportOnly);
     bare.namespace = Some("urn:ex:biblio-nu".to_owned());
-    let mut uses =
-        ModuleEntry::new_value("ex-biblio-uses", Some("2024-06-01"), Conformance::Implemented);
+    let mut uses = ModuleEntry::new_value(
+        "ex-biblio-uses",
+        Some("2024-06-01"),
+        Conformance::Implemented,
+    );
     uses.namespace = Some("urn:ex:biblio-uses".to_owned());
     ModuleSet::from_entries(vec![uses, bare]).expected()
 }
@@ -1531,10 +1525,7 @@ fn b27_define_features_keeps_identifier_and_format() {
     let mut set = set_simple();
     set.define_features("ex-biblio", None, &["option-b", "option-a", "option-b"])
         .expected();
-    assert_eq!(
-        set.entries()[0].features,
-        text(&["option-a", "option-b"])
-    );
+    assert_eq!(set.entries()[0].features, text(&["option-a", "option-b"]));
     assert_eq!(set.entries()[1], expected_simple_entries()[1]);
     assert_eq!(set.entries()[2], expected_simple_entries()[2]);
     assert_eq!(set.identifier_content(), Some("c-001"));
@@ -1550,8 +1541,7 @@ fn b27_define_features_acts_on_compilation() {
     let ctx = compile(&set);
     assert!(!exists(&ctx, "/ex-biblio:racine/noeud-a"));
     assert!(exists(&ctx, "/ex-biblio:racine/noeud-b"));
-    set.define_features("ex-biblio", None, &[])
-        .expected();
+    set.define_features("ex-biblio", None, &[]).expected();
     assert!(set.entries()[0].features.is_empty());
 }
 
@@ -1579,16 +1569,10 @@ fn b27_define_features_errors_leave_set_unchanged() {
     );
     // `ImportOnly` entry: non-empty list rejected.
     let e = failure(set.define_features("ex-biblio-types", None, &["x"]));
-    assert!(
-        matches!(e, YangError::InvalidLibrary { .. }),
-        "{e:?}"
-    );
+    assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     // Invalid feature name.
     let e = failure(set.define_features("ex-biblio", None, &["pas valide"]));
-    assert!(
-        matches!(e, YangError::InvalidLibrary { .. }),
-        "{e:?}"
-    );
+    assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     assert_eq!(set, prior);
 }
 
@@ -1612,10 +1596,7 @@ fn b27_define_features_absent_revision_designates_implemented() {
     .expected();
     let prior = ambiguous.clone();
     let e = failure(ambiguous.define_features("ex-m", None, &[]));
-    assert!(
-        matches!(e, YangError::InvalidLibrary { .. }),
-        "{e:?}"
-    );
+    assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     assert_eq!(ambiguous, prior);
 }
 

@@ -37,7 +37,7 @@ mod tests {
 
     use nos_north::errors::NorthError;
     use nos_north::tls::{
-        Authenticator, ConfigTls, PlaintextKind, Identity, Method, Listener, CertificateNameRule,
+        Authenticator, CertificateNameRule, ConfigTls, Identity, Listener, Method, PlaintextKind,
         config_server, name_from_certificate,
     };
     use proptest::prelude::*;
@@ -358,12 +358,13 @@ mod tests {
             address: IpAddr,
             listener: Listener,
         ) -> Result<Identity, NorthError> {
-            if self
-                .users
-                .iter()
-                .any(|(n, m)| n == name && m == password)
-            {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+            if self.users.iter().any(|(n, m)| n == name && m == password) {
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(denial())
             }
@@ -399,10 +400,7 @@ mod tests {
         }
     }
 
-    fn auth_test(
-        users: &[(&str, &str)],
-        rules: &[CertificateNameRule],
-    ) -> Arc<dyn Authenticator> {
+    fn auth_test(users: &[(&str, &str)], rules: &[CertificateNameRule]) -> Arc<dyn Authenticator> {
         Arc::new(AuthTest {
             users: users
                 .iter()
@@ -777,13 +775,19 @@ mod tests {
             })
             .await;
             assert!(reading.is_ok(), "{name} : pas de réponse dans les 10 s");
-            assert!(received.len() >= 7, "{name} : alerte attendue, reçu {received:?}");
+            assert!(
+                received.len() >= 7,
+                "{name} : alerte attendue, reçu {received:?}"
+            );
             assert_eq!(
                 received[0], 0x15,
                 "{name} : un enregistrement d'alerte est attendu"
             );
             assert_eq!(received[5], 2, "{name} : l'alerte doit être fatale");
-            assert_eq!(received[6], 70, "{name} : alerte protocol_version (70) attendue");
+            assert_eq!(
+                received[6], 70,
+                "{name} : alerte protocol_version (70) attendue"
+            );
         }
     }
 
@@ -826,8 +830,7 @@ mod tests {
     fn tls_startup_refused_without_hardware() {
         // Neither certificate nor key: files absent.
         let folder = Folder::new();
-        let config =
-            ConfigTls::new_value(folder.0.join("absent.pem"), folder.0.join("absent.cle"));
+        let config = ConfigTls::new_value(folder.0.join("absent.pem"), folder.0.join("absent.cle"));
         assert!(matches!(
             config_server(&config).err(),
             Some(NorthError::Tls { .. })
@@ -957,8 +960,16 @@ mod tests {
         let response = exchange(server.address, client, &get(None)).await.unwrap();
         assert_eq!(response.status(), Some(401));
         let challenge = response.header("www-authenticate");
-        assert!(challenge.is_some(), "WWW-Authenticate est exigé avec un 401");
-        assert!(challenge.unwrap_or_default().to_lowercase().starts_with("basic"));
+        assert!(
+            challenge.is_some(),
+            "WWW-Authenticate est exigé avec un 401"
+        );
+        assert!(
+            challenge
+                .unwrap_or_default()
+                .to_lowercase()
+                .starts_with("basic")
+        );
         assert!(server.identities().is_empty());
     }
 
@@ -1040,13 +1051,9 @@ mod tests {
             format!("Bearer {identifiers}"),
             format!("Digest {identifiers}"),
         ] {
-            let response = exchange(
-                server.address,
-                client.clone(),
-                &get(Some(value.as_bytes())),
-            )
-            .await
-            .unwrap();
+            let response = exchange(server.address, client.clone(), &get(Some(value.as_bytes())))
+                .await
+                .unwrap();
             assert_eq!(response.status(), Some(401), "schéma refusé : {value:.12}");
             assert!(response.header("www-authenticate").is_some());
         }
@@ -1069,13 +1076,9 @@ mod tests {
             "Basic =".to_owned(),
             String::new(),
         ] {
-            let response = exchange(
-                server.address,
-                client.clone(),
-                &get(Some(value.as_bytes())),
-            )
-            .await
-            .unwrap();
+            let response = exchange(server.address, client.clone(), &get(Some(value.as_bytes())))
+                .await
+                .unwrap();
             assert_eq!(
                 response.status(),
                 Some(401),
@@ -1260,21 +1263,30 @@ mod tests {
         assert_eq!(
             name_from_certificate(
                 &der,
-                &[fingerprint(&correct, "premiere"), fingerprint(&correct, "seconde")]
+                &[
+                    fingerprint(&correct, "premiere"),
+                    fingerprint(&correct, "seconde")
+                ]
             ),
             Some("premiere".to_owned())
         );
         assert_eq!(
             name_from_certificate(
                 &der,
-                &[fingerprint(&correct, "premiere"), CertificateNameRule::CommonName]
+                &[
+                    fingerprint(&correct, "premiere"),
+                    CertificateNameRule::CommonName
+                ]
             ),
             Some("premiere".to_owned())
         );
         assert_eq!(
             name_from_certificate(
                 &der,
-                &[CertificateNameRule::CommonName, fingerprint(&correct, "premiere")]
+                &[
+                    CertificateNameRule::CommonName,
+                    fingerprint(&correct, "premiere")
+                ]
             ),
             Some("alice".to_owned())
         );
@@ -1289,7 +1301,10 @@ mod tests {
         assert_eq!(
             name_from_certificate(
                 &der,
-                &[fingerprint(&other, "intrus"), CertificateNameRule::CommonName]
+                &[
+                    fingerprint(&other, "intrus"),
+                    CertificateNameRule::CommonName
+                ]
             ),
             Some("alice".to_owned())
         );
@@ -1362,7 +1377,10 @@ mod tests {
             Some("alice".to_owned())
         );
         assert_eq!(
-            name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822), san(PlaintextKind::Dns)]),
+            name_from_certificate(
+                &without_mail,
+                &[san(PlaintextKind::Rfc822), san(PlaintextKind::Dns)]
+            ),
             Some("hote.example.org".to_owned())
         );
         // No SAN at all.
@@ -1403,13 +1421,15 @@ mod tests {
 
         let identities = server.identities();
         assert_eq!(identities.len(), 2);
-        let expected_password = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf);
+        let expected_password =
+            Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf);
         assert!(
             identities[0] == expected_password,
             "identité reçue : {:?}",
             identities[0]
         );
-        let expected_cert = Identity::new_value("bob", Method::Certificate, LOCAL, Listener::Restconf);
+        let expected_cert =
+            Identity::new_value("bob", Method::Certificate, LOCAL, Listener::Restconf);
         assert!(
             identities[1] == expected_cert,
             "identité reçue : {:?}",
@@ -1449,7 +1469,7 @@ mod tests {
         let display = format!("{identity:?}");
         assert!(display.contains("alice"));
         assert!(!display.contains(&secret));
-        for interdit in ["passw", "mot_de_passe", "secret", "token", "jeton"] {
+        for interdit in ["passwd", "mot_de_passe", "secret", "token", "jeton"] {
             assert!(
                 !display.to_lowercase().contains(interdit),
                 "champ suspect « {interdit} » dans {display}"

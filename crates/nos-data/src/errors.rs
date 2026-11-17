@@ -790,9 +790,7 @@ impl DataError {
             | DataError::JsonMalformed { .. }
             | DataError::DuplicateJsonMember { .. } => "malformed-message",
             DataError::ExcessiveSize { .. } => "too-big",
-            DataError::Conflict { .. } | DataError::SchemaDifferent { .. } => {
-                "operation-failed"
-            }
+            DataError::Conflict { .. } | DataError::SchemaDifferent { .. } => "operation-failed",
             DataError::Validation(report) => match report.first_one() {
                 Some(e) => e.netconf_label(),
                 None => "operation-failed",
@@ -821,9 +819,9 @@ impl DataError {
         match self {
             DataError::InstanceMissing { .. } => Some("missing-instance"),
             DataError::InvalidValue { label_app, .. } => label_app.as_deref(),
-            DataError::Validation(report) => report
-                .first_one()
-                .and_then(|e| e.final_application_label()),
+            DataError::Validation(report) => {
+                report.first_one().and_then(|e| e.final_application_label())
+            }
             _ => None,
         }
     }

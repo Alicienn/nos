@@ -33,24 +33,22 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use nos_connect::errors::{
-        ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType,
-    };
+    use nos_connect::errors::{ConnectionError, RpcError, RpcErrorType, RpcLabel, RpcSeverity};
     use nos_connect::netconf_client::{
         CAP_BASE_1_0, CAP_CANDIDATE, CAP_ROLLBACK_ON_ERROR, CAP_VALIDATE, CAP_WRITABLE_RUNNING,
-        ClientNetconf, Connector, NetconfConnector, NETCONF_SPACE, Filter, ErrorOption,
+        ClientNetconf, Connector, ErrorOption, Filter, NETCONF_SPACE, NetconfConnector,
         OptionsEdition,
     };
     use nos_connect::netconf_transport::{
-        Authentication, SshTarget, TransportTimeouts, Secret, TransportNetconf, HostVerification,
+        Authentication, HostVerification, Secret, SshTarget, TransportNetconf, TransportTimeouts,
     };
-    use nos_data::tree::IdDatastore;
     use nos_data::merge::DefaultOperation;
+    use nos_data::tree::IdDatastore;
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, LogMessage,
-        SimulatorHandle, Direction, Simulator, VersionBase,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, LogMessage, Simulator,
+        SimulatorHandle, VersionBase,
     };
-    use nos_testkit::sim_store::{LightPath, Datastore, ListDefinition, NodeXml, LightSchema};
+    use nos_testkit::sim_store::{Datastore, LightPath, LightSchema, ListDefinition, NodeXml};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::task::JoinHandle;
 
@@ -204,7 +202,12 @@ mod tests {
     fn received_operations(sim: &SimulatorHandle) -> Vec<String> {
         rpcs_received(sim)
             .into_iter()
-            .map(|(_, n)| n.children.first().map(|e| e.name.clone()).unwrap_or_default())
+            .map(|(_, n)| {
+                n.children
+                    .first()
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default()
+            })
             .collect()
     }
 
@@ -431,7 +434,9 @@ mod tests {
 
         /// Waits for the peer to end (the client must have been abandoned) and returns what it saw.
         async fn terminate(self) -> Arc<Observations> {
-            let PairScripted { observation, task, .. } = self;
+            let PairScripted {
+                observation, task, ..
+            } = self;
             let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
             observation
         }
@@ -441,7 +446,11 @@ mod tests {
     fn abandon(_client: ClientNetconf) {}
 
     fn seen_messages(observation: &Observations) -> Vec<String> {
-        observation.messages.lock().map(|v| v.clone()).unwrap_or_default()
+        observation
+            .messages
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
     }
 
     fn caps_1_0() -> Vec<String> {
@@ -541,9 +550,15 @@ mod tests {
             "{e}"
         );
         let observation = pair.terminate().await;
-        assert!(observation.flow_closed.load(Ordering::SeqCst), "flux non fermé");
+        assert!(
+            observation.flow_closed.load(Ordering::SeqCst),
+            "flux non fermé"
+        );
         let seen_items = seen_messages(&observation);
-        assert!(seen_items.iter().all(|m| !m.contains("close-session")), "{seen_items:?}");
+        assert!(
+            seen_items.iter().all(|m| !m.contains("close-session")),
+            "{seen_items:?}"
+        );
     }
 
     // exigence: RFC6241-8.1-MUST-4
@@ -555,13 +570,13 @@ mod tests {
             hello_delay: None,
         });
         let e = error(pair.open(Duration::from_secs(5), &caps_1_0()).await);
-        assert!(
-            matches!(e.cause(), ConnectionError::NoCommonVersion),
-            "{e}"
-        );
+        assert!(matches!(e.cause(), ConnectionError::NoCommonVersion), "{e}");
         let observation = pair.terminate().await;
         let seen_items = seen_messages(&observation);
-        assert!(seen_items.iter().all(|m| !m.contains("<rpc")), "{seen_items:?}");
+        assert!(
+            seen_items.iter().all(|m| !m.contains("<rpc")),
+            "{seen_items:?}"
+        );
     }
 
     // exigence: RFC6241-8.1-MUST-5
@@ -587,10 +602,7 @@ mod tests {
         let requests = rpcs_received(&bench.sim);
         assert_eq!(requests.len(), 1);
         let bytes = &requests[0].0.bytes;
-        assert!(
-            bytes.starts_with(b"\n#"),
-            "1.1 retenue : morceaux attendus"
-        );
+        assert!(bytes.starts_with(b"\n#"), "1.1 retenue : morceaux attendus");
         assert!(bytes.ends_with(b"\n##\n"));
     }
 
@@ -620,7 +632,12 @@ mod tests {
         let bench =
             Bench::start(|c| c.capabilities_additional = vec![unknown_entry.to_owned()]).await;
         let mut client = bench.open().await;
-        assert!(client.capabilities().all_of_them.contains(&unknown_entry.to_owned()));
+        assert!(
+            client
+                .capabilities()
+                .all_of_them
+                .contains(&unknown_entry.to_owned())
+        );
         assert!(client.capabilities().candidate);
         let reading = client
             .get_config(IdDatastore::Running, Some(&filter_conf()))
@@ -793,7 +810,10 @@ mod tests {
             ),
             "{e}"
         );
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien ne doit être envoyé");
+        assert!(
+            rpcs_received(&bench.sim).is_empty(),
+            "rien ne doit être envoyé"
+        );
         client
             .get_config(IdDatastore::Running, Some(&filter_conf()))
             .await
@@ -900,10 +920,11 @@ mod tests {
             .filter(|a| a.name == "operation")
             .map(|a| (a.namespace_names.clone(), a.value.clone()))
             .collect();
-        let expected_values: Vec<(Option<String>, String)> = ["create", "replace", "delete", "remove"]
-            .iter()
-            .map(|o| (Some(NS_NC.to_owned()), (*o).to_owned()))
-            .collect();
+        let expected_values: Vec<(Option<String>, String)> =
+            ["create", "replace", "delete", "remove"]
+                .iter()
+                .map(|o| (Some(NS_NC.to_owned()), (*o).to_owned()))
+                .collect();
         assert_eq!(operations, expected_values);
         let expected = canonical_list(
             &xml(concat!(
@@ -1055,10 +1076,7 @@ mod tests {
             matches!(e.cause(), ConnectionError::Rpc { device, .. } if device == "pair-test"),
             "{e}"
         );
-        assert!(
-            client.is_usable(),
-            "une rpc-error ne ferme pas la session"
-        );
+        assert!(client.is_usable(), "une rpc-error ne ferme pas la session");
     }
 
     // exigence: RFC6241-4.3-MUST-1
@@ -1086,11 +1104,7 @@ mod tests {
         let labels: Vec<RpcLabel> = errors.iter().map(|r| r.label.clone()).collect();
         assert_eq!(
             labels,
-            vec![
-                RpcLabel::BadElement,
-                RpcLabel::DataMissing,
-                RpcLabel::InUse
-            ]
+            vec![RpcLabel::BadElement, RpcLabel::DataMissing, RpcLabel::InUse]
         );
         let messages: Vec<Option<&str>> = errors.iter().map(|r| r.message.as_deref()).collect();
         assert_eq!(
@@ -1451,7 +1465,10 @@ mod tests {
             "la session inutilisable n'envoie plus rien : {seen_items:?}"
         );
         assert!(seen_items.iter().all(|m| !m.contains("close-session")));
-        assert!(observation.flow_closed.load(Ordering::SeqCst), "transport fermé");
+        assert!(
+            observation.flow_closed.load(Ordering::SeqCst),
+            "transport fermé"
+        );
     }
 
     // exigence: BRIEF-TEST-3
@@ -1482,7 +1499,10 @@ mod tests {
         let observation = pair.terminate().await;
         let seen_items = seen_messages(&observation);
         let requests = seen_items.iter().filter(|m| m.contains("<rpc")).count();
-        assert_eq!(requests, 1, "le pair n'a reçu qu'une requête : {seen_items:?}");
+        assert_eq!(
+            requests, 1,
+            "le pair n'a reçu qu'une requête : {seen_items:?}"
+        );
         assert!(seen_items.iter().all(|m| !m.contains("close-session")));
     }
 
@@ -1507,10 +1527,7 @@ mod tests {
         let opening = text.split('>').next().unwrap_or_default().to_owned();
         assert!(text.starts_with("<ex:conf "), "{text}");
         assert!(text.ends_with("</ex:conf>"), "{text}");
-        assert!(
-            opening.contains("xmlns:ex=\"urn:example:conf\""),
-            "{text}"
-        );
+        assert!(opening.contains("xmlns:ex=\"urn:example:conf\""), "{text}");
         assert!(
             opening.contains("xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\""),
             "{text}"
@@ -1544,7 +1561,9 @@ mod tests {
             .expect("session");
         let e = error(client.get_config(IdDatastore::Running, None).await);
         match e.cause() {
-            ConnectionError::UnexpectedResponse { received, errors, .. } => {
+            ConnectionError::UnexpectedResponse {
+                received, errors, ..
+            } => {
                 assert_eq!(received.as_deref(), Some("99"));
                 assert_eq!(errors.len(), 1, "{e}");
                 assert_eq!(errors[0].label, RpcLabel::MissingAttribute);
@@ -1627,7 +1646,11 @@ mod tests {
             matches!(server.cause(), ConnectionError::Rpc { .. }),
             "{server}"
         );
-        let texts = [denial.to_string(), capability.to_string(), server.to_string()];
+        let texts = [
+            denial.to_string(),
+            capability.to_string(),
+            server.to_string(),
+        ];
         let operations = ["delete-config", "get-config", "edit-config"];
         for (text, operation) in texts.iter().zip(operations) {
             assert!(text.contains("pe-wp119"), "{text}");

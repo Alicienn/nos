@@ -14,16 +14,14 @@ use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, OnceLock};
 
-use nos_data::tree::DataTree;
 use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 use nos_services::errors::{ServiceError, TemplateError};
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
 use nos_services::template::{OperationTemplate, Template};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 /// Small data model to build a callback context (invented).
 const T_EMPTY: &str = r#"
@@ -90,6 +88,7 @@ struct TestCallback {
 
 impl TestCallback {
     /// Callback ready to register, with its call counter.
+    #[allow(clippy::new_ret_no_self)]
     fn new(brand: &'static str) -> (Arc<dyn ServiceCallback>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let callback: Arc<dyn ServiceCallback> = Arc::new(TestCallback {
@@ -209,8 +208,7 @@ fn servicepoint_callback_rust() {
     let Some(obtained) = obtained else { return };
 
     let data = DataTree::new(ctx());
-    let context =
-        TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+    let context = TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
     let effects = obtained.create(&context).expected();
 
     assert_eq!(calls.load(Ordering::SeqCst), 1, "invoqué une seule fois");
@@ -242,8 +240,7 @@ fn servicepoint_conflict_recording() {
     assert!(obtained.is_some());
     let Some(obtained) = obtained else { return };
     let data = DataTree::new(ctx());
-    let context =
-        TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+    let context = TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
     let effects = obtained.create(&context).expected();
     assert_eq!(effects, Effects::new(vec![effect("premier")]));
     assert_eq!(appels_premier.load(Ordering::SeqCst), 1);
@@ -464,7 +461,11 @@ fn servicepoint_recordings_concurrent() {
             (distinct_items, disputed)
         });
 
-        assert_eq!(distinct_items, vec![true; 8], "tour {turn} : points distincts");
+        assert_eq!(
+            distinct_items,
+            vec![true; 8],
+            "tour {turn} : points distincts"
+        );
         let mut sorted_entries = disputed.clone();
         sorted_entries.sort_unstable();
         assert_eq!(
@@ -484,8 +485,7 @@ fn servicepoint_recordings_concurrent() {
         assert!(kept.is_some());
         let Some(kept) = kept else { return };
         let data = DataTree::new(ctx());
-        let context =
-            TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
+        let context = TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
         let effects = kept.create(&context).expected();
         let has_won = disputed.first() == Some(&1);
         let expected_mark = if has_won { "a" } else { "b" };

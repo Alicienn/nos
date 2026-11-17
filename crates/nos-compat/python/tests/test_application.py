@@ -176,8 +176,8 @@ def _prepare(faux):
             k.startswith(c + "/") or k.startswith(c + "{") for k in list(faux.data))
 
     faux._exists = exists
-    open_base = faux._rpc_OuvrirTransaction
-    close_base = faux._rpc_FermerTransaction
+    open_base = faux._rpc_OpenTransaction
+    close_base = faux._rpc_CloseTransaction
 
     def ouvrir(request, context):
         if request.WhichOneof("target") == "rattachee_a":
@@ -191,8 +191,8 @@ def _prepare(faux):
             return problem.FermerTransactionReponse()  # la transaction du service reste au serveur
         return close_base(request, context)
 
-    faux._rpc_OuvrirTransaction = ouvrir
-    faux._rpc_FermerTransaction = close
+    faux._rpc_OpenTransaction = ouvrir
+    faux._rpc_CloseTransaction = close
 
 
 def _transaction_service(faux, identifiant):
@@ -212,8 +212,8 @@ def _hello(faux, components, demande="THREADING", effective="THREADING", delai_a
             delai_nouvelle_session_ms=30000, delai_requete_ms=30000, delai_action_ms=30000,
             delai_arret_ms=delai_arret_ms, max_simultaneous_callbacks=8,
             max_message_size=16 * 1024 * 1024, max_log_line_size=8192,
-            modele_rappel_demande=problem.CallbackModel.Value("MODELE_RAPPEL_" + demande),
-            modele_rappel_effectif=problem.CallbackModel.Value("MODELE_RAPPEL_" + effective),
+            modele_rappel_demande=problem.CallbackModel.Value("CALLBACK_MODEL_" + demande),
+            modele_rappel_effectif=problem.CallbackModel.Value("CALLBACK_MODEL_" + effective),
             delai_ouverture_flux_ms=10000, periode_surveillance_parent_ms=0)
         for package, component, class_name in components:
             response.components.add(package=package, component=component, class_name=class_name)
@@ -348,7 +348,7 @@ class _Vm(object):
         env["PYTHONUNBUFFERED"] = "1"
         self._error_flow = open(self.erreurs, "wb")
         self.processus = subprocess.Popen(
-            [sys.executable, "-s", "-B", "-c", "import ncs.application as a; a._demarrer_vm()"],
+            [sys.executable, "-s", "-B", "-c", "import ncs.application as a; a._start_vm()"],
             env=env, stdin=subprocess.DEVNULL, stdout=self._error_flow, stderr=self._error_flow,
             cwd=str(self.folder))
 
@@ -361,7 +361,7 @@ class _Vm(object):
     def events(self, kind=None):
         texte = self.sortie.read_text(encoding="utf-8")
         lines = [json.loads(l) for l in texte.split("\n")[:-1] if l.strip()]
-        return [e for e in lines if kind is None or e["kind"] == kind]
+        return [e for e in lines if kind is None or e["genre"] == kind]
 
     def wait(self, kind, count=1, timeout=TIMEOUT):
         """Attend `nombre` evenements `genre` ; rend la liste ; sinon echec avec la sortie de la VM."""
@@ -631,8 +631,8 @@ def test_create_receives_tctx_root_service_proplist(fake_server, launch_vm):
     assert e["tctx"] is True
     assert e["root"] is True and e["service"] is True
     assert e["th_root"] == t and e["th_service"] == t
-    assert _canonical(e["path"]) == _canonical("/sv:svc{a}")
-    assert e["name"] == "a" and e["equipement"] == "pe1"
+    assert _canonical(e["chemin"]) == _canonical("/sv:svc{a}")
+    assert e["nom"] == "a" and e["equipement"] == "pe1"
     assert e["proplist"] == [["k1", "v1"], ["k2", "v 2"]]
     assert e["formes"] is True
     # Reads are done in the service transaction.
@@ -804,7 +804,7 @@ def test_pre_and_post_modification(fake_server, launch_vm):
     assert point["point"] == "pt-mod"
     assert point["pre_modification"] is True and point["post_modification"] is True
 
-    expected_op = {"CREATION": 0, "MODIFICATION": 1, "SUPPRESSION": 2}
+    expected_op = {"CREATION": 0, "MODIFICATION": 1, "DELETION": 2}
     number_value = 900090
     for operation, op in expected_op.items():
         for phase, kind in (("PRE_MODIFICATION", "pre"), ("POST_MODIFICATION", "post")):
@@ -819,7 +819,7 @@ def test_pre_and_post_modification(fake_server, launch_vm):
             assert e["root"] is True and e["th"] == t
             assert e["proplist"] == [["k", "v"]]
     assert len(vm.events("pre")) == 3 and len(vm.events("post")) == 3
-    assert all(e["name"] == "a" and e["formes"] is True for e in vm.events("pre"))
+    assert all(e["nom"] == "a" and e["formes"] is True for e in vm.events("pre"))
     assert vm.events("create") == []
 
 
@@ -1186,10 +1186,10 @@ def test_nano_service_action_validation_unsupported(fake_server, launch_vm):
                         noter("refus", nom=nom, classe=type(e).__name__, message=str(e))
     """}, [("p-essai", "principal", "essai.main.Main")])
     vm.ready()
-    refus = {e["name"]: e for e in vm.wait("refus", 3)}
+    refus = {e["nom"]: e for e in vm.wait("refus", 3)}
     assert sorted(refus) == ["register_action", "register_nano_service", "register_validation"]
     for name, e in refus.items():
-        assert e["class_name"] == "NotImplementedError", e
+        assert e["classe"] == "NotImplementedError", e
         assert name in e["message"] and e["message"].endswith(SUFFIX), e
     assert fake_server.fields("RecordPoint") == []
     assert fake_server.fields("ComponentState")[0]["status"] == "COMPONENT_STATUS_STARTS"
@@ -1226,7 +1226,7 @@ def test_two_create_in_parallel_two_transactions(fake_server, launch_vm):
     rb = _response(fake_server, idb)
     assert _properties(ra) == [("instance", "a")], ra
     assert _properties(rb) == [("instance", "b")], rb
-    seen_items = {e["name"]: e["th"] for e in vm.wait("create", 2)}
+    seen_items = {e["nom"]: e["th"] for e in vm.wait("create", 2)}
     assert seen_items == {"a": ta, "b": tb}
     writes = {_canonical(c["path"]): (c["value"], c["context"]["transaction"])
                  for c in fake_server.fields("Write", start)}

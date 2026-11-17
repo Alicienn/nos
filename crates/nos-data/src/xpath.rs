@@ -119,10 +119,10 @@ use std::sync::Arc;
 use nos_yang::context::Identity;
 use nos_yang::schema::{NodeKind, TypeKind};
 
-use crate::tree::DataTree;
-use crate::path::{DataPath, Step, Predicate};
 use crate::errors::XPathError;
 use crate::errors::XPathLimit;
+use crate::path::{DataPath, Predicate, Step};
+use crate::tree::DataTree;
 use crate::value::DataValue;
 
 /// Prefix table of an expression: prefix → module name (RFC 7950 §6.4.1).
@@ -529,12 +529,7 @@ fn lex(text: &str) -> Result<Vec<Token>, XPathError> {
         if c.is_control() {
             return Err(xpath_syntax(start, "caractère de contrôle interdit"));
         }
-        let push = |out: &mut Vec<Token>, kind| {
-            out.push(Token {
-                kind,
-                start: start,
-            })
-        };
+        let push = |out: &mut Vec<Token>, kind| out.push(Token { kind, start });
         if c == '\'' || c == '"' {
             i += 1;
             let mut s = String::new();
@@ -945,10 +940,7 @@ impl<'a> Parser<'a> {
                 "attribute" => XPathAxis::Attribute,
                 "namespace" => XPathAxis::Namespace,
                 _ => {
-                    return Err(xpath_syntax(
-                        self.ts[self.i - 2].start,
-                        "axe XPath inconnu",
-                    ));
+                    return Err(xpath_syntax(self.ts[self.i - 2].start, "axe XPath inconnu"));
                 }
             };
         }
@@ -1224,7 +1216,7 @@ impl Expression {
     /// # fn exemple(e: &Expression, c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
     /// match e.evaluate(c)? {
     ///     XPathValue::Nodes(n) => println!("{} nœud(s)", n.len()),
-    ///     other => println!("{autre:?}"),
+    ///     other => println!("{other:?}"),
     /// }
     /// # Ok(()) }
     /// ```
@@ -1235,9 +1227,7 @@ impl Expression {
             });
         }
         verify_schema_prefixes(context, &self.prefixes, &self.tree)?;
-        if self.parse_depth.max(expr_depth(&self.tree, 0))
-            > context.limits.depth
-        {
+        if self.parse_depth.max(expr_depth(&self.tree, 0)) > context.limits.depth {
             return Err(XPathError::LimitExceeded {
                 limit: XPathLimit::Depth,
             });
@@ -1277,10 +1267,7 @@ impl Expression {
     /// let _noeuds: Result<Vec<nos_data::path::DataPath>, _> = e.evaluate_nodes(c);
     /// # }
     /// ```
-    pub fn evaluate_nodes(
-        &self,
-        context: &XPathContext<'_>,
-    ) -> Result<Vec<DataPath>, XPathError> {
+    pub fn evaluate_nodes(&self, context: &XPathContext<'_>) -> Result<Vec<DataPath>, XPathError> {
         match self.evaluate(context)? {
             XPathValue::Nodes(n) => Ok(n),
             _ => Err(xpath_type("un ensemble de nœuds était attendu")),
@@ -1568,7 +1555,9 @@ fn verify_schema_prefixes(
             continue;
         };
         if c.tree.schema().module(module).is_none() {
-            return Err(XPathError::UnknownPrefix { path_prefix: prefix });
+            return Err(XPathError::UnknownPrefix {
+                path_prefix: prefix,
+            });
         }
     }
     Ok(())
@@ -1622,8 +1611,7 @@ fn evaluate_expr(
                     "and" => Ok(XPathValue::Boolean(y.as_boolean())),
                     "or" => Ok(XPathValue::Boolean(y.as_boolean())),
                     "|" => {
-                        let (XPathValue::Nodes(mut l), XPathValue::Nodes(r)) = (result, y)
-                        else {
+                        let (XPathValue::Nodes(mut l), XPathValue::Nodes(r)) = (result, y) else {
                             return Err(xpath_type("union exige des ensembles de nœuds"));
                         };
                         l.extend(r);
@@ -1649,7 +1637,11 @@ fn evaluate_expr(
             }
             Ok(result)
         }
-        Expr::Path { absolute, base, step } => {
+        Expr::Path {
+            absolute,
+            base,
+            step,
+        } => {
             let seeds = if let Some(b) = base {
                 match evaluate_expr(b, c, p, st, focus)? {
                     XPathValue::Nodes(v) => v,
@@ -1874,7 +1866,10 @@ fn evaluate_step(
                     .filter(|q| node_test(q, &step.test, c, prefixes))
                     .collect()
             };
-            if matches!(step.axis, XPathAxis::Preceding | XPathAxis::PrecedingSibling) {
+            if matches!(
+                step.axis,
+                XPathAxis::Preceding | XPathAxis::PrecedingSibling
+            ) {
                 axis_nodes.reverse();
             }
             for pred in &step.predicates {
@@ -2098,8 +2093,7 @@ fn node_test(path: &DataPath, t: &TestXPath, c: &XPathContext<'_>, p: &Prefixes)
         let Some(schema) = schema_of_node(c, path) else {
             return false;
         };
-        if !matches!(schema.kind(), NodeKind::Container { presence: false })
-            || !accessible(c, path)
+        if !matches!(schema.kind(), NodeKind::Container { presence: false }) || !accessible(c, path)
         {
             return false;
         }
@@ -2143,10 +2137,7 @@ fn tested_children(
     st: &mut EvalState,
 ) -> Result<Vec<DataPath>, XPathError> {
     let mut out = Vec::new();
-    if c.dummies
-        .iter()
-        .any(|f| n.steps().starts_with(f.steps()))
-    {
+    if c.dummies.iter().any(|f| n.steps().starts_with(f.steps())) {
         return Ok(out);
     }
     let root = n.is_root();
@@ -2162,11 +2153,7 @@ fn tested_children(
         if !name_matches(t, v.name(), v.module(), p, module_context) {
             continue;
         }
-        let path = if root {
-            v.path()
-        } else {
-            n.join(v.step())
-        };
+        let path = if root { v.path() } else { n.join(v.step()) };
         if accessible(c, &path) {
             out.push(path);
         }
@@ -2187,10 +2174,7 @@ fn tested_children(
                 Predicate::NoneValue,
             ));
             let path = DataPath::from_steps(steps);
-            if c.tree.obtain(&path).is_none()
-                && accessible(c, &path)
-                && node_test(&path, t, c, p)
-            {
+            if c.tree.obtain(&path).is_none() && accessible(c, &path) && node_test(&path, t, c, p) {
                 out.push(path);
             }
         }
@@ -2560,17 +2544,17 @@ fn call(
                 Some(_) => return Err(xpath_type("ensemble de nœuds attendu")),
                 None => Some(f.node.clone()),
             };
-            let out = q
-                .and_then(|q| q.steps().last().cloned())
-                .map_or_else(String::new, |e| match n {
-                    "local-name" => e.name,
-                    "namespace-uri" => c
-                        .tree
-                        .schema()
-                        .module(e.module.as_deref().unwrap_or(""))
-                        .map_or_else(String::new, |m| m.namespace),
-                    _ => format!("{}:{}", e.module.unwrap_or_default(), e.name),
-                });
+            let out =
+                q.and_then(|q| q.steps().last().cloned())
+                    .map_or_else(String::new, |e| match n {
+                        "local-name" => e.name,
+                        "namespace-uri" => c
+                            .tree
+                            .schema()
+                            .module(e.module.as_deref().unwrap_or(""))
+                            .map_or_else(String::new, |m| m.namespace),
+                        _ => format!("{}:{}", e.module.unwrap_or_default(), e.name),
+                    });
             Ok(XPathValue::Chain(out))
         }
         "id" => {
@@ -2900,10 +2884,10 @@ mod tests {
 
     use nos_yang::context::{ContextBuilder, FormatSource};
 
-    use super::{XPathContext, Expression, Prefixes};
-    use crate::tree::DataTree;
-    use crate::path::DataPath;
+    use super::{Expression, Prefixes, XPathContext};
     use crate::errors::XPathError;
+    use crate::path::DataPath;
+    use crate::tree::DataTree;
 
     #[test]
     fn derived_from_prefix_computed_unknown() {

@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
-use nos_yang::errors::{YangError, ExtensionReason};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
+use nos_yang::errors::{ExtensionReason, YangError};
 use nos_yang::extensions::{
     DefinitionExtension, EXTENSION_SERVICEPOINT, MODULE_TAILF_NCS, UsageExtension,
 };
@@ -209,8 +209,7 @@ impl Temporary {
     /// Creates the directory and writes the generated modules into it.
     fn new() -> Temporary {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path =
-            std::env::temp_dir().join(format!("nos-yang-wp310t-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nos-yang-wp310t-{}-{n}", std::process::id()));
         if let Err(e) = std::fs::create_dir_all(&path) {
             panic!("création de {} impossible : {e}", path.display());
         }
@@ -989,7 +988,11 @@ fn service_point_absent_outside_list_or_container() {
     // A top-level `choice` is traversed by `roots()` (contract of J1): the choice is
     // therefore searched under its `group` container, where it is exposed.
     let mut available_items = c.roots();
-    if let Some(group) = available_items.iter().find(|n| n.name() == "groupe").copied() {
+    if let Some(group) = available_items
+        .iter()
+        .find(|n| n.name() == "groupe")
+        .copied()
+    {
         available_items.extend(group.children());
     }
     let by_name = |name: &str| -> NodeSchema<'_> {

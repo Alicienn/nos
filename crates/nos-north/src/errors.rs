@@ -575,12 +575,8 @@ pub fn label_of(error: &NorthError) -> (ErrorType, ErrorLabel) {
     match error {
         NorthError::Usage { .. }
         | NorthError::InvalidUserName { .. }
-        | NorthError::ExistingUser { .. } => {
-            (ErrorType::Application, ErrorLabel::InvalidValue)
-        }
-        NorthError::UnknownUser { .. } => {
-            (ErrorType::Application, ErrorLabel::DataMissing)
-        }
+        | NorthError::ExistingUser { .. } => (ErrorType::Application, ErrorLabel::InvalidValue),
+        NorthError::UnknownUser { .. } => (ErrorType::Application, ErrorLabel::DataMissing),
         NorthError::Device(_)
         | NorthError::Transaction(_)
         | NorthError::CommitQueue(_)
@@ -606,17 +602,12 @@ pub fn label_of(error: &NorthError) -> (ErrorType, ErrorLabel) {
         }
         NorthError::Data(e) => (
             ErrorType::Application,
-            ErrorLabel::from_text(e.netconf_label())
-                .unwrap_or(ErrorLabel::OperationFailed),
+            ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::OperationFailed),
         ),
         NorthError::Models(_) => (ErrorType::Application, ErrorLabel::OperationFailed),
-        NorthError::Authentication { .. } => {
-            (ErrorType::Protocol, ErrorLabel::AccessDenied)
-        }
+        NorthError::Authentication { .. } => (ErrorType::Protocol, ErrorLabel::AccessDenied),
         NorthError::Protocol {
-            error_type,
-            label,
-            ..
+            error_type, label, ..
         } => (*error_type, *label),
         NorthError::Limit { .. } => (ErrorType::Protocol, ErrorLabel::TooBig),
     }
@@ -760,14 +751,14 @@ pub fn exit_code_device(error: &DeviceError) -> ExitCode {
         DeviceError::Storage { .. }
         | DeviceError::InventoryStorage { .. }
         | DeviceError::CorruptRecord { .. } => ExitCode::Storage,
-        DeviceError::InventoryInvalid { .. } | DeviceError::InvalidName { .. } => {
+        DeviceError::InventoryInvalid { .. } | DeviceError::InvalidName { .. } => ExitCode::Usage,
+        // J2 (WP203).
+        DeviceError::AbsentMasterKey { .. } | DeviceError::DecryptionImpossible { .. } => {
+            ExitCode::Device
+        }
+        DeviceError::InvalidMasterKey { .. } | DeviceError::InvalidModification { .. } => {
             ExitCode::Usage
         }
-        // J2 (WP203).
-        DeviceError::AbsentMasterKey { .. }
-        | DeviceError::DecryptionImpossible { .. } => ExitCode::Device,
-        DeviceError::InvalidMasterKey { .. }
-        | DeviceError::InvalidModification { .. } => ExitCode::Usage,
     }
 }
 
@@ -962,8 +953,8 @@ pub enum CommandErrorJ7 {
 #[cfg(test)]
 mod tests_commands_j7 {
     use super::{
-        CommandErrorJ7, ErrorLabel, ErrorType, exit_code_command_j7,
-        northbound_command_j7_error, label_of,
+        CommandErrorJ7, ErrorLabel, ErrorType, exit_code_command_j7, label_of,
+        northbound_command_j7_error,
     };
     use crate::commands::ExitCode;
 
@@ -981,10 +972,7 @@ mod tests_commands_j7 {
     #[test]
     fn absent_resources_keep_expected_northbound_code() {
         let error = CommandErrorJ7::AbsentResource;
-        assert_eq!(
-            exit_code_command_j7(&error),
-            ExitCode::UnknownDevice
-        );
+        assert_eq!(exit_code_command_j7(&error), ExitCode::UnknownDevice);
         assert_eq!(
             label_of(&northbound_command_j7_error(error)),
             (ErrorType::Application, ErrorLabel::DataMissing)
@@ -997,8 +985,8 @@ mod tests_j8 {
     use super::NorthError;
     use crate::commands::ExitCode;
     use nos_store::errors::StorageError;
-    use nos_txn::errors::CommitQueueError;
     use nos_txn::commit_queue::IdElement;
+    use nos_txn::errors::CommitQueueError;
 
     #[test]
     fn queue_j8_errors_keep_their_codes() {

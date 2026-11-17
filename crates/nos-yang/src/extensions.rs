@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::context::YangContext;
-use crate::errors::{YangError, ExtensionReason};
+use crate::errors::{ExtensionReason, YangError};
 use crate::schema::{NodeKind, NodeSchema};
 
 /// Name of the module that defines `servicepoint` (the **module name**, not its prefix `ncs`).
@@ -318,10 +318,7 @@ impl<'c> NodeSchema<'c> {
     /// # }
     /// ```
     pub fn service_point(&self) -> Option<String> {
-        if !matches!(
-            self.kind(),
-            NodeKind::List | NodeKind::Container { .. }
-        ) {
+        if !matches!(self.kind(), NodeKind::List | NodeKind::Container { .. }) {
             return None;
         }
         self.extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
@@ -356,7 +353,7 @@ impl YangContext {
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
     /// let names: Vec<String> = ctx.service_points().into_iter().map(|(p, _)| p).collect();
-    /// println!("{noms:?}");
+    /// println!("{names:?}");
     /// # }
     /// ```
     pub fn service_points(&self) -> Vec<(String, NodeSchema<'_>)> {
@@ -574,8 +571,7 @@ impl RawTree {
             None => (None, bare.name.as_str()),
         };
         let find = |list: &[usize]| {
-            list
-                .iter()
+            list.iter()
                 .copied()
                 .find(|g| self.nodes.get(g).is_some_and(|n| n.name == local))
         };
@@ -1223,8 +1219,7 @@ impl Control<'_> {
     ) -> Option<YangError> {
         let text_name = tree.argument.clone().unwrap_or_default();
         let own_prefix: Option<String> = if tree.word == "submodule" {
-            tree
-                .children
+            tree.children
                 .iter()
                 .find(|c| c.word == "belongs-to")
                 .and_then(|b| argument_of(b, "prefix"))
@@ -1642,11 +1637,7 @@ mod tests {
         assert_eq!(niveau3.sub_instructions()[0].name(), "f");
         assert_eq!(niveau3.sub_instructions()[0].argument(), None);
         // A node without a parsed statement, or an empty stack, has no instance.
-        assert!(
-            tree
-                .node_extensions(&[frame(99, "x")], "m", &[])
-                .is_empty()
-        );
+        assert!(tree.node_extensions(&[frame(99, "x")], "m", &[]).is_empty());
         assert!(tree.node_extensions(&[], "m", &[]).is_empty());
         // Definitions: in text order; unknown module: none.
         let defs = tree.definitions(2);
@@ -1730,11 +1721,7 @@ mod tests {
             m.iter().map(|e| e.argument()).collect::<Vec<_>>(),
             [Some("racine")]
         );
-        assert!(
-            tree
-                .node_extensions(&first_level, "autre", &[])
-                .is_empty()
-        );
+        assert!(tree.node_extensions(&first_level, "autre", &[]).is_empty());
     }
 
     // exigence: RFC7950-6.3.1-MUST-1

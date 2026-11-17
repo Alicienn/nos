@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use super::{Action, Branch, Target, HttpBody, Failure, Step, Engine, waiting, execution};
+use super::{Action, Branch, Engine, Failure, HttpBody, Step, Target, execution, waiting};
 
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 type Work<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failure>> + 'a>>;
@@ -138,8 +138,7 @@ fn connector(
         let file = engine.read_from_scenario(&path, step)?;
         let mut added_items = 0usize;
         for cert in CertificateDer::pem_slice_iter(file.as_bytes()) {
-            let cert =
-                cert.map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
+            let cert = cert.map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
             roots
                 .add(cert)
                 .map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
@@ -160,7 +159,9 @@ fn connector(
             ));
         }
         let pin = engine.resolve(pin, step)?;
-        let verify = Arc::new(FingerprintVerifier { expected_value: pin });
+        let verify = Arc::new(FingerprintVerifier {
+            expected_value: pin,
+        });
         rustls::ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(verify)
@@ -262,14 +263,7 @@ async fn internal_request(
     .await
     .map_err(|_| execution(step, "délai de connexion HTTPS dépassé"))?
     .map_err(|e| execution(step, format!("connexion TLS impossible : {e}")))?;
-    add_automatic_headers(
-        &mut headers,
-        &host,
-        port,
-        &user,
-        &password,
-        body.len(),
-    );
+    add_automatic_headers(&mut headers, &host, port, &user, &password, body.len());
     if !request_without_injection(method, path, &headers) {
         return Err(execution(
             step,
@@ -341,10 +335,7 @@ fn add_automatic_headers(
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
     {
-        let auth = format!(
-            "Basic {}",
-            base64(format!("{user}:{password}").as_bytes())
-        );
+        let auth = format!("Basic {}", base64(format!("{user}:{password}").as_bytes()));
         headers.push(("Authorization".into(), auth));
     }
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
@@ -619,8 +610,7 @@ pub(super) async fn execute_parallel(
                     }
                     None => Vec::new(),
                 };
-                let rep =
-                    request(engine_ref, &branch_step, &uri, method, headers, &body).await?;
+                let rep = request(engine_ref, &branch_step, &uri, method, headers, &body).await?;
                 verify(engine_ref, &branch_step, &rep)
             }));
         }
@@ -640,7 +630,10 @@ fn prepare_branch_step(
     repetition: u32,
 ) -> Step {
     Step {
-        name: format!("{} branche {number_value} répétition {repetition}", step.name),
+        name: format!(
+            "{} branche {number_value} répétition {repetition}",
+            step.name
+        ),
         target: Some(branch.target.clone()),
         session: branch.session.clone(),
         action: *branch.action.clone(),
@@ -903,10 +896,7 @@ mod tests {
     // exigence: BRIEF-TEST-4
     #[test]
     fn host_ipv6_is_formatted_with_brackets() {
-        assert_eq!(
-            super::format_host("2001:db8::1", 443),
-            "[2001:db8::1]:443"
-        );
+        assert_eq!(super::format_host("2001:db8::1", 443), "[2001:db8::1]:443");
     }
     // exigence: BRIEF-TEST-6
     #[test]

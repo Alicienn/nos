@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use nos_testkit::sim_behaviors::{Behaviors, ConfigGenerator, Latency};
 use nos_testkit::sim_fleet::{ConfigFleet, Fleet, FleetHandle, resident_memory_bytes};
 use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, SimulatorError};
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml};
 use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelMsg, client};
 
@@ -236,11 +236,8 @@ impl Ssh {
     }
 
     async fn connect(address: SocketAddr, id: &Id) -> Res<Ssh> {
-        match tokio::time::timeout(
-            Duration::from_secs(20),
-            Self::connect_internal(address, id),
-        )
-        .await
+        match tokio::time::timeout(Duration::from_secs(20), Self::connect_internal(address, id))
+            .await
         {
             Ok(outcome) => outcome,
             Err(_) => Err("délai de connexion SSH dépassé".into()),
@@ -518,9 +515,7 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
     let (_, response) = ssh.rpc_response(&body).await?;
     assert!(is_ok(&response), "edit-config sur sim00001 : <ok/> attendu");
 
-    let first = fleet
-        .simulator("sim00001")
-        .ok_or("sim00001 introuvable")?;
+    let first = fleet.simulator("sim00001").ok_or("sim00001 introuvable")?;
     assert_eq!(
         system_name(&first.config(Datastore::Running)).as_deref(),
         Some("modifie")

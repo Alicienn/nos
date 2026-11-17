@@ -14,17 +14,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    CommitNumber, DeviceChange, DeviceId, NewCommit, Store, StoreOptions, Timestamp,
+};
 use nos_store::errors::StorageError;
 use nos_store::format::{RecordedChange, SchemasProvider};
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-    StoreOptions,
-};
-use nos_yang::context::{ContextBuilder, YangContext, SchemaFingerprint, FormatSource};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 use proptest::prelude::*;
 
 const T_HISTORY: &str = r#"
@@ -214,10 +213,7 @@ impl Bench {
             interval_snapshots: interval,
             ..StoreOptions::default()
         };
-        let store = succeeded(
-            Store::open(&folder.base(), options.clone()),
-            "ouverture",
-        );
+        let store = succeeded(Store::open(&folder.base(), options.clone()), "ouverture");
         Bench {
             store,
             folder: Some(folder),
@@ -239,10 +235,7 @@ impl Bench {
     fn reopen(&mut self) {
         self.close();
         let path = self.path();
-        self.store = succeeded(
-            Store::open(&path, self.options.clone()),
-            "réouverture",
-        );
+        self.store = succeeded(Store::open(&path, self.options.clone()), "réouverture");
     }
 
     /// Closes the store: it is replaced by an unrelated in-memory store.
@@ -287,7 +280,9 @@ impl Bench {
                 Op::RecordOnly(e) => {
                     changes.push(DeviceChange::Record {
                         device: id(e),
-                        record: Some(format!("fiche {e} remplacée au commit {number_value}").into_bytes()),
+                        record: Some(
+                            format!("fiche {e} remplacée au commit {number_value}").into_bytes(),
+                        ),
                     });
                     state.records.insert(e.clone());
                 }
@@ -350,12 +345,8 @@ impl Bench {
         ops: &[Op],
     ) -> Result<CommitNumber, StorageError> {
         let (changes, _) = self.build(ops);
-        self.store.validate_commit(Bench::new_commit(
-            author,
-            message,
-            timestamp,
-            changes,
-        ))
+        self.store
+            .validate_commit(Bench::new_commit(author, message, timestamp, changes))
     }
 
     /// Successful commit: the returned number must be the next one, with no gap.
@@ -434,7 +425,8 @@ impl Bench {
                 if lu != expected {
                     drifts.push(format!("{e} à la version {i}"));
                 }
-                let read_view = succeeded(view.read_version(&id(&e), n(i), &schema), "read_version");
+                let read_view =
+                    succeeded(view.read_version(&id(&e), n(i), &schema), "read_version");
                 if read_view != expected {
                     drifts.push(format!("{e} à la version {i} (instantané)"));
                 }
@@ -485,13 +477,7 @@ fn history_empty() {
         Err(StorageError::UnknownCommit { number_value }) if number_value == n(1)
     ));
     let view = succeeded(b.store.reading(), "lecture");
-    assert!(
-        succeeded(
-            view.log(&LogFilter::default()),
-            "journal de l'instantané"
-        )
-        .is_empty()
-    );
+    assert!(succeeded(view.log(&LogFilter::default()), "journal de l'instantané").is_empty());
 }
 
 // exigence: BRIEF-SIG-3
@@ -699,19 +685,15 @@ fn history_unknown_version() {
                     );
                 }
                 other => {
-                    panic!("version {unknown_entry} de {e} : CommitInconnu attendue, reçu {other:?}")
+                    panic!(
+                        "version {unknown_entry} de {e} : CommitInconnu attendue, reçu {other:?}"
+                    )
                 }
             }
         }
     }
     // Existing commits remain readable.
-    assert!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(3), &schema),
-            "version 3"
-        )
-        .is_some()
-    );
+    assert!(succeeded(b.store.read_version(&id("r1"), n(3), &schema), "version 3").is_some());
     // Same rule for the snapshot.
     let view = succeeded(b.store.reading(), "lecture");
     assert!(matches!(
@@ -772,15 +754,15 @@ fn history_consistent_with_state() {
         let last = b.simple(ops);
         for e in ["r1", "r2"] {
             let current_entry = succeeded(b.store.read_config(&id(e), &schema), "lire_config");
-            let has_version = succeeded(
-                b.store.read_version(&id(e), last, &schema),
-                "read_version",
-            );
+            let has_version =
+                succeeded(b.store.read_version(&id(e), last, &schema), "read_version");
             match (&current_entry, &has_version) {
                 (Some(c), Some(v)) => assert!(c.tree == *v, "{e} : courante et version {last}"),
                 (None, None) => {}
                 _ => {
-                    panic!("{e} : courante {current_entry:?}, à la version {last} : {has_version:?}")
+                    panic!(
+                        "{e} : courante {current_entry:?}, à la version {last} : {has_version:?}"
+                    )
                 }
             }
             if let (Some(c), Some(v)) = (&current_entry, b.state.versions.get(e)) {
@@ -804,12 +786,8 @@ fn history_by_device() {
     b.simple(vec![written("r2", model(&[("e1", "Y")]))]);
     b.simple(vec![written("r2", model(&[("e1", "Z")]))]);
     let schema = ctx();
-    let read = |e: &str, v: u64| {
-        succeeded(
-            b.store.read_version(&id(e), n(v), &schema),
-            "read_version",
-        )
-    };
+    let read =
+        |e: &str, v: u64| succeeded(b.store.read_version(&id(e), n(v), &schema), "read_version");
     // At versions 2, 4 and 5 only r2 changed: r1 keeps its last config.
     assert_eq!(read("r1", 2), Some(tree_of(&a)));
     assert_eq!(read("r1", 4), Some(tree_of(&bb)));
@@ -817,14 +795,8 @@ fn history_by_device() {
     assert_eq!(read("r2", 1), None);
     assert_eq!(read("r2", 3), Some(tree_of(&x)));
     // Log filtered by device: only the commits that touch it, from newest to oldest.
-    let j1 = succeeded(
-        b.store.log(&filter(Some("r1"), None, None)),
-        "journal r1",
-    );
-    let j2 = succeeded(
-        b.store.log(&filter(Some("r2"), None, None)),
-        "journal r2",
-    );
+    let j1 = succeeded(b.store.log(&filter(Some("r1"), None, None)), "journal r1");
+    let j2 = succeeded(b.store.log(&filter(Some("r2"), None, None)), "journal r2");
     assert_eq!(number_list(&j1), vec![3, 1]);
     assert_eq!(number_list(&j2), vec![5, 4, 2]);
     assert!(j1.iter().all(|r| r.devices == vec![id("r1")]));
@@ -990,10 +962,7 @@ fn history_commit_detail() {
     let log = b.log();
     let schema = ctx();
     for i in 1..=3usize {
-        let detail = match succeeded(
-            b.store.detail_commit(n(i as u64), &schema),
-            "detail_commit",
-        ) {
+        let detail = match succeeded(b.store.detail_commit(n(i as u64), &schema), "detail_commit") {
             Some(d) => d,
             None => panic!("le commit {i} existe"),
         };
@@ -1070,55 +1039,34 @@ fn history_device_removal() {
     let schema = ctx();
     // Before the removal the config can be read back; at the removal commit and after: "absent".
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(2), &schema),
-            "version 2"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(2), &schema), "version 2"),
         Some(tree_of(&bb))
     );
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(3), &schema),
-            "version 3"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(3), &schema), "version 3"),
         None
     );
     assert!(succeeded(b.store.read_config(&id("r1"), &schema), "lire_config").is_none());
     // Recreation: the history keeps everything.
     b.simple(vec![written("r1", c.clone())]);
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(3), &schema),
-            "version 3"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(3), &schema), "version 3"),
         None
     );
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(4), &schema),
-            "version 4"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(4), &schema), "version 4"),
         Some(tree_of(&c))
     );
-    let j = succeeded(
-        b.store.log(&filter(Some("r1"), None, None)),
-        "journal r1",
-    );
+    let j = succeeded(b.store.log(&filter(Some("r1"), None, None)), "journal r1");
     assert_eq!(number_list(&j), vec![4, 3, 2, 1]);
     // Removal and recreation in a single commit: one version, the new config.
     b.simple(vec![recreated("r1", a.clone())]);
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(4), &schema),
-            "version 4"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(4), &schema), "version 4"),
         Some(tree_of(&c))
     );
     assert_eq!(
-        succeeded(
-            b.store.read_version(&id("r1"), n(5), &schema),
-            "version 5"
-        ),
+        succeeded(b.store.read_version(&id("r1"), n(5), &schema), "version 5"),
         Some(tree_of(&a))
     );
     b.verify_all_versions();
@@ -1143,10 +1091,7 @@ fn history_record_removed_without_record() {
         records.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(),
         vec![id("r1")]
     );
-    assert_eq!(
-        succeeded(b.store.devices(), "equipements"),
-        vec![id("r1")]
-    );
+    assert_eq!(succeeded(b.store.devices(), "equipements"), vec![id("r1")]);
     assert_eq!(
         succeeded(
             b.store.read_version(&id("r9"), n(2), &schema),
@@ -1154,10 +1099,7 @@ fn history_record_removed_without_record() {
         ),
         None
     );
-    let j9 = succeeded(
-        b.store.log(&filter(Some("r9"), None, None)),
-        "journal r9",
-    );
+    let j9 = succeeded(b.store.log(&filter(Some("r9"), None, None)), "journal r9");
     assert_eq!(number_list(&j9), vec![2]);
 }
 

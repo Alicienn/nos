@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use nos_data::path::{DataPath, Predicate};
 use nos_data::codec_json::{
-    OperationTree, JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, OperationDirection,
-    decoder_operation_json, encoder_operation_json,
+    JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, OperationDirection,
+    OperationTree, decoder_operation_json, encoder_operation_json,
 };
+use nos_data::path::{DataPath, Predicate};
 use nos_yang::schema::NodeKind;
 
-use super::data::{BodyFormat, RestconfResponse, RestconfRequest, error_response};
+use super::data::{BodyFormat, RestconfRequest, RestconfResponse, error_response};
 use super::request::HttpMethod;
-use crate::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
-use crate::tls::{NorthboundTarget, ListenersContext};
+use crate::errors::{ErrorLabel, ErrorType, NorthError, SituationHttp};
+use crate::tls::{ListenersContext, NorthboundTarget};
 
 /// Handles a request on `/restconf/operations[/...]`: `GET` of the list, `POST` of an RPC.
 /// Schema and core errors are returned in RESTCONF format.
@@ -46,7 +46,13 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         );
     };
     let schema = context.core.schema_server();
-    execute(context, request, NorthboundTarget::Server(operation), schema).await
+    execute(
+        context,
+        request,
+        NorthboundTarget::Server(operation),
+        schema,
+    )
+    .await
 }
 
 /// Executes an action carried by a data node, with its list keys.
@@ -333,8 +339,7 @@ fn mandatory_satisfied(
                 (!child.mandatory() || selected)
                     && (!selected
                         || cases.iter().all(|case| {
-                            !sub_tree_present(*case, nodes)
-                                || mandatory_satisfied(*case, nodes)
+                            !sub_tree_present(*case, nodes) || mandatory_satisfied(*case, nodes)
                         }))
             }
             NodeKind::Case => mandatory_satisfied(child, nodes),
@@ -344,9 +349,7 @@ fn mandatory_satisfied(
                     NodeKind::Container { presence: true } if present => {
                         mandatory_satisfied(child, nodes)
                     }
-                    NodeKind::Container { presence: false } => {
-                        mandatory_satisfied(child, nodes)
-                    }
+                    NodeKind::Container { presence: false } => mandatory_satisfied(child, nodes),
                     NodeKind::List if present => mandatory_satisfied(child, nodes),
                     _ => true,
                 };
@@ -407,12 +410,8 @@ fn schema_path(path: &DataPath) -> String {
     outcome
 }
 
-fn operation_data_error(
-    e: nos_data::errors::DataError,
-    format: BodyFormat,
-) -> RestconfResponse {
-    let tag = ErrorLabel::from_text(e.netconf_label())
-        .unwrap_or(ErrorLabel::OperationFailed);
+fn operation_data_error(e: nos_data::errors::DataError, format: BodyFormat) -> RestconfResponse {
+    let tag = ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::OperationFailed);
     let message = match tag {
         ErrorLabel::UnknownElement => "élément d'entrée inconnu",
         ErrorLabel::MissingElement => "élément obligatoire absent",
@@ -434,17 +433,14 @@ fn operation_data_error(
     )
 }
 
-fn operation_json_to_xml(
-    tree: &OperationTree,
-) -> Result<String, nos_data::errors::DataError> {
+fn operation_json_to_xml(tree: &OperationTree) -> Result<String, nos_data::errors::DataError> {
     let json = encoder_operation_json(tree, &JsonEncodingOptions::default())?;
-    let value: serde_json::Value = serde_json::from_str(&json).map_err(|_| {
-        nos_data::errors::DataError::JsonMalformed {
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|_| nos_data::errors::DataError::JsonMalformed {
             line: 1,
             column: 1,
             reason: "sortie JSON interne invalide".into(),
-        }
-    })?;
+        })?;
     let Some((key, content)) = value.as_object().and_then(|o| o.iter().next()) else {
         return Ok(String::new());
     };
@@ -565,17 +561,18 @@ mod tests {
     use crate::restconf::data::RestconfRequest;
     use crate::restconf::request::HttpMethod;
     use crate::tls::{
-        Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
-        FutureCore, Identity, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
-        NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        Authenticator, Core, Datastore, FutureCore, Identity, Listener, ListenerLimits,
+        ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+        NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+        ReadVersion,
+    };
+    use nos_data::codec_json::{
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
     use nos_data::tree::DataTree;
-    use nos_data::codec_json::{
-        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
-    };
-    use nos_store::history_log::CommitSummary;
     use nos_store::engine::DeviceId;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_store::history_log::CommitSummary;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use serde_json::json;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{
@@ -616,7 +613,11 @@ mod tests {
         ) -> FutureCore<'_, Option<DataTree>> {
             failure()
         }
-        fn read_state(&self, _: &Identity, _: &NorthboundTarget) -> FutureCore<'_, Option<DataTree>> {
+        fn read_state(
+            &self,
+            _: &Identity,
+            _: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
             failure()
         }
         fn prepare_plan(
@@ -637,7 +638,11 @@ mod tests {
         ) -> FutureCore<'_, NorthboundCommitResult> {
             failure()
         }
-        fn modify_candidate(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, ()> {
+        fn modify_candidate(
+            &self,
+            _: &Identity,
+            _: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
             failure()
         }
         fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
@@ -915,31 +920,19 @@ mod tests {
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
-            core
-                .read_config(&identity, Datastore::Running, &target, ReadVersion::Current)
+            core.read_config(&identity, Datastore::Running, &target, ReadVersion::Current)
                 .await
                 .is_err()
         );
         assert!(core.read_state(&identity, &target).await.is_err());
         assert!(core.prepare_plan(&identity, Vec::new()).await.is_err());
         assert!(core.prepare_candidate_plan(&identity).await.is_err());
-        assert!(
-            core
-                .modify_candidate(&identity, Vec::new())
-                .await
-                .is_err()
-        );
+        assert!(core.modify_candidate(&identity, Vec::new()).await.is_err());
         assert!(core.validate(&identity, Datastore::Running).await.is_err());
         assert!(core.cancel_candidate(&identity).await.is_err());
+        assert!(core.set_lock(&identity, Datastore::Running).await.is_err());
         assert!(
-            core
-                .set_lock(&identity, Datastore::Running)
-                .await
-                .is_err()
-        );
-        assert!(
-            core
-                .release_lock(&identity, Datastore::Running)
+            core.release_lock(&identity, Datastore::Running)
                 .await
                 .is_err()
         );

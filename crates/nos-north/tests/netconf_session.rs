@@ -32,15 +32,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nos_north::errors::{NorthError, ErrorLabel};
+use nos_north::errors::{ErrorLabel, NorthError};
 use nos_north::netconf_server::operations::capabilities_announced;
 use nos_north::netconf_server::session::{
-    SshAlgorithms, HostKey, ConfigSsh, FutureRpc, Hello, FrameReader, RpcResponse, SshServer,
-    Subsystem, RpcProcessing, VersionBase, parse_hello, build_server_hello,
-    start_ssh_server, write_frame, negotiated_version,
+    ConfigSsh, FrameReader, FutureRpc, Hello, HostKey, RpcProcessing, RpcResponse, SshAlgorithms,
+    SshServer, Subsystem, VersionBase, build_server_hello, negotiated_version, parse_hello,
+    start_ssh_server, write_frame,
 };
 use nos_north::tls::{
-    Authenticator, Identity, InfoSession, ListenerLimits, Method, PORT_NETCONF, Listener,
+    Authenticator, Identity, InfoSession, Listener, ListenerLimits, Method, PORT_NETCONF,
     SessionRegistry,
 };
 use nos_testkit::client_netconf::{
@@ -116,10 +116,7 @@ static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// A fresh ed25519 key (never a real key).
 fn ed25519_key() -> PrivateKey {
     ok(
-        PrivateKey::new(
-            KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())),
-            "",
-        ),
+        PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())), ""),
         "génération de clé de test",
     )
 }
@@ -147,10 +144,7 @@ fn count_items(boot: &[u8], needle: &[u8]) -> usize {
     if needle.is_empty() || boot.len() < needle.len() {
         return 0;
     }
-    boot
-        .windows(needle.len())
-        .filter(|f| *f == needle)
-        .count()
+    boot.windows(needle.len()).filter(|f| *f == needle).count()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -332,8 +326,7 @@ impl AuthTest {
 }
 
 fn two_words(line: &str) -> String {
-    line
-        .split_whitespace()
+    line.split_whitespace()
         .take(2)
         .collect::<Vec<_>>()
         .join(" ")
@@ -354,7 +347,12 @@ impl Authenticator for AuthTest {
             listener,
         });
         if password == self.password {
-            Ok(Identity::new_value(name, Method::Password, address, listener))
+            Ok(Identity::new_value(
+                name,
+                Method::Password,
+                address,
+                listener,
+            ))
         } else {
             Err(NorthError::Authentication {
                 reason: "refusée".to_owned(),
@@ -479,9 +477,7 @@ fn response_a(message: &str, body: &str) -> String {
     let attributes = match message.find("<rpc") {
         Some(d) => {
             let after = &message[d + 4..];
-            after[..end_of_tag(after)]
-                .trim_end_matches('/')
-                .to_owned()
+            after[..end_of_tag(after)].trim_end_matches('/').to_owned()
         }
         None => String::new(),
     };
@@ -958,7 +954,10 @@ async fn ssh_shell_exec_and_sub_system_unknown_rejected() {
         match request {
             "shell" => ok(channel.request_shell(true).await, "demande shell"),
             "exec" => ok(channel.exec(true, "show version").await, "demande exec"),
-            _ => ok(channel.request_subsystem(true, "sftp").await, "demande sftp"),
+            _ => ok(
+                channel.request_subsystem(true, "sftp").await,
+                "demande sftp",
+            ),
         }
         let mut raw = Raw::around(handle, channel);
         raw.wait_end(Duration::from_secs(8)).await;
@@ -968,8 +967,14 @@ async fn ssh_shell_exec_and_sub_system_unknown_rejected() {
             "{request} doit être refusé ou le canal fermé"
         );
         let received = text(&raw.everything);
-        assert!(!received.contains("<hello"), "{request} : aucun hello NETCONF");
-        assert!(!received.contains("session-id"), "{request} : aucune session");
+        assert!(
+            !received.contains("<hello"),
+            "{request} : aucun hello NETCONF"
+        );
+        assert!(
+            !received.contains("session-id"),
+            "{request} : aucune session"
+        );
     }
     assert_eq!(bench.processing.rpc_count(), 0);
     // Witness: the netconf subsystem does open.
@@ -984,17 +989,12 @@ async fn ssh_bad_password() {
     let bench = Bench::start().await;
     let bogus = Identifier::Password(random("faux-"));
     let outcome = open_ssh(bench.port, "alice", &bogus, None).await;
-    assert!(
-        outcome.is_err(),
-        "un mauvais mot de passe doit être refusé"
-    );
+    assert!(outcome.is_err(), "un mauvais mot de passe doit être refusé");
     // An unauthenticated connection gets no NETCONF data.
     let config = Arc::new(client::Config::default());
     let connection = client::connect(config, ("127.0.0.1", bench.port), Handle).await;
     let mut handle = ok(connection, "connexion TCP/SSH sans authentification");
-    let attempt = handle
-        .authenticate_password("alice", random("faux-"))
-        .await;
+    let attempt = handle.authenticate_password("alice", random("faux-")).await;
     assert!(attempt.map(|r| !r.success()).unwrap_or(true));
     if let Ok(channel) = handle.channel_open_session().await {
         let _ = channel.request_subsystem(true, "netconf").await;
@@ -1007,7 +1007,13 @@ async fn ssh_bad_password() {
     }
     assert_eq!(bench.processing.rpc_count(), 0);
     assert_eq!(bench.registry.count(), 0);
-    assert!(bench.auth.calls().iter().all(|a| a.listener == Listener::Netconf));
+    assert!(
+        bench
+            .auth
+            .calls()
+            .iter()
+            .all(|a| a.listener == Listener::Netconf)
+    );
     // Witness: the right password passes.
     let d = bench.dialog("alice", ALL_ITEMS).await;
     assert!(d.id > 0);
@@ -1200,7 +1206,8 @@ async fn ssh_ten_concurrent_sessions() {
     let mut sessions = Vec::new();
     for _ in 0..10 {
         sessions.push(
-            bench.client(vec![VersionClient::V1_0, VersionClient::V1_1])
+            bench
+                .client(vec![VersionClient::V1_0, VersionClient::V1_1])
                 .await,
         );
     }
@@ -1338,7 +1345,10 @@ async fn hello_tracked_brand_1_0() {
     let received = raw.everything.clone();
     assert_eq!(count_items(&received, END_10), 1, "une seule marque de fin");
     assert!(received.ends_with(END_10), "le hello finit par ]]>]]>");
-    assert!(!received.starts_with(b"\n#"), "le hello n'est pas en morceaux");
+    assert!(
+        !received.starts_with(b"\n#"),
+        "le hello n'est pas en morceaux"
+    );
     let prior = text(&received[..received.len() - END_10.len()]);
     assert!(prior.trim_end().ends_with("</hello>"));
     bench.stop().await;
@@ -1509,7 +1519,11 @@ async fn hello_announced_capabilities_contract_list() {
             .iter()
             .any(|c| c.contains("capability:with-defaults:1.0"))
     );
-    assert!(received_items.iter().any(|c| c.contains("ietf-netconf-monitoring")));
+    assert!(
+        received_items
+            .iter()
+            .any(|c| c.contains("ietf-netconf-monitoring"))
+    );
     for interdite in [":startup", ":url", ":notification", ":interleave"] {
         assert!(
             !received_items.iter().any(|c| c.contains(interdite)),
@@ -1517,8 +1531,15 @@ async fn hello_announced_capabilities_contract_list() {
         );
     }
     // `:confirmed-commit` suppose `:candidate`.
-    if received_items.iter().any(|c| c.contains("confirmed-commit")) {
-        assert!(received_items.iter().any(|c| c.contains("capability:candidate")));
+    if received_items
+        .iter()
+        .any(|c| c.contains("confirmed-commit"))
+    {
+        assert!(
+            received_items
+                .iter()
+                .any(|c| c.contains("capability:candidate"))
+        );
     }
     bench.stop().await;
 }
@@ -1542,7 +1563,11 @@ async fn frames_mode_1_0_end_message() {
     }
     let prior = d.raw.everything.len();
     d.raw.observer().await;
-    assert_eq!(d.raw.everything.len(), prior, "rien après la dernière marque");
+    assert_eq!(
+        d.raw.everything.len(),
+        prior,
+        "rien après la dernière marque"
+    );
     bench.stop().await;
 }
 
@@ -1711,7 +1736,8 @@ async fn frames_message_too_big_bound() {
         }
     }
     assert!(
-        bench.processing
+        bench
+            .processing
             .received_list()
             .iter()
             .all(|r| r.bytes.len() <= LIMIT)
@@ -2205,10 +2231,7 @@ fn reader_1_1_marks_1_0_is_text() {
     let message = b"<a>]]>]]></a>";
     let mut reader = FrameReader::new(VersionBase::V1_1, 1024);
     let flow = write_frame(VersionBase::V1_1, message);
-    assert_eq!(
-        ok(reader.feed(&flow), "trame"),
-        vec![message.to_vec()]
-    );
+    assert_eq!(ok(reader.feed(&flow), "trame"), vec![message.to_vec()]);
 }
 
 // exigence: BRIEF-TEST-1

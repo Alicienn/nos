@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
 use nos_north::nacm::{
-    DecisionNacm, NacmRequest, NacmRuleList, NacmEngine, NacmRule, RulesInForce,
-    SessionNacm, AccessType, NacmRuleType,
+    AccessType, DecisionNacm, NacmEngine, NacmRequest, NacmRule, NacmRuleList, NacmRuleType,
+    RulesInForce, SessionNacm,
 };
 use nos_north::tls::{DeviceRequest, Identity};
 
@@ -300,7 +300,7 @@ fn denied() -> NorthError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_north::tls::{Method, Listener};
+    use nos_north::tls::{Listener, Method};
 
     fn yaml(source: &str) -> yaml_serde::Value {
         yaml_serde::from_str(source).expect("valid test YAML")
@@ -316,9 +316,7 @@ mod tests {
     }
 
     fn sync_request(name: &str) -> DeviceRequest {
-        DeviceRequest::SyncFrom(
-            nos_store::engine::DeviceId::new(name).expect("valid id"),
-        )
+        DeviceRequest::SyncFrom(nos_store::engine::DeviceId::new(name).expect("valid id"))
     }
 
     #[test]

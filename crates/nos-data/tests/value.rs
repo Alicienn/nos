@@ -6,11 +6,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::path::DataPath;
 use nos_data::errors::DataError;
+use nos_data::path::DataPath;
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
-use nos_yang::schema::{TypeKind, NodeSchema};
+use nos_yang::context::{ContextBuilder, FormatSource, Identity, YangContext};
+use nos_yang::schema::{NodeSchema, TypeKind};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -82,10 +82,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_DATA, FormatSource::Yang),
             "module t-donnees",
         );
-        let b = succeeded(
-            b.add_module_text(T_AUG, FormatSource::Yang),
-            "module t-aug",
-        );
+        let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
         Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
@@ -374,7 +371,10 @@ fn v11_union_first_member() {
     let c = ctx();
     let n = node(&c, speed);
     assert_eq!(DataValue::Uint32(100).conforms_to(n), Ok(()));
-    assert_eq!(DataValue::Enumeration("auto".to_owned()).conforms_to(n), Ok(()));
+    assert_eq!(
+        DataValue::Enumeration("auto".to_owned()).conforms_to(n),
+        Ok(())
+    );
     assert!(matches!(
         DataValue::Uint16(100).conforms_to(n),
         Err(DataError::InvalidValue { .. })

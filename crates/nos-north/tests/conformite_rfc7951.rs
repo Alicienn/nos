@@ -18,33 +18,34 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::{DataPath, Predicate};
     use nos_data::codec_json::{
-        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
     use nos_data::defaults::DefaultMode;
     use nos_data::errors::DataError;
     use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
     use nos_north::netconf_server::operations::OperationsNetconf;
 
-    use nos_north::restconf::data::{RestconfResponse, RestconfRequest};
+    use nos_north::restconf::data::{RestconfRequest, RestconfResponse};
     use nos_north::restconf::request::HttpMethod;
-    use nos_north::restconf::{discovery, data, operations};
+    use nos_north::restconf::{data, discovery, operations};
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
 
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, compute_plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, compute_plan};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     use serde_json::Value;
 
@@ -261,20 +262,17 @@ mod tests {
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
-        tree
-            .define_text(&cur_path(path), value)
+        tree.define_text(&cur_path(path), value)
             .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
-        tree
-            .create(&cur_path(path))
+        tree.create(&cur_path(path))
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
-        tree
-            .obtain(&cur_path(path))
+        tree.obtain(&cur_path(path))
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
@@ -508,11 +506,9 @@ mod tests {
                 Some(id) => match set.devices.get_mut(id) {
                     Some(a) => a,
                     None => {
-                        return Err(NorthError::Transaction(Box::new(
-                            TxnError::UnknownDevice {
-                                device: id.clone(),
-                            },
-                        )));
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
                     }
                 },
             };
@@ -527,12 +523,7 @@ mod tests {
         Ok(())
     }
 
-    fn compute(
-        id: &DeviceId,
-        base: &DataTree,
-        desired: &DataTree,
-        version: u64,
-    ) -> Res<Plan> {
+    fn compute(id: &DeviceId, base: &DataTree, desired: &DataTree, version: u64) -> Res<Plan> {
         let stored = ConfigStored {
             fingerprint_schema: base.fingerprint_schema(),
             tree: base.clone(),
@@ -589,10 +580,7 @@ mod tests {
                 populate_device(&mut copy);
                 devices.insert(device_id(name), copy);
             }
-            let set = Set {
-                server,
-                devices,
-            };
+            let set = Set { server, devices };
             let mut data_state = DataTree::new(Arc::clone(&s.server));
             populate_state(&mut data_state);
             let core = TestCore {
@@ -663,11 +651,9 @@ mod tests {
             ));
             for (id, tree) in &desired.devices {
                 let Some(base) = state.running.devices.get(id) else {
-                    return Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    )));
+                    return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    })));
                 };
                 plans.push((Some(id.clone()), compute(id, base, tree, version)?));
             }
@@ -866,23 +852,16 @@ mod tests {
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
-            Arc::clone(
-                &self
-                    .schema_server
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()),
-            )
+            Arc::clone(&self.schema_server.lock().unwrap_or_else(|e| e.into_inner()))
         }
 
         fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             let outcome = if self.acquire_lock().running.devices.contains_key(id) {
                 Ok(Arc::clone(&schemas().device))
             } else {
-                Err(NorthError::Transaction(Box::new(
-                    TxnError::UnknownDevice {
-                        device: id.clone(),
-                    },
-                )))
+                Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                    device: id.clone(),
+                })))
             };
             Box::pin(ready(outcome))
         }
@@ -914,11 +893,9 @@ mod tests {
                 NorthboundTarget::Server(path) => Ok(extract_path(&set.server, path)),
                 NorthboundTarget::Device { id, path } => match set.devices.get(id) {
                     Some(a) => Ok(extract_path(a, path)),
-                    None => Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    ))),
+                    None => Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    }))),
                 },
             };
             Box::pin(ready(outcome))
@@ -930,7 +907,9 @@ mod tests {
             target: &NorthboundTarget,
         ) -> FutureCore<'_, Option<DataTree>> {
             let outcome = match target {
-                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Server(path) => {
+                    Ok(extract_path(&self.acquire_lock().state, path))
+                }
                 NorthboundTarget::Device { .. } => Ok(None),
             };
             Box::pin(ready(outcome))
@@ -1019,7 +998,8 @@ mod tests {
                 return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("poser_verrou {}", datastore.name()));
             if state.transaction_in_progress {
                 return Box::pin(ready(Err(protocole(
@@ -1063,7 +1043,8 @@ mod tests {
 
         fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("liberer_verrou {}", datastore.name()));
             let is_held = state
                 .locks
@@ -1111,9 +1092,7 @@ mod tests {
         }
 
         fn confirm(&self, identity: &Identity, persist_id: Option<&str>) -> FutureCore<'_, ()> {
-            Box::pin(ready(
-                self.confirm_or_cancel(identity, persist_id, false),
-            ))
+            Box::pin(ready(self.confirm_or_cancel(identity, persist_id, false)))
         }
 
         fn cancel_confirmation(
@@ -1233,7 +1212,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if password == PASSWORD {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
@@ -1297,11 +1281,7 @@ mod tests {
                 limits,
             ));
             let ops = Arc::new(OperationsNetconf::new_items(Arc::clone(&context)));
-            Bench {
-                core,
-                context,
-                ops,
-            }
+            Bench { core, context, ops }
         }
     }
 

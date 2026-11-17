@@ -42,8 +42,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::sim_gnmi::{ControlPath, SetRequest, CapturedGnmiRequest};
-pub use crate::sim_gnmi::{TestkitError, FutureKit, SecretGnmi, TlsControlVerification};
+use crate::sim_gnmi::{CapturedGnmiRequest, ControlPath, SetRequest};
+pub use crate::sim_gnmi::{FutureKit, SecretGnmi, TestkitError, TlsControlVerification};
 use crate::sim_netconf::LogMessage;
 
 /// Version of the JSON report format (`version_format`).
@@ -965,7 +965,8 @@ impl FragmentKit {
         let path = profile.folder().join(rel);
         let canonical_base = fs::canonicalize(profile.folder())
             .map_err(|e| fragment_error(relative, e.to_string()))?;
-        let canonical = fs::canonicalize(&path).map_err(|e| fragment_error(relative, e.to_string()))?;
+        let canonical =
+            fs::canonicalize(&path).map_err(|e| fragment_error(relative, e.to_string()))?;
         let meta =
             fs::symlink_metadata(&path).map_err(|e| fragment_error(relative, e.to_string()))?;
         if !canonical.starts_with(&canonical_base)
@@ -978,8 +979,7 @@ impl FragmentKit {
                 "fichier absent, non ordinaire, trop grand ou hors du profil",
             ));
         }
-        let text =
-            fs::read_to_string(path).map_err(|e| fragment_error(relative, e.to_string()))?;
+        let text = fs::read_to_string(path).map_err(|e| fragment_error(relative, e.to_string()))?;
         Self::from_yaml(&text, relative)
     }
 
@@ -1134,7 +1134,8 @@ pub fn plan_equal_request(
     if plan.operations.len() != received_ops.len() {
         return Err("le plan et la requête n'ont pas le même nombre d'opérations".into());
     }
-    for (i, ((kind, path, value), displayed)) in received_ops.iter().zip(&plan.operations).enumerate()
+    for (i, ((kind, path, value), displayed)) in
+        received_ops.iter().zip(&plan.operations).enumerate()
     {
         if kind != &displayed.kind || !path.equivalent(&displayed.path) {
             return Err(format!("opération {} : genre ou chemin différent", i + 1));
@@ -1165,7 +1166,9 @@ pub fn request_equal_fragment(
     fragment: &OperationsFragment,
     origin_default: Option<&str>,
 ) -> Result<(), String> {
-    if ops_requested(fragment, origin_default).map_err(|e| e.to_string())? == request_to_ops(received) {
+    if ops_requested(fragment, origin_default).map_err(|e| e.to_string())?
+        == request_to_ops(received)
+    {
         Ok(())
     } else {
         Err("la requête reçue diffère des opérations du fragment".into())
@@ -1515,7 +1518,8 @@ impl TcpRelay {
     /// `true`: no more bytes pass, connections stay
     /// open (silence). `false`: traffic resumes.
     pub fn render_silent(&self, silent: bool) {
-        self.silent.store(silent, std::sync::atomic::Ordering::SeqCst);
+        self.silent
+            .store(silent, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Cuts all ongoing connections (without a clean close).
@@ -1758,7 +1762,7 @@ impl DeviceProbe for GnmiProbe {
                 .collect::<Result<Vec<_>, _>>()?;
             let response = client
                 .read(&crate::sim_gnmi::GetRequest {
-                    paths: paths,
+                    paths,
                     data_type: crate::sim_gnmi::ControlDataType::All,
                     encoding: crate::sim_gnmi::ControlEncoding::JsonIetf,
                     ..Default::default()
@@ -1975,8 +1979,7 @@ fn data_response_netconf(response: &crate::client_netconf::RpcResponse) -> Optio
         return Some(node_xml_to_json(data));
     }
     let root = crate::sim_store::NodeXml::parse(&response.raw).ok()?;
-    root
-        .children
+    root.children
         .iter()
         .find(|child| child.name == "data")
         .map(node_xml_to_json)
@@ -2000,8 +2003,7 @@ fn rpc_edit_config_leaf(path: &str, value: &str, namespace_names: &str) -> Strin
 }
 
 fn escape_xml_attribute(text: &str) -> String {
-    text
-        .replace('&', "&amp;")
+    text.replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -2118,7 +2120,7 @@ fn hostname_profile_configuration(
         reason: e.to_string(),
     })?;
     let Some(parameters) = yaml
-        .pointer("/strategie_ecriture/commit_confirme")
+        .pointer("/write_strategy/confirmed_commit")
         .and_then(Value::as_object)
     else {
         return Ok(None);
@@ -2285,11 +2287,10 @@ impl DeviceProbe for NetconfProbe {
                 .map_err(|e| TestkitError::Transport {
                     reason: format!("lecture avant commit confirmé : {e}"),
                 })?;
-            let prior = data_response_netconf(&response_before).ok_or_else(|| {
-                TestkitError::Protocol {
+            let prior =
+                data_response_netconf(&response_before).ok_or_else(|| TestkitError::Protocol {
                     reason: "configuration absente avant commit confirmé".into(),
-                }
-            })?;
+                })?;
             let Some((chemin_hostname, namespace_names)) = self.hostname_profile.clone() else {
                 return Ok(ConfirmedCommitResult {
                     announcement: true,
@@ -2697,8 +2698,7 @@ impl ConformanceReport {
         }
         let v: Value =
             serde_json::from_str(text).map_err(|_| protocole("JSON de rapport invalide"))?;
-        if v.get("version_format").and_then(Value::as_u64)
-            != Some(u64::from(VERSION_REPORT_FORMAT))
+        if v.get("version_format").and_then(Value::as_u64) != Some(u64::from(VERSION_REPORT_FORMAT))
         {
             return Err(protocole("version de rapport inconnue"));
         }
@@ -2798,8 +2798,7 @@ impl ConformanceReport {
             });
         }
         if SECRET_WORDS.iter().any(|m| {
-            text
-                .to_ascii_lowercase()
+            text.to_ascii_lowercase()
                 .contains(&format!("{m}:").to_ascii_lowercase())
         }) {
             return Err(TestkitError::Internal {
@@ -2868,7 +2867,11 @@ pub fn mask_secrets(text: &str, secrets: &[SecretGnmi]) -> String {
         if v.len() >= 6 {
             let enc_short = serde_json::to_string(v).unwrap_or_default();
             let percent = percent_encode(v);
-            for form in [v.to_string(), enc_short.trim_matches('"').to_string(), percent] {
+            for form in [
+                v.to_string(),
+                enc_short.trim_matches('"').to_string(),
+                percent,
+            ] {
                 if !form.is_empty() {
                     s = s.replace(&form, "***");
                 }
@@ -3148,7 +3151,8 @@ pub async fn execute_control(
             ok("aucun secret ni modèle interdit détecté".into())
         }
         KitControl::Kit03 => {
-            let caps = match limit(probe.capabilities(), options.control_timeout, "capacités").await {
+            let caps = match limit(probe.capabilities(), options.control_timeout, "capacités").await
+            {
                 Ok(x) => x,
                 Err(e) => return fail(e.to_string()),
             };
@@ -3261,10 +3265,7 @@ pub async fn execute_control(
                 }
                 if matches!(
                     control,
-                    KitControl::Kit06
-                        | KitControl::Kit07
-                        | KitControl::Kit08
-                        | KitControl::Kit13
+                    KitControl::Kit06 | KitControl::Kit07 | KitControl::Kit08 | KitControl::Kit13
                 ) && target.nature() != TargetNature::TestkitSimulator
                     && f.return_to_empty.is_none()
                 {
@@ -3307,13 +3308,16 @@ pub async fn execute_control(
                         Ok(v) => v,
                         Err(e) => return fail(e.to_string()),
                     };
-                    let during =
-                        match limit(probe.requests_received(), options.control_timeout, "journal")
-                            .await
-                        {
-                            Ok(v) => v,
-                            Err(e) => return fail(e.to_string()),
-                        };
+                    let during = match limit(
+                        probe.requests_received(),
+                        options.control_timeout,
+                        "journal",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => return fail(e.to_string()),
+                    };
                     if log_count(&during) > log_count(&before) {
                         return fail("l'affichage du plan a envoyé une écriture".into());
                     }
@@ -3354,13 +3358,16 @@ pub async fn execute_control(
                             "le plan utilisé diffère du plan affiché".to_string()
                         );
                     }
-                    let after =
-                        match limit(probe.requests_received(), options.control_timeout, "journal")
-                            .await
-                        {
-                            Ok(v) => v,
-                            Err(e) => fail_after_application!(e.to_string()),
-                        };
+                    let after = match limit(
+                        probe.requests_received(),
+                        options.control_timeout,
+                        "journal",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => fail_after_application!(e.to_string()),
+                    };
                     if let (Some(RequestSource::Gnmi(_)), Some(RequestSource::Gnmi(_))) =
                         (&before, &after)
                     {
@@ -3756,12 +3763,11 @@ pub async fn execute_control(
             }
             let silent_start = Instant::now();
             let response =
-                tokio::time::timeout(options.silent_timeout, server.sync_from(&access.name))
-                    .await;
+                tokio::time::timeout(options.silent_timeout, server.sync_from(&access.name)).await;
             let avail = server.available().await;
             let restored = probe.render_silent(false).await;
-            let expire =
-                matches!(response, Ok(Err(TestkitError::TimeoutExceeded { .. }))) || response.is_err();
+            let expire = matches!(response, Ok(Err(TestkitError::TimeoutExceeded { .. })))
+                || response.is_err();
             if restored.is_err()
                 || !expire
                 || silent_start.elapsed() > options.silent_timeout
@@ -4131,16 +4137,9 @@ pub fn compute_levels(
     partial: bool,
 ) -> (SupportLevel, Option<SupportLevel>, CertificationState) {
     if partial {
-        return (
-            SupportLevel::Community,
-            None,
-            CertificationState::NoneEntry,
-        );
+        return (SupportLevel::Community, None, CertificationState::NoneEntry);
     }
-    for c in KitControl::all()
-        .into_iter()
-        .filter(KitControl::mandatory)
-    {
+    for c in KitControl::all().into_iter().filter(KitControl::mandatory) {
         match checks.iter().find(|r| r.control == c) {
             Some(r) if r.verdict == Verdict::Failed => {
                 return (
@@ -4151,8 +4150,7 @@ pub fn compute_levels(
             }
             Some(r)
                 if r.verdict == Verdict::NotApplicable
-                    && r.reason_not_applicable
-                        != Some(NotApplicableReason::UndeclaredFunction) =>
+                    && r.reason_not_applicable != Some(NotApplicableReason::UndeclaredFunction) =>
             {
                 return (
                     SupportLevel::Community,
@@ -4287,8 +4285,8 @@ pub fn update_registry(
         && report.level_reached() == SupportLevel::Certified
     {
         let report_hash = report.fingerprint_proposed()?;
-        let mut entry = existing
-            .unwrap_or_else(|| registry_json_entry(report, SupportLevel::Community, None));
+        let mut entry =
+            existing.unwrap_or_else(|| registry_json_entry(report, SupportLevel::Community, None));
         if let Some(o) = entry.as_object_mut() {
             o.insert(
                 "fingerprint_profile".into(),
@@ -4308,9 +4306,7 @@ pub fn update_registry(
         }
         profiles.insert(name.clone(), entry);
     } else {
-        let level = report
-            .level_assigned()
-            .unwrap_or(SupportLevel::Community);
+        let level = report.level_assigned().unwrap_or(SupportLevel::Community);
         let report_json = mask_secrets(&report.to_json()?, &[]);
         let mut entry = registry_json_entry(report, level, Some(report_json));
         if matches!(
@@ -4343,11 +4339,7 @@ pub fn apply_human_signature(
     signature: &HumanSignature,
     authorized_signers: &[String],
 ) -> Result<(), TestkitError> {
-    if authorized_signers.is_empty()
-        || !authorized_signers
-            .iter()
-            .any(|s| s == &signature.signer)
-    {
+    if authorized_signers.is_empty() || !authorized_signers.iter().any(|s| s == &signature.signer) {
         return Err(TestkitError::Signature {
             reason: "signataire non autorisé".into(),
         });
@@ -4583,9 +4575,8 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
         b.apply
             .ok_or_else(|| fragment_error(file, "appliquer absent"))?,
     );
-    total = total.saturating_add(
-        apply.deletions.len() + apply.replacements.len() + apply.updates.len(),
-    );
+    total = total
+        .saturating_add(apply.deletions.len() + apply.replacements.len() + apply.updates.len());
     let ret = b.return_to_empty.map(ops_convert);
     let inv = b.invalid.map(ops_convert);
     total = total
@@ -4639,7 +4630,7 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
         description: b.description,
         origin: b.origin,
         namespaces: b.namespaces,
-        apply: apply,
+        apply,
         expected: expected_all,
         return_to_empty: ret,
         invalid: inv,
@@ -4792,11 +4783,7 @@ fn read_registry(path: &Path) -> Result<Value, TestkitError> {
     }
     Ok(v)
 }
-fn registry_json_entry(
-    r: &ConformanceReport,
-    level: SupportLevel,
-    json: Option<String>,
-) -> Value {
+fn registry_json_entry(r: &ConformanceReport, level: SupportLevel, json: Option<String>) -> Value {
     let success = r
         .checks()
         .iter()
@@ -5028,9 +5015,9 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     }
     let nd = match v.get("niveau_declare").and_then(Value::as_str) {
         None => None,
-        Some(s) => Some(
-            SupportLevel::from_text(s).ok_or_else(|| protocole("niveau déclaré invalide"))?,
-        ),
+        Some(s) => {
+            Some(SupportLevel::from_text(s).ok_or_else(|| protocole("niveau déclaré invalide"))?)
+        }
     };
     let measures = InformativeMeasures {
         reading_complete_ms: v
@@ -5291,9 +5278,7 @@ mod tests {
             })
         }
         fn read<'a>(&'a self, _: &'a [String]) -> FutureKit<'a, Value> {
-            let reading = self
-                .reads
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let reading = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move {
                 let mtu = if reading == 1 { 9000 } else { 1500 };
                 Ok(
@@ -5467,7 +5452,7 @@ mod tests {
             );
             return;
         }
-        use crate::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+        use crate::sim_behaviors::{Effect, Failure, Repetition, Trigger};
         use crate::sim_netconf::{Authentication, ConfigSimulator, ModuleYang, Simulator};
         use crate::sim_store::{NodeXml, TagError};
 
@@ -5501,9 +5486,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config)
-            .await
-            .expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -5532,13 +5515,9 @@ mod tests {
         .expect("profil KIT-09");
         let profile = ProfilePath::new(&folder);
         let seen = SeenProfile::read(&profile).expect("profil lu");
-        let probe = NetconfProbe::new_for_profile(
-            access,
-            TargetNature::ImageBuilder,
-            None,
-            &profile,
-        )
-        .expect("sonde NETCONF");
+        let probe =
+            NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile)
+                .expect("sonde NETCONF");
         let target = VerificationTarget::ImageBuilder {
             image: "fixture".into(),
             access: probe.access().clone(),
@@ -5659,9 +5638,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config)
-            .await
-            .expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -6032,10 +6009,7 @@ mod tests {
                     .expect("YAML valide");
             let entry = &registry["profiles"]["fixture"];
             assert_eq!(entry["level"], niveau_attendu);
-            assert_eq!(
-                entry.get("signature_humaine").is_some(),
-                signature_attendue
-            );
+            assert_eq!(entry.get("signature_humaine").is_some(), signature_attendue);
             std::fs::remove_dir_all(folder).expect("nettoyage");
         }
     }
@@ -6322,16 +6296,12 @@ mod tests {
 
     #[tokio::test]
     async fn probe_gnmi_external_queries_real_simulator() {
-        use crate::sim_gnmi::{
-            ConfigGnmiSimulator, FixtureTls, OptionsFixtureTls, GnmiSimulator,
-        };
+        use crate::sim_gnmi::{ConfigGnmiSimulator, FixtureTls, GnmiSimulator, OptionsFixtureTls};
 
         let fixture =
             FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS générée");
         let config = ConfigGnmiSimulator::new_value("sonde-conformite", fixture.identity_server());
-        let sim = GnmiSimulator::start(config)
-            .await
-            .expect("simulateur gNMI");
+        let sim = GnmiSimulator::start(config).await.expect("simulateur gNMI");
         let mut access = DeviceAccess::new(
             "sonde-conformite",
             TargetTransport::Gnmi,
@@ -6392,9 +6362,7 @@ mod tests {
             )
             .expect("configuration avec hostname"),
         ));
-        let sim = Simulator::start(config)
-            .await
-            .expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
         let mut access = DeviceAccess::new(
             "sonde-conformite-netconf",
             TargetTransport::Netconf,
@@ -6418,13 +6386,9 @@ mod tests {
         )
         .expect("profil KIT-09");
         let profile_path = ProfilePath::new(&folder_profile);
-        let probe = NetconfProbe::new_for_profile(
-            access,
-            TargetNature::ImageBuilder,
-            None,
-            &profile_path,
-        )
-        .expect("sonde NETCONF externe");
+        let probe =
+            NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile_path)
+                .expect("sonde NETCONF externe");
         let caps = probe.capabilities().await.expect("hello NETCONF");
         assert!(
             caps.capabilities
@@ -6490,9 +6454,7 @@ mod tests {
             )
             .expect("configuration avec hostname"),
         ));
-        let sim = Simulator::start(config)
-            .await
-            .expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
         let mut access = DeviceAccess::new(
             "hostname-restauration",
             TargetTransport::Netconf,
@@ -6520,13 +6482,9 @@ mod tests {
         )
         .expect("profil KIT-09");
         let profile = ProfilePath::new(&folder);
-        let probe = NetconfProbe::new_for_profile(
-            access,
-            TargetNature::ImageBuilder,
-            None,
-            &profile,
-        )
-        .expect("sonde NETCONF");
+        let probe =
+            NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile)
+                .expect("sonde NETCONF");
         let seen = SeenProfile::read(&profile).expect("profil lu");
         let target = VerificationTarget::ImageBuilder {
             image: "fixture".into(),

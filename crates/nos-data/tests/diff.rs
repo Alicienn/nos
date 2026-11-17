@@ -9,16 +9,15 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::{DataTree, Position};
-use nos_data::path::{DataPath, Predicate};
-use nos_data::diff::{Change, Difference, ChangeKind, DiffSummary, apply, diff};
+use nos_data::diff::{Change, ChangeKind, DiffSummary, Difference, apply, diff};
 use nos_data::errors::DataError;
 use nos_data::merge::{
-    Edition, OperationKind, Insertion, NodeEdition, DefaultOperation, Deletion,
-    apply_edition,
+    DefaultOperation, Deletion, Edition, Insertion, NodeEdition, OperationKind, apply_edition,
 };
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::{DataTree, Position};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_DATA: &str = r#"
 module t-donnees {
@@ -338,7 +337,10 @@ fn s02() -> (DataTree, DataTree) {
 }
 
 fn s04() -> (DataTree, DataTree) {
-    (tree_abbrev(&[(mtu_of("a"), "1400")]), tree_abbrev(&[(mtu_of("a"), "9000")]))
+    (
+        tree_abbrev(&[(mtu_of("a"), "1400")]),
+        tree_abbrev(&[(mtu_of("a"), "9000")]),
+    )
 }
 
 fn s05() -> (DataTree, DataTree) {
@@ -366,10 +368,7 @@ fn s11() -> (DataTree, DataTree) {
 }
 
 fn s12a() -> (DataTree, DataTree) {
-    (
-        groups("a", &["x", "y", "z"]),
-        groups("a", &["z", "x", "y"]),
-    )
+    (groups("a", &["x", "y", "z"]), groups("a", &["z", "x", "y"]))
 }
 
 fn s12b() -> (DataTree, DataTree) {
@@ -593,10 +592,7 @@ fn d08_system_order_ignored() {
 #[test]
 fn d09_move_unique() {
     let (a, b) = s09();
-    assert_eq!(
-        changes(&a, &b),
-        vec![moved(&r(2), pos_r(3), pos_r(5))]
-    );
+    assert_eq!(changes(&a, &b), vec![moved(&r(2), pos_r(3), pos_r(5))]);
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
@@ -727,7 +723,11 @@ fn changes_d17(a: &DataTree, b: &DataTree) -> Vec<Change> {
             DataValue::Chain("alpha".to_owned()),
             DataValue::Chain("beta".to_owned()),
         ),
-        modified(&mtu_of("a"), DataValue::Uint16(1400), DataValue::Uint16(9000)),
+        modified(
+            &mtu_of("a"),
+            DataValue::Uint16(1400),
+            DataValue::Uint16(9000),
+        ),
         created(b, &format!("{}/t-aug:cout", i("a")), None),
         deleted(a, &i("b"), None),
         created(b, &i("c"), None),
@@ -794,7 +794,10 @@ fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
     };
     assert_eq!(err.netconf_label(), "operation-failed");
     match err {
-        DataError::Conflict { path: cur_path, reason } => {
+        DataError::Conflict {
+            path: cur_path,
+            reason,
+        } => {
             assert_eq!(cur_path, p(path));
             assert!(!reason.is_empty());
         }
@@ -1034,7 +1037,10 @@ fn d26_complexity() {
             DataValue::Uint16(9000)
         )]
     );
-    assert!(duration < Duration::from_secs(5), "diff trop lent : {duration:?}");
+    assert!(
+        duration < Duration::from_secs(5),
+        "diff trop lent : {duration:?}"
+    );
     // (b) list `rule` of 10,000 entries, the 5000th goes last.
     let all: Vec<u32> = (1..=10_000).collect();
     let mut moved_b: Vec<u32> = all.iter().copied().filter(|k| *k != 5000).collect();
@@ -1048,7 +1054,10 @@ fn d26_complexity() {
         d.changes().to_vec(),
         vec![moved(&r(5000), pos_r(5001), Position::Last)]
     );
-    assert!(duration < Duration::from_secs(5), "diff trop lent : {duration:?}");
+    assert!(
+        duration < Duration::from_secs(5),
+        "diff trop lent : {duration:?}"
+    );
 }
 
 // exigence: RFC7950-8.1-MUST-8
@@ -1067,13 +1076,7 @@ fn d27_edition_choice_deletions_first() {
     assert_eq!(
         e.roots,
         entry(vec![
-            nd(
-                &vlan,
-                None,
-                Some(OperationKind::Erasure),
-                None,
-                Vec::new()
-            ),
+            nd(&vlan, None, Some(OperationKind::Erasure), None, Vec::new()),
             nd(&vlans(20), u16v(20), None, None, Vec::new()),
             nd(&vlans(30), u16v(30), None, None, Vec::new()),
         ])

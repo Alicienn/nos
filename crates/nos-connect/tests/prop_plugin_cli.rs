@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::plugin_cli::{
-    CliSessionRules, SessionCli, SupervisedCliSession, TransportCli, mask_line,
-    clean_output,
+    CliSessionRules, SessionCli, SupervisedCliSession, TransportCli, clean_output, mask_line,
 };
 use proptest::prelude::*;
 

@@ -10,21 +10,19 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
-use nos_services::preview::{
-    PreviewFormat, PreviewOptions, make_preview,
-};
+use nos_services::preview::{PreviewFormat, PreviewOptions, make_preview};
 use nos_services::servicepoint::{
-    CallbackContext, ExternalCallbackError, FutureCallback, ExternalServiceCallback, ServicePointRegistry,
-    CallbackResult,
+    CallbackContext, CallbackResult, ExternalCallbackError, ExternalServiceCallback,
+    FutureCallback, ServicePointRegistry,
 };
 use nos_services::template::evaluation::SchemasProvider;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const NS_DEVICE: &str = "urn:nos:wp616t:eq";
@@ -176,8 +174,7 @@ fn configs(values: &Values) -> DevicesState {
 }
 
 fn leaf(tree: &DataTree, name: &str) -> Option<String> {
-    tree
-        .obtain(&path(&format!("/{MOD_DEVICE}:conf/{name}")))
+    tree.obtain(&path(&format!("/{MOD_DEVICE}:conf/{name}")))
         .and_then(|v| v.value().map(|x| x.canonical_form()))
 }
 

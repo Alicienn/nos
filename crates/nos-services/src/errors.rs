@@ -17,8 +17,8 @@
 
 use std::fmt;
 
-use nos_data::path::DataPath;
 use nos_data::errors::{DataError, XPathError};
+use nos_data::path::DataPath;
 use nos_txn::errors::TxnError;
 use thiserror::Error;
 

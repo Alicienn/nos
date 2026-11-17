@@ -5,18 +5,18 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use nos_data::tree::DataTree;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::diff::diff;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::cycle::{CycleServices, CycleEntry};
+use nos_services::cycle::{CycleEntry, CycleServices};
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
 use nos_services::recalculation::RecalculationEngine;
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::OperationTemplate;
 use nos_services::template::evaluation::DeviceEffect;
-use nos_services::template::evaluation::{TemplateContext, Effects, SchemasProvider};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_services::template::evaluation::{Effects, SchemasProvider, TemplateContext};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const FLEET: usize = 500;
 const LINES_PER_DEVICE: usize = 200;
@@ -170,7 +170,10 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
         )])
     };
     registry
-        .record(POINT, Implementation::Callback(Arc::new(Callback { targets })))
+        .record(
+            POINT,
+            Implementation::Callback(Arc::new(Callback { targets })),
+        )
         .unwrap_or_else(|error| panic!("point de service invalide : {error}"));
     let cycle = CycleServices::new(registry, provider);
 
@@ -234,11 +237,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
         }
         let mut memory_configs = DevicesState::new();
         memory
-            .record(
-                &instance,
-                &mut memory_configs,
-                &Effects::new(Vec::new()),
-            )
+            .record(&instance, &mut memory_configs, &Effects::new(Vec::new()))
             .unwrap_or_else(|error| panic!("mémoire invalide : {error}"));
     }
     World {

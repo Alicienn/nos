@@ -13,18 +13,18 @@ use std::sync::{Arc, OnceLock};
 
 use nos_connect::netconf_client::Capabilities;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::DataTree;
-use nos_data::path::{DataPath, Predicate};
 use nos_data::codec_xml::{
     DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_edition_xml,
 };
 use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
 use nos_data::diff::diff;
 use nos_data::merge::{NodeEdition, apply_edition};
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::DataTree;
 use nos_devices::drifts::compare;
-use nos_store::engine::{ConfigStored, DeviceId, CommitNumber};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId};
 use nos_txn::plan::{Plan, compute_plan};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const T_PLAN: &str = r#"
@@ -272,11 +272,7 @@ fn stored(a: &DataTree) -> ConfigStored {
     }
 }
 
-fn compute(
-    a: &DataTree,
-    b: &DataTree,
-    r: &EffectiveSettings,
-) -> Result<Plan, TestCaseError> {
+fn compute(a: &DataTree, b: &DataTree, r: &EffectiveSettings) -> Result<Plan, TestCaseError> {
     let id = DeviceId::new("r1").map_err(failure)?;
     compute_plan(&id, &stored(a), b, r).map_err(failure)
 }
@@ -299,11 +295,7 @@ fn trees(c: &Case) -> (DataTree, DataTree) {
 }
 
 /// Checks minimality on the edit's nodes (recursive).
-fn minimal(
-    nodes: &[NodeEdition],
-    na: &DataTree,
-    count: &DataTree,
-) -> Result<(), TestCaseError> {
+fn minimal(nodes: &[NodeEdition], na: &DataTree, count: &DataTree) -> Result<(), TestCaseError> {
     for n in nodes {
         if let Some(v) = &n.value {
             let is_key = match (n.path.parent(), n.path.last_step()) {

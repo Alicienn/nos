@@ -65,10 +65,10 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::library::ModuleSet;
-use crate::errors::YangError;
 use crate::binding::{self, Link};
-use crate::schema::{NodeSchema, Schema, LeafType, CanonicalValue, is_identifier};
+use crate::errors::YangError;
+use crate::library::ModuleSet;
+use crate::schema::{CanonicalValue, LeafType, NodeSchema, Schema, is_identifier};
 
 /// Maximum size of a module text: 64 MiB (WP101 contract §2 amended 16/11/2026: nokia-conf of SR OS 25 exceeds 16 MiB).
 pub(crate) const MODULE_SIZE_MAX: usize = 64 * 1024 * 1024;
@@ -124,10 +124,10 @@ pub enum VersionYang {
 /// revision or "implemented" state gives a different fingerprint.
 ///
 /// ```
-/// use nos_yang::contexte::EmpreinteSchema;
-/// let e = EmpreinteSchema::depuis_octets([0xAB; 32]);
+/// use nos_yang::context::SchemaFingerprint;
+/// let e = SchemaFingerprint::from_bytes([0xAB; 32]);
 /// assert_eq!(e.to_string(), "ab".repeat(32));
-/// assert_eq!(e.octets(), [0xAB; 32]);
+/// assert_eq!(e.bytes(), [0xAB; 32]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SchemaFingerprint([u8; 32]);
@@ -458,7 +458,11 @@ impl ContextBuilder {
                 continue;
             }
             let mut revisions: Vec<String> = Vec::new();
-            for other in self.requests.iter().filter(|a| a.name == d.name && !a.wildcard) {
+            for other in self
+                .requests
+                .iter()
+                .filter(|a| a.name == d.name && !a.wildcard)
+            {
                 let r = other
                     .revision
                     .clone()
@@ -682,11 +686,7 @@ impl ContextBuilder {
     /// use nos_yang::context::ContextBuilder;
     /// let _c = ContextBuilder::new().activate_features("ex-option", &["encryption"]);
     /// ```
-    pub fn activate_features(
-        mut self,
-        module: &str,
-        features: &[&str],
-    ) -> ContextBuilder {
+    pub fn activate_features(mut self, module: &str, features: &[&str]) -> ContextBuilder {
         let f = self.functions_of(module);
         for name in features {
             if !f.names.iter().any(|n| n == name) {
@@ -1057,7 +1057,11 @@ pub(crate) fn compute_fingerprint(modules: &[ModuleFingerprint<'_>]) -> SchemaFi
     let mut text = String::from("nos-yang-empreinte-v1\n");
     for m in sort {
         let revision = m.revision.filter(|r| !r.is_empty()).unwrap_or("-");
-        let state = if m.implemented { "implemente" } else { "import" };
+        let state = if m.implemented {
+            "implemente"
+        } else {
+            "import"
+        };
         text.push_str(&format!("module {} {revision} {state}\n", m.name));
         let mut features: Vec<&String> = m.features.iter().collect();
         features.sort();
@@ -1297,7 +1301,8 @@ impl<'a> Lexer<'a> {
                 for (i, cur_path) in remains.char_indices() {
                     let comment_start =
                         remains[i..].starts_with("//") || remains[i..].starts_with("/*");
-                    if matches!(cur_path, ' ' | '\t' | '\r' | '\n' | ';' | '{' | '}') || comment_start
+                    if matches!(cur_path, ' ' | '\t' | '\r' | '\n' | ';' | '{' | '}')
+                        || comment_start
                     {
                         break;
                     }
@@ -1487,8 +1492,7 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         ));
     }
     let revision = more_recent_entry(
-        root
-            .children
+        root.children
             .iter()
             .filter(|e| e.keyword == "revision")
             .filter_map(|e| e.argument.clone()),
@@ -1781,7 +1785,10 @@ mod tests {
             revision: Some(""),
             ..base
         };
-        assert_eq!(compute_fingerprint(&[without]), compute_fingerprint(&[empty_rev]));
+        assert_eq!(
+            compute_fingerprint(&[without]),
+            compute_fingerprint(&[empty_rev])
+        );
         // Features are sorted.
         let ab = vec!["a".to_owned(), "b".to_owned()];
         let ba = vec!["b".to_owned(), "a".to_owned()];
@@ -1986,8 +1993,7 @@ mod tests {
 
     #[test]
     fn builder_rejects_null_size_and_sub_module() {
-        let r = ContextBuilder::new()
-            .add_module_text("module a\0b { }", FormatSource::Yang);
+        let r = ContextBuilder::new().add_module_text("module a\0b { }", FormatSource::Yang);
         assert!(matches!(r, Err(YangError::Syntax { .. })));
         let huge = " ".repeat(MODULE_SIZE_MAX + 1);
         let r = ContextBuilder::new().add_module_text(&huge, FormatSource::Yang);
@@ -2029,11 +2035,7 @@ mod tests {
             );
         }
         let long = "a".repeat(NAME_MAX_LENGTH + 1);
-        assert!(
-            ContextBuilder::new()
-                .load_module(&long, None)
-                .is_err()
-        );
+        assert!(ContextBuilder::new().load_module(&long, None).is_err());
         assert!(
             ContextBuilder::new()
                 .load_module(&"a".repeat(NAME_MAX_LENGTH), None)
@@ -2081,8 +2083,7 @@ mod tests {
 
     #[test]
     fn search_paths_verified() {
-        let c =
-            ContextBuilder::new().search_path(Path::new("/chemin/qui/n/existe/pas"));
+        let c = ContextBuilder::new().search_path(Path::new("/chemin/qui/n/existe/pas"));
         match c.verify_paths() {
             Err(YangError::Io { path, message }) => {
                 assert_eq!(path, Path::new("/chemin/qui/n/existe/pas"));

@@ -17,11 +17,11 @@
 //! (`BRIEF-SIG-1`). Each transition is written with its audit entry in a single commit.
 //!
 //! ```
-//! use nos_txn::propositions::StatutProposition;
+//! use nos_txn::proposals::ProposalStatus;
 //!
-//! assert!(StatutProposition::Deployee.est_final());
-//! assert!(!StatutProposition::Approuvee.est_final());
-//! assert_eq!(StatutProposition::EnRevue.to_string(), "en-revue");
+//! assert!(ProposalStatus::Deployed.is_final());
+//! assert!(!ProposalStatus::Approved.is_final());
+//! assert_eq!(ProposalStatus::InReview.to_string(), "en-revue");
 //! ```
 
 use std::collections::BTreeMap;
@@ -33,13 +33,13 @@ use sha2::{Digest, Sha256};
 
 use nos_connect::netconf_client::Connector;
 use nos_store::audit::{ActorIdentity, AuditLog};
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 use nos_store::git_export::ExportGit;
-use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
 
 use crate::errors::ProposalError;
 use crate::plan::{ModificationTarget, PlanFingerprint};
-use crate::rules::{PermissionControl, Waiver, RuleSet, RuleVerdict};
-use crate::transaction::{TransactionContext, DeviceProvider, PlanTransaction};
+use crate::rules::{PermissionControl, RuleSet, RuleVerdict, Waiver};
+use crate::transaction::{DeviceProvider, PlanTransaction, TransactionContext};
 use crate::waves::{WavesReport, WavesStrategy};
 
 type ProposalCache = BTreeMap<(usize, ProposalIdentifier), Proposal>;
@@ -87,10 +87,7 @@ fn add_text(output: &mut Vec<u8>, text: &str) -> Result<(), ProposalError> {
     add_bytes(output, text.as_bytes())
 }
 
-fn add_identity(
-    output: &mut Vec<u8>,
-    identity: &ActorIdentity,
-) -> Result<(), ProposalError> {
+fn add_identity(output: &mut Vec<u8>, identity: &ActorIdentity) -> Result<(), ProposalError> {
     add_text(output, &identity.user)?;
     add_text(output, &format!("{:?}", identity.listener))?;
     match identity.source_address {
@@ -120,23 +117,19 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
     add_text(&mut output, &proposal.title)?;
     add_identity(&mut output, &proposal.author)?;
     output.extend_from_slice(&proposal.created_on.0.to_le_bytes());
-    let modification_count =
-        u32::try_from(proposal.content.modifications.len()).map_err(|_| {
-            ProposalError::LimitExceeded {
-                field: "modifications".to_owned(),
-                maximum: u32::MAX as usize,
-            }
-        })?;
+    let modification_count = u32::try_from(proposal.content.modifications.len()).map_err(|_| {
+        ProposalError::LimitExceeded {
+            field: "modifications".to_owned(),
+            maximum: u32::MAX as usize,
+        }
+    })?;
     output.extend_from_slice(&modification_count.to_le_bytes());
     for (device, target) in &proposal.content.modifications {
         add_text(&mut output, device.as_str())?;
         match target {
             ModificationTarget::Wanted(tree) => {
                 output.push(0);
-                add_text(
-                    &mut output,
-                    &encoder_xml(tree, &EncodingOptions::default()),
-                )?;
+                add_text(&mut output, &encoder_xml(tree, &EncodingOptions::default()))?;
             }
             ModificationTarget::Edition(edition) => {
                 output.push(1);
@@ -173,12 +166,11 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
             }
             add_text(&mut output, &plan.token)?;
             output.extend_from_slice(&plan.decision_timeout.as_nanos().to_le_bytes());
-            let device_count = u32::try_from(plan.devices.len()).map_err(|_| {
-                ProposalError::LimitExceeded {
+            let device_count =
+                u32::try_from(plan.devices.len()).map_err(|_| ProposalError::LimitExceeded {
                     field: "equipements_plan".to_owned(),
                     maximum: u32::MAX as usize,
-                }
-            })?;
+                })?;
             output.extend_from_slice(&device_count.to_le_bytes());
             for device in &plan.devices {
                 add_text(&mut output, &device.plan.device.to_string())?;
@@ -198,30 +190,25 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
         }
         None => output.push(0),
     }
-    let verdict_count = u32::try_from(proposal.verdicts.len()).map_err(|_| {
-        ProposalError::LimitExceeded {
+    let verdict_count =
+        u32::try_from(proposal.verdicts.len()).map_err(|_| ProposalError::LimitExceeded {
             field: "verdicts".to_owned(),
             maximum: u32::MAX as usize,
-        }
-    })?;
+        })?;
     output.extend_from_slice(&verdict_count.to_le_bytes());
     for verdict in &proposal.verdicts {
         add_text(&mut output, &verdict.rule)?;
         output.push(verdict.issue as u8);
-        let violation_count = u32::try_from(verdict.violations.len()).map_err(|_| {
-            ProposalError::LimitExceeded {
+        let violation_count =
+            u32::try_from(verdict.violations.len()).map_err(|_| ProposalError::LimitExceeded {
                 field: "violations".to_owned(),
                 maximum: u32::MAX as usize,
-            }
-        })?;
+            })?;
         output.extend_from_slice(&violation_count.to_le_bytes());
         for violation in &verdict.violations {
             add_text(
                 &mut output,
-                violation
-                    .device
-                    .as_ref()
-                    .map_or("", DeviceId::as_str),
+                violation.device.as_ref().map_or("", DeviceId::as_str),
             )?;
             add_text(&mut output, violation.path.as_deref().unwrap_or(""))?;
             add_text(&mut output, &violation.explanation)?;
@@ -243,12 +230,11 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
             output.push(0);
         }
     }
-    let comment_count = u32::try_from(proposal.comments.len()).map_err(|_| {
-        ProposalError::LimitExceeded {
+    let comment_count =
+        u32::try_from(proposal.comments.len()).map_err(|_| ProposalError::LimitExceeded {
             field: "commentaires".to_owned(),
             maximum: COMMENTS_MAX,
-        }
-    })?;
+        })?;
     if proposal.comments.len() > COMMENTS_MAX {
         return Err(ProposalError::LimitExceeded {
             field: "commentaires".to_owned(),
@@ -294,12 +280,11 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
             None => output.push(0),
         }
     }
-    let waiver_count = u32::try_from(proposal.waivers.len()).map_err(|_| {
-        ProposalError::LimitExceeded {
+    let waiver_count =
+        u32::try_from(proposal.waivers.len()).map_err(|_| ProposalError::LimitExceeded {
             field: "derogations".to_owned(),
             maximum: u32::MAX as usize,
-        }
-    })?;
+        })?;
     output.extend_from_slice(&waiver_count.to_le_bytes());
     for waiver in &proposal.waivers {
         add_text(&mut output, &waiver.rule)?;
@@ -334,8 +319,7 @@ fn record_proposal(
     use nos_store::audit::{AuditEvent, EventKind};
     use nos_store::engine::{DeviceChange, NewCommit};
 
-    let mut event =
-        AuditEvent::new(timestamp, actor.clone(), EventKind::Proposal);
+    let mut event = AuditEvent::new(timestamp, actor.clone(), EventKind::Proposal);
     event.details.push(details.to_owned());
     let commit = NewCommit {
         author: actor.user.clone(),
@@ -436,15 +420,10 @@ fn rules_context<'a, C: Connector>(
     let (mode, mut devices) = if let Some((_, context)) = &ctx.rules {
         (context.mode, context.devices.clone())
     } else {
-        (
-            crate::rules::DeploymentMode::CommitDirect,
-            BTreeMap::new(),
-        )
+        (crate::rules::DeploymentMode::CommitDirect, BTreeMap::new())
     };
     for device in &plan.devices {
-        devices
-            .entry(device.plan.device.clone())
-            .or_default();
+        devices.entry(device.plan.device.clone()).or_default();
     }
     crate::rules::RuleContext {
         actor: Some(actor),
@@ -467,11 +446,7 @@ fn creation_contains_protected_path(
     if pattern.text().contains('$') && variables.is_empty() {
         return true;
     }
-    let Some(pe) = violation
-        .device
-        .as_ref()
-        .and_then(|id| plan.plan_of(id))
-    else {
+    let Some(pe) = violation.device.as_ref().and_then(|id| plan.plan_of(id)) else {
         return true;
     };
     let Some(change) = violation
@@ -480,10 +455,7 @@ fn creation_contains_protected_path(
     else {
         return true;
     };
-    if !matches!(
-        change.kind,
-        nos_data::diff::ChangeKind::Created { .. }
-    ) {
+    if !matches!(change.kind, nos_data::diff::ChangeKind::Created { .. }) {
         return true;
     }
     let root = change.path.to_string();
@@ -536,8 +508,7 @@ fn evaluate_verdicts<C: Connector>(
         }
     }
     for waiver in waivers {
-        let waiver_context =
-            rules_context(workflow, ctx, plan, &waiver.actor, wave_strategy);
+        let waiver_context = rules_context(workflow, ctx, plan, &waiver.actor, wave_strategy);
         let checks = workflow
             .rules
             .evaluate_with_waivers(plan, &waiver_context, std::slice::from_ref(waiver))
@@ -662,6 +633,12 @@ impl ProposalIdentifier {
     /// The value.
     pub fn value(&self) -> u64 {
         self.0
+    }
+}
+
+impl Default for ProposalIdentifier {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -989,35 +966,26 @@ impl WorkflowProposal {
         title: &str,
         now: Timestamp,
     ) -> Result<Proposal, ProposalError> {
-        let files = export
-            .read_branch(branch)
-            .map_err(ProposalError::Git)?;
+        let files = export.read_branch(branch).map_err(ProposalError::Git)?;
         for path in files.files.keys().chain(files.deleted_items.iter()) {
             if path.starts_with("services/") {
-                return Err(ProposalError::ServiceNotTakenOver {
-                    path: path.clone(),
-                });
+                return Err(ProposalError::ServiceNotTakenOver { path: path.clone() });
             }
             if !path.starts_with("equipements/") {
-                return Err(ProposalError::FileOutOfTree {
-                    path: path.clone(),
-                });
+                return Err(ProposalError::FileOutOfTree { path: path.clone() });
             }
         }
         let mut modifications = BTreeMap::new();
         for (path, bytes) in &files.files {
             let name = device_file_name(path)?;
-            let device = DeviceId::new(name).map_err(|_| {
-                ProposalError::FileOutOfTree {
-                    path: path.clone(),
-                }
-            })?;
+            let device = DeviceId::new(name)
+                .map_err(|_| ProposalError::FileOutOfTree { path: path.clone() })?;
             let record = nos_devices::inventory::Inventory::on(&self.store)
                 .obtain(&device)
                 .map_err(|error| {
-                    ProposalError::Application(Box::new(crate::errors::TxnError::Device(
-                        Box::new(error),
-                    )))
+                    ProposalError::Application(Box::new(crate::errors::TxnError::Device(Box::new(
+                        error,
+                    ))))
                 })?
                 .ok_or_else(|| ProposalError::InvalidPlan {
                     reason: format!("équipement {name} absent de l'inventaire"),
@@ -1037,17 +1005,14 @@ impl WorkflowProposal {
         }
         for path in &files.deleted_items {
             let name = device_file_name(path)?;
-            let device = DeviceId::new(name).map_err(|_| {
-                ProposalError::FileOutOfTree {
-                    path: path.clone(),
-                }
-            })?;
+            let device = DeviceId::new(name)
+                .map_err(|_| ProposalError::FileOutOfTree { path: path.clone() })?;
             let record = nos_devices::inventory::Inventory::on(&self.store)
                 .obtain(&device)
                 .map_err(|error| {
-                    ProposalError::Application(Box::new(crate::errors::TxnError::Device(
-                        Box::new(error),
-                    )))
+                    ProposalError::Application(Box::new(crate::errors::TxnError::Device(Box::new(
+                        error,
+                    ))))
                 })?
                 .ok_or_else(|| ProposalError::InvalidPlan {
                     reason: format!("équipement {name} absent de l'inventaire"),
@@ -1137,9 +1102,7 @@ impl WorkflowProposal {
         let mut p = self.read(id)?;
         if !matches!(
             p.status,
-            ProposalStatus::Draft
-                | ProposalStatus::ComputedPlan
-                | ProposalStatus::InReview
+            ProposalStatus::Draft | ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
             return Err(invalid_state(
                 "brouillon, plan-calculé ou en-revue",
@@ -1152,8 +1115,7 @@ impl WorkflowProposal {
                 .modify(eq.clone(), target.clone())
                 .map_err(|e| ProposalError::Application(Box::new(e)))?;
         }
-        let options =
-            crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
+        let options = crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
         let plan = transaction
             .schedule(ctx, &options)
             .map_err(|e| ProposalError::Application(Box::new(e)))?;
@@ -1271,11 +1233,7 @@ impl WorkflowProposal {
     /// # Errors
     ///
     /// `Absent`, `InvalidState`, `Rules`, `Audit`, `Storage`.
-    pub fn waive(
-        &self,
-        id: ProposalIdentifier,
-        waiver: Waiver,
-    ) -> Result<Proposal, ProposalError> {
+    pub fn waive(&self, id: ProposalIdentifier, waiver: Waiver) -> Result<Proposal, ProposalError> {
         let mut p = self.read(id)?;
         if !matches!(
             p.status,
@@ -1326,7 +1284,10 @@ impl WorkflowProposal {
         if validator.user == p.author.user {
             return Err(ProposalError::SelfApprovalForbidden);
         }
-        if !self.permissions.authorized(&validator, PERMISSION_VALIDATION) {
+        if !self
+            .permissions
+            .authorized(&validator, PERMISSION_VALIDATION)
+        {
             return Err(ProposalError::InsufficientPermissions {
                 user: validator.user.clone(),
                 permission: PERMISSION_VALIDATION.to_owned(),
@@ -1336,11 +1297,12 @@ impl WorkflowProposal {
             .plan
             .as_ref()
             .ok_or_else(|| invalid_state("plan calculé", p.status))?;
-        let verdicts =
-            verdicts_for_approval(self, plan, &p.verdicts, &p.waivers, &p.author)?;
+        let verdicts = verdicts_for_approval(self, plan, &p.verdicts, &p.waivers, &p.author)?;
         let blocked_ones = crate::rules::blocking_rules(&verdicts);
         if !blocked_ones.is_empty() {
-            return Err(ProposalError::BlockedByRule { rules: blocked_ones });
+            return Err(ProposalError::BlockedByRule {
+                rules: blocked_ones,
+            });
         }
         p.verdicts = verdicts;
         p.status = ProposalStatus::Approved;
@@ -1425,8 +1387,7 @@ impl WorkflowProposal {
                 .modify(device.clone(), target.clone())
                 .map_err(|error| ProposalError::Application(Box::new(error)))?;
         }
-        let options =
-            crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
+        let options = crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
         let plan = transaction
             .schedule(ctx, &options)
             .map_err(|error| ProposalError::Application(Box::new(error)))?;
@@ -1449,16 +1410,12 @@ impl WorkflowProposal {
         )?;
         let blocked_ones = crate::rules::blocking_rules(&p.verdicts);
         if !blocked_ones.is_empty() {
-            return Err(ProposalError::BlockedByRule { rules: blocked_ones });
+            return Err(ProposalError::BlockedByRule {
+                rules: blocked_ones,
+            });
         }
         p.status = ProposalStatus::InDeployment;
-        p = record_proposal(
-            self,
-            p,
-            &actor,
-            ctx.clock.now(),
-            "début déploiement",
-        )?;
+        p = record_proposal(self, p, &actor, ctx.clock.now(), "début déploiement")?;
         let options = crate::transaction::OptionsTransaction {
             fingerprint_expected: Some(plan.fingerprint),
             ..crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title)
@@ -1467,13 +1424,7 @@ impl WorkflowProposal {
             Ok(r) => r,
             Err(error) => {
                 p.status = ProposalStatus::Unsuccessful;
-                record_proposal(
-                    self,
-                    p,
-                    &actor,
-                    ctx.clock.now(),
-                    "échec déploiement",
-                )?;
+                record_proposal(self, p, &actor, ctx.clock.now(), "échec déploiement")?;
                 return Err(ProposalError::Application(Box::new(error)));
             }
         };
@@ -1496,13 +1447,7 @@ impl WorkflowProposal {
         };
         p.status = ProposalStatus::Deployed;
         p.commit_deployment = commit;
-        record_proposal(
-            self,
-            p,
-            &actor,
-            ctx.clock.now(),
-            "déploiement terminé",
-        )?;
+        record_proposal(self, p, &actor, ctx.clock.now(), "déploiement terminé")?;
         Ok(DeploymentReport::Direct { commit })
     }
 }
@@ -1605,16 +1550,8 @@ mod tests {
             id.to_string().parse::<ProposalIdentifier>(),
             Ok(reread_entry) if reread_entry == id
         ));
-        assert!(
-            "P-000000000000002a"
-                .parse::<ProposalIdentifier>()
-                .is_err()
-        );
-        assert!(
-            "p-000000000000002A"
-                .parse::<ProposalIdentifier>()
-                .is_err()
-        );
+        assert!("P-000000000000002a".parse::<ProposalIdentifier>().is_err());
+        assert!("p-000000000000002A".parse::<ProposalIdentifier>().is_err());
     }
 
     // exigence: BRIEF-SIG-3
@@ -1637,8 +1574,7 @@ mod tests {
             fn schema(
                 &self,
                 _: &nos_devices::inventory::Device,
-            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError>
-            {
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
                 Err(crate::errors::TxnError::EmptyTransaction)
             }
             fn settings(
@@ -1895,13 +1831,7 @@ mod tests {
         };
         let id = proposal.id;
         let author = proposal.author.clone();
-        let stored = record_proposal(
-            &workflow,
-            proposal,
-            &author,
-            Timestamp(30),
-            "création test",
-        );
+        let stored = record_proposal(&workflow, proposal, &author, Timestamp(30), "création test");
         assert!(stored.is_ok());
         let path_prefix = Arc::as_ptr(&workflow.store) as usize;
         let cleanup = cache().lock();
@@ -2093,9 +2023,9 @@ mod tests {
             waiver: None,
         };
         let waiver = |rule: &str,
-                          actor: ActorIdentity,
-                          author_plan: ActorIdentity,
-                          fingerprint_plan| Waiver {
+                      actor: ActorIdentity,
+                      author_plan: ActorIdentity,
+                      fingerprint_plan| Waiver {
             rule: rule.to_owned(),
             actor,
             author_plan,
@@ -2301,12 +2231,7 @@ mod tests {
             Err(ProposalError::InvalidText { .. })
         ));
         assert!(matches!(
-            workflow.add_comment(
-                other_id,
-                reader.clone(),
-                None,
-                "x".repeat(COMMENT_MAX + 1)
-            ),
+            workflow.add_comment(other_id, reader.clone(), None, "x".repeat(COMMENT_MAX + 1)),
             Err(ProposalError::InvalidText { .. })
         ));
         assert!(matches!(
@@ -2374,13 +2299,14 @@ mod tests {
     // exigence: BRIEF-SIG-3
     #[test]
     fn identity_encodes_address_and_session_and_bounded_add_bytes() {
-        let identity = ActorIdentity::new_value("auteur-test", nos_store::audit::EntryListener::Cli)
-            .map(|a| {
-                a.with_address(Some("192.0.2.1".parse().expect("adresse valide")))
-                    .with_session("session-test")
-                    .expect("session valide")
-            })
-            .expect("identité valide");
+        let identity =
+            ActorIdentity::new_value("auteur-test", nos_store::audit::EntryListener::Cli)
+                .map(|a| {
+                    a.with_address(Some("192.0.2.1".parse().expect("adresse valide")))
+                        .with_session("session-test")
+                        .expect("session valide")
+                })
+                .expect("identité valide");
         let mut output = Vec::new();
         assert!(add_identity(&mut output, &identity).is_ok());
         assert!(!output.is_empty());
@@ -2480,14 +2406,14 @@ mod tests {
     // exigence: BRIEF-SIG-3
     #[tokio::test]
     async fn traversal_complete_calculation_review_approval_and_rejection() {
-        use crate::transaction::{TransactionContext, DeviceProvider, Clock};
         use crate::locks::LockManager;
+        use crate::transaction::{Clock, DeviceProvider, TransactionContext};
         use nos_connect::netconf_client::Capabilities;
         use nos_connect::profile::DeviceProfile;
-        use nos_data::tree::DataTree;
-        use nos_data::path::DataPath;
         use nos_data::diff::diff;
-        use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+        use nos_data::path::DataPath;
+        use nos_data::tree::DataTree;
+        use nos_devices::inventory::{CredentialsSource, Device, Inventory};
         use nos_store::engine::{DeviceChange, NewCommit};
 
         struct TestClock;
@@ -2504,8 +2430,7 @@ mod tests {
             fn schema(
                 &self,
                 _: &nos_devices::inventory::Device,
-            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError>
-            {
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
                 Ok(Arc::clone(&self.0))
             }
             fn settings(
@@ -2590,13 +2515,7 @@ mod tests {
         let connector = nos_connect::netconf_client::NetconfConnector::new();
         let locks = LockManager::new();
         let clock = TestClock;
-        let ctx = TransactionContext::new(
-            &workflow.store,
-            &connector,
-            &locks,
-            &provider,
-            &clock,
-        );
+        let ctx = TransactionContext::new(&workflow.store, &connector, &locks, &provider, &clock);
 
         let mut tree = DataTree::new(schema);
         let path = DataPath::parse("/wp720-cycle:systeme/nom");
@@ -2652,10 +2571,7 @@ mod tests {
             computed.id,
             identity_test("relecteur-cycle").expect("identité valide"),
         );
-        assert!(matches!(
-            review,
-            Err(ProposalError::InvalidState { .. })
-        ));
+        assert!(matches!(review, Err(ProposalError::InvalidState { .. })));
         let fingerprint = computed.fingerprint_content.expect("empreinte présente");
         let approved_one = workflow.validate(
             computed.id,
@@ -2678,10 +2594,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(matches!(
-            deployment,
-            Ok(Err(ProposalError::Application(_)))
-        ));
+        assert!(matches!(deployment, Ok(Err(ProposalError::Application(_)))));
         assert!(matches!(
             workflow.read(computed.id),
             Ok(Proposal {

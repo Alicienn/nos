@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::sim_store::{Datastore, RpcError, NodeXml, TagError, protocol_error};
+use crate::sim_store::{Datastore, NodeXml, RpcError, TagError, protocol_error};
 
 /// Capability `:notification:1.0` (RFC 5277).
 ///
@@ -470,7 +470,10 @@ impl SimNotifications {
     /// anyway); `InvalidParameter` if the document exceeds 1 MiB (RFC 5277) or
     /// 16 MiB (YANG-Push); `ClosedChannel` if the simulator is stopped.
     pub fn emit(&self, notification: SimulatedNotification) -> Result<(), SimulationError> {
-        let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
+        let mut e = self
+            .state
+            .lock()
+            .map_err(|_| SimulationError::ClosedChannel)?;
         if !e.config.flow.iter().any(|f| f.name == notification.flow) {
             return Err(SimulationError::UnknownFlow {
                 flow: notification.flow,
@@ -502,9 +505,7 @@ impl SimNotifications {
         } = &mut *e;
         let history = history_log.entry(notification.flow.clone()).or_default();
         history.push_back(between);
-        let bytes = history_bytes
-            .entry(notification.flow.clone())
-            .or_default();
+        let bytes = history_bytes.entry(notification.flow.clone()).or_default();
         *bytes = bytes.saturating_add(entry_bytes);
         while history.len() > history_max || *bytes > max_bytes {
             if let Some(evince) = history.pop_front() {
@@ -663,9 +664,7 @@ impl SimNotifications {
                             "dampening-period invalide ou inférieur au minimum configuré",
                         )));
                     };
-                    SimulatedSubscriptionKind::OnChange {
-                        damping_cs: cs,
-                    }
+                    SimulatedSubscriptionKind::OnChange { damping_cs: cs }
                 } else {
                     SimulatedSubscriptionKind::Rfc5277 { flow: flow.clone() }
                 };
@@ -730,8 +729,7 @@ impl SimNotifications {
                 Some(Ok(std::mem::replace(&mut rep, NodeXml::element(None, ""))))
             }
             "modify-subscription" => {
-                let id =
-                    descendant_text(op, "subscription-id").and_then(|v| v.parse::<u32>().ok());
+                let id = descendant_text(op, "subscription-id").and_then(|v| v.parse::<u32>().ok());
                 let Some(id) = id else {
                     return Some(Err(protocol_error(
                         TagError::BadElement,
@@ -809,11 +807,12 @@ impl SimNotifications {
                     if name == "kill-subscription"
                         && let Some(s) = e.sessions.get(&a.state.session)
                     {
-                        let n = NodeXml::element(Some(NS_NOTIFICATION), "notification")
-                            .with_child(NodeXml::element(
+                        let n = NodeXml::element(Some(NS_NOTIFICATION), "notification").with_child(
+                            NodeXml::element(
                                 Some(NS_SUBSCRIBED_NOTIFICATIONS),
                                 "subscription-terminated",
-                            ));
+                            ),
+                        );
                         let _ = s.tx.try_send(n.serialize());
                     }
                     Some(Ok(ok()))
@@ -865,9 +864,7 @@ impl SimNotifications {
                 n += 1;
                 if matches!(
                     a.state.kind,
-                    SimulatedSubscriptionKind::OnChange {
-                        damping_cs: 0
-                    }
+                    SimulatedSubscriptionKind::OnChange { damping_cs: 0 }
                 ) {
                     let session = a.state.session;
                     let msg = push_change(id, a, prior, after, now);
@@ -937,7 +934,10 @@ impl SimNotifications {
     ///
     /// `UnknownSubscription`.
     pub fn inject(&self, id: u32, default_value: InjectedDefault) -> Result<(), SimulationError> {
-        let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
+        let mut e = self
+            .state
+            .lock()
+            .map_err(|_| SimulationError::ClosedChannel)?;
         let a = e
             .subscriptions
             .get_mut(&id)
@@ -952,7 +952,10 @@ impl SimNotifications {
     ///
     /// `UnknownSubscription`.
     pub fn suspend(&self, id: u32, pattern: &str) -> Result<(), SimulationError> {
-        let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
+        let mut e = self
+            .state
+            .lock()
+            .map_err(|_| SimulationError::ClosedChannel)?;
         let session = {
             let a = e
                 .subscriptions
@@ -974,7 +977,10 @@ impl SimNotifications {
     ///
     /// `UnknownSubscription`.
     pub fn resume(&self, id: u32) -> Result<(), SimulationError> {
-        let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
+        let mut e = self
+            .state
+            .lock()
+            .map_err(|_| SimulationError::ClosedChannel)?;
         let session = {
             let a = e
                 .subscriptions
@@ -984,7 +990,8 @@ impl SimNotifications {
             a.state.session
         };
         if let Some(s) = e.sessions.get(&session) {
-            let _ = s.tx.try_send(notification_state("subscription-resumed", ""));
+            let _ =
+                s.tx.try_send(notification_state("subscription-resumed", ""));
             let _ = s.tx.try_send(push_update(Duration::ZERO));
         }
         Ok(())
@@ -996,7 +1003,10 @@ impl SimNotifications {
     ///
     /// `UnknownSubscription`.
     pub fn terminate(&self, id: u32, pattern: &str) -> Result<(), SimulationError> {
-        let mut e = self.state.lock().map_err(|_| SimulationError::ClosedChannel)?;
+        let mut e = self
+            .state
+            .lock()
+            .map_err(|_| SimulationError::ClosedChannel)?;
         let a = e
             .subscriptions
             .remove(&id)
@@ -1066,8 +1076,7 @@ pub fn format_time(from_epoch: Duration) -> String {
 pub fn notification_xml(time: Duration, content: NodeXml) -> NodeXml {
     NodeXml::element(Some(NS_NOTIFICATION), "notification")
         .with_child(
-            NodeXml::element(Some(NS_NOTIFICATION), "eventTime")
-                .with_text(&format_time(time)),
+            NodeXml::element(Some(NS_NOTIFICATION), "eventTime").with_text(&format_time(time)),
         )
         .with_child(content)
 }
@@ -1097,7 +1106,11 @@ fn parse_time(s: &str) -> Option<Duration> {
     let sec = t.next()?;
     let (ss, frac) = sec.split_once('.').unwrap_or((sec, ""));
     let s: u64 = ss.parse().ok()?;
-    if h >= 24 || mid >= 60 || s >= 60 || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit())
+    if h >= 24
+        || mid >= 60
+        || s >= 60
+        || frac.len() > 9
+        || !frac.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
@@ -1157,9 +1170,7 @@ fn push_change(
     a.state.next_patch = a.state.next_patch.saturating_add(1);
     patch.children.push(
         NodeXml::element(Some(NS_YANG_PATCH), "edit")
-            .with_child(
-                NodeXml::element(Some(NS_YANG_PATCH), "edit-id").with_text(&id.to_string()),
-            )
+            .with_child(NodeXml::element(Some(NS_YANG_PATCH), "edit-id").with_text(&id.to_string()))
             .with_child(NodeXml::element(Some(NS_YANG_PATCH), "operation").with_text("replace"))
             .with_child(NodeXml::element(Some(NS_YANG_PATCH), "target").with_text("/"))
             .with_child(after.clone()),
@@ -1167,12 +1178,9 @@ fn push_change(
     NodeXml::element(Some(NS_NOTIFICATION), "notification")
         .with_child(
             NodeXml::element(Some(NS_YANG_PUSH), "push-change-update")
+                .with_child(NodeXml::element(Some(NS_YANG_PUSH), "id").with_text(&id.to_string()))
                 .with_child(
-                    NodeXml::element(Some(NS_YANG_PUSH), "id").with_text(&id.to_string()),
-                )
-                .with_child(
-                    NodeXml::element(Some(NS_YANG_PUSH), "timestamp")
-                        .with_text(&format_time(t)),
+                    NodeXml::element(Some(NS_YANG_PUSH), "timestamp").with_text(&format_time(t)),
                 )
                 .with_child(patch),
         )
@@ -1201,9 +1209,7 @@ mod tests {
         let rpc = NodeXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").with_child(
             NodeXml::element(Some(NS_NOTIFICATION), "create-subscription")
                 .with_child(NodeXml::element(None, "stream").with_text("NETCONF"))
-                .with_child(
-                    NodeXml::element(None, "startTime").with_text("1970-01-01T00:00:00Z"),
-                ),
+                .with_child(NodeXml::element(None, "startTime").with_text("1970-01-01T00:00:00Z")),
         );
         assert!(
             sim.process_rpc(8, &rpc, true, Duration::from_secs(2))
@@ -1230,9 +1236,8 @@ mod tests {
         let rpc = NodeXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").with_child(
             NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "establish-subscription")
                 .with_child(
-                    NodeXml::element(Some(NS_YANG_PUSH), "periodic").with_child(
-                        NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("0"),
-                    ),
+                    NodeXml::element(Some(NS_YANG_PUSH), "periodic")
+                        .with_child(NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("0")),
                 ),
         );
         let outcome = sim.process_rpc(9, &rpc, true, Duration::ZERO);
@@ -1249,9 +1254,8 @@ mod tests {
         let rpc = NodeXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").with_child(
             NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "establish-subscription")
                 .with_child(
-                    NodeXml::element(Some(NS_YANG_PUSH), "periodic").with_child(
-                        NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("10"),
-                    ),
+                    NodeXml::element(Some(NS_YANG_PUSH), "periodic")
+                        .with_child(NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("10")),
                 ),
         );
         assert!(
@@ -1277,19 +1281,17 @@ mod tests {
                 .is_some_and(|r| r.is_ok())
         );
         let id = sim.subscriptions()[0].id;
-        let modify = NodeXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc")
-            .with_child(
-                NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "modify-subscription")
-                    .with_child(
-                        NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "subscription-id")
-                            .with_text(&id.to_string()),
-                    )
-                    .with_child(
-                        NodeXml::element(Some(NS_YANG_PUSH), "periodic").with_child(
-                            NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("20"),
-                        ),
-                    ),
-            );
+        let modify = NodeXml::element(Some(crate::sim_store::NS_NETCONF_BASE), "rpc").with_child(
+            NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "modify-subscription")
+                .with_child(
+                    NodeXml::element(Some(NS_SUBSCRIBED_NOTIFICATIONS), "subscription-id")
+                        .with_text(&id.to_string()),
+                )
+                .with_child(
+                    NodeXml::element(Some(NS_YANG_PUSH), "periodic")
+                        .with_child(NodeXml::element(Some(NS_YANG_PUSH), "period").with_text("20")),
+                ),
+        );
         assert!(
             sim.process_rpc(11, &modify, true, Duration::ZERO)
                 .is_some_and(|r| r.is_ok())
@@ -1307,16 +1309,13 @@ mod tests {
 
         let mut config = ConfigSimulatedNotifications::by_default();
         config.replay_per_flow_max_bytes = 16 * 1024 * 1024;
-        let sim =
-            SimNotifications::new(config).unwrap_or_else(|e| panic!("configuration: {e}"));
+        let sim = SimNotifications::new(config).unwrap_or_else(|e| panic!("configuration: {e}"));
         let notifications: Vec<_> = (0..18_u64)
             .map(|index| {
                 let mut value = String::with_capacity(1_000_000);
                 let mut seed = index.wrapping_add(1);
                 for _ in 0..1_000_000 {
-                    seed = seed
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1);
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                     value.push(char::from(b'a' + ((seed >> 32) % 26) as u8));
                 }
                 SimulatedNotification {
@@ -1340,11 +1339,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|_| panic!("verrou indisponible"));
         let guards = e.history_log.get("NETCONF").map_or(0, VecDeque::len);
-        let bytes = e
-            .history_bytes
-            .get("NETCONF")
-            .copied()
-            .unwrap_or_default();
+        let bytes = e.history_bytes.get("NETCONF").copied().unwrap_or_default();
         assert!(bytes <= 16 * 1024 * 1024);
         assert!(guards > 0 && guards < 18);
         println!(

@@ -3,6 +3,6 @@
 pub mod assembly;
 pub mod cluster;
 pub mod config;
-pub mod update;
 pub mod nacm_equipements;
 pub mod observability;
+pub mod update;

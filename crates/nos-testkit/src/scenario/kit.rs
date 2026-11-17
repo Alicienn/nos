@@ -1,7 +1,7 @@
 //! Call to the conformance kit from a scenario.
 use crate::conformance::{
-    self, DeviceAccess, ProfilePath, VerificationTarget, KitControl, OptionsAudit,
-    RestconfDriver, GnmiProbe, TargetTransport, Verdict,
+    self, DeviceAccess, GnmiProbe, KitControl, OptionsAudit, ProfilePath, RestconfDriver,
+    TargetTransport, Verdict, VerificationTarget,
 };
 use crate::sim_gnmi::{GnmiSimulatorHandle, TlsControlVerification};
 use std::path::Path;
@@ -12,8 +12,11 @@ pub(super) async fn execute(
     checks: &[String],
     sim: std::sync::Arc<GnmiSimulatorHandle>,
 ) -> Result<(Vec<(String, String)>, String), String> {
-    let mut access =
-        DeviceAccess::new("scenario", TargetTransport::Gnmi, &sim.address().to_string());
+    let mut access = DeviceAccess::new(
+        "scenario",
+        TargetTransport::Gnmi,
+        &sim.address().to_string(),
+    );
     access.tls_name = Some("localhost".into());
     access.verification_tls = Some(TlsControlVerification::Fingerprint(
         sim.fingerprint_certificate(),
@@ -24,9 +27,8 @@ pub(super) async fn execute(
     let mut options = OptionsAudit::by_default();
     let mut selection = Vec::new();
     for code in checks {
-        selection.push(
-            KitControl::from_code(code).ok_or_else(|| format!("contrôle inconnu : {code}"))?,
-        );
+        selection
+            .push(KitControl::from_code(code).ok_or_else(|| format!("contrôle inconnu : {code}"))?);
     }
     options.checks = Some(selection);
     let report = conformance::audit(

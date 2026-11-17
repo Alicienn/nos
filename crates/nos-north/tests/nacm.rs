@@ -4,14 +4,16 @@
 mod tests {
     use std::sync::Arc;
 
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::errors::{ValidationError, ValidationKind};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_north::nacm::{
-        DecisionNacm, NacmRequest, NacmRuleList, NacmEngine, NacmRule, RulesInForce,
-        SessionNacm, AccessType, NacmRuleType,
+        AccessType, DecisionNacm, NacmEngine, NacmRequest, NacmRule, NacmRuleList, NacmRuleType,
+        RulesInForce, SessionNacm,
     };
-    use nos_north::notifications::{NorthboundDateTime, NorthboundNotificationEncoding, NorthboundNotification};
+    use nos_north::notifications::{
+        NorthboundDateTime, NorthboundNotification, NorthboundNotificationEncoding,
+    };
     use nos_yang::context::{ContextBuilder, FormatSource};
 
     // exigence: RFC8341-3.4-MUST-1, RFC8341-3.4-MUST-2
@@ -105,18 +107,16 @@ module nacm-test {
             .compile()
             .expect("modèle de test compilé");
         let mut tree = DataTree::new(Arc::new(context));
-        tree
-            .define_text(
-                &DataPath::parse("/nacm-test:top/visible").expect("chemin visible"),
-                "valeur visible",
-            )
-            .expect("feuille visible créée");
-        tree
-            .define_text(
-                &DataPath::parse("/nacm-test:top/secret").expect("chemin secret"),
-                "valeur réservée",
-            )
-            .expect("feuille secrète créée");
+        tree.define_text(
+            &DataPath::parse("/nacm-test:top/visible").expect("chemin visible"),
+            "valeur visible",
+        )
+        .expect("feuille visible créée");
+        tree.define_text(
+            &DataPath::parse("/nacm-test:top/secret").expect("chemin secret"),
+            "valeur réservée",
+        )
+        .expect("feuille secrète créée");
         tree
     }
 
@@ -642,7 +642,13 @@ module nacm-test {
             groups: vec!["cli".to_owned()],
             rules: vec![NacmRule {
                 command: Some(vec!["route".to_owned(), "*".to_owned()]),
-                ..rule("route", None, AccessType::Exec, &[], DecisionNacm::Permitted)
+                ..rule(
+                    "route",
+                    None,
+                    AccessType::Exec,
+                    &[],
+                    DecisionNacm::Permitted,
+                )
             }],
             users: Vec::new(),
             external_groups: Vec::new(),
@@ -685,7 +691,10 @@ module nacm-test {
         let second =
             engine.authorize_operation(&identity, &request("inventaire", AccessType::Exec));
         assert_eq!(first_one, second);
-        assert_eq!(first_one.expect("première décision"), DecisionNacm::Permitted);
+        assert_eq!(
+            first_one.expect("première décision"),
+            DecisionNacm::Permitted
+        );
     }
 
     // exigence: RFC6241-9-MUST-1, RFC6241-9-MUST-2
@@ -781,7 +790,7 @@ module nacm-test {
     // exigence: RFC8341-3.4.5-MUST-1
     #[test]
     fn nacm_bridge_alarm_opaque_proof() {
-        use nos_north::commands::{CommandJ7, CommandsJ7, CommandContext};
+        use nos_north::commands::{CommandContext, CommandJ7, CommandsJ7};
         use nos_north::errors::CommandErrorJ7;
 
         let mut permitted_configuration = rules(

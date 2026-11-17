@@ -28,29 +28,29 @@ mod tests {
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::DataPath;
     use nos_data::codec_json::OperationTree;
     use nos_data::defaults::DefaultMode;
     use nos_data::diff::Difference;
-    use nos_data::merge::{Edition, DefaultOperation, apply_edition};
+    use nos_data::merge::{DefaultOperation, Edition, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_north::errors::{NorthError, SituationHttp, status_http};
+    use nos_north::restconf::data::{RestconfRequest, RestconfResponse, process};
     use nos_north::restconf::discovery::capabilities_restconf;
-    use nos_north::restconf::data::{RestconfResponse, RestconfRequest, process};
     use nos_north::restconf::request::{
-        Content, FieldItem, TargetKind, HttpMethod, RequestParameters, PositionInsertion,
-        parse,
+        Content, FieldItem, HttpMethod, PositionInsertion, RequestParameters, TargetKind, parse,
     };
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, Core, Datastore, FutureCore, Identity, Listener,
+        ListenerLimits, ListenersContext, Method, NorthCommitOptions, NorthConfirmationState,
+        NorthPlan, NorthboundCommitResult, NorthboundLock, NorthboundModification,
+        NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, DeviceId};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{DeviceId, CommitNumber};
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{ProptestConfig, prop_assert, proptest};
     use serde_json::Value;
 
@@ -125,9 +125,12 @@ module ex-req {
         txt(&mut c, "/ex-req:top/item[name='a']/val", "1");
         txt(&mut c, "/ex-req:top/item[name='b']/val", "2");
         txt(&mut c, "/ex-req:top/item[name='d']/val", "4");
-        c.create(&cur_path("/ex-req:top/sys[name='s1']")).expect("sys");
-        c.create(&cur_path("/ex-req:top/tag[.='x']")).expect("tag x");
-        c.create(&cur_path("/ex-req:top/tag[.='y']")).expect("tag y");
+        c.create(&cur_path("/ex-req:top/sys[name='s1']"))
+            .expect("sys");
+        c.create(&cur_path("/ex-req:top/tag[.='x']"))
+            .expect("tag x");
+        c.create(&cur_path("/ex-req:top/tag[.='y']"))
+            .expect("tag y");
         let mut e = DataTree::new(Arc::clone(schema));
         txt(&mut e, "/ex-req:top/etat", "up");
         txt(&mut e, "/ex-req:top/compteur", "5");
@@ -192,8 +195,7 @@ module ex-req {
                 if c.is_root() {
                     Some(tree.clone())
                 } else {
-                    tree
-                        .obtain(c)
+                    tree.obtain(c)
                         .map(|_| tree.extract(std::slice::from_ref(c)))
                 }
             }
@@ -222,7 +224,10 @@ module ex-req {
             self.lock().config.clone()
         }
 
-        fn prepare(&self, modifications: &[NorthboundModification]) -> Result<NorthPlan, NorthError> {
+        fn prepare(
+            &self,
+            modifications: &[NorthboundModification],
+        ) -> Result<NorthPlan, NorthError> {
             let mut state = self.lock();
             let mut copy = state.config.clone();
             for m in modifications {
@@ -344,11 +349,7 @@ module ex-req {
             unused()
         }
 
-        fn release_lock(
-            &self,
-            _identity: &Identity,
-            _datastore: Datastore,
-        ) -> FutureCore<'_, ()> {
+        fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             unused()
         }
 
@@ -501,8 +502,7 @@ module ex-req {
         }
 
         async fn post(&self, uri: &str, body: &str) -> RestconfResponse {
-            self.send(HttpMethod::Post, uri, Some(body), JSON)
-                .await
+            self.send(HttpMethod::Post, uri, Some(body), JSON).await
         }
 
         async fn put(&self, uri: &str, body: &str) -> RestconfResponse {
@@ -613,7 +613,9 @@ module ex-req {
             .filter_map(|remains| {
                 let (path_prefix, sequence) = remains.split_once('=')?;
                 let sequence = sequence.trim_start_matches(['"', '\'']);
-                sequence.starts_with(NS_DEFAULT_XML).then(|| path_prefix.to_owned())
+                sequence
+                    .starts_with(NS_DEFAULT_XML)
+                    .then(|| path_prefix.to_owned())
             })
             .collect()
     }
@@ -673,11 +675,7 @@ module ex-req {
         denial("with-defaults=trim", HttpMethod::Put, TargetKind::Data);
         // the discovery resources accept only depth and fields
         denial("content=all", HttpMethod::Get, TargetKind::Discovery);
-        denial(
-            "with-defaults=trim",
-            HttpMethod::Get,
-            TargetKind::Discovery,
-        );
+        denial("with-defaults=trim", HttpMethod::Get, TargetKind::Discovery);
         denial("insert=first", HttpMethod::Get, TargetKind::Discovery);
         // counter-check: the same parameters are allowed where the contract permits them
         assert!(parse("insert=first", HttpMethod::Post, TargetKind::Data).is_ok());
@@ -789,7 +787,10 @@ module ex-req {
     #[tokio::test]
     async fn content_nonconfig() {
         // exigence: RFC8040-4.8.1-MUST-1, NSO-NB-RCPARAM-03
-        assert_eq!(accepted_get("content=nonconfig").content, Content::NotConfig);
+        assert_eq!(
+            accepted_get("content=nonconfig").content,
+            Content::NotConfig
+        );
         let b = bench();
         let t = top(&b.get("/restconf/data/ex-req:top?content=nonconfig").await);
         assert_eq!(t["compteur"].as_u64(), Some(5));
@@ -813,7 +814,10 @@ module ex-req {
         let absent = top(&b.get("/restconf/data/ex-req:top").await);
         assert_eq!(everything, absent);
         for name in ["name", "mtu", "item", "etat", "compteur", "stats"] {
-            assert!(a(&everything, name), "« {name} » manque avec content=all : {everything}");
+            assert!(
+                a(&everything, name),
+                "« {name} » manque avec content=all : {everything}"
+            );
         }
     }
 
@@ -824,7 +828,10 @@ module ex-req {
         get_denial("content=");
         get_denial("content=CONFIG");
         get_denial("content=config,nonconfig");
-        assert_eq!(accepted_get("content=nonconfig").content, Content::NotConfig);
+        assert_eq!(
+            accepted_get("content=nonconfig").content,
+            Content::NotConfig
+        );
     }
 
     // ================================================================== depth (§4.8.2)
@@ -1331,7 +1338,10 @@ module ex-req {
             .await;
         ok(&r);
         let xml = text(&r);
-        assert!(xml.contains(NS_DEFAULT_XML), "espace de noms absent : {xml}");
+        assert!(
+            xml.contains(NS_DEFAULT_XML),
+            "espace de noms absent : {xml}"
+        );
         let timeout = xml_tags(&xml, "delai");
         assert_eq!(timeout.len(), 1, "{xml}");
         assert!(default_marked_tag(&xml, &timeout[0]), "{xml}");

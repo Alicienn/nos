@@ -33,27 +33,27 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::errors::DataError;
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_devices::drifts::DriftReport;
-    use nos_devices::inventory::{Device, CredentialsSource};
+    use nos_devices::inventory::{CredentialsSource, Device};
     use nos_devices::sync::SyncReport;
     use nos_north::commands::{
-        ExitCode, ServiceCommand, ServiceRequest, PackageState, ServiceList, Engine,
-        ServicesEngine, ServicePointList, ServiceProject, ServiceReport, help, help_j2,
-        help_services, parse_arguments_services, is_service_command, execute_services,
+        Engine, ExitCode, PackageState, ServiceCommand, ServiceList, ServicePointList,
+        ServiceProject, ServiceReport, ServiceRequest, ServicesEngine, execute_services, help,
+        help_j2, help_services, is_service_command, parse_arguments_services,
     };
     use nos_north::errors::{NorthError, exit_code_transaction};
-    use nos_services::errors::{ServiceError, TemplateError, TemplateLimit, PositionTemplate};
+    use nos_services::errors::{PositionTemplate, ServiceError, TemplateError, TemplateLimit};
     use nos_services::memory::IdInstance;
     use nos_services::preview::{FormatModifications, PreviewFormat};
     use nos_services::redeployment::{ServiceDrift, ServiceSyncState};
-    use nos_store::history_log::{DetailCommit, CommitSummary};
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
+    use nos_store::history_log::{CommitSummary, DetailCommit};
     use nos_txn::application::ApplicationReport;
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
     use nos_txn::tracked::UnfinishedTransaction;
     use nos_yang::context::YangContext;
     use proptest::prelude::{ProptestConfig, prop_assert, proptest};
@@ -94,8 +94,7 @@ mod tests {
     }
 
     fn instance() -> IdInstance {
-        let path = DataPath::parse("/vpn:vpn[name='v1']")
-            .unwrap_or_else(|_| DataPath::root());
+        let path = DataPath::parse("/vpn:vpn[name='v1']").unwrap_or_else(|_| DataPath::root());
         IdInstance::from_path(&path)
     }
 
@@ -232,10 +231,7 @@ mod tests {
         }
 
         fn with_applied_devices(mut self, names: &[&str]) -> TestEngine {
-            self.report.devices = names
-                .iter()
-                .filter_map(|n| DeviceId::new(n).ok())
-                .collect();
+            self.report.devices = names.iter().filter_map(|n| DeviceId::new(n).ok()).collect();
             self
         }
 
@@ -318,11 +314,7 @@ mod tests {
             Err(not_expected())
         }
 
-        async fn sync_from(
-            &self,
-            _id: &DeviceId,
-            _author: &str,
-        ) -> Result<SyncReport, NorthError> {
+        async fn sync_from(&self, _id: &DeviceId, _author: &str) -> Result<SyncReport, NorthError> {
             Err(not_expected())
         }
 
@@ -372,10 +364,7 @@ mod tests {
             Err(not_expected())
         }
 
-        async fn log(
-            &self,
-            device: Option<&DeviceId>,
-        ) -> Result<Vec<CommitSummary>, NorthError> {
+        async fn log(&self, device: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             Ok(self
                 .commits
                 .iter()
@@ -935,8 +924,7 @@ mod tests {
             "valeur recopiée : {m}"
         );
         // Missing value.
-        let m =
-            message_usage(parse(&["service", "creer", "p1", "--fichier"])).unwrap_or_default();
+        let m = message_usage(parse(&["service", "creer", "p1", "--fichier"])).unwrap_or_default();
         assert!(m.contains("--fichier"), "message : {m}");
         // Extra argument.
         assert!(matches!(
@@ -1262,8 +1250,7 @@ mod tests {
     async fn command_delete_service() {
         // exigence: NSO-CLI-COMMANDE-10
         let engine = TestEngine::new().with_applied_devices(&["r1", "r2"]);
-        let (code, output, errors) =
-            launch(&["service", "delete", "vpn-p1", "v1"], &engine).await;
+        let (code, output, errors) = launch(&["service", "delete", "vpn-p1", "v1"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
         assert_eq!(
@@ -1289,8 +1276,7 @@ mod tests {
                 instance: instance(),
             }))
         });
-        let (code, output, errors) =
-            launch(&["service", "delete", "vpn-p1", "v9"], &engine).await;
+        let (code, output, errors) = launch(&["service", "delete", "vpn-p1", "v9"], &engine).await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
@@ -1505,7 +1491,10 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(xml_direct, modifications_text(false, FormatModifications::Xml));
+        assert_eq!(
+            xml_direct,
+            modifications_text(false, FormatModifications::Xml)
+        );
         // Each call passes the point, the key, `inverse` and the format.
         assert_eq!(
             engine.calls(),
@@ -1629,11 +1618,9 @@ mod tests {
             ),
             6 => (
                 "Donnees",
-                service(ServiceError::Data(Box::new(
-                    DataError::UnknownPath {
-                        path: path_or_root("/ex-conf:conf/inconnu"),
-                    },
-                ))),
+                service(ServiceError::Data(Box::new(DataError::UnknownPath {
+                    path: path_or_root("/ex-conf:conf/inconnu"),
+                }))),
                 7,
             ),
             7 => (

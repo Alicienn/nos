@@ -13,8 +13,8 @@ use std::{
 use tokio::sync::broadcast;
 
 use crate::{
+    engine::{CommitNumber, GatewayWrite, ReplicatedWrite, Store},
     errors::StorageError,
-    engine::{ReplicatedWrite, Store, CommitNumber, GatewayWrite},
     replication::network::NodeCertificates,
 };
 
@@ -255,10 +255,7 @@ pub struct Cluster {
     local: Arc<NodeInternal>,
 }
 
-fn identity(
-    config: &ConfigCluster,
-    store: Arc<Store>,
-) -> Result<Arc<NodeInternal>, StorageError> {
+fn identity(config: &ConfigCluster, store: Arc<Store>) -> Result<Arc<NodeInternal>, StorageError> {
     let offset = store.last_commit()?.map_or(0, |n| n.0);
     let (events, _) = broadcast::channel(128);
     Ok(Arc::new(NodeInternal {
@@ -278,10 +275,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Cluster {
     /// Creates a new cluster and makes the local node leader.
-    pub async fn create(
-        config: ConfigCluster,
-        store: Arc<Store>,
-    ) -> Result<Self, StorageError> {
+    pub async fn create(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
         if config.pairs.len() == 1 && config.pairs[0].address.ends_with(":1") {
             return Err(StorageError::PairRefused {
                 pair: config.pairs[0].address.clone(),
@@ -349,10 +343,7 @@ impl Cluster {
         Ok(Self { shared_flag, local })
     }
     /// Restarts the existing journal or waits for a membership invitation.
-    pub async fn start(
-        config: ConfigCluster,
-        store: Arc<Store>,
-    ) -> Result<Self, StorageError> {
+    pub async fn start(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
         let shared_flag = {
             let r = lock(registry());
             config
@@ -550,10 +541,7 @@ impl Cluster {
         }
     }
     /// Proposes a write and waits for its local application after majority confirmation.
-    pub async fn propose(
-        &self,
-        writing: ReplicatedWrite,
-    ) -> Result<IndexValid, StorageError> {
+    pub async fn propose(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
         self.propose_internal(writing).await
     }
     /// Confirms by quorum the last visible commit number.
@@ -579,11 +567,7 @@ impl Cluster {
         if connected < members.len() / 2 + 1 {
             return Err(StorageError::QuorumLost);
         }
-        Ok(self
-            .local
-            .store
-            .last_commit()?
-            .unwrap_or(CommitNumber(0)))
+        Ok(self.local.store.last_commit()?.unwrap_or(CommitNumber(0)))
     }
     /// Replicates the enabling or disabling of read-only mode.
     pub async fn define_read_only(&self, active: bool) -> Result<(), StorageError> {
@@ -634,26 +618,18 @@ impl Cluster {
         })
     }
 
-    async fn propose_internal(
-        &self,
-        writing: ReplicatedWrite,
-    ) -> Result<IndexValid, StorageError> {
+    async fn propose_internal(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
         if *lock(&self.local.read_only) || self.local.store.is_read_only() {
             return Err(StorageError::ReadOnly);
         }
-        let (index, number_value) = self
-            .apply_to_all(ReplicatedEntry::Write(writing))
-            .await?;
+        let (index, number_value) = self.apply_to_all(ReplicatedEntry::Write(writing)).await?;
         Ok(IndexValid {
             index_raft: index,
             commit_number: number_value,
         })
     }
 
-    async fn propose_entry(
-        &self,
-        entry: ReplicatedEntry,
-    ) -> Result<CommitNumber, StorageError> {
+    async fn propose_entry(&self, entry: ReplicatedEntry) -> Result<CommitNumber, StorageError> {
         let (_, number_value) = self.apply_to_all(entry).await?;
         Ok(number_value)
     }
@@ -710,9 +686,7 @@ impl Cluster {
         }
         let mut replicas = Vec::with_capacity(applications.len());
         for application in applications {
-            let (node, n) = application
-                .await
-                .map_err(|_| StorageError::QuorumLost)??;
+            let (node, n) = application.await.map_err(|_| StorageError::QuorumLost)??;
             if node.id == self.local.id || number_value.is_none() {
                 number_value = Some(n);
             }
@@ -780,11 +754,8 @@ impl GatewayWrite for Gateway {
         let entry = ReplicatedEntry::Write(writing);
         let mut outcome = None;
         for n in nodes {
-            let machine = StateMachine::new_with_offset(
-                n.store.clone(),
-                Arc::new(NoSchema),
-                n.offset,
-            );
+            let machine =
+                StateMachine::new_with_offset(n.store.clone(), Arc::new(NoSchema), n.offset);
             machine.apply(index, &entry)?;
             let commit = n
                 .store

@@ -16,21 +16,21 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_json::OperationTree;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
 use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, DeviceRequest,
-    NorthConfirmationState, NorthDeviceRecord, FutureCore, Identity, InfoSession, ListenerLimits,
-    Method, NorthboundModification, NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult,
-    DeviceResult, NorthboundLock, ReadVersion,
+    AccessAction, Authenticator, Core, Datastore, DeviceRequest, DeviceResult, FutureCore,
+    Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+    NorthConfirmationState, NorthDeviceRecord, NorthPlan, NorthboundCommitResult, NorthboundLock,
+    NorthboundModification, NorthboundTarget, ReadVersion,
 };
+use nos_store::engine::{DeviceId, Timestamp};
 use nos_store::history_log::CommitSummary;
-use nos_store::engine::{Timestamp, DeviceId};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 // ---------------------------------------------------------------------------------- YANG model
 
@@ -105,11 +105,7 @@ struct DeviceCore {
     candidate_calls: AtomicU32,
 }
 
-fn protocol_error(
-    label: ErrorLabel,
-    message: &str,
-    app_tag: Option<&str>,
-) -> NorthError {
+fn protocol_error(label: ErrorLabel, message: &str, app_tag: Option<&str>) -> NorthError {
     NorthError::Protocol {
         error_type: ErrorType::Application,
         label,
@@ -514,7 +510,10 @@ impl Bench {
         let mut session =
             SessionCli::new_value(self.ctx.clone(), info, TerminalParameters::by_default());
         let _ = session.opening_bytes();
-        Terminal { session, number_value }
+        Terminal {
+            session,
+            number_value,
+        }
     }
 
     /// Terminal already in configuration mode.
@@ -715,7 +714,10 @@ async fn ceq_commit_dry_run_sends_nothing_and_keeps_changes() {
     let mut t = bench.configuration("alice").await;
     describe_sros1(&mut t).await;
     let attempt = t.command("commit dry-run").await;
-    assert!(attempt.contains("sros1"), "le plan cite sros1 : {attempt:?}");
+    assert!(
+        attempt.contains("sros1"),
+        "le plan cite sros1 : {attempt:?}"
+    );
     assert!(
         bench.core.calls().is_empty(),
         "dry-run n'appelle pas le cœur"
@@ -750,7 +752,10 @@ async fn ceq_commit_refused_by_core_keeps_pending_changes() {
     let mut t = bench.configuration("alice").await;
     t.line("devices device sros1 address 10.77.140.10").await;
     let denial = t.command("commit").await;
-    assert!(denial.contains("Erreur"), "le refus est affiché : {denial:?}");
+    assert!(
+        denial.contains("Erreur"),
+        "le refus est affiché : {denial:?}"
+    );
     assert!(
         denial.contains("obligatoires"),
         "le message du cœur est repris : {denial:?}"
@@ -855,9 +860,7 @@ async fn ceq_ssh_fetch_host_keys_requests_fingerprint_from_core() {
     let bench = Bench::new();
     bench.core.know("sros1");
     let mut t = bench.terminal("alice");
-    let output = t
-        .command("devices device sros1 ssh fetch-host-keys")
-        .await;
+    let output = t.command("devices device sros1 ssh fetch-host-keys").await;
     assert_eq!(
         bench.core.requests(),
         vec![DeviceRequest::RecoverHostKeys(id("sros1"))]
@@ -918,8 +921,7 @@ async fn ceq_full_scenario_declare_keys_sync_then_display_config() {
     describe_sros1(&mut t).await;
     t.line("commit").await;
     t.line("end").await;
-    t.command("devices device sros1 ssh fetch-host-keys")
-        .await;
+    t.command("devices device sros1 ssh fetch-host-keys").await;
     let prior = t.command("show devices device sros1 config ex top").await;
     assert!(
         !prior.contains("ROUTEUR-SIM"),
@@ -936,10 +938,7 @@ async fn ceq_full_scenario_declare_keys_sync_then_display_config() {
     let requests = bench.core.requests();
     assert_eq!(requests.len(), 5, "demandes : {requests:?}");
     assert_eq!(requests[0], sros1_complete());
-    assert_eq!(
-        requests[1],
-        DeviceRequest::RecoverHostKeys(id("sros1"))
-    );
+    assert_eq!(requests[1], DeviceRequest::RecoverHostKeys(id("sros1")));
     assert_eq!(requests[2], DeviceRequest::SyncFrom(id("sros1")));
 }
 

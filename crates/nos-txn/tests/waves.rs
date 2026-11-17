@@ -8,8 +8,7 @@ mod tests {
     use nos_store::engine::DeviceId;
     use nos_txn::errors::WavesError;
     use nos_txn::waves::{
-        WaveDeployment, DeploymentState, WaveOptions, WaveDriver, FailurePolicy,
-        WavesStrategy,
+        DeploymentState, FailurePolicy, WaveDeployment, WaveDriver, WaveOptions, WavesStrategy,
     };
     use proptest::prelude::*;
 
@@ -42,7 +41,10 @@ mod tests {
         assert_eq!(sizes, [1, 5, 14]);
         assert_eq!(all.len(), 20);
         assert_eq!(
-            plan.waves.iter().map(|v| v.number_value).collect::<Vec<_>>(),
+            plan.waves
+                .iter()
+                .map(|v| v.number_value)
+                .collect::<Vec<_>>(),
             [1, 2, 3]
         );
     }
@@ -52,7 +54,8 @@ mod tests {
     fn test_waves_strategies_size_and_list() {
         let fixed = plan(WavesStrategy::FixedSize(4), 10);
         assert_eq!(
-            fixed.waves
+            fixed
+                .waves
                 .iter()
                 .map(|v| v.devices.len())
                 .collect::<Vec<_>>(),
@@ -65,9 +68,8 @@ mod tests {
             vec![target[0].clone(), target[3].clone()],
             vec![target[1].clone()],
         ];
-        let explicit =
-            WaveDeployment::build(WavesStrategy::Groups(groups.clone()), target)
-                .unwrap_or_else(|e| panic!("groupes explicites refusés: {e}"));
+        let explicit = WaveDeployment::build(WavesStrategy::Groups(groups.clone()), target)
+            .unwrap_or_else(|e| panic!("groupes explicites refusés: {e}"));
         assert_eq!(
             explicit
                 .waves
@@ -105,10 +107,7 @@ mod tests {
             p.waves.iter().map(|v| v.number_value).collect::<Vec<_>>(),
             [1, 2, 3]
         );
-        assert_eq!(
-            p.waves.iter().map(|v| v.devices.len()).sum::<usize>(),
-            3
-        );
+        assert_eq!(p.waves.iter().map(|v| v.devices.len()).sum::<usize>(), 3);
     }
 
     // exigence: RFC6241-8.4.4.1-MUST-1
@@ -206,10 +205,7 @@ mod tests {
     fn test_waves_device_without_confirmed_commit() {
         let target = ids(1);
         let split = WaveDeployment::build(WavesStrategy::Canary, target.clone());
-        assert_eq!(
-            split.map(|p| p.waves[0].devices.clone()).ok(),
-            Some(target)
-        );
+        assert_eq!(split.map(|p| p.waves[0].devices.clone()).ok(), Some(target));
     }
 
     // exigence: BRIEF-PRUD-1

@@ -63,8 +63,8 @@ use russh::{Channel, ChannelId};
 
 pub use crate::tls::InfoSession;
 
-use crate::errors::{NorthError, ErrorLabel, ErrorType};
-use crate::tls::{Authenticator, Identity, ListenerLimits, Listener, SessionRegistry};
+use crate::errors::{ErrorLabel, ErrorType, NorthError};
+use crate::tls::{Authenticator, Identity, Listener, ListenerLimits, SessionRegistry};
 
 const HELLO_SIZE_MAX: usize = 64 * 1024;
 
@@ -216,8 +216,7 @@ fn attributes_without_duplicate(e: &quick_xml::events::BytesStart<'_>) -> bool {
 }
 
 fn escape_xml(text: &str) -> String {
-    text
-        .replace('&', "&amp;")
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -1611,11 +1610,7 @@ impl SessionSshNetconf {
             && !name.starts_with('-')
     }
 
-    fn error_response(
-        label: ErrorLabel,
-        message: &str,
-        message_id: Option<&str>,
-    ) -> Vec<u8> {
+    fn error_response(label: ErrorLabel, message: &str, message_id: Option<&str>) -> Vec<u8> {
         let id = message_id
             .map(|id| format!(" message-id=\"{}\"", escape_xml(truncate_message_id(id))))
             .unwrap_or_default();
@@ -1630,9 +1625,7 @@ impl SessionSshNetconf {
     fn validate_rpc(bytes: &[u8]) -> Result<(), (ErrorLabel, String, Option<String>)> {
         let message_id = Self::message_id(bytes);
         parse_document(bytes, "rpc").map_err(|e| match e {
-            NorthError::Protocol {
-                label, message, ..
-            } => (label, message, message_id.clone()),
+            NorthError::Protocol { label, message, .. } => (label, message, message_id.clone()),
             _ => (
                 ErrorLabel::MalformedMessage,
                 "message NETCONF invalide".to_owned(),
@@ -1694,9 +1687,7 @@ impl SessionSshNetconf {
         {
             finalize_session(
                 &self.registry,
-                self.processing
-                    .clone()
-                    .or_else(|| self.cli_cleanup.clone()),
+                self.processing.clone().or_else(|| self.cli_cleanup.clone()),
                 &opened.info,
                 &self.tracked,
             )
@@ -1793,11 +1784,7 @@ impl SessionSshNetconf {
                     let response_label = rpc_version_label(label, version);
                     let frame = write_frame(
                         version,
-                        &Self::error_response(
-                            response_label,
-                            &error_message,
-                            msg_id.as_deref(),
-                        ),
+                        &Self::error_response(response_label, &error_message, msg_id.as_deref()),
                     );
                     let authorized_response =
                         authorized_response_size(frame.len(), self.limits.max_response_size);
@@ -1884,10 +1871,7 @@ impl Drop for SessionSshNetconf {
         let Some(opened) = self.session.take() else {
             return;
         };
-        let processing = self
-            .processing
-            .clone()
-            .or_else(|| self.cli_cleanup.clone());
+        let processing = self.processing.clone().or_else(|| self.cli_cleanup.clone());
         let registry = self.registry.clone();
         let tracked = self.tracked.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -2108,7 +2092,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let closing = self.closing.clone();
             let info = opened.info.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 loop {
@@ -2141,7 +2124,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let info = self.session.as_ref().map(|s| s.info.clone());
             let processing = self.processing.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 if closing.changed().await.is_ok() && *closing.borrow() {
@@ -2251,7 +2233,6 @@ impl russh::server::Handler for SessionSshNetconf {
             let processing = self.cli_cleanup.clone();
             let closing = self.closing.clone();
             let handle = session.handle();
-            let channel = channel;
             let rpc = self.processing_in_progress.clone();
             tokio::spawn(async move {
                 loop {
@@ -2628,7 +2609,7 @@ pub async fn start_ssh_server(
         });
     }
     let ssh_config = Arc::new(russh::server::Config {
-        keys: keys,
+        keys,
         preferred,
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::ZERO),
@@ -2732,15 +2713,15 @@ pub async fn start_ssh_server(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectionCounter, FutureRpc, Hello, InfoSession, FrameReader, RpcResponse,
-        RpcResponseResult, HELLO_SIZE_MAX, RpcProcessing, VersionBase, parse_document,
-        parse_hello, find_hello_end, build_server_hello, must_close_after_error,
-        must_process_rpc, deadline_handshake, write_frame, rpc_version_label,
-        finalize_session, normalize_address, new_activity, authorized_response_size,
-        rpc_response_result, authorized_hello_size, truncate_message_id, negotiated_version,
+        ConnectionCounter, FrameReader, FutureRpc, HELLO_SIZE_MAX, Hello, InfoSession,
+        RpcProcessing, RpcResponse, RpcResponseResult, VersionBase, authorized_hello_size,
+        authorized_response_size, build_server_hello, deadline_handshake, finalize_session,
+        find_hello_end, must_close_after_error, must_process_rpc, negotiated_version, new_activity,
+        normalize_address, parse_document, parse_hello, rpc_response_result, rpc_version_label,
+        truncate_message_id, write_frame,
     };
-    use crate::errors::{NorthError, ErrorLabel};
-    use crate::tls::{Identity, ListenerLimits, Method, Listener, SessionRegistry};
+    use crate::errors::{ErrorLabel, NorthError};
+    use crate::tls::{Identity, Listener, ListenerLimits, Method, SessionRegistry};
     use nos_store::engine::Timestamp;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::PathBuf;
@@ -2758,7 +2739,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if name == "alice" && password == "secret" {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusée".to_owned(),
@@ -2866,8 +2852,7 @@ mod tests {
             _info: InfoSession,
             _terminal: super::TerminalParameters,
         ) -> Box<dyn super::SessionBytes> {
-            self.lock
-                .store(true, std::sync::atomic::Ordering::Release);
+            self.lock.store(true, std::sync::atomic::Ordering::Release);
             Box::new(SessionCliSshTest)
         }
 
@@ -2876,10 +2861,8 @@ mod tests {
             _session: &'a InfoSession,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             Box::pin(async move {
-                self.lock
-                    .store(false, std::sync::atomic::Ordering::Release);
-                self.freed
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.lock.store(false, std::sync::atomic::Ordering::Release);
+                self.freed.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             })
         }
     }
@@ -2913,8 +2896,11 @@ mod tests {
             "",
         )
         .unwrap_or_else(|error| panic!("clé SSH de test: {error}"));
-        let path =
-            std::env::temp_dir().join(format!("wp415-{}-{}.key", std::process::id(), seed_buffer[0]));
+        let path = std::env::temp_dir().join(format!(
+            "wp415-{}-{}.key",
+            std::process::id(),
+            seed_buffer[0]
+        ));
         let pem = key
             .to_openssh(LineEnding::LF)
             .unwrap_or_else(|error| panic!("encodage de la clé SSH de test: {error}"));
@@ -3109,11 +3095,7 @@ mod tests {
             new_channel.is_err(),
             "la connexion SSH est définitivement fermée"
         );
-        assert_eq!(
-            registry.count(),
-            0,
-            "aucune session fantôme n'est inscrite"
-        );
+        assert_eq!(registry.count(), 0, "aucune session fantôme n'est inscrite");
         server.stop().await;
         let _ = std::fs::remove_file(path);
     }
@@ -3180,7 +3162,10 @@ mod tests {
         .await
         .unwrap_or_else(|_| panic!("la connexion hors limite n'a pas été fermée"))
         .unwrap_or_else(|error| panic!("lecture du socket de test: {error}"));
-        assert_eq!(consumed_all, 0, "le serveur a émis une bannière SSH sans admission");
+        assert_eq!(
+            consumed_all, 0,
+            "le serveur a émis une bannière SSH sans admission"
+        );
         server.stop().await;
         let _ = std::fs::remove_file(path);
     }
@@ -3430,10 +3415,7 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(hello, vec![b"<hello/>".to_vec()]);
         reader.change_version(VersionBase::V1_1);
-        assert_eq!(
-            reader.feed(b"\n##\n").ok(),
-            Some(vec![b"<rpc/>".to_vec()])
-        );
+        assert_eq!(reader.feed(b"\n##\n").ok(), Some(vec![b"<rpc/>".to_vec()]));
         let too_huge = write_frame(VersionBase::V1_1, b"123456789");
         let mut small = FrameReader::new(VersionBase::V1_1, 8);
         assert!(matches!(
@@ -3554,7 +3536,10 @@ mod tests {
         );
         assert!(response.len() < 4096);
         assert!(authorized_response_size(response.len(), 4096));
-        assert!(!authorized_response_size(response.len(), response.len() - 1));
+        assert!(!authorized_response_size(
+            response.len(),
+            response.len() - 1
+        ));
         assert_eq!(truncate_message_id(&id).len(), 256);
     }
 
@@ -3747,8 +3732,7 @@ mod tests {
             .open(&identity, Timestamp(3))
             .expect("session disponible");
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let factory: Arc<dyn super::CliSessionFactory> =
-            Arc::new(TestCliFactory(calls.clone()));
+        let factory: Arc<dyn super::CliSessionFactory> = Arc::new(TestCliFactory(calls.clone()));
         let processing: Arc<dyn RpcProcessing> = Arc::new(super::CliFactoryCleanup(factory));
         finalize_session(
             &registry,

@@ -6,16 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nos_data::tree::DataTree;
 use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_store::audit::{ActorIdentity, EntryListener, MaskingRules};
+use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
 use nos_store::errors::GitError;
 use nos_store::git_export::{
-    ConfigTree, ConfigExportGit, ExportGit, GitFileExport, IdService, SnapshotConfig,
-    ExportObserver, SnapshotSource,
+    ConfigExportGit, ConfigTree, ExportGit, ExportObserver, GitFileExport, IdService,
+    SnapshotConfig, SnapshotSource,
 };
-use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const SCHEMA: &str = r#"
 module t-git-export {
@@ -60,10 +60,9 @@ fn tree(name: &str, password: Option<&str>, key: Option<&str>) -> DataTree {
         ("/t-git-export:systeme/cle-partagee", key),
     ] {
         if let Some(value) = value {
-            let path = DataPath::parse(path)
-                .unwrap_or_else(|e| panic!("chemin YANG de test: {e:?}"));
-            tree
-                .define_text(&path, value)
+            let path =
+                DataPath::parse(path).unwrap_or_else(|e| panic!("chemin YANG de test: {e:?}"));
+            tree.define_text(&path, value)
                 .unwrap_or_else(|e| panic!("valeur YANG de test: {e:?}"));
         }
     }
@@ -99,10 +98,7 @@ fn actor() -> ActorIdentity {
 fn snapshot(number_value: u64, name: &str) -> SnapshotConfig {
     let mut tree_config = ConfigTree::default();
     tree_config.devices.insert(
-        succeeded(
-            DeviceId::new("routeur-test"),
-            "identifiant statique valide",
-        ),
+        succeeded(DeviceId::new("routeur-test"), "identifiant statique valide"),
         Some(tree(name, None, None)),
     );
     SnapshotConfig {
@@ -122,12 +118,7 @@ struct FixedSource {
 impl SnapshotSource for FixedSource {
     // exigence: BRIEF-TEST-6
     fn last_commit(&self) -> Result<Option<CommitNumber>, GitError> {
-        Ok(self
-            .snapshots
-            .keys()
-            .next_back()
-            .copied()
-            .map(CommitNumber))
+        Ok(self.snapshots.keys().next_back().copied().map(CommitNumber))
     }
 
     // exigence: BRIEF-TEST-6
@@ -168,7 +159,9 @@ fn test_git_three_transactions_ordered() {
             .expect("export de la transaction");
         assert!(outcome.commit_git.is_some());
     }
-    let history_log = repository.list_entries(None, 10).expect("lecture de l'historique");
+    let history_log = repository
+        .list_entries(None, 10)
+        .expect("lecture de l'historique");
     assert_eq!(history_log.len(), 3);
     assert_eq!(
         history_log
@@ -227,16 +220,8 @@ fn test_git_tree_files() {
         .read_branch("nos-config")
         .expect("lecture des fichiers");
     assert_eq!(files.files.len(), 2);
-    assert!(
-        files
-            .files
-            .contains_key("equipements/routeur-test.xml")
-    );
-    assert!(
-        files
-            .files
-            .contains_key("services/liaison/site-a.xml")
-    );
+    assert!(files.files.contains_key("equipements/routeur-test.xml"));
+    assert!(files.files.contains_key("services/liaison/site-a.xml"));
 }
 
 #[test]
@@ -280,7 +265,10 @@ fn test_git_transaction_without_change() {
         .export(&empty, &actor(), "sans delta")
         .expect("export vide");
     assert_eq!(outcome.commit_git, None);
-    assert_eq!(repository.list_entries(None, 10).expect("historique").len(), 1);
+    assert_eq!(
+        repository.list_entries(None, 10).expect("historique").len(),
+        1
+    );
 }
 
 #[test]
@@ -301,9 +289,11 @@ fn test_git_masking_secrets_absolute() {
         .export(&content, &actor(), "configuration protégée")
         .expect("export secret");
     assert!(outcome.commit_git.is_some());
-    let files = repository.read_branch("nos-config").expect("lecture branche");
-    let xml = String::from_utf8(files.files["equipements/routeur-test.xml"].clone())
-        .expect("XML UTF-8");
+    let files = repository
+        .read_branch("nos-config")
+        .expect("lecture branche");
+    let xml =
+        String::from_utf8(files.files["equipements/routeur-test.xml"].clone()).expect("XML UTF-8");
     assert!(xml.contains("***"));
     assert!(!xml.contains("valeur-confidentielle-a"));
     assert!(!xml.contains("valeur-confidentielle-b"));
@@ -371,7 +361,10 @@ async fn test_git_asynchrony_non_blocking() {
         let limit = Instant::now() + Duration::from_secs(2);
         while !active.0 {
             let remaining = limit.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "l'écriture Git de fond n'a pas démarré");
+            assert!(
+                !remaining.is_zero(),
+                "l'écriture Git de fond n'a pas démarré"
+            );
             let (new, outcome) = condvar
                 .wait_timeout(active, remaining)
                 .expect("attente bornée");
@@ -416,7 +409,9 @@ fn test_git_export_existing_history() {
     let (repository, _path) = export("historique-long");
     let source = source_until(1_000);
     let start = Instant::now();
-    let reports = repository.catch_up(&source).expect("export de l'historique");
+    let reports = repository
+        .catch_up(&source)
+        .expect("export de l'historique");
     let duration = start.elapsed();
     assert_eq!(reports.len(), 1_000);
     assert_eq!(reports.first().map(|r| r.commit_nos.0), Some(1));
@@ -450,7 +445,13 @@ fn test_git_rollback_adds_commit() {
         .export(&returned, &actor(), "retour arrière")
         .expect("export du retour");
     assert!(outcome.commit_git.is_some());
-    assert_eq!(repository.list_entries(None, 10).expect("historique additif").len(), 3);
+    assert_eq!(
+        repository
+            .list_entries(None, 10)
+            .expect("historique additif")
+            .len(),
+        3
+    );
     assert_eq!(
         repository.last_exported().expect("tête après retour"),
         Some(CommitNumber(3))
@@ -490,11 +491,9 @@ fn test_git_limits_prepare_before_allocation() {
             None,
         );
     }
-    let error = nos_store::git_export::DisposeFiles::prepare(
-        &tree_config,
-        &MaskingRules::by_default(),
-    )
-    .expect_err("la limite de chemins doit être refusée");
+    let error =
+        nos_store::git_export::DisposeFiles::prepare(&tree_config, &MaskingRules::by_default())
+            .expect_err("la limite de chemins doit être refusée");
     assert!(matches!(error, GitError::LimitExceeded { .. }));
 
     let schema_load = r#"
@@ -514,11 +513,9 @@ module t-git-charge {
         let mut tree = DataTree::new(Arc::clone(&loaded_context));
         let value = "x".repeat(leaf_size);
         for n in 0..leaf_count {
-            let path =
-                DataPath::parse(&format!("/t-git-charge:charge/feuille[id='{n}']/valeur"))
-                    .expect("chemin de feuille de charge valide");
-            tree
-                .define_text(&path, &value)
+            let path = DataPath::parse(&format!("/t-git-charge:charge/feuille[id='{n}']/valeur"))
+                .expect("chemin de feuille de charge valide");
+            tree.define_text(&path, &value)
                 .expect("valeur de feuille sous la limite de nos-data");
         }
         tree
@@ -526,17 +523,12 @@ module t-git-charge {
 
     let mut tree_config = ConfigTree::default();
     tree_config.devices.insert(
-        succeeded(
-            DeviceId::new("fichier-trop-grand"),
-            "identifiant valide",
-        ),
+        succeeded(DeviceId::new("fichier-trop-grand"), "identifiant valide"),
         Some(build_loaded_tree(17, 1024 * 1024)),
     );
-    let error = nos_store::git_export::DisposeFiles::prepare(
-        &tree_config,
-        &MaskingRules::by_default(),
-    )
-    .expect_err("la limite par fichier doit être refusée");
+    let error =
+        nos_store::git_export::DisposeFiles::prepare(&tree_config, &MaskingRules::by_default())
+            .expect_err("la limite par fichier doit être refusée");
     assert!(matches!(error, GitError::LimitExceeded { .. }));
 
     let mut tree_config = ConfigTree::default();
@@ -547,10 +539,8 @@ module t-git-charge {
             Some(build_loaded_tree(16, 990_000)),
         );
     }
-    let error = nos_store::git_export::DisposeFiles::prepare(
-        &tree_config,
-        &MaskingRules::by_default(),
-    )
-    .expect_err("la limite totale doit être refusée");
+    let error =
+        nos_store::git_export::DisposeFiles::prepare(&tree_config, &MaskingRules::by_default())
+            .expect_err("la limite totale doit être refusée");
     assert!(matches!(error, GitError::LimitExceeded { .. }));
 }

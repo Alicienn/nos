@@ -24,18 +24,18 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use nos_connect::netconf_client::{Connector, NetconfConnector, DeviceSession};
+    use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
     use nos_connect::profile::DeviceProfile;
     use nos_connect::schemas::CacheSchemas;
     use nos_data::diff::ChangeKind;
-    use nos_devices::drifts::{SyncState, DriftReport, verify_drifts};
+    use nos_devices::drifts::{DriftReport, SyncState, verify_drifts};
     use nos_devices::errors::DeviceError;
-    use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+    use nos_devices::inventory::{CredentialsSource, Device, Inventory};
     use nos_devices::sync::{load_models, sync_from};
-    use nos_store::engine::{Timestamp, DeviceId, Store, CommitNumber};
+    use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, ModuleYang, SimulatorHandle,
-        Simulator,
+        Authentication as AuthentificationSim, ConfigSimulator, ModuleYang, Simulator,
+        SimulatorHandle,
     };
     use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml};
     use nos_yang::context::YangContext;
@@ -255,8 +255,7 @@ defaults_mode: {mode}
                 .expect("ajout à l'inventaire");
 
             let connector = NetconfConnector::per_profile(profile.clone());
-            let folder =
-                Folder(std::env::temp_dir().join(format!("wp122t-cache-{}", random())));
+            let folder = Folder(std::env::temp_dir().join(format!("wp122t-cache-{}", random())));
             let mut cache = CacheSchemas::new(folder.0.clone()).expect("cache");
             let target = Inventory::ssh_target(&eq).expect("cible SSH");
             let mut session = connector.open(&target, None).await.expect("session");
@@ -302,15 +301,9 @@ defaults_mode: {mode}
         }
 
         async fn verify(&self) -> Result<DriftReport, Box<DeviceError>> {
-            verify_drifts(
-                &self.connector,
-                &self.eq,
-                None,
-                &self.schema,
-                &self.store,
-            )
-            .await
-            .map_err(Box::new)
+            verify_drifts(&self.connector, &self.eq, None, &self.schema, &self.store)
+                .await
+                .map_err(Box::new)
         }
 
         async fn stop_simulator(&mut self) {
@@ -358,10 +351,7 @@ defaults_mode: {mode}
         assert!(!report.in_phase());
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
-        assert_eq!(
-            changes[0].path.to_string(),
-            format!("{ROOT}/description")
-        );
+        assert_eq!(changes[0].path.to_string(), format!("{ROOT}/description"));
         match &changes[0].kind {
             ChangeKind::ModifiedValue { prior, after } => {
                 assert_eq!(prior.canonical_form(), "initiale");
@@ -383,10 +373,7 @@ defaults_mode: {mode}
         assert_eq!(report.state, SyncState::Drift);
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
-        assert_eq!(
-            changes[0].path.to_string(),
-            format!("{ROOT}/options")
-        );
+        assert_eq!(changes[0].path.to_string(), format!("{ROOT}/options"));
         assert!(matches!(changes[0].kind, ChangeKind::Created { .. }));
         // `+`: present on the device only.
         assert!(report.text().lines().all(|l| l.starts_with("+ ")));
@@ -405,14 +392,8 @@ defaults_mode: {mode}
         assert_eq!(report.state, SyncState::Drift);
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
-        assert_eq!(
-            changes[0].path.to_string(),
-            format!("{ROOT}/description")
-        );
-        assert!(matches!(
-            changes[0].kind,
-            ChangeKind::Deleted { .. }
-        ));
+        assert_eq!(changes[0].path.to_string(), format!("{ROOT}/description"));
+        assert!(matches!(changes[0].kind, ChangeKind::Deleted { .. }));
         // `-`: present in the copy only.
         assert!(report.text().lines().all(|l| l.starts_with("- ")));
         assert!(!report.text().is_empty());
@@ -577,10 +558,7 @@ defaults_mode: {mode}
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].path.to_string(), format!("{ROOT}/mtu"));
-        assert!(matches!(
-            changes[0].kind,
-            ChangeKind::Deleted { .. }
-        ));
+        assert!(matches!(changes[0].kind, ChangeKind::Deleted { .. }));
     }
 
     // exigence: NSO-DEVICE-CHECKSYNC-03

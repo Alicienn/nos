@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nos_testkit::sim_store::{
-    XmlAttribute, LightPath, Datastore, ListDefinition, RpcError, SchemaError, XmlError,
-    SubtreeFilter, SimulatedStore, NS_NETCONF_BASE, NodeXml, OperationDefault, OperationEdition,
-    ErrorOption, LightSchema, Selector, Severity, CopySource, TagError, ErrorType,
+    CopySource, Datastore, ErrorOption, ErrorType, LightPath, LightSchema, ListDefinition,
+    NS_NETCONF_BASE, NodeXml, OperationDefault, OperationEdition, RpcError, SchemaError, Selector,
+    Severity, SimulatedStore, SubtreeFilter, TagError, XmlAttribute, XmlError,
 };
 use proptest::prelude::*;
 
@@ -262,8 +262,7 @@ fn xml_different_prefixes_same_tree() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn xml_attributes_and_entities() {
-    let a =
-        NodeXml::parse("<a xmlns:p=\"urn:y\" p:k=\"v\" l=\"1&amp;2\">t &lt; u</a>").unwrap();
+    let a = NodeXml::parse("<a xmlns:p=\"urn:y\" p:k=\"v\" l=\"1&amp;2\">t &lt; u</a>").unwrap();
     // The order of attributes is not fixed by the contract: we sort by name.
     let mut attributes = a.attributes.clone();
     attributes.sort_by(|x, y| x.name.cmp(&y.name));
@@ -335,10 +334,7 @@ fn xml_dtd_refused() {
 // exigence: BRIEF-BANC-2
 #[test]
 fn xml_multiple_root() {
-    assert_eq!(
-        NodeXml::parse("<a/><b/>"),
-        Err(XmlError::MultipleRoots)
-    );
+    assert_eq!(NodeXml::parse("<a/><b/>"), Err(XmlError::MultipleRoots));
 }
 
 // exigence: BRIEF-BANC-2
@@ -482,7 +478,10 @@ fn selector_predicate() {
     let all_of_them = Selector::parse("/interfaces/interface/name")
         .unwrap()
         .select(&data);
-    let names: Vec<_> = all_of_them.iter().map(|n| n.text.clone().unwrap()).collect();
+    let names: Vec<_> = all_of_them
+        .iter()
+        .map(|n| n.text.clone().unwrap())
+        .collect();
     assert_eq!(names, vec!["e1".to_string(), "e2".to_string()]);
 
     // No match.
@@ -898,11 +897,7 @@ fn filter_attribute() {
     let users = top.named_children(Some(NS_IF), "user");
     assert_eq!(users.len(), 1);
     assert_eq!(
-        users[0]
-            .child(Some(NS_IF), "name")
-            .unwrap()
-            .text
-            .as_deref(),
+        users[0].child(Some(NS_IF), "name").unwrap().text.as_deref(),
         Some("a")
     );
     assert_eq!(

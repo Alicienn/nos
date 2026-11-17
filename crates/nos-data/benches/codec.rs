@@ -1,14 +1,14 @@
 //! Criterion JSON and XML benchmark on a configuration of 50 000 leaves.
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_json::{
     JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_json, encoder_json,
 };
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
-use nos_data::value::DataValue;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::validation::Scope;
+use nos_data::value::DataValue;
 use nos_yang::context::{ContextBuilder, FormatSource};
 use std::hint::black_box;
 use std::sync::Arc;

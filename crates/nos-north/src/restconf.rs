@@ -1,7 +1,7 @@
 //! RESTCONF server (RFC 8040).
 
-pub mod discovery;
 pub mod data;
+pub mod discovery;
 pub mod events;
 pub mod operations;
 pub mod request;
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::errors::{NorthError, SituationHttp};
 use crate::netconf_server::session::ConfigSsh;
-use crate::tls::{self, ConfigTls, ListenersContext, Identity, Listener};
+use crate::tls::{self, ConfigTls, Identity, Listener, ListenersContext};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
@@ -192,11 +192,8 @@ async fn process_http(
 
     let (parts, body) = request.into_parts();
     let maximum = context.limits.message_max_size;
-    let body = match tokio::time::timeout(
-        context.limits.body_read_timeout,
-        to_bytes(body, maximum),
-    )
-    .await
+    let body = match tokio::time::timeout(context.limits.body_read_timeout, to_bytes(body, maximum))
+        .await
     {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => {
@@ -356,8 +353,7 @@ fn to_http(response: data::RestconfResponse) -> Response {
 }
 
 fn http_error(error: NorthError, status: u16) -> Response {
-    let mut r =
-        data::error_response(&error, SituationHttp::General, data::BodyFormat::Json);
+    let mut r = data::error_response(&error, SituationHttp::General, data::BodyFormat::Json);
     r.status = status;
     to_http(r)
 }
@@ -375,8 +371,7 @@ pub fn response_invisible_target() -> Response {
         app_tag: None,
         info: Vec::new(),
     };
-    let mut response =
-        data::error_response(&error, SituationHttp::General, data::BodyFormat::Json);
+    let mut response = data::error_response(&error, SituationHttp::General, data::BodyFormat::Json);
     response.status = 404;
     to_http(response)
 }
@@ -617,11 +612,11 @@ pub async fn start_listeners(
 
 #[cfg(test)]
 mod tests {
-    use super::{decoder_basic, start_https, is_discovery_path};
+    use super::{decoder_basic, is_discovery_path, start_https};
     use crate::errors::NorthError;
     use crate::tls::{
-        AccessAction, Authenticator, Core, ConfigTls, ListenersContext, FutureCore, Identity,
-        ListenerLimits, Method, Listener,
+        AccessAction, Authenticator, ConfigTls, Core, FutureCore, Identity, Listener,
+        ListenerLimits, ListenersContext, Method,
     };
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::Arc;
@@ -655,9 +650,7 @@ mod tests {
         assert!(!is_discovery_path(
             "/restconf/data/example:interface=restconf-state"
         ));
-        assert!(!is_discovery_path(
-            "/restconf/data/example:yang-library"
-        ));
+        assert!(!is_discovery_path("/restconf/data/example:yang-library"));
     }
 
     struct HttpTestCore {
@@ -795,7 +788,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if name == "alice" && password == "secret" {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
@@ -903,8 +901,13 @@ mod tests {
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
             .expect("connexion TLS");
-        let name = rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
-        let mut flow = bench.client.connect(name, socket).await.expect("TLS établi");
+        let name =
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+        let mut flow = bench
+            .client
+            .connect(name, socket)
+            .await
+            .expect("TLS établi");
         flow.write_all(b"POST /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nContent-Length: 16777216\r\n\r\n").await.expect("envoyer en-têtes POST");
         let mut response = [0u8; 512];
         let size = tokio::time::timeout(Duration::from_secs(2), flow.read(&mut response))
@@ -920,8 +923,13 @@ mod tests {
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
             .expect("seconde connexion TLS");
-        let name = rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
-        let mut flow = bench.client.connect(name, socket).await.expect("TLS établi");
+        let name =
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+        let mut flow = bench
+            .client
+            .connect(name, socket)
+            .await
+            .expect("TLS établi");
         flow.write_all(
             b"GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
@@ -961,8 +969,7 @@ mod tests {
         let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
         let device = nos_store::engine::DeviceId::new("r1").expect("équipement test");
         assert!(
-            core
-                .schema_server()
+            core.schema_server()
                 .fingerprint()
                 .bytes()
                 .iter()
@@ -971,48 +978,38 @@ mod tests {
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
-            core
-                .read_config(
-                    &identity,
-                    crate::tls::Datastore::Running,
-                    &target,
-                    crate::tls::ReadVersion::Current
-                )
-                .await
-                .is_err()
+            core.read_config(
+                &identity,
+                crate::tls::Datastore::Running,
+                &target,
+                crate::tls::ReadVersion::Current
+            )
+            .await
+            .is_err()
         );
         assert!(core.read_state(&identity, &target).await.is_err());
         assert!(core.prepare_plan(&identity, Vec::new()).await.is_err());
         assert!(core.prepare_candidate_plan(&identity).await.is_err());
+        assert!(core.modify_candidate(&identity, Vec::new()).await.is_err());
         assert!(
-            core
-                .modify_candidate(&identity, Vec::new())
-                .await
-                .is_err()
-        );
-        assert!(
-            core
-                .validate(&identity, crate::tls::Datastore::Running)
+            core.validate(&identity, crate::tls::Datastore::Running)
                 .await
                 .is_err()
         );
         assert!(core.cancel_candidate(&identity).await.is_err());
         assert!(
-            core
-                .set_lock(&identity, crate::tls::Datastore::Running)
+            core.set_lock(&identity, crate::tls::Datastore::Running)
                 .await
                 .is_err()
         );
         assert!(
-            core
-                .release_lock(&identity, crate::tls::Datastore::Running)
+            core.release_lock(&identity, crate::tls::Datastore::Running)
                 .await
                 .is_err()
         );
         assert!(core.session_terminated(1).await.is_err());
         assert!(
-            core
-                .holding_lock(crate::tls::Datastore::Running)
+            core.holding_lock(crate::tls::Datastore::Running)
                 .await
                 .is_err()
         );
@@ -1026,16 +1023,14 @@ mod tests {
             nodes: Vec::new(),
         };
         assert!(
-            core
-                .execute_operation(&identity, None, operation)
+            core.execute_operation(&identity, None, operation)
                 .await
                 .is_err()
         );
         assert!(core.source_module("test", None).await.is_err());
         assert!(core.history_log(&identity, 1).await.is_err());
         assert!(
-            core
-                .authorize(&identity, AccessAction::Read, &target)
+            core.authorize(&identity, AccessAction::Read, &target)
                 .is_ok()
         );
     }
@@ -1048,7 +1043,8 @@ mod tests {
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
             .expect("connexion h2 inactive");
-        let name = rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+        let name =
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
         let mut flow = bench
             .client_h2
             .connect(name, socket)

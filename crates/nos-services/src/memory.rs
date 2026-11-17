@@ -11,9 +11,9 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use nos_data::tree::{DataTree, Position, NodeView};
-use nos_data::path::DataPath;
 use nos_data::diff::Difference;
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, NodeView, Position};
 use nos_data::value::DataValue;
 use nos_store::engine::CommitNumber;
 use nos_txn::tracked::IdTransaction;
@@ -116,8 +116,7 @@ fn apply_effect(
         return Ok(());
     }
     if let Some(value) = &effect.value {
-        tree
-            .define_leaf(&effect.path, value.clone())
+        tree.define_leaf(&effect.path, value.clone())
             .map_err(data)?;
     } else if tree.obtain(&effect.path).is_none() {
         tree.create(&effect.path).map_err(data)?;
@@ -155,19 +154,12 @@ fn reference_position_present(
         .parent()
         .map_or_else(Vec::new, |parent| parent.steps().to_vec());
     steps.push(step.clone());
-    tree
-        .obtain(&DataPath::from_steps(steps))
-        .is_some()
+    tree.obtain(&DataPath::from_steps(steps)).is_some()
 }
 
 fn position_of_node(tree: &DataTree, path: &DataPath) -> Option<PositionInsertion> {
     tree.obtain(path)?;
-    if !path
-        .resolve(tree.schema())
-        .ok()?
-        .1
-        .ordered_by_user()
-    {
+    if !path.resolve(tree.schema()).ok()?.1.ordered_by_user() {
         return None;
     }
     let parent = path.parent()?;
@@ -201,18 +193,11 @@ fn children_of_parent(tree: &DataTree, parent: Option<&DataPath>) -> Vec<DataPat
                     .collect()
             })
             .unwrap_or_default(),
-        None => tree
-            .roots()
-            .into_iter()
-            .map(|root| root.path())
-            .collect(),
+        None => tree.roots().into_iter().map(|root| root.path()).collect(),
     }
 }
 
-fn position_in_order(
-    order: &[DataPath],
-    path: &DataPath,
-) -> Option<PositionInsertion> {
+fn position_in_order(order: &[DataPath], path: &DataPath) -> Option<PositionInsertion> {
     let index = order.iter().position(|c| c == path)?;
     if index == 0 {
         Some(PositionInsertion::First)
@@ -327,8 +312,7 @@ impl<K: Ord + Hash, V> SharedTable<K, V> {
         let partition = Self::partition(key);
         let pages = Arc::make_mut(&mut self.0);
         let shards = Arc::make_mut(&mut pages[partition / MEMORY_PARTITIONS_PER_PAGE]);
-        let old =
-            Arc::make_mut(&mut shards[partition % MEMORY_PARTITIONS_PER_PAGE]).remove(key);
+        let old = Arc::make_mut(&mut shards[partition % MEMORY_PARTITIONS_PER_PAGE]).remove(key);
         if old.is_some() {
             self.1 -= 1;
         }
@@ -556,18 +540,13 @@ fn info_target_nodes(
     outcome
 }
 
-fn restore_subtree(
-    tree: &mut DataTree,
-    nodes: &[NodeSaved],
-) -> Result<(), ServiceError> {
+fn restore_subtree(tree: &mut DataTree, nodes: &[NodeSaved]) -> Result<(), ServiceError> {
     for node in nodes {
         if tree.obtain(&node.path).is_some() {
             continue;
         }
         if let Some(value) = &node.value {
-            tree
-                .define_leaf(&node.path, value.clone())
-                .map_err(data)?;
+            tree.define_leaf(&node.path, value.clone()).map_err(data)?;
         } else {
             tree.create(&node.path).map_err(data)?;
         }
@@ -804,7 +783,8 @@ impl<'a> Reader<'a> {
     }
     fn chain(&mut self) -> Result<String, ServiceError> {
         let n = self.u32()? as usize;
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| corrupted_entry("texte UTF-8 invalide"))
+        String::from_utf8(self.take(n)?.to_vec())
+            .map_err(|_| corrupted_entry("texte UTF-8 invalide"))
     }
     fn position(&mut self) -> Result<Option<PositionInsertion>, ServiceError> {
         Ok(match self.u8()? {
@@ -858,8 +838,12 @@ impl<'a> Reader<'a> {
             14 => {
                 let mut v = Vec::new();
                 for pair in s.as_bytes().chunks(2) {
-                    let t = std::str::from_utf8(pair).map_err(|_| corrupted_entry("binaire invalide"))?;
-                    v.push(u8::from_str_radix(t, 16).map_err(|_| corrupted_entry("binaire invalide"))?)
+                    let t = std::str::from_utf8(pair)
+                        .map_err(|_| corrupted_entry("binaire invalide"))?;
+                    v.push(
+                        u8::from_str_radix(t, 16)
+                            .map_err(|_| corrupted_entry("binaire invalide"))?,
+                    )
                 }
                 DataValue::Binary(v)
             }
@@ -1150,8 +1134,7 @@ impl ServiceMemory {
                 let current = children_of_parent(arbre_avant_ref, parent.as_ref())
                     .into_iter()
                     .filter(|path| {
-                        path
-                            .last_step()
+                        path.last_step()
                             .zip(last)
                             .is_some_and(|(a, b)| a.module == b.module && a.name == b.name)
                     })
@@ -1211,18 +1194,17 @@ impl ServiceMemory {
                     .unwrap_or_default()
             };
             apply_effect(
-                work.get_mut(&effect.device).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
+                work.get_mut(&effect.device)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema {
                         device: effect.device.clone(),
-                    }
-                })?,
+                    })?,
                 effect,
             )?;
-            let tree_after = work.get(&effect.device).ok_or_else(|| {
-                ServiceError::AbsentDeviceSchema {
-                    device: effect.device.clone(),
-                }
-            })?;
+            let tree_after =
+                work.get(&effect.device)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                        device: effect.device.clone(),
+                    })?;
             let info_after = info_target_nodes(tree_after, &effect.path);
             let position_changed = direct_position.is_some()
                 && position_of_node(tree_after, &effect.path) != direct_position;
@@ -1266,9 +1248,10 @@ impl ServiceMemory {
                             .get(&(effect.device.clone(), path.clone()))
                             .and_then(|ids| {
                                 ids.first().into_iter().find_map(|id| {
-                                    self.instances.get(id)?.iter().find(|e| {
-                                        e.device == effect.device && e.path == path
-                                    })
+                                    self.instances
+                                        .get(id)?
+                                        .iter()
+                                        .find(|e| e.device == effect.device && e.path == path)
                                 })
                             })
                     });
@@ -1371,16 +1354,17 @@ impl ServiceMemory {
             configs.insert(device, tree);
         }
         for entry in entries.iter() {
-            Arc::make_mut(self.index_nodes.get_mut_or_insert_with(
-                (entry.device.clone(), entry.path.clone()),
-                || Arc::new(SharedSet::new()),
-            ))
+            Arc::make_mut(
+                self.index_nodes
+                    .get_mut_or_insert_with((entry.device.clone(), entry.path.clone()), || {
+                        Arc::new(SharedSet::new())
+                    }),
+            )
             .insert(instance.clone());
             if let Some(key) = list_key(&entry.device, &entry.path) {
                 Arc::make_mut(
-                    self.index_lists.get_mut_or_insert_with(key.clone(), || {
-                        Arc::new(SharedSet::new())
-                    }),
+                    self.index_lists
+                        .get_mut_or_insert_with(key.clone(), || Arc::new(SharedSet::new())),
                 )
                 .insert(instance.clone());
                 if !entry.order_siblings_origin.is_empty()
@@ -1426,8 +1410,7 @@ impl ServiceMemory {
         for entry in entries.iter().rev() {
             let restored_by_subtree = entry.operation == OperationTemplate::Deletion
                 && (1..entry.path.depth()).any(|depth| {
-                    let parent =
-                        DataPath::from_steps(entry.path.steps()[..depth].to_vec());
+                    let parent = DataPath::from_steps(entry.path.steps()[..depth].to_vec());
                     subtree_roots.contains(&(entry.device.clone(), parent))
                 });
             if restored_by_subtree {
@@ -1438,19 +1421,20 @@ impl ServiceMemory {
                 .get(&(entry.device.clone(), entry.path.clone()))
                 .is_some_and(|ids| ids.iter().any(|id| id != instance));
             if !work.contains_key(&entry.device) {
-                let original = configs.get(&entry.device).ok_or_else(|| {
-                    ServiceError::AbsentDeviceSchema {
-                        device: entry.device.clone(),
-                    }
-                })?;
+                let original =
+                    configs
+                        .get(&entry.device)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                            device: entry.device.clone(),
+                        })?;
                 prior.insert(entry.device.clone(), original.clone());
                 work.insert(entry.device.clone(), original.clone());
             }
-            let tree = work.get_mut(&entry.device).ok_or_else(|| {
-                ServiceError::AbsentDeviceSchema {
-                    device: entry.device.clone(),
-                }
-            })?;
+            let tree =
+                work.get_mut(&entry.device)
+                    .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                        device: entry.device.clone(),
+                    })?;
             if references && entry.position.is_some() {
                 let recent_position = self
                     .index_nodes
@@ -1463,10 +1447,7 @@ impl ServiceMemory {
                                 self.instances
                                     .get(id)?
                                     .iter()
-                                    .find(|e| {
-                                        e.device == entry.device
-                                            && e.path == entry.path
-                                    })?
+                                    .find(|e| e.device == entry.device && e.path == entry.path)?
                                     .position
                                     .as_ref()
                             })
@@ -1480,9 +1461,7 @@ impl ServiceMemory {
             if !references {
                 if entry.preexisting {
                     if let Some(value) = &entry.origin {
-                        tree
-                            .define_leaf(&entry.path, value.clone())
-                            .map_err(data)?;
+                        tree.define_leaf(&entry.path, value.clone()).map_err(data)?;
                     } else if entry.written_value && tree.obtain(&entry.path).is_some() {
                         tree.delete(&entry.path).map_err(data)?;
                     }
@@ -1556,9 +1535,9 @@ impl ServiceMemory {
                 .unwrap_or_else(SharedSet::new);
             for id in ids.iter_ordered().filter(|id| *id != instance) {
                 if let Some(others) = self.instances.get_mut(id)
-                    && let Some(other) = Arc::make_mut(others).iter_mut().find(|other| {
-                        list_key(&other.device, &other.path).as_ref() == Some(&key)
-                    })
+                    && let Some(other) = Arc::make_mut(others)
+                        .iter_mut()
+                        .find(|other| list_key(&other.device, &other.path).as_ref() == Some(&key))
                 {
                     if other.order_siblings_origin.is_empty() {
                         other.order_siblings_origin = order;
@@ -1742,11 +1721,7 @@ impl ServiceMemory {
     /// let _ids = m.back_pointers("r1", c);
     /// # }
     /// ```
-    pub fn back_pointers(
-        &self,
-        device: &str,
-        path: &DataPath,
-    ) -> BTreeSet<IdInstance> {
+    pub fn back_pointers(&self, device: &str, path: &DataPath) -> BTreeSet<IdInstance> {
         self.index_nodes
             .get(&(device.to_owned(), path.clone()))
             .map(|ids| ids.iter().cloned().collect())
@@ -1762,9 +1737,7 @@ impl ServiceMemory {
     /// # }
     /// ```
     pub fn counter(&self, device: &str, path: &DataPath) -> Option<u32> {
-        let refs = self
-            .index_nodes
-            .get(&(device.to_owned(), path.clone()))?;
+        let refs = self.index_nodes.get(&(device.to_owned(), path.clone()))?;
         let base = refs.first().into_iter().find_map(|id| {
             self.instances
                 .get(id)?
@@ -1830,11 +1803,7 @@ impl ServiceMemory {
     /// let _ecrivains = m.writer_instances("r1", c);
     /// # }
     /// ```
-    pub fn writer_instances(
-        &self,
-        device: &str,
-        path: &DataPath,
-    ) -> BTreeSet<IdInstance> {
+    pub fn writer_instances(&self, device: &str, path: &DataPath) -> BTreeSet<IdInstance> {
         self.back_pointers(device, path)
     }
 
@@ -1982,9 +1951,7 @@ impl ServiceMemory {
     /// let _m = nos_services::memory::ServiceMemory::since_annexes(annexes)?;
     /// # Ok(()) }
     /// ```
-    pub fn since_annexes(
-        annexes: &[(IdInstance, Vec<u8>)],
-    ) -> Result<ServiceMemory, ServiceError> {
+    pub fn since_annexes(annexes: &[(IdInstance, Vec<u8>)]) -> Result<ServiceMemory, ServiceError> {
         let mut result = ServiceMemory::new_value();
         let mut origins = BTreeMap::<NodeKey, (bool, Option<DataValue>)>::new();
         for (id, bytes) in annexes {
@@ -1995,7 +1962,9 @@ impl ServiceMemory {
             }
             let part = deserialize(bytes, b"NOSI")?;
             if part.len() != 1 || !part.contains_key(id) || result.instances.contains_key(id) {
-                return Err(corrupted_entry("annexe contradictoire ou identifiant différent"));
+                return Err(corrupted_entry(
+                    "annexe contradictoire ou identifiant différent",
+                ));
             }
             let entries = part
                 .get(id)
@@ -2006,7 +1975,9 @@ impl ServiceMemory {
                 if let Some((preexisting, origin)) = origins.get(&key)
                     && (*preexisting != entry.preexisting || *origin != entry.origin)
                 {
-                    return Err(corrupted_entry("origines incompatibles pour un nœud partagé"));
+                    return Err(corrupted_entry(
+                        "origines incompatibles pour un nœud partagé",
+                    ));
                 }
                 origins
                     .entry(key)
@@ -2099,10 +2070,10 @@ impl AnnexesService {
 }
 
 /// Annexes of a plan: for each instance `Create` or `Modify` of `plan.operations()` the
-/// memory annex (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) and the data annex (`DATA_ANNEX_PREFIX`
-/// + instance, the XML of `plan.data_instances()`); for each `Delete`, the two
-/// removals. The two annexes of an instance are written in
-/// the **same** atomic commit. Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
+/// memory annex (`MEMORY_ANNEX_PREFIX` + instance, `instance_bytes`) and the data annex
+/// (`DATA_ANNEX_PREFIX` + instance, the XML of `plan.data_instances()`); for each `Delete`, the
+/// two removals. The two annexes of an instance are written in the **same** atomic commit.
+/// Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
 ///
 /// ```no_run
 /// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
@@ -2253,8 +2224,7 @@ mod tests {
     ) -> (std::time::Duration, std::time::Duration) {
         let mut tree = DataTree::new(schema_test());
         for seq in 1..=5 {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création de l'entrée du jeu de mesure");
         }
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2291,8 +2261,7 @@ mod tests {
         );
         let start = std::time::Instant::now();
         let mut copy = memory.clone();
-        copy
-            .record(&id, &mut configs, &Effects::new(effects))
+        copy.record(&id, &mut configs, &Effects::new(effects))
             .expect("enregistrement de mesure");
         let duration = start.elapsed();
         assert!(
@@ -2439,8 +2408,7 @@ mod tests {
         let list = test_path("/memoire-test:regle[seq='1']");
         tree.create(&list).expect("créer la liste");
         let action = test_path("/memoire-test:regle[seq='1']/action");
-        tree
-            .define_leaf(&action, DataValue::Chain("initiale".to_owned()))
+        tree.define_leaf(&action, DataValue::Chain("initiale".to_owned()))
             .expect("poser la valeur d'origine");
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
@@ -2456,12 +2424,7 @@ mod tests {
             )
             .expect("enregistrer l'écriture identique à l'origine");
 
-        assert!(
-            memory
-                .modifications(&id)
-                .expect("modifications")
-                .is_empty()
-        );
+        assert!(memory.modifications(&id).expect("modifications").is_empty());
         assert_eq!(
             memory.device_instances(&id).expect("équipements"),
             BTreeSet::from(["r1".to_owned()])
@@ -2476,25 +2439,21 @@ mod tests {
             memory.writer_instances("r1", &action),
             BTreeSet::from([id.clone()])
         );
-        assert_eq!(
-            memory.back_pointers("r1", &action),
-            BTreeSet::from([id])
-        );
+        assert_eq!(memory.back_pointers("r1", &action), BTreeSet::from([id]));
     }
 
     #[test]
     fn order_shared_returned_after_inverses_decreasing_order() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("créer la liste d'origine");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
-        let ids = [0, 1, 2]
-            .map(|n| IdInstance::from_path(&test_path(&format!("/service:x[id='{n}']"))));
+        let ids =
+            [0, 1, 2].map(|n| IdInstance::from_path(&test_path(&format!("/service:x[id='{n}']"))));
         let mut e0 = effect_test("/memoire-test:regle[seq='2']", None);
         e0.insertion = Some(PositionInsertion::Last);
         memory
@@ -2534,11 +2493,9 @@ mod tests {
     #[test]
     fn two_instances_on_ordered_entry_restore_leaf() {
         let mut tree = DataTree::new(schema_test());
-        tree
-            .create(&test_path("/memoire-test:regle[seq='2']"))
+        tree.create(&test_path("/memoire-test:regle[seq='2']"))
             .expect("création initiale");
-        tree
-            .create(&test_path("/memoire-test:regle[seq='3']"))
+        tree.create(&test_path("/memoire-test:regle[seq='3']"))
             .expect("création initiale");
         let initial = tree.clone();
         assert!(position_of_node(&tree, &test_path("/memoire-test:regle[seq='2']")).is_some());
@@ -2588,11 +2545,9 @@ mod tests {
     #[test]
     fn relocation_of_entry_restores_initial_order() {
         let mut tree = DataTree::new(schema_test());
-        tree
-            .create(&test_path("/memoire-test:regle[seq='4']"))
+        tree.create(&test_path("/memoire-test:regle[seq='4']"))
             .expect("création initiale");
-        tree
-            .create(&test_path("/memoire-test:regle[seq='2']"))
+        tree.create(&test_path("/memoire-test:regle[seq='2']"))
             .expect("création initiale");
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2629,8 +2584,7 @@ mod tests {
     fn two_moves_of_distinct_entries_keep_origin_order() {
         let mut tree = DataTree::new(schema_test());
         for seq in [1, 2] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2665,8 +2619,7 @@ mod tests {
     fn order_returned_after_removal_out_of_stack_shared_entry() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2725,8 +2678,7 @@ mod tests {
     fn order_user_list_returned_after_inverse_proptest_case() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2777,8 +2729,7 @@ mod tests {
     fn new_entry_inherits_order_to_return_from_list() {
         let mut tree = DataTree::new(schema_test());
         for seq in [3, 4, 1] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2824,8 +2775,7 @@ mod tests {
     fn moved_entry_and_shared_child_leaf_restore_order_and_value() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2838,11 +2788,7 @@ mod tests {
         let mut relocation = effect_test("/memoire-test:regle[seq='2']", None);
         relocation.insertion = Some(PositionInsertion::Last);
         memory
-            .record(
-                &mover,
-                &mut configs,
-                &Effects::new(vec![relocation]),
-            )
+            .record(&mover, &mut configs, &Effects::new(vec![relocation]))
             .expect("déplacer l'entrée");
         let position_after_move = position_of_node(&configs["r1"], &entry);
         memory
@@ -2881,8 +2827,7 @@ mod tests {
     fn order_returned_after_removal_moved_new_entry() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();
@@ -2922,8 +2867,7 @@ mod tests {
     fn leaf_child_keeps_last_value_while_pointer_remains() {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
-            tree
-                .create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
+            tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
                 .expect("création initiale");
         }
         let initial = tree.clone();

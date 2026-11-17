@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use nos_store::engine::DeviceId;
 use nos_txn::errors::TxnError;
-use nos_txn::tracked::IdTransaction;
 use nos_txn::locks::LockManager;
+use nos_txn::tracked::IdTransaction;
 
 fn eq(name: &str) -> DeviceId {
     DeviceId::new(name).unwrap_or_else(|e| panic!("identifiant {name} : {e:?}"))
@@ -68,11 +68,7 @@ async fn conc_only_overlap_waits() {
         .acquire(&keys(&["r2", "r3"]), t(2), Some(Duration::ZERO))
         .await;
     match r {
-        Err(TxnError::LockNotObtained {
-            device,
-            holder,
-            ..
-        }) => {
+        Err(TxnError::LockNotObtained { device, holder, .. }) => {
             assert_eq!(device, eq("r2"));
             assert_eq!(holder, Some(t(1)));
         }

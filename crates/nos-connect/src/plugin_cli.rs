@@ -84,8 +84,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::DataTree;
 use nos_data::diff::Difference;
+use nos_data::tree::DataTree;
 use nos_yang::context::YangContext;
 
 use crate::errors::ConnectionError;
@@ -316,11 +316,7 @@ pub trait SessionCli {
     /// text), for at most `timeout`. The delay actually used is `min(timeout, command_timeout, time remaining de write_deadline)`: a plugin
     /// cannot wait longer than the core allows (during rollback, the
     /// remaining time is that of `rollback_deadline`). Timeout: `TimeoutExceeded` (`operation` = `cli`).
-    fn wait_prompt(
-        &mut self,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<String, ConnectionError>;
+    fn wait_prompt(&mut self, prompt: &str, timeout: Duration) -> Result<String, ConnectionError>;
 }
 
 /// Plugin CLI. `Send + Sync`: a plugin is shared between tasks (`Arc`), with no session state.
@@ -433,7 +429,12 @@ pub trait PluginCli: Send + Sync {
                 message: "nombre de commandes inverses incohérent".to_owned(),
             });
         }
-        Ok(applied_all.iter().rev().cloned().zip(inverse_items).collect())
+        Ok(applied_all
+            .iter()
+            .rev()
+            .cloned()
+            .zip(inverse_items)
+            .collect())
     }
 
     /// Validates the prepared changes (`NativeCommit`). Default: does nothing.
@@ -787,10 +788,7 @@ impl SupervisedCliSession {
     /// assert!(s.observer().is_some());
     /// # }
     /// ```
-    pub fn with_observer(
-        mut self,
-        observer: Arc<dyn CliObserver>,
-    ) -> SupervisedCliSession {
+    pub fn with_observer(mut self, observer: Arc<dyn CliObserver>) -> SupervisedCliSession {
         self.observer = Some(observer);
         self
     }
@@ -901,10 +899,7 @@ impl SupervisedCliSession {
                 "retour arrière autorisé seulement après un échec",
             ));
         }
-        if lines
-            .iter()
-            .any(|l| !line_valid(l, self.rules.line_max))
-        {
+        if lines.iter().any(|l| !line_valid(l, self.rules.line_max)) {
             return Err(session_denial("ligne de retour arrière invalide"));
         }
         self.return_allowed = lines;
@@ -1074,11 +1069,7 @@ impl SessionCli for SupervisedCliSession {
     }
 
     /// See [`SessionCli::wait_prompt`].
-    fn wait_prompt(
-        &mut self,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<String, ConnectionError> {
+    fn wait_prompt(&mut self, prompt: &str, timeout: Duration) -> Result<String, ConnectionError> {
         if prompt.is_empty() || !self.usable {
             return Err(ConnectionError::ClosedSession);
         }
@@ -1595,10 +1586,7 @@ fn build_cli_plan_with_capabilities(
         exit: capabilities.exit_config,
     };
     if plan.lines().len() > rules.max_lines_per_plan
-        || plan
-            .lines()
-            .iter()
-            .any(|l| !line_valid(l, rules.line_max))
+        || plan.lines().iter().any(|l| !line_valid(l, rules.line_max))
     {
         return Err((
             plugin_error(name, "plan invalide ou dépasse les limites de la session"),
@@ -1733,9 +1721,7 @@ pub fn apply_with_return(
         }
     }
     if outcome.is_ok() {
-        outcome = match catch_unwind(AssertUnwindSafe(|| {
-            plugin.apply(session, &plan.commands)
-        })) {
+        outcome = match catch_unwind(AssertUnwindSafe(|| plugin.apply(session, &plan.commands))) {
             Ok(r) => r.map_err(|e| mask_error(e, &capabilities.secret_patterns)),
             Err(_) => {
                 session.usable = false;
@@ -1869,9 +1855,7 @@ pub fn apply_with_return(
                         {
                             Err(())
                         } else if after_validation {
-                            if session
-                                .authorize_rollback(plan.validate.clone())
-                                .is_err()
+                            if session.authorize_rollback(plan.validate.clone()).is_err()
                                 || plan
                                     .validate
                                     .iter()
@@ -1937,9 +1921,9 @@ pub fn apply_with_return(
 #[cfg(test)]
 mod review_tests {
     use super::*;
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::diff::diff;
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_yang::context::{ContextBuilder, FormatSource};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -2071,7 +2055,10 @@ mod review_tests {
             Ok(DataTree::new(Arc::clone(context)))
         }
         fn compute_commands(&self, _diff: &Difference) -> Result<Vec<String>, ConnectionError> {
-            assert!(!self.panic_calculation, "panique pendant calculer_commandes");
+            assert!(
+                !self.panic_calculation,
+                "panique pendant calculer_commandes"
+            );
             if self.calculation_error {
                 return Err(plugin_error(
                     "revue-test",
@@ -2114,10 +2101,7 @@ mod review_tests {
             }
         }
         fn validate_native(&self, session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
-            assert!(
-                !self.panic_validation,
-                "panique de test dans valider_natif"
-            );
+            assert!(!self.panic_validation, "panique de test dans valider_natif");
             if self.commit_validation_failed {
                 session.send_line("commit")?;
                 return Err(plugin_error("revue-test", "échec après commit"));
@@ -2212,14 +2196,8 @@ mod review_tests {
         plugin.validate = vec!["commit".to_owned()];
         let (mut session, writes) = session(Some("end"));
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
-        assert_eq!(
-            err.effect_writing(),
-            crate::errors::WriteEffect::Uncertain
-        );
+        assert!(matches!(err, ConnectionError::DeviceDesynchronized { .. }));
+        assert_eq!(err.effect_writing(), crate::errors::WriteEffect::Uncertain);
         assert!(!session.is_usable());
         assert!(writes.lock().unwrap().contains(&"commit".to_owned()));
     }
@@ -2234,10 +2212,7 @@ mod review_tests {
         plugin.inverse_empty = true;
         let (mut session, writes) = session(None);
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
+        assert!(matches!(err, ConnectionError::DeviceDesynchronized { .. }));
         assert!(writes.lock().unwrap().contains(&"set host edge".to_owned()));
         assert!(!writes.lock().unwrap().contains(&"end".to_owned()));
         assert!(!session.is_usable());
@@ -2267,10 +2242,7 @@ mod review_tests {
             )
         };
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
+        assert!(matches!(err, ConnectionError::DeviceDesynchronized { .. }));
         assert!(writes.lock().unwrap().contains(&"undo host".to_owned()));
         assert_eq!(
             writes
@@ -2289,10 +2261,7 @@ mod review_tests {
     fn t04_read_error_and_debug_mask_secrets_without_unicode_panic() {
         let unicode = std::panic::catch_unwind(|| mask_line("İİ password éhunter", &[]));
         assert!(unicode.is_ok());
-        assert_eq!(
-            mask_line("password=hunter2 token abc", &[]),
-            "password ***"
-        );
+        assert_eq!(mask_line("password=hunter2 token abc", &[]), "password ***");
         let ctx = context();
         let plugin = PluginTest {
             read_error: true,
@@ -2411,14 +2380,8 @@ mod review_tests {
         plugin.mode = ApplyMode::Succeeds;
         let (mut session, writes) = session(Some("end"));
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
-        assert_eq!(
-            err.effect_writing(),
-            crate::errors::WriteEffect::Uncertain
-        );
+        assert!(matches!(err, ConnectionError::DeviceDesynchronized { .. }));
+        assert_eq!(err.effect_writing(), crate::errors::WriteEffect::Uncertain);
         assert!(writes.lock().unwrap().iter().any(|line| line == "commit"));
         assert_eq!(
             writes
@@ -2474,10 +2437,7 @@ mod review_tests {
             ) -> Result<DataTree, ConnectionError> {
                 unreachable!()
             }
-            fn compute_commands(
-                &self,
-                _diff: &Difference,
-            ) -> Result<Vec<String>, ConnectionError> {
+            fn compute_commands(&self, _diff: &Difference) -> Result<Vec<String>, ConnectionError> {
                 unreachable!()
             }
             fn apply(
@@ -2542,10 +2502,7 @@ mod review_tests {
         let (mut session, _) = session(Some("begin"));
         session.log.push("show running".to_owned());
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(!matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
+        assert!(!matches!(err, ConnectionError::DeviceDesynchronized { .. }));
         assert_eq!(session.log(), &["show running"]);
         assert!(!session.is_usable());
     }
@@ -2559,10 +2516,7 @@ mod review_tests {
         plugin.commit_validation_failed = true;
         let (mut session, writes) = session(None);
         let err = apply_with_return(&plugin, &mut session, &diff, "sw1").unwrap_err();
-        assert!(matches!(
-            err,
-            ConnectionError::DeviceDesynchronized { .. }
-        ));
+        assert!(matches!(err, ConnectionError::DeviceDesynchronized { .. }));
         assert_eq!(
             writes
                 .lock()
@@ -2601,8 +2555,7 @@ mod review_tests {
             calculation_error: true,
             ..PluginTest::new(RollbackCapabilities::NoneValue)
         };
-        let err =
-            build_cli_plan(&plugin, &diff, &CliSessionRules::by_default("#")).unwrap_err();
+        let err = build_cli_plan(&plugin, &diff, &CliSessionRules::by_default("#")).unwrap_err();
         let message = match err {
             ConnectionError::PluginCliError { message, .. } => message,
             other => panic!("erreur inattendue: {other:?}"),

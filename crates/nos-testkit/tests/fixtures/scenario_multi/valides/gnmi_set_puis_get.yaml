@@ -57,7 +57,7 @@ steps:
       set:
         mettre_a_jour:
           - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9100}
-        supprimer: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        delete: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
       ok: true
   - name: relire_apres_ordre
@@ -71,7 +71,7 @@ steps:
     target: eq
     gnmi:
       set:
-        supprimer: ["openconfig:/interfaces/interface[name=eth1]"]
+        delete: ["openconfig:/interfaces/interface[name=eth1]"]
     expected:
       ok: true
   - name: entree_disparue

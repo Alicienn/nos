@@ -25,20 +25,20 @@
 //! "open" for J1 (so `apply_plan` refuses). The author is that of the commit.
 //!
 //! ```
-//! use nos_store::moteur::Horodatage;
-//! use nos_txn::confirme::{analyser_message_attente, message_attente, MarqueAttente};
-//! use nos_txn::suivi::IdTransaction;
+//! use nos_store::engine::Timestamp;
+//! use nos_txn::confirmed::{parse_wait_message, wait_message, MarkWait};
+//! use nos_txn::tracked::IdTransaction;
 //!
-//! # fn exemple() -> Result<(), nos_store::erreurs::ErreurStockage> {
-//! let marque = MarqueAttente {
-//!     id: IdTransaction::depuis_valeur(7),
-//!     jusqu_a: Horodatage(1_700_000_090_000),
-//!     jeton: "nos-0000000000000007".to_owned(),
-//!     equipements: vec![nos_store::engine::DeviceId::new("r1")?],
+//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! let mark = MarkWait {
+//!     id: IdTransaction::from_value(7),
+//!     until: Timestamp(1_700_000_090_000),
+//!     token: "nos-0000000000000007".to_owned(),
+//!     devices: vec![nos_store::engine::DeviceId::new("r1")?],
 //!     message: "deploy 7".to_owned(),
 //! };
-//! let texte = message_attente(&marque);
-//! assert_eq!(analyser_message_attente(&texte), Some(marque));
+//! let text = wait_message(&mark);
+//! assert_eq!(parse_wait_message(&text), Some(mark));
 //! # Ok(()) }
 //! ```
 
@@ -48,16 +48,14 @@ use std::time::Duration;
 use nos_connect::netconf_client::{Connector, DeviceSession};
 use nos_data::diff::diff;
 use nos_store::audit::{
-    TouchPath, AuditEvent, EventKind, ActorIdentity, OperationPath, EntryListener,
+    ActorIdentity, AuditEvent, EntryListener, EventKind, OperationPath, TouchPath,
 };
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
 
 use crate::errors::TxnError;
 use crate::tracked::IdTransaction;
-use crate::tracked::{BrandKind, parse_message, commit_message};
+use crate::tracked::{BrandKind, commit_message, parse_message};
 use crate::transaction::{TransactionContext, TransactionResult};
 
 fn commit_confirmed_event(
@@ -72,9 +70,7 @@ fn commit_confirmed_event(
     event_item.transaction = Some(id.to_string());
     for change in changes {
         if let DeviceChange::Config {
-            device,
-            difference,
-            ..
+            device, difference, ..
         } = change
         {
             for line in difference.changes() {
@@ -219,9 +215,9 @@ pub enum ConfirmationState {
 /// start marker.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::suivi::IdTransaction) {
-/// let m = nos_txn::confirme::message_confirmation_en_cours(id, "nos-0000000000000001");
-/// assert!(nos_txn::confirme::analyser_message_confirmation_en_cours(&m).is_some());
+/// # fn exemple(id: nos_txn::tracked::IdTransaction) {
+/// let m = nos_txn::confirmed::confirmation_in_progress_message(id, "nos-0000000000000001");
+/// assert!(nos_txn::confirmed::parse_confirmation_message_in_progress(&m).is_some());
 /// # }
 /// ```
 pub fn confirmation_in_progress_message(id: IdTransaction, token: &str) -> String {
@@ -241,9 +237,7 @@ pub fn parse_confirmation_message_in_progress(_message: &str) -> Option<(IdTrans
         .next()?;
     let remains = line.strip_prefix("transaction ")?;
     let (id, token) = remains.split_once(" : confirmation en cours (jeton ")?;
-    let token = token
-        .strip_suffix(')')
-        .filter(|token| valid_token(token))?;
+    let token = token.strip_suffix(')').filter(|token| valid_token(token))?;
     Some((id.parse().ok()?, token.to_owned()))
 }
 
@@ -324,10 +318,7 @@ pub fn confirmations_state(
             }
         }
         if let Some(m) = crate::transaction::parse_device_message(&entry.message)
-            && matches!(
-                m.kind,
-                crate::transaction::DeviceBrandKind::Closure { .. }
-            )
+            && matches!(m.kind, crate::transaction::DeviceBrandKind::Closure { .. })
         {
             closures.entry(m.id).or_default().insert(m.device);
             if active_items.get(&m.id).is_some_and(|a| {
@@ -469,11 +460,7 @@ pub async fn confirm<C: Connector>(
         )
         .await?;
     // The lock may have waited for a concurrent operation; re-read the terminal state after it.
-    waiting = select(
-        ctx.store,
-        ctx.clock.now(),
-        Some(waiting.brand.id),
-    )?;
+    waiting = select(ctx.store, ctx.clock.now(), Some(waiting.brand.id))?;
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -547,8 +534,7 @@ pub async fn confirm<C: Connector>(
                         difference: diff(&copy.tree, &reread_entry).map_err(TxnError::Data)?,
                     };
                     let failed_items =
-                        rollback_confirmation(ctx, &waiting, token, &log, &options.author)
-                            .await;
+                        rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
                     if !failed_items.is_empty() {
                         return Err(TxnError::IncompleteAbandon {
                             transaction: waiting.brand.id,
@@ -610,10 +596,7 @@ pub async fn confirm<C: Connector>(
         }
     }
     let message = commit_message(
-        options
-            .message
-            .as_deref()
-            .unwrap_or(&waiting.brand.message),
+        options.message.as_deref().unwrap_or(&waiting.brand.message),
         waiting.brand.id,
     );
     let base_change = changes.iter().find_map(|change| match change {
@@ -789,11 +772,7 @@ pub async fn cancel<C: Connector>(
             ctx.settings.lock_timeout,
         )
         .await?;
-    waiting = select(
-        ctx.store,
-        ctx.clock.now(),
-        Some(waiting.brand.id),
-    )?;
+    waiting = select(ctx.store, ctx.clock.now(), Some(waiting.brand.id))?;
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -947,11 +926,7 @@ pub async fn extend<C: Connector>(
             ctx.settings.lock_timeout,
         )
         .await?;
-    waiting = select(
-        ctx.store,
-        ctx.clock.now(),
-        Some(waiting.brand.id),
-    )?;
+    waiting = select(ctx.store, ctx.clock.now(), Some(waiting.brand.id))?;
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -965,8 +940,7 @@ pub async fn extend<C: Connector>(
     verify_token(waiting.brand.id, token, &waiting.brand.token)?;
     let now = ctx.clock.now();
     let until = Timestamp(
-        now
-            .0
+        now.0
             .saturating_add(timeout.as_millis().min(u64::MAX as u128) as u64),
     );
     for id_device in &waiting.brand.devices {
@@ -1098,10 +1072,9 @@ async fn rollback_confirmation<C: Connector>(
             failed_items.push(id_device.clone());
             continue;
         };
-        let (Ok(schema), Ok(settings)) = (
-            ctx.provider.schema(&device),
-            ctx.provider.settings(&device),
-        ) else {
+        let (Ok(schema), Ok(settings)) =
+            (ctx.provider.schema(&device), ctx.provider.settings(&device))
+        else {
             failed_items.push(id_device.clone());
             continue;
         };
@@ -1177,7 +1150,7 @@ pub(crate) async fn clear_candidate<C: Connector>(
 mod tests {
     use super::*;
     use nos_connect::netconf_client::{Connector, DeviceSession};
-    use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+    use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
     use nos_testkit::sim_netconf::{Authentication as AuthSim, ConfigSimulator, Simulator};
     use std::sync::Arc;
 
@@ -1213,8 +1186,7 @@ mod tests {
         let locks = crate::locks::LockManager::new();
         let provider = UnusedProvider;
         let clock = crate::transaction::SystemClock;
-        let context =
-            TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let context = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
 
         assert!(matches!(
             extend(
@@ -1338,9 +1310,7 @@ mod tests {
                 password: password.to_owned(),
             },
         );
-        let sim = Simulator::start(config)
-            .await
-            .expect("simulateur démarré");
+        let sim = Simulator::start(config).await.expect("simulateur démarré");
         let mut target = SshTarget::new_value(
             "127.0.0.1",
             user,
@@ -1457,10 +1427,7 @@ mod tests {
             "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements mauvais id)",
             "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements r2,r1)",
         ] {
-            assert!(
-                parse_wait_message(text).is_none(),
-                "accepté: {text}"
-            );
+            assert!(parse_wait_message(text).is_none(), "accepté: {text}");
         }
 
         for text in [

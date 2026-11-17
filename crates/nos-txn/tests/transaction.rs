@@ -29,41 +29,40 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::errors::ValidationKind;
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthSim, ConfigSimulator, ConfirmedCommitVersion, Direction, ModuleYang,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::{EffectOnDevice, TxnError};
+use nos_txn::locks::LockManager;
 use nos_txn::plan::{ModificationTarget, PlanFingerprint};
 use nos_txn::tracked::{
-    TransactionState, BrandKind, IdTransaction, UnfinishedTransaction, parse_message,
-    close_transactions_unfinished, commit_message, start_message, unfinished_transactions,
+    BrandKind, IdTransaction, TransactionState, UnfinishedTransaction,
+    close_transactions_unfinished, commit_message, parse_message, start_message,
+    unfinished_transactions,
 };
 use nos_txn::transaction::{
-    ReturnTarget, TransactionContext, DeviceProvider, DeviceBrandKind, Clock,
-    DeviceMark, ModeProtection, OptionsTransaction, PlanTransaction, TransactionReport,
-    TransactionSettings, TransactionResult, Transaction, ReturnVerifier,
-    parse_device_message, message_target, closure_device_message, start_target_message,
-    device_failure_message, mode_protection, multiple_unfinished_transactions,
+    Clock, DeviceBrandKind, DeviceMark, DeviceProvider, ModeProtection, OptionsTransaction,
+    PlanTransaction, ReturnTarget, ReturnVerifier, Transaction, TransactionContext,
+    TransactionReport, TransactionResult, TransactionSettings, closure_device_message,
+    device_failure_message, message_target, mode_protection, multiple_unfinished_transactions,
+    parse_device_message, start_target_message,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp216t";
 const MODULE_NAME: &str = "nos-wp216t";
@@ -533,7 +532,11 @@ fn failure_step(operation: &str, step: OperationStep, effect: Effect) -> Failure
 /// Consumes the first `commit` received (the provisional confirmed commit) without changing
 /// anything: the next failure on `commit` therefore targets the confirmation.
 fn _ignore_first_commit() -> Failure {
-    failure_step("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
+    failure_step(
+        "commit",
+        OperationStep::Received,
+        Effect::Timeout(Duration::ZERO),
+    )
 }
 
 /// `<rpc-error>` at each occurrence of the operation (only once).
@@ -605,12 +608,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             devices.push((spec.name.clone(), spec.syncing));
@@ -629,10 +627,7 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -717,7 +712,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -728,10 +726,7 @@ impl Bench {
     /// leaf `threshold`.
     fn config_invalid(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
-        let path = ok(
-            DataPath::parse("/nos-wp216t:sonde"),
-            "chemin de la sonde",
-        );
+        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "chemin de la sonde");
         ok(tree.create(&path), "création de la sonde");
         tree
     }
@@ -1115,10 +1110,7 @@ fn mark_of(message: &str) -> Option<Mark> {
         });
     }
     parse_message(message).map(|m| match m.kind {
-        BrandKind::Begin { device, .. } => Mark::Begin {
-            id: m.id,
-            device,
-        },
+        BrandKind::Begin { device, .. } => Mark::Begin { id: m.id, device },
         BrandKind::Success => Mark::Success { id: m.id },
         BrandKind::Failure { effect } => Mark::GlobalFailure { id: m.id, effect },
         BrandKind::Closure { reason } => Mark::GlobalClosure { id: m.id, reason },
@@ -1173,9 +1165,7 @@ impl Bench {
         self.marks()
             .into_iter()
             .filter(|m| match m {
-                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => {
-                    *i == id
-                }
+                Mark::DeviceFailure { id: i, .. } | Mark::DeviceClosure { id: i, .. } => *i == id,
                 _ => false,
             })
             .collect()
@@ -1219,9 +1209,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
 /// The pair (error, step) of a `DeviceFailure`.
 fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
-        TxnError::DeviceFailure {
-            device, step, ..
-        } => (device, step.as_str()),
+        TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
 }
@@ -1282,10 +1270,7 @@ struct CaptureState {
 
 impl CaptureState {
     fn events(&self) -> Vec<SeenEvent> {
-        self.events
-            .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self.events.lock().map(|e| e.clone()).unwrap_or_default()
     }
 
     fn spans(&self) -> BTreeMap<u64, SeenSpan> {
@@ -1297,8 +1282,7 @@ struct Visitor<'a>(&'a mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for Visitor<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -1349,11 +1333,7 @@ where
         }
     }
 
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
         let mut fields = BTreeMap::new();
         event.record(&mut Visitor(&mut fields));
         let scope: Vec<u64> = ctx
@@ -1427,12 +1407,7 @@ async fn _launch_concurrent(
     sorted_entries.sort_by_key(|(k, _)| *k);
     sorted_entries
         .into_iter()
-        .map(|(k, r)| {
-            (
-                ids.get(k).copied().unwrap_or_else(IdTransaction::new),
-                r,
-            )
-        })
+        .map(|(k, r)| (ids.get(k).copied().unwrap_or_else(IdTransaction::new), r))
         .collect()
 }
 
@@ -1514,9 +1489,8 @@ fn _verify_concurrent(
 /// Generated failures: number 0 to 11. Returns the failures of the targeted device, if the
 /// failure then makes the device unreachable (`irrecuperable`), if the device goes silent (`silent`).
 fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
-    let outage = |operation: &str, step: OperationStep| {
-        failure_step(operation, step, Effect::CutConnection)
-    };
+    let outage =
+        |operation: &str, step: OperationStep| failure_step(operation, step, Effect::CutConnection);
     match choice % 12 {
         0 => (Vec::new(), false, false),
         1 => (
@@ -1545,11 +1519,7 @@ fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             false,
         ),
-        7 => (
-            vec![outage("commit", OperationStep::Applied)],
-            false,
-            false,
-        ),
+        7 => (vec![outage("commit", OperationStep::Applied)], false, false),
         8 => (
             vec![
                 _ignore_first_commit(),
@@ -1571,11 +1541,7 @@ fn _failures_of(choice: usize) -> (Vec<Failure>, bool, bool) {
             false,
             true,
         ),
-        _ => (
-            vec![outage("commit", OperationStep::Applied)],
-            true,
-            false,
-        ),
+        _ => (vec![outage("commit", OperationStep::Applied)], true, false),
     }
 }
 
@@ -1672,7 +1638,9 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
                 return Err("commit de config malgré l'abandon".to_owned());
             }
             for name in issue.names.iter().filter(|n| !list.contains(n)) {
-                if bench.running(name) != bench.departure() || bench.copy(name).tree != bench.departure() {
+                if bench.running(name) != bench.departure()
+                    || bench.copy(name).tree != bench.departure()
+                {
                     return Err(format!("{name} : non listé mais pas revenu à la copie"));
                 }
             }
@@ -2059,10 +2027,7 @@ async fn txn_local_validation_refused_nothing_sent() {
         Ok(plan) => panic!("la planification devait échouer : {plan:?}"),
     };
     match &e {
-        TxnError::DeviceValidationDenied {
-            device,
-            report,
-        } => {
+        TxnError::DeviceValidationDenied { device, report } => {
             assert_eq!(device.as_str(), "r2", "l'erreur nomme l'équipement");
             assert!(
             report.errors.iter().any(|x| x.path.to_string().contains("sonde")
@@ -2359,8 +2324,7 @@ async fn txn_traces_same_identifier() {
     let (id_racine, root) = roots[0];
     assert!(root.parent.is_none());
     assert!(
-        root
-            .fields
+        root.fields
             .get("transaction_id")
             .is_some_and(|v| v.contains(&id)),
         "champ transaction_id : {:?}",
@@ -2379,7 +2343,8 @@ async fn txn_traces_same_identifier() {
         let devices: Vec<u64> = spans
             .iter()
             .filter(|(_, s)| {
-                s.name == "equipement" && s.fields.get("equipement").is_some_and(|v| v.contains(name))
+                s.name == "equipement"
+                    && s.fields.get("equipement").is_some_and(|v| v.contains(name))
             })
             .map(|(i, _)| *i)
             .collect();
@@ -2404,10 +2369,7 @@ async fn txn_traces_same_identifier() {
         );
     }
     let commit = &bench.commits_config()[0];
-    assert_eq!(
-        IdTransaction::from_message(&commit.message),
-        Some(txn.id())
-    );
+    assert_eq!(IdTransaction::from_message(&commit.message), Some(txn.id()));
     assert_eq!(report.id, txn.id());
     assert_eq!(plan.id, txn.id());
 }
@@ -2668,7 +2630,8 @@ async fn txn_out_of_sync_sends_nothing() {
     let bench = Bench::create(ids, specs_a(2)).await;
     // r2 is modified outside the tool (running and candidate, like the commit of another session)
     for ds in [Datastore::Running, Datastore::Candidate] {
-        bench.sim("r2")
+        bench
+            .sim("r2")
             .replace_config(ds, config_of("modifiee a la main"));
     }
     // r1 only connects once the difference of r2 is observed
@@ -2682,10 +2645,7 @@ async fn txn_out_of_sync_sends_nothing() {
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let e = failure(txn.apply(&ctx, &plan, &options).await);
     match &e {
-        TxnError::OutOfSync {
-            device,
-            difference,
-        } => {
+        TxnError::OutOfSync { device, difference } => {
             assert_eq!(device.as_str(), "r2");
             assert!(!difference.changes().is_empty());
         }
@@ -2738,7 +2698,10 @@ async fn txn_fingerprint_expected_different() {
     options.fingerprint_expected = Some(fingerprint_of(9));
     let e = failure(txn.apply(&ctx, &plan, &options).await);
     match &e {
-        TxnError::DifferentFingerprint { expected_value, computed } => {
+        TxnError::DifferentFingerprint {
+            expected_value,
+            computed,
+        } => {
             assert_eq!(*expected_value, fingerprint_of(9));
             assert_eq!(*computed, plan.fingerprint);
         }
@@ -2859,10 +2822,7 @@ async fn txn_options_rollback_on_error_and_test_then_set() {
         Some("test-then-set".to_owned())
     );
     // without the capability: the option is absent
-    assert_eq!(
-        text_of(sim2, "edit-config:candidate", "error-option"),
-        None
-    );
+    assert_eq!(text_of(sim2, "edit-config:candidate", "error-option"), None);
     assert_eq!(text_of(sim2, "edit-config:candidate", "test-option"), None);
     // the content of <config> remains the native of the plan
     for name in ["r1", "r2"] {
@@ -3019,7 +2979,8 @@ async fn txn_errors_without_secret() {
     // out of sync: the difference contains configuration values
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
     for ds in [Datastore::Running, Datastore::Candidate] {
-        bench.sim("r2")
+        bench
+            .sim("r2")
             .replace_config(ds, config_of("SECRET-HORS-BANDE"));
     }
     let txn = bench.transaction(&[
@@ -3126,7 +3087,8 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         ..TransactionSettings::default()
     };
     let plan = ok(
-        bench.transaction(&requested)
+        bench
+            .transaction(&requested)
             .schedule(&bench.ctx_with(sequential), &options),
         "plan séquentiel",
     );
@@ -3137,7 +3099,8 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         ..TransactionSettings::default()
     };
     let plan = ok(
-        bench.transaction(&requested)
+        bench
+            .transaction(&requested)
             .schedule(&bench.ctx_with(parallel), &options),
         "plan parallèle",
     );
@@ -3557,7 +3520,10 @@ fn txn_close_unfinished_multiple_devices() {
     );
     // r2 remains to resolve, r1 does not
     let remaining_entries = ok(multiple_unfinished_transactions(&store), "lecteur");
-    let mut names: Vec<&str> = remaining_entries.iter().map(|t| t.device.as_str()).collect();
+    let mut names: Vec<&str> = remaining_entries
+        .iter()
+        .map(|t| t.device.as_str())
+        .collect();
     names.sort();
     assert_eq!(names, ["r2", "r3"]);
     // idempotent

@@ -45,18 +45,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::codec_xml::{
-    Envelope, DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_xml,
+    DecodingOptions, EncodingOptions, Envelope, decoder_edition_xml, encoder_xml,
 };
-use nos_data::defaults::{DefaultMode, full_form, explicit_form, reduced_form};
-use nos_data::xpath::{XPathContext, Expression, Prefixes};
+use nos_data::defaults::{DefaultMode, explicit_form, full_form, reduced_form};
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_data::xpath::{Expression, Prefixes, XPathContext};
 use nos_txn::plan::ModificationTarget;
 use quick_xml::{Reader, events::Event};
 
 use super::session::{FutureRpc, InfoSession, RpcProcessing};
-use crate::errors::{NorthError, ErrorLabel, ErrorType};
-use crate::tls::{ListenersContext, Datastore, NorthboundModification, NorthCommitOptions};
+use crate::errors::{ErrorLabel, ErrorType, NorthError};
+use crate::tls::{Datastore, ListenersContext, NorthCommitOptions, NorthboundModification};
 
 /// Filter of a `get` / `get-config`.
 ///
@@ -133,14 +133,8 @@ type XmlReadResult = (
 );
 
 fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
-    let source = std::str::from_utf8(bytes).map_err(|_| {
-        protocole(
-            ErrorLabel::MalformedMessage,
-            "XML non UTF-8",
-            None,
-            vec![],
-        )
-    })?;
+    let source = std::str::from_utf8(bytes)
+        .map_err(|_| protocole(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
     let mut r = Reader::from_str(source);
     r.config_mut().trim_text(false);
     let mut stack: Vec<NodeXml> = Vec::new();
@@ -157,7 +151,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                 let name = e.name().as_ref().to_owned();
                 let mut n = NodeXml {
                     name: name.rsplit(':').next().unwrap_or(&name).to_owned(),
-                    prefix_name: name.split_once(':').map(|(path_prefix, _)| path_prefix.to_owned()),
+                    prefix_name: name
+                        .split_once(':')
+                        .map(|(path_prefix, _)| path_prefix.to_owned()),
                     ..NodeXml::default()
                 };
                 for a in e.attributes() {
@@ -222,7 +218,8 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
                             let prefix = declaration.strip_prefix("xmlns:").unwrap_or_default();
-                            stack.iter()
+                            stack
+                                .iter()
                                 .rev()
                                 .find_map(|parent| parent.declarations_ns.get(prefix).cloned())
                         })
@@ -233,7 +230,8 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         .find(|(key, _)| key == "xmlns")
                         .map(|(_, value)| std::sync::Arc::clone(value))
                         .or_else(|| {
-                            stack.iter()
+                            stack
+                                .iter()
                                 .rev()
                                 .find_map(|parent| parent.declarations_ns.get("").cloned())
                         })
@@ -754,8 +752,7 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
     if let NorthError::Data(e) = error {
         let mapped = NorthError::Protocol {
             error_type: ErrorType::Application,
-            label: ErrorLabel::from_text(e.netconf_label())
-                .unwrap_or(ErrorLabel::OperationFailed),
+            label: ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::OperationFailed),
             path: None,
             message: e.to_string(),
             app_tag: e.application_label().map(str::to_owned),
@@ -877,7 +874,11 @@ fn config_inner(config: &NodeXml, message_size: usize) -> Result<String, NorthEr
                     format!("xmlns:{path_prefix}")
                 };
                 (!locals.contains(name.as_str()))
-                    .then(|| declarations.get(&path_prefix).map(|space| (path_prefix, *space)))
+                    .then(|| {
+                        declarations
+                            .get(&path_prefix)
+                            .map(|space| (path_prefix, *space))
+                    })
                     .flatten()
             })
             .collect();
@@ -1027,7 +1028,8 @@ fn serialize_node_limit(
             append_escaped_bound(output, space, limit)?;
             append_bound(output, "\"", limit)?;
         }
-        let without_children = rendered_items.map_or(node.children.is_empty(), <[String]>::is_empty);
+        let without_children =
+            rendered_items.map_or(node.children.is_empty(), <[String]>::is_empty);
         if without_children && node.text.is_empty() {
             append_bound(output, "/>", limit)?;
             continue;
@@ -1093,11 +1095,7 @@ fn add_xml_fragment(
     Ok(())
 }
 
-fn append_escaped_bound(
-    output: &mut String,
-    value: &str,
-    limit: usize,
-) -> Result<(), NorthError> {
+fn append_escaped_bound(output: &mut String, value: &str, limit: usize) -> Result<(), NorthError> {
     for character in value.chars() {
         let escaped = match character {
             '&' => "&amp;",
@@ -1172,7 +1170,7 @@ fn apply_xml_filter(xml: &str, filter: &str) -> Result<String, NorthError> {
             ns,
             attrs,
             text: String::new(),
-            children: children,
+            children,
             ..NodeXml::default()
         }]
     };
@@ -1249,7 +1247,11 @@ fn merge_state(xml: &str, state: &str) -> Result<String, NorthError> {
     let mut rendered_items = Vec::new();
     let mut rendered_sizes = 0;
     for node in &data {
-        add_xml_fragment(&mut rendered_items, &mut rendered_sizes, serialize_node(node)?)?;
+        add_xml_fragment(
+            &mut rendered_items,
+            &mut rendered_sizes,
+            serialize_node(node)?,
+        )?;
     }
     xml_node(&wrapper, rendered_items)
 }
@@ -1345,10 +1347,10 @@ fn filter_xpath_xml(
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 let mut node = NodeXml {
-                    name: name,
+                    name,
                     ns,
                     attrs,
-                    children: children,
+                    children,
                     text,
                     ..NodeXml::default()
                 };
@@ -1371,11 +1373,7 @@ fn filter_xpath_xml(
     let mut fragments = Vec::new();
     let mut fragments_size = 0;
     for node in &rendered {
-        add_xml_fragment(
-            &mut fragments,
-            &mut fragments_size,
-            serialize_node(node)?,
-        )?;
+        add_xml_fragment(&mut fragments, &mut fragments_size, serialize_node(node)?)?;
     }
     xml_node(
         &NodeXml {
@@ -1443,7 +1441,9 @@ fn selection_xpath(
     match &step.predicate {
         Predicate::Keys(keys)
             if keys.iter().any(|(key, value)| {
-                !n.children.iter().any(|c| c.name == *key && c.text == *value)
+                !n.children
+                    .iter()
+                    .any(|c| c.name == *key && c.text == *value)
             }) =>
         {
             return Ok(None);
@@ -1657,8 +1657,7 @@ fn normalize_error(error: NorthError) -> NorthError {
     match error {
         NorthError::Data(e) => NorthError::Protocol {
             error_type: ErrorType::Application,
-            label: ErrorLabel::from_text(e.netconf_label())
-                .unwrap_or(ErrorLabel::OperationFailed),
+            label: ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::OperationFailed),
             path: None,
             message: e.to_string(),
             app_tag: e.application_label().map(str::to_owned),
@@ -1734,7 +1733,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
         "subtree" => {
             let subtree = NodeXml {
                 name: "__subtree".to_owned(),
-                children: children,
+                children,
                 ..NodeXml::default()
             };
             Ok(Some(Filter::Subject(serialize_node_bound(
@@ -1956,8 +1955,7 @@ impl OperationsNetconf {
             OperationNetconf::CloseSession => return Ok("<ok/>".into()),
         };
         let target_access = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        core
-            .authorize(identity, action, &target_access)
+        core.authorize(identity, action, &target_access)
             .map_err(|_| access_denial())?;
         match op {
             OperationNetconf::Get { with_defaults, .. }
@@ -1978,8 +1976,7 @@ impl OperationsNetconf {
                     OperationNetconf::GetConfig { source, .. } => *source,
                     _ => Datastore::Running,
                 };
-                let target =
-                    crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
                 core.authorize(identity, crate::tls::AccessAction::Read, &target)?;
                 let conf = core
                     .read_config(identity, ds, &target, crate::tls::ReadVersion::Current)
@@ -2006,9 +2003,7 @@ impl OperationsNetconf {
                         .cloned()
                         .unwrap_or_else(|| nos_data::tree::DataTree::new(schema.clone()));
                     let tree_mode = match mode {
-                        DefaultMode::ReportAll | DefaultMode::ReportAllBrands => {
-                            full_form(&tree)
-                        }
+                        DefaultMode::ReportAll | DefaultMode::ReportAllBrands => full_form(&tree),
                         DefaultMode::Reduce => reduced_form(&tree),
                         DefaultMode::Explicit => explicit_form(&tree),
                     };
@@ -2089,9 +2084,7 @@ impl OperationsNetconf {
                 let mut xml = conf
                     .map(|a| {
                         let tree = match mode {
-                            DefaultMode::ReportAll | DefaultMode::ReportAllBrands => {
-                                full_form(&a)
-                            }
+                            DefaultMode::ReportAll | DefaultMode::ReportAllBrands => full_form(&a),
                             DefaultMode::Reduce => reduced_form(&a),
                             DefaultMode::Explicit => explicit_form(&a),
                         };
@@ -2211,26 +2204,24 @@ impl OperationsNetconf {
                                         vec![],
                                     )
                                 })?;
-                            let id =
-                                nos_store::engine::DeviceId::new(name).map_err(|_| {
-                                    protocole(
-                                        ErrorLabel::InvalidValue,
-                                        "nom d'équipement invalide",
-                                        None,
-                                        vec![],
-                                    )
-                                })?;
+                            let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
+                                protocole(
+                                    ErrorLabel::InvalidValue,
+                                    "nom d'équipement invalide",
+                                    None,
+                                    vec![],
+                                )
+                            })?;
                             let device_target = crate::tls::NorthboundTarget::Device {
                                 id,
                                 path: DataPath::root(),
                             };
-                            core
-                                .authorize(
-                                    identity,
-                                    crate::tls::AccessAction::Write,
-                                    &device_target,
-                                )
-                                .map_err(|_| access_denial())?;
+                            core.authorize(
+                                identity,
+                                crate::tls::AccessAction::Write,
+                                &device_target,
+                            )
+                            .map_err(|_| access_denial())?;
                             let ns = attributs_config
                                 .iter()
                                 .find(|(k, _)| k == "xmlns")
@@ -2294,12 +2285,7 @@ impl OperationsNetconf {
                             id: id.clone(),
                             path: DataPath::root(),
                         };
-                        core
-                            .authorize(
-                                identity,
-                                crate::tls::AccessAction::Write,
-                                &device_target,
-                            )
+                        core.authorize(identity, crate::tls::AccessAction::Write, &device_target)
                             .map_err(|_| access_denial())?;
                         if default_operation == "none"
                             && !cfg.children.iter().any(contains_operation)
@@ -2379,8 +2365,7 @@ impl OperationsNetconf {
                             return Ok("<ok/>".into());
                         }
                     }
-                    let payload =
-                        normalize_config_defaults(&config.0, &schema, default_operation)?;
+                    let payload = normalize_config_defaults(&config.0, &schema, default_operation)?;
                     let ed = decoder_edition_xml(
                         &schema,
                         payload.as_bytes(),
@@ -2438,13 +2423,12 @@ impl OperationsNetconf {
                         ));
                     }
                     let plan = core.prepare_candidate_plan(identity).await?;
-                    core
-                        .apply_plan(
-                            identity,
-                            &plan,
-                            &NorthCommitOptions::new_items("netconf commit"),
-                        )
-                        .await?;
+                    core.apply_plan(
+                        identity,
+                        &plan,
+                        &NorthCommitOptions::new_items("netconf commit"),
+                    )
+                    .await?;
                     core.confirm(identity, persist_id.as_deref()).await?;
                     return Ok("<ok/>".into());
                 }
@@ -2509,8 +2493,7 @@ impl OperationsNetconf {
                         vec![],
                     ));
                 }
-                let (Store::Datastore(source), Store::Datastore(target)) = (source, target)
-                else {
+                let (Store::Datastore(source), Store::Datastore(target)) = (source, target) else {
                     return Err(protocole(
                         ErrorLabel::OperationNotSupported,
                         "copy-config avec config en ligne non pris en charge",
@@ -2520,8 +2503,7 @@ impl OperationsNetconf {
                 };
                 let northbound_target =
                     crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-                core
-                    .authorize(identity, crate::tls::AccessAction::Read, &northbound_target)
+                core.authorize(identity, crate::tls::AccessAction::Read, &northbound_target)
                     .map_err(|_| access_denial())?;
                 let tree = core
                     .read_config(
@@ -2547,19 +2529,17 @@ impl OperationsNetconf {
                     core.modify_candidate(identity, vec![modification]).await?;
                 } else {
                     let plan = core.prepare_plan(identity, vec![modification]).await?;
-                    core
-                        .apply_plan(
-                            identity,
-                            &plan,
-                            &NorthCommitOptions::new_items("netconf copy-config"),
-                        )
-                        .await?;
+                    core.apply_plan(
+                        identity,
+                        &plan,
+                        &NorthCommitOptions::new_items("netconf copy-config"),
+                    )
+                    .await?;
                 }
                 Ok("<ok/>".into())
             }
             OperationNetconf::CancelCommit { persist_id } => {
-                core
-                    .cancel_confirmation(identity, persist_id.as_deref())
+                core.cancel_confirmation(identity, persist_id.as_deref())
                     .await?;
                 Ok("<ok/>".into())
             }
@@ -2676,10 +2656,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::tls::{
-        Authenticator, Core, FutureCore, Identity, ListenerLimits, Method, NorthPlan, Listener,
+        Authenticator, Core, FutureCore, Identity, Listener, ListenerLimits, Method, NorthPlan,
     };
-    use nos_data::tree::DataTree;
     use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_store::engine::Timestamp;
     use nos_yang::context::{ContextBuilder, FormatSource};
 
@@ -2837,7 +2817,9 @@ mod tests {
         let start = std::time::Instant::now();
         let response = ops.process_rpc(filter.as_bytes(), &session).await;
         let filter_duration = start.elapsed();
-        println!("traiter_rpc 100 000 edit-config sous filter + 15 000 préfixes: {filter_duration:?}");
+        println!(
+            "traiter_rpc 100 000 edit-config sous filter + 15 000 préfixes: {filter_duration:?}"
+        );
         assert!(filter_duration < std::time::Duration::from_secs(30));
         assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
     }
@@ -3344,7 +3326,8 @@ mod tests {
                 && let Ok(mut received_items) = received_items.lock()
             {
                 for modification in modifications {
-                    if let nos_txn::plan::ModificationTarget::Edition(edition) = modification.target {
+                    if let nos_txn::plan::ModificationTarget::Edition(edition) = modification.target
+                    {
                         for root in edition.roots {
                             for child in root.children {
                                 if let Some(value) = child.value {
@@ -3495,13 +3478,11 @@ mod tests {
         let mut tree = DataTree::new(Arc::clone(&schema));
         let path = DataPath::parse("/test:top/description")
             .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
-        tree
-            .define_text(&path, "R&D <centre> #")
+        tree.define_text(&path, "R&D <centre> #")
             .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
-        let state = DataPath::parse("/test:top/state")
-            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
-        tree
-            .define_text(&state, "up")
+        let state =
+            DataPath::parse("/test:top/state").unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        tree.define_text(&state, "up")
             .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         let core = Arc::new(RpcReadCore {
             schema,
@@ -3680,10 +3661,8 @@ mod tests {
             ("/other:top/description", "hidden-desc"),
             ("/other:top/state", "hidden-state"),
         ] {
-            let path =
-                DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
-            tree
-                .define_text(&path, value)
+            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+            tree.define_text(&path, value)
                 .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         }
         let core = Arc::new(RpcReadCore {
@@ -3751,10 +3730,8 @@ mod tests {
             ("/test:top/interface[name='a']/mtu", "1500"),
             ("/test:top/interface[name='b']/mtu", "9000"),
         ] {
-            let path =
-                DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
-            tree
-                .define_text(&path, value)
+            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+            tree.define_text(&path, value)
                 .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         }
         let core = Arc::new(RpcReadCore {
@@ -3825,10 +3802,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let mut tree = DataTree::new(Arc::clone(&schema));
-        let path = DataPath::parse("/test:hostname")
-            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
-        tree
-            .define_text(&path, "edge-01")
+        let path =
+            DataPath::parse("/test:hostname").unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
+        tree.define_text(&path, "edge-01")
             .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         let core = Arc::new(RpcReadCore {
             schema,

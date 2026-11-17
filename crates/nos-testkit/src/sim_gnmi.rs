@@ -55,7 +55,7 @@ use prost::Message;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::sim_behaviors::{Random, Latency, Repetition};
+use crate::sim_behaviors::{Latency, Random, Repetition};
 
 /// Protobuf gNMI messages, private to the module.
 #[expect(clippy::result_large_err)] // The generated interfaces reuse the tonic signatures.
@@ -112,9 +112,9 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
                 while let Some(x) = chars.next() {
                     if x == '\\' {
                         content.push(
-                            chars.next().ok_or_else(|| {
-                                protocol_error("échappement final dans une clé")
-                            })?,
+                            chars
+                                .next()
+                                .ok_or_else(|| protocol_error("échappement final dans une clé"))?,
                         );
                     } else if x == ']' {
                         closed = true;
@@ -462,9 +462,7 @@ impl ControlPath {
         let mut escaped = false;
         for c in chars {
             if c == '\\' && !in_key {
-                return Err(protocol_error(
-                    "échappement permis seulement dans une clé",
-                ));
+                return Err(protocol_error("échappement permis seulement dans une clé"));
             }
             if c == '\\' && in_key && !escaped {
                 current.push(c);
@@ -762,9 +760,7 @@ pub struct SetRequest {
 impl SetRequest {
     /// True when the request carries no operation.
     pub fn is_empty(&self) -> bool {
-        self.deletions.is_empty()
-            && self.replacements.is_empty()
-            && self.updates.is_empty()
+        self.deletions.is_empty() && self.replacements.is_empty() && self.updates.is_empty()
     }
 
     /// One line per operation, in application order: `delete <path>`, `replace <path> <JSON>`, `update <path> <JSON>`. The
@@ -776,7 +772,7 @@ impl SetRequest {
     /// ```no_run
     /// # fn f(request: &nos_testkit::sim_gnmi::SetRequest) {
     /// for line in request.describe().lines() {
-    ///     println!("{ligne}");
+    ///     println!("{line}");
     /// }
     /// # }
     /// ```
@@ -1014,28 +1010,22 @@ impl FixtureTls {
         if options.names.is_empty() {
             return Err(configuration_error("la fixture TLS exige au moins un nom"));
         }
-        let now =
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| TestkitError::Tls {
-                    reason: "horloge système antérieure à Unix".into(),
-                })?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| TestkitError::Tls {
+                reason: "horloge système antérieure à Unix".into(),
+            })?;
         let base = rcgen::date_time_ymd(1970, 1, 1);
         let now = base + now;
         let date = |days: i64| -> Result<_, TestkitError> {
             let seconds =
-                days
-                    .unsigned_abs()
+                days.unsigned_abs()
                     .checked_mul(86_400)
                     .ok_or_else(|| TestkitError::Tls {
                         reason: "validité TLS hors limites".into(),
                     })?;
             let delta = std::time::Duration::from_secs(seconds);
-            Ok(if days < 0 {
-                now - delta
-            } else {
-                now + delta
-            })
+            Ok(if days < 0 { now - delta } else { now + delta })
         };
         let ca_key = KeyPair::generate().map_err(|_| TestkitError::Tls {
             reason: "génération de la clé de l'autorité impossible".into(),
@@ -1730,9 +1720,7 @@ pub fn encode_set_request(request: &SetRequest) -> Result<Vec<u8>, TestkitError>
     Ok(raw.encode_to_vec())
 }
 
-fn elements_from_proto(
-    elements: Vec<proto::PathElem>,
-) -> Result<Vec<ControlItem>, TestkitError> {
+fn elements_from_proto(elements: Vec<proto::PathElem>) -> Result<Vec<ControlItem>, TestkitError> {
     const ELEMENTS_MAX: usize = 1_024;
     const WILDCARDS_MAX: usize = 8;
     if elements.len() > ELEMENTS_MAX
@@ -1891,11 +1879,7 @@ struct ActiveFailures {
 impl GnmiState {
     async fn timeout(&self, size: usize) {
         let mut random = Random::new(self.config.behaviors.seed);
-        let timeout = self
-            .config
-            .behaviors
-            .latency
-            .compute(size, &mut random);
+        let timeout = self.config.behaviors.latency.compute(size, &mut random);
         if !timeout.is_zero() {
             tokio::time::sleep(timeout).await;
         }
@@ -1961,7 +1945,10 @@ impl GnmiState {
                 GnmiTrigger::Always => true,
                 GnmiTrigger::AfterRequests(n) => active_set.requests == n.saturating_add(1),
                 GnmiTrigger::Rpc(r) => *r == rpc,
-                GnmiTrigger::Path { rpc: target, pattern } => {
+                GnmiTrigger::Path {
+                    rpc: target,
+                    pattern,
+                } => {
                     target.is_none_or(|r| r == rpc)
                         && path.is_some_and(|p| pattern_matches(pattern, p))
                 }
@@ -1986,7 +1973,11 @@ impl GnmiState {
                 continue;
             }
             let failure = active_set.rules[i].clone();
-            let GnmiTrigger::Path { rpc: target, pattern } = failure.trigger else {
+            let GnmiTrigger::Path {
+                rpc: target,
+                pattern,
+            } = failure.trigger
+            else {
                 continue;
             };
             if target.is_some_and(|r| r != rpc) || !pattern_matches(&pattern, path) {
@@ -2328,7 +2319,7 @@ fn expand_json(
                     let mut next = actual.clone();
                     next.push(ControlItem {
                         name: name.clone(),
-                        keys: keys,
+                        keys,
                     });
                     pending.push((child, index + 1, next));
                 }
@@ -2431,10 +2422,7 @@ fn json_update(
 type KeyListSignature = Vec<(String, String)>;
 type IndexListsJson = HashMap<String, HashMap<KeyListSignature, usize>>;
 
-fn signature_key_list(
-    value: &Value,
-    keys: &BTreeMap<String, String>,
-) -> Option<KeyListSignature> {
+fn signature_key_list(value: &Value, keys: &BTreeMap<String, String>) -> Option<KeyListSignature> {
     keys.keys()
         .map(|key| {
             value
@@ -2712,10 +2700,7 @@ fn path_elements(path: &[ControlItem]) -> Vec<String> {
     path.iter().map(|e| e.name.clone()).collect()
 }
 
-fn schema_leaf<'a>(
-    schema: &'a LightGnmiSchema,
-    path: &[ControlItem],
-) -> Option<&'a SimulatedLeaf> {
+fn schema_leaf<'a>(schema: &'a LightGnmiSchema, path: &[ControlItem]) -> Option<&'a SimulatedLeaf> {
     schema
         .leaves
         .iter()
@@ -2867,11 +2852,7 @@ fn validate_key_lists(schema: &LightGnmiSchema, path: &[ControlItem]) -> Result<
     Ok(())
 }
 
-fn flatten_notification(
-    value: &Value,
-    path: &mut Vec<ControlItem>,
-    out: &mut Vec<proto::Update>,
-) {
+fn flatten_notification(value: &Value, path: &mut Vec<ControlItem>, out: &mut Vec<proto::Update>) {
     match value {
         Value::Object(map) => {
             for (name, child) in map {
@@ -3077,7 +3058,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 }
                 GnmiEffect::Timeout(d) => tokio::time::sleep(d).await,
                 GnmiEffect::CutConnection | GnmiEffect::RefuseConnection => {
-                    self.decision(number_value, SimulatedDecision::Severed { applied_one: false });
+                    self.decision(
+                        number_value,
+                        SimulatedDecision::Severed { applied_one: false },
+                    );
                     return Err(Status::unavailable("connexion coupée"));
                 }
                 _ => {}
@@ -3155,7 +3139,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 }
                 GnmiEffect::Timeout(d) => tokio::time::sleep(d).await,
                 GnmiEffect::CutConnection | GnmiEffect::RefuseConnection => {
-                    self.decision(number_value, SimulatedDecision::Severed { applied_one: false });
+                    self.decision(
+                        number_value,
+                        SimulatedDecision::Severed { applied_one: false },
+                    );
                     return Err(Status::unavailable("connexion coupée"));
                 }
                 _ => {}
@@ -3224,7 +3211,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         std::future::pending::<()>().await;
                     }
                     GnmiEffect::CutConnection | GnmiEffect::RefuseConnection => {
-                        self.decision(number_value, SimulatedDecision::Severed { applied_one: false });
+                        self.decision(
+                            number_value,
+                            SimulatedDecision::Severed { applied_one: false },
+                        );
                         return Err(Status::unavailable("connexion coupée"));
                     }
                     _ => {}
@@ -3362,11 +3352,15 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 }
                 GnmiEffect::Timeout(d) => tokio::time::sleep(d).await,
                 GnmiEffect::CutConnection | GnmiEffect::RefuseConnection => {
-                    self.decision(number_value, SimulatedDecision::Severed { applied_one: false });
+                    self.decision(
+                        number_value,
+                        SimulatedDecision::Severed { applied_one: false },
+                    );
                     return Err(Status::unavailable("connexion coupée"));
                 }
-                post @ (GnmiEffect::StatusAfterApplication { .. }
-                | GnmiEffect::CutAfterApply) => after_application = Some(post),
+                post @ (GnmiEffect::StatusAfterApplication { .. } | GnmiEffect::CutAfterApply) => {
+                    after_application = Some(post)
+                }
                 _ => {}
             }
         }
@@ -3398,20 +3392,16 @@ impl proto::g_nmi_server::GNmi for GnmiState {
             );
             return Err(Status::permission_denied("magasin en lecture seule"));
         }
-        let prefix = r
-            .prefix
-            .map(prefix_from_proto)
-            .transpose()
-            .map_err(|_| {
-                self.decision(
-                    number_value,
-                    SimulatedDecision::Status {
-                        code: 3,
-                        applied_one: false,
-                    },
-                );
-                Status::invalid_argument("préfixe invalide")
-            })?;
+        let prefix = r.prefix.map(prefix_from_proto).transpose().map_err(|_| {
+            self.decision(
+                number_value,
+                SimulatedDecision::Status {
+                    code: 3,
+                    applied_one: false,
+                },
+            );
+            Status::invalid_argument("préfixe invalide")
+        })?;
         if count == 0 {
             self.decision(number_value, SimulatedDecision::Processed);
             return Ok(Response::new(proto::SetResponse {
@@ -3683,7 +3673,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     return Err(Status::new(tonic::Code::from_i32(code), message));
                 }
                 GnmiEffect::CutAfterApply => {
-                    self.decision(number_value, SimulatedDecision::Severed { applied_one: true });
+                    self.decision(
+                        number_value,
+                        SimulatedDecision::Severed { applied_one: true },
+                    );
                     return Err(Status::unavailable("connexion coupée après application"));
                 }
                 _ => {}
@@ -3755,11 +3748,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 .prefix
                 .clone()
                 .is_some_and(|p| prefix_from_proto(p).is_err())
-                || list.subscription.iter().any(|s| {
-                    s.path
-                        .clone()
-                        .is_none_or(|p| path_from_proto(p).is_err())
-                })
+                || list
+                    .subscription
+                    .iter()
+                    .any(|s| s.path.clone().is_none_or(|p| path_from_proto(p).is_err()))
             {
                 Some("chemin d'abonnement invalide")
             } else if list
@@ -3777,8 +3769,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 Some("intervalle SAMPLE inférieur au minimum")
             } else if list.subscription.iter().any(|s| {
                 s.heartbeat_interval > 0
-                    && s.heartbeat_interval
-                        < state.config.subscribe.interval_min.as_nanos() as u64
+                    && s.heartbeat_interval < state.config.subscribe.interval_min.as_nanos() as u64
             }) {
                 Some("heartbeat inférieur au minimum")
             } else if list.subscription.iter().any(|s| !matches!(s.mode, 0..=2)) {
@@ -3800,19 +3791,21 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 return;
             }
             let _flow_guard = ActiveConnection(state.flow.clone());
-            let outage_after = state.failure(RpcGnmi::Subscribe, None).and_then(|e| match e {
-                GnmiEffect::CutFlowAfter(n) => Some(n),
-                GnmiEffect::Status { code, message } => {
-                    let tx = tx.clone();
-                    tokio::spawn(async move {
-                        let _ = tx
-                            .send(Err(Status::new(tonic::Code::from_i32(code), message)))
-                            .await;
-                    });
-                    Some(0)
-                }
-                _ => None,
-            });
+            let outage_after = state
+                .failure(RpcGnmi::Subscribe, None)
+                .and_then(|e| match e {
+                    GnmiEffect::CutFlowAfter(n) => Some(n),
+                    GnmiEffect::Status { code, message } => {
+                        let tx = tx.clone();
+                        tokio::spawn(async move {
+                            let _ = tx
+                                .send(Err(Status::new(tonic::Code::from_i32(code), message)))
+                                .await;
+                        });
+                        Some(0)
+                    }
+                    _ => None,
+                });
             let mut previous_entries = match subscription_values(&state, &list).await {
                 Ok(values) => values,
                 Err(status) => {
@@ -4147,9 +4140,7 @@ impl GnmiSimulator {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn start(
-        config: ConfigGnmiSimulator,
-    ) -> Result<GnmiSimulatorHandle, TestkitError> {
+    pub async fn start(config: ConfigGnmiSimulator) -> Result<GnmiSimulatorHandle, TestkitError> {
         config.verify()?;
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
@@ -4180,7 +4171,7 @@ impl GnmiSimulator {
             lock_set: Arc::new(Mutex::new(())),
             log: Arc::new(std::sync::Mutex::new(Vec::new())),
             counters: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            events: events,
+            events,
             number_value: Arc::new(std::sync::Mutex::new(0)),
             outages: Arc::new(std::sync::Mutex::new(ActiveFailures {
                 exhausted_all: vec![false; initial_failures.len()],
@@ -4245,7 +4236,7 @@ impl GnmiSimulator {
         Ok(GnmiSimulatorHandle {
             name: config.name.clone(),
             address,
-            state: state,
+            state,
             fingerprint,
             stopping: Some(stop),
             task: Some(task),
@@ -4346,11 +4337,7 @@ impl GnmiSimulatorHandle {
     /// an out-of-band write, are **serialized** (the copy is taken under the
     /// lock, the exchange done under the lock): no update is lost.
     #[expect(clippy::result_large_err)] // Validation reuses the gRPC errors of the Set.
-    pub fn write_out_of_band(
-        &self,
-        path: &ControlPath,
-        value: Value,
-    ) -> Result<(), TestkitError> {
+    pub fn write_out_of_band(&self, path: &ControlPath, value: Value) -> Result<(), TestkitError> {
         let origin = path
             .origin
             .as_deref()
@@ -4519,11 +4506,7 @@ impl GnmiControlParameters {
 
     /// Adds credentials (call metadata, marked
     /// sensitive: neither traces nor logs see them).
-    pub fn with_credentials(
-        mut self,
-        user: &str,
-        password: SecretGnmi,
-    ) -> GnmiControlParameters {
+    pub fn with_credentials(mut self, user: &str, password: SecretGnmi) -> GnmiControlParameters {
         self.user = Some(user.to_string());
         self.password = Some(password);
         self
@@ -4965,11 +4948,7 @@ impl GnmiControlClient {
     /// Sends **raw** bytes as a message of a unary RPC (`Capabilities`, `Get`, `Set`) and returns the raw bytes of the
     /// response. To exercise a target with a corrupt protobuf or an oversized message (`BRIEF-TEST-7`). `Subscribe` is not
     /// allowed here (use `subscribe_to`).
-    pub async fn call_bytes(
-        &self,
-        rpc: RpcGnmi,
-        bytes: &[u8],
-    ) -> Result<Vec<u8>, TestkitError> {
+    pub async fn call_bytes(&self, rpc: RpcGnmi, bytes: &[u8]) -> Result<Vec<u8>, TestkitError> {
         let mut c = self.client.lock().await;
         match rpc {
             RpcGnmi::Capabilities => {
@@ -5010,8 +4989,7 @@ impl GnmiControlClient {
             .lock()
             .ok()
             .map(|list| {
-                list
-                    .iter()
+                list.iter()
                     .filter_map(std::sync::Weak::upgrade)
                     .collect::<Vec<_>>()
             })
@@ -5247,9 +5225,7 @@ fn cert_validity(cert: &[u8]) -> Option<(i64, i64)> {
         asn1_instant(after_tag, after)?,
     ))
 }
-fn notification_from_proto(
-    n: proto::Notification,
-) -> Result<ControlNotification, TestkitError> {
+fn notification_from_proto(n: proto::Notification) -> Result<ControlNotification, TestkitError> {
     let path_prefix = n.prefix.map(prefix_from_proto).transpose()?;
     let updates = n
         .update
@@ -5399,9 +5375,7 @@ mod tests {
                 String::new(),
                 serde_json::json!({"system":{"config":{"hostname":"routeur"}}}),
             );
-            let simulator = GnmiSimulator::start(config)
-                .await
-                .expect("serveur démarré");
+            let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
             let client = GnmiControlClient::connect(GnmiControlParameters::new(
                 simulator.address(),
                 "localhost",
@@ -5489,9 +5463,7 @@ mod tests {
         let fixture =
             FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let config = ConfigGnmiSimulator::new_value("chemin-hostile", fixture.identity_server());
-        let simulator = GnmiSimulator::start(config)
-            .await
-            .expect("serveur démarré");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
@@ -5536,9 +5508,7 @@ mod tests {
             config
                 .data_initial
                 .insert(String::new(), serde_json::json!({"leaf":"v"}));
-            let simulator = GnmiSimulator::start(config)
-                .await
-                .expect("serveur démarré");
+            let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
             let client = GnmiControlClient::connect(GnmiControlParameters::new(
                 simulator.address(),
                 "localhost",
@@ -5596,9 +5566,7 @@ mod tests {
         let fixture =
             FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let config = ConfigGnmiSimulator::new_value("message-16-mio", fixture.identity_server());
-        let simulator = GnmiSimulator::start(config)
-            .await
-            .expect("serveur démarré");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
@@ -5631,9 +5599,7 @@ mod tests {
             FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let mut config = ConfigGnmiSimulator::new_value("set-refuse", fixture.identity_server());
         config.limits.max_paths = 1;
-        let simulator = GnmiSimulator::start(config)
-            .await
-            .expect("serveur démarré");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
@@ -5652,10 +5618,7 @@ mod tests {
             ..Default::default()
         };
         let outcome = client.write(&request).await;
-        assert!(matches!(
-            outcome,
-            Err(TestkitError::Status { code: 3, .. })
-        ));
+        assert!(matches!(outcome, Err(TestkitError::Status { code: 3, .. })));
         assert!(matches!(
             simulator.log_requests().last().map(|r| &r.decision),
             Some(SimulatedDecision::Status {
@@ -5669,12 +5632,9 @@ mod tests {
 
     #[test]
     fn path_with_escaped_key_round_trips() {
-        let path = ControlPath::parse("/a[k=x\\]y\\/z\\\\w]")
-            .expect("le chemin d'essai doit être valide");
-        assert_eq!(
-            ControlPath::parse(&path.to_string()).ok(),
-            Some(path)
-        );
+        let path =
+            ControlPath::parse("/a[k=x\\]y\\/z\\\\w]").expect("le chemin d'essai doit être valide");
+        assert_eq!(ControlPath::parse(&path.to_string()).ok(), Some(path));
     }
 
     #[test]
@@ -5784,12 +5744,7 @@ mod tests {
             element("protocol", &[("identifier", "BGP"), ("name", "BGP")]),
         ];
         let value = serde_json::json!({"identifier": "BGP", "name": "BGP", "bgp": {"global": {}}});
-        assert!(json_update(
-            &mut root,
-            &path,
-            Some(value.clone()),
-            false
-        ));
+        assert!(json_update(&mut root, &path, Some(value.clone()), false));
         assert_eq!(root["protocols"]["protocol"], serde_json::json!([value]));
         // A deletion on an absent list creates nothing.
         let mut empty = serde_json::json!({});

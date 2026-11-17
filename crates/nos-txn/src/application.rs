@@ -149,18 +149,18 @@
 //! profile (`TimeoutExceeded`).
 //!
 //! ```no_run
-//! use nos_connect::netconf_client::Connecteur;
-//! use nos_devices::inventaire::Equipement;
-//! use nos_store::moteur::Magasin;
-//! use nos_txn::application::{appliquer_plan, OptionsApplication, ResultatApplication};
+//! use nos_connect::netconf_client::Connector;
+//! use nos_devices::inventory::Device;
+//! use nos_store::engine::Store;
+//! use nos_txn::application::{apply_plan, ApplicationResult, OptionsApplication};
 //! use nos_txn::plan::Plan;
 //!
-//! # async fn exemple<C: Connecteur>(plan: Plan, c: &C, eq: Equipement, magasin: Magasin, options: OptionsApplication)
-//! #     -> Result<(), nos_txn::erreurs::ErreurTxn> {
-//! let rapport = appliquer_plan(&plan, c, &eq, &magasin, &options).await?;
-//! match rapport.resultat {
-//!     ResultatApplication::Applique(version) => println!("version {version}"),
-//!     ResultatApplication::RienAFaire => println!("rien à faire"),
+//! # async fn exemple<C: Connector>(plan: Plan, c: &C, eq: Device, store: Store, options: OptionsApplication)
+//! #     -> Result<(), nos_txn::errors::TxnError> {
+//! let report = apply_plan(&plan, c, &eq, &store, &options).await?;
+//! match report.outcome {
+//!     ApplicationResult::Applied(version) => println!("version {version}"),
+//!     ApplicationResult::NothingToDo => println!("rien à faire"),
 //! }
 //! # Ok(()) }
 //! ```
@@ -170,32 +170,28 @@ use std::time::Duration;
 use std::time::Instant;
 
 use nos_connect::errors::ConnectionError;
-use nos_connect::netconf_client::{
-    Connector, ExchangeObserver, OptionsEdition, DeviceSession,
-};
+use nos_connect::netconf_client::{Connector, DeviceSession, ExchangeObserver, OptionsEdition};
 use nos_connect::profile::EffectiveSettings;
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::diff::diff;
 use nos_data::errors::DataError;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::drifts::compare;
 use nos_devices::errors::DeviceError;
 use nos_devices::inventory::{Device, Inventory};
 use nos_devices::sync::read_device_config;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
 use nos_yang::context::YangContext;
 use tracing::Instrument;
 
 use crate::errors::{EffectOnDevice, TxnError};
-use crate::plan::{PlanFingerprint, PlanStep, Plan, effect_point_index};
+use crate::plan::{Plan, PlanFingerprint, PlanStep, effect_point_index};
 use crate::tracked::{
-    FIELD_RESULT, Chronology, SCOPE_ABANDON, COMMIT_SCOPE, CONNECTION_SCOPE,
-    PLAN_CONTROL_SCOPE, SYNC_CONTROL_SCOPE, UNLOCK_SCOPE,
-    RECORDING_SCOPE, SEND_SCOPE, REREAD_SCOPE, VALIDATION_SCOPE, LOCK_SCOPE,
-    TrackedEvent, IdTransaction, RESULT_APPLIED, RESULT_FAILURE, RESULT_NOTHING_TO_DO,
-    commit_message, start_message, failure_message, unfinished_transactions,
+    COMMIT_SCOPE, CONNECTION_SCOPE, Chronology, FIELD_RESULT, IdTransaction, LOCK_SCOPE,
+    PLAN_CONTROL_SCOPE, RECORDING_SCOPE, REREAD_SCOPE, RESULT_APPLIED, RESULT_FAILURE,
+    RESULT_NOTHING_TO_DO, SCOPE_ABANDON, SEND_SCOPE, SYNC_CONTROL_SCOPE, TrackedEvent,
+    UNLOCK_SCOPE, VALIDATION_SCOPE, commit_message, failure_message, start_message,
+    unfinished_transactions,
 };
 
 /// Parameters of an application.
@@ -453,17 +449,17 @@ fn emit_error_tracked(
 ) {
     if let Some(t) = tag {
         tracing::error!(
-            device = %device,
-            step = %step,
-            effect = %effect.label(),
+            equipement = %device,
+            etape = %step,
+            effet = %effect.label(),
             error_tag = %t,
             "échec de l'étape {step}"
         );
     } else {
         tracing::error!(
-            device = %device,
-            step = %step,
-            effect = %effect.label(),
+            equipement = %device,
+            etape = %step,
+            effet = %effect.label(),
             "échec de l'étape {step}"
         );
     }
@@ -556,9 +552,9 @@ impl Drop for DropGuard {
     fn drop(&mut self) {
         if self.armed {
             tracing::error!(
-                device = %self.device,
-                step = %self.step,
-                effect = "incertain",
+                equipement = %self.device,
+                etape = %self.step,
+                effet = "incertain",
                 "futur abandonné après le point d'effet"
             );
         }
@@ -666,21 +662,13 @@ pub async fn apply_plan<C: Connector>(
     let span_root = tracing::info_span!(
         "transaction",
         transaction_id = %plan.id,
-        device = %plan.device,
-        fingerprint_plan = %plan.fingerprint,
-        outcome = tracing::field::Empty
+        equipement = %plan.device,
+        empreinte_plan = %plan.fingerprint,
+        resultat = tracing::field::Empty
     );
-    apply_plan_internal(
-        plan,
-        connector,
-        eq,
-        store,
-        options,
-        None,
-        span_root.clone(),
-    )
-    .instrument(span_root)
-    .await
+    apply_plan_internal(plan, connector, eq, store, options, None, span_root.clone())
+        .instrument(span_root)
+        .await
 }
 
 /// Applies and verifies a plan by atomically linking the copy commit to its audit entry.
@@ -692,7 +680,7 @@ pub async fn apply_plan_audited<C: Connector>(
     options: &OptionsApplication,
     audit: &nos_store::audit::AuditLog,
 ) -> Result<ApplicationReport, TxnError> {
-    let span = tracing::info_span!("transaction",transaction_id=%plan.id,device=%plan.device,fingerprint_plan=%plan.fingerprint,outcome=tracing::field::Empty);
+    let span = tracing::info_span!("transaction",transaction_id=%plan.id,equipement=%plan.device,empreinte_plan=%plan.fingerprint,resultat=tracing::field::Empty);
     apply_plan_internal(
         plan,
         connector,
@@ -1131,24 +1119,26 @@ async fn apply_plan_internal<C: Connector>(
                     )
                     .await
                     {
-                        Ok(read_data) => match compare(&copy_to.tree, &read_data, plan.defaults_mode) {
-                            Ok(diff) => {
-                                if diff.is_empty() {
-                                    Ok(())
-                                } else {
-                                    Err(TxnError::OutOfSync {
-                                        device: plan.device.clone(),
-                                        difference: diff,
-                                    })
+                        Ok(read_data) => {
+                            match compare(&copy_to.tree, &read_data, plan.defaults_mode) {
+                                Ok(diff) => {
+                                    if diff.is_empty() {
+                                        Ok(())
+                                    } else {
+                                        Err(TxnError::OutOfSync {
+                                            device: plan.device.clone(),
+                                            difference: diff,
+                                        })
+                                    }
                                 }
+                                Err(e) => Err(TxnError::DeviceFailure {
+                                    device: plan.device.clone(),
+                                    step: step_name.to_string(),
+                                    source: Box::new(ConnectionError::Data(e)),
+                                    effect: EffectOnDevice::Unchanged,
+                                }),
                             }
-                            Err(e) => Err(TxnError::DeviceFailure {
-                                device: plan.device.clone(),
-                                step: step_name.to_string(),
-                                source: Box::new(ConnectionError::Data(e)),
-                                effect: EffectOnDevice::Unchanged,
-                            }),
-                        },
+                        }
                         Err(DeviceError::Connection { source, .. }) => {
                             let cause = extract_connection_cause(source);
                             Err(TxnError::DeviceFailure {
@@ -1158,14 +1148,12 @@ async fn apply_plan_internal<C: Connector>(
                                 effect: EffectOnDevice::Unchanged,
                             })
                         }
-                        Err(DeviceError::Data { source, .. }) => {
-                            Err(TxnError::DeviceFailure {
-                                device: plan.device.clone(),
-                                step: step_name.to_string(),
-                                source: Box::new(ConnectionError::Data(source)),
-                                effect: EffectOnDevice::Unchanged,
-                            })
-                        }
+                        Err(DeviceError::Data { source, .. }) => Err(TxnError::DeviceFailure {
+                            device: plan.device.clone(),
+                            step: step_name.to_string(),
+                            source: Box::new(ConnectionError::Data(source)),
+                            effect: EffectOnDevice::Unchanged,
+                        }),
                         Err(other) => Err(TxnError::Device(Box::new(other))),
                     }
                 }
@@ -1440,13 +1428,11 @@ async fn apply_plan_internal<C: Connector>(
 
     let res_commit = if let Some(audit) = audit {
         use nos_store::audit::{
-            TouchPath, AuditEvent, EventKind, ActorIdentity, OperationPath,
-            EntryListener,
+            ActorIdentity, AuditEvent, EntryListener, EventKind, OperationPath, TouchPath,
         };
         let actor = ActorIdentity::new_value(&options.author, EntryListener::Internal)
             .map_err(|e| TxnError::Audit(Box::new(e)))?;
-        let mut event =
-            AuditEvent::new(options.timestamp, actor, EventKind::Commit);
+        let mut event = AuditEvent::new(options.timestamp, actor, EventKind::Commit);
         event.transaction = Some(plan.id.to_string());
         for change in plan.difference.changes() {
             if event.paths.len() >= 10_000 {
@@ -1474,9 +1460,7 @@ async fn apply_plan_internal<C: Connector>(
             .map(|(number_value, _)| number_value)
             .map_err(|e| TxnError::Audit(Box::new(e)))
     } else {
-        store
-            .validate_commit(new_commit)
-            .map_err(TxnError::Storage)
+        store.validate_commit(new_commit).map_err(TxnError::Storage)
     };
     let duration_recording = t0_recording.elapsed();
 
@@ -1627,7 +1611,8 @@ impl TransactionSyncControl {
 
     /// Wakes up all devices if a preliminary check fails.
     pub fn fail(&self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.notification.notify_waiters();
     }
 
@@ -1637,7 +1622,8 @@ impl TransactionSyncControl {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
         if arrived >= self.expected_all {
-            self.is_open.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.is_open
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             self.notification.notify_waiters();
         }
         loop {
@@ -1704,10 +1690,8 @@ pub async fn prepare_device<C: Connector>(
     connector: &C,
     parameters: &DeviceParameters<'_>,
 ) -> Result<DeviceReady<C::Session>, Box<DeviceOperationFailure<C::Session>>> {
-    use crate::transaction::{TransactionStep as ET, ModeProtection};
-    use nos_connect::netconf_client::{
-        ExchangeObserver, ErrorOption, OptionTest, OptionsEdition,
-    };
+    use crate::transaction::{ModeProtection, TransactionStep as ET};
+    use nos_connect::netconf_client::{ErrorOption, ExchangeObserver, OptionTest, OptionsEdition};
     use nos_devices::sync::read_device_config;
     let observer = Arc::new(TxnObserver::new());
     let observation: Arc<dyn ExchangeObserver> = observer.clone();
@@ -1802,17 +1786,15 @@ pub async fn prepare_device<C: Connector>(
                             source: Box::new(e),
                         })
                 }
-                ET::Abandon => {
-                    session
-                        .abandon()
-                        .await
-                        .map_err(|e| TxnError::DeviceFailure {
-                            device: parameters.plan.device.clone(),
-                            step: "abandon".into(),
-                            effect: EffectOnDevice::Unchanged,
-                            source: Box::new(e),
-                        })
-                }
+                ET::Abandon => session
+                    .abandon()
+                    .await
+                    .map_err(|e| TxnError::DeviceFailure {
+                        device: parameters.plan.device.clone(),
+                        step: "abandon".into(),
+                        effect: EffectOnDevice::Unchanged,
+                        source: Box::new(e),
+                    }),
                 ET::CheckSync => match read_device_config(
                     &parameters.plan.device,
                     &mut session,
@@ -1860,8 +1842,10 @@ pub async fn prepare_device<C: Connector>(
                             device: parameters.plan.device.clone(),
                             step: "envoi".into(),
                             effect: if ds == nos_data::tree::IdDatastore::Running {
-                                ET::Edit(ds)
-                                    .effect_after_failure(&e, session.capabilities().rollback_on_error)
+                                ET::Edit(ds).effect_after_failure(
+                                    &e,
+                                    session.capabilities().rollback_on_error,
+                                )
                             } else {
                                 EffectOnDevice::Unchanged
                             },
@@ -2056,7 +2040,8 @@ pub async fn confirm_device<S: DeviceSession>(
     for step in &parameters.sequence.decision {
         match *step {
             ET::CommitSimple => {
-                ready.session
+                ready
+                    .session
                     .validate_candidate()
                     .await
                     .map_err(|e| TxnError::DeviceFailure {
@@ -2068,7 +2053,8 @@ pub async fn confirm_device<S: DeviceSession>(
                 ready.state = DeviceState::Applied;
             }
             ET::Confirm { with_persist } => {
-                ready.session
+                ready
+                    .session
                     .confirm_commit(if with_persist {
                         Some(parameters.token)
                     } else {
@@ -2130,7 +2116,8 @@ pub async fn cancel_device<S: DeviceSession>(
     match ready.state {
         DeviceState::Intact => {}
         DeviceState::EditedCandidate => {
-            ready.session
+            ready
+                .session
                 .abandon()
                 .await
                 .map_err(|e| TxnError::DeviceFailure {
@@ -2146,7 +2133,8 @@ pub async fn cancel_device<S: DeviceSession>(
                 crate::transaction::ModeProtection::ConfirmedCandidate { with_persist: true }
             ) =>
         {
-            ready.session
+            ready
+                .session
                 .cancel_commit(Some(parameters.token))
                 .await
                 .map_err(|e| TxnError::DeviceFailure {
@@ -2246,12 +2234,9 @@ pub async fn restore_copy<S: DeviceSession>(
             })?;
     }
     let check = reread_device(session, parameters).await?;
-    let d = nos_devices::drifts::compare(
-        &parameters.copy.tree,
-        &check,
-        parameters.plan.defaults_mode,
-    )
-    .map_err(TxnError::Data)?;
+    let d =
+        nos_devices::drifts::compare(&parameters.copy.tree, &check, parameters.plan.defaults_mode)
+            .map_err(TxnError::Data)?;
     if !d.is_empty() {
         return Err(TxnError::VerificationFailed {
             device: parameters.plan.device.clone(),
@@ -2409,12 +2394,8 @@ async fn open_and_lock_resumption<C: Connector>(
             call_with_timeout(parameters.timeout, "lock", session.acquire_lock(*datastore)).await
         {
             for locked in locked_items.iter().rev() {
-                let _ = call_with_timeout(
-                    parameters.timeout,
-                    "unlock",
-                    session.unlock(*locked),
-                )
-                .await;
+                let _ =
+                    call_with_timeout(parameters.timeout, "unlock", session.unlock(*locked)).await;
             }
             let _ = call_with_timeout(parameters.timeout, "close-session", session.close()).await;
             return Err(TxnError::DeviceFailure {
@@ -2641,8 +2622,7 @@ async fn confirm_by_token_with_target<C: Connector>(
             .as_ref()
             .is_err_and(rpc_no_operation_pending_on_apply);
     let tree = if confirmation.is_ok() || nothing_pending {
-        match tokio::time::timeout(parameters.timeout, reread_device(&mut session, &params)).await
-        {
+        match tokio::time::timeout(parameters.timeout, reread_device(&mut session, &params)).await {
             Ok(Ok(tree)) => {
                 if nothing_pending
                     && !parameters.hash_target.is_some_and(|fingerprint| {
@@ -3032,9 +3012,7 @@ mod tests {
     }
 
     fn stub_target() -> nos_connect::netconf_transport::SshTarget {
-        use nos_connect::netconf_transport::{
-            Authentication, SshTarget, Secret, HostVerification,
-        };
+        use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
         SshTarget::new_value(
             "127.0.0.1",
             "test",
@@ -3083,10 +3061,9 @@ mod tests {
             mode: ModeProtection::RunningOnly,
             ..params
         };
-        let (session, locked_items) =
-            open_and_lock_resumption(&connector, &running_only, &target)
-                .await
-                .unwrap();
+        let (session, locked_items) = open_and_lock_resumption(&connector, &running_only, &target)
+            .await
+            .unwrap();
         assert_eq!(locked_items, vec![Running]);
         unlock_and_close_resumption(session, &locked_items, Duration::from_secs(1)).await;
     }
@@ -3094,7 +3071,7 @@ mod tests {
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-05
     #[tokio::test]
     async fn application_multi_prepare_confirmation_and_cancel_confirmed() {
-        use crate::transaction::{TransactionStep as ET, ModeProtection, DeviceSequence};
+        use crate::transaction::{DeviceSequence, ModeProtection, TransactionStep as ET};
 
         let schema = Arc::new(ContextBuilder::new().compile().unwrap());
         let mut plan = plan_template(schema.clone());
@@ -3123,13 +3100,7 @@ mod tests {
         let mut settings = test_settings();
         settings.read_filters = vec!["<conf xmlns=\"urn:test\"/>".into()];
         let params = parameters_device_test(
-            &device,
-            &plan,
-            &sequence,
-            &copy,
-            &schema,
-            &settings,
-            &target,
+            &device, &plan, &sequence, &copy, &schema, &settings, &target,
         );
         let connector = StubConnector::with_session(SessionStub {
             capabilities: nos_connect::netconf_client::Capabilities {
@@ -3180,16 +3151,14 @@ mod tests {
             sent: Vec::new(),
             chronology: Vec::new(),
         };
-        cancel_device(&mut ready_candidate, &params)
-            .await
-            .unwrap();
+        cancel_device(&mut ready_candidate, &params).await.unwrap();
         assert!(ready_candidate.session.operations.contains(&"abandonner"));
     }
 
     // exigence: NSO-TXN-CONFIRME-04, RFC6241-7.5-MUST-1
     #[tokio::test]
     async fn application_restore_copy_sends_inverse_diff_and_verified_commit_candidate() {
-        use crate::transaction::{TransactionStep as ET, ModeProtection, DeviceSequence};
+        use crate::transaction::{DeviceSequence, ModeProtection, TransactionStep as ET};
 
         let schema = Arc::new(
             ContextBuilder::new()
@@ -3216,13 +3185,7 @@ mod tests {
         let mut settings = test_settings();
         settings.read_filters = vec!["<conf xmlns=\"urn:test\"/>".into()];
         let params = parameters_device_test(
-            &device,
-            &plan,
-            &sequence,
-            &copy,
-            &schema,
-            &settings,
-            &target,
+            &device, &plan, &sequence, &copy, &schema, &settings, &target,
         );
         let mut session = SessionStub {
             config: b"<conf xmlns=\"urn:test\"><nom>routeur</nom></conf>".to_vec(),
@@ -3287,7 +3250,7 @@ mod tests {
     // exigence: NSO-TXN-ATOMIQUE-06, RFC6241-7.5-MUST-1
     #[tokio::test]
     async fn application_device_operation_errors_typed() {
-        use crate::transaction::{TransactionStep as ET, ModeProtection, DeviceSequence};
+        use crate::transaction::{DeviceSequence, ModeProtection, TransactionStep as ET};
 
         let schema = Arc::new(ContextBuilder::new().compile().unwrap());
         let device = device_template();
@@ -3304,13 +3267,7 @@ mod tests {
             end: vec![ET::Unlock(Candidate)],
         };
         let params = parameters_device_test(
-            &device,
-            &plan,
-            &sequence,
-            &copy,
-            &schema,
-            &settings,
-            &target,
+            &device, &plan, &sequence, &copy, &schema, &settings, &target,
         );
         let sequence_without_persist = DeviceSequence {
             device: plan.device.clone(),
@@ -3512,15 +3469,9 @@ mod tests {
         let mut without_point_effect = plan_template(schema.clone());
         without_point_effect.id = IdTransaction::from_value(10);
         without_point_effect.steps = vec![PlanStep::CheckSync];
-        let error = apply_plan(
-            &without_point_effect,
-            &connector,
-            &device,
-            &store,
-            &options,
-        )
-        .await
-        .unwrap_err();
+        let error = apply_plan(&without_point_effect, &connector, &device, &store, &options)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&error, TxnError::UnverifiedApplication { .. }),
             "erreur inattendue pour le plan sans relecture: {error}"
@@ -3688,8 +3639,8 @@ mod tests {
         let r1 = DeviceId::new("r1").unwrap();
 
         // Call on empty store: no commit
-        let closed = close_transactions_unfinished(&store, &r1, "alice", Timestamp(1), "test")
-            .unwrap();
+        let closed =
+            close_transactions_unfinished(&store, &r1, "alice", Timestamp(1), "test").unwrap();
         assert!(closed.is_empty());
 
         // Recording of an unfinished transaction (start marker without end)
@@ -3706,8 +3657,7 @@ mod tests {
 
         // Explicit closing: 1 commit created
         let closed =
-            close_transactions_unfinished(&store, &r1, "alice", Timestamp(3), "nettoyage")
-                .unwrap();
+            close_transactions_unfinished(&store, &r1, "alice", Timestamp(3), "nettoyage").unwrap();
         assert_eq!(closed.len(), 1);
 
         // Next call: idempotent, 0 commit
@@ -3784,7 +3734,7 @@ mod tests {
         };
         let debug_report = format!("{rep:?}");
         assert!(debug_report.contains("RapportApplication"));
-        assert!(debug_report.contains("RienAFaire"));
+        assert!(debug_report.contains("NothingToDo"));
         assert!(
             !debug_report.contains(secret),
             "le contenu de la config ne doit pas être affiché dans Debug du rapport"
@@ -3824,9 +3774,7 @@ mod tests {
         let res = apply_plan(&plan, &test_connector(), &eq, &store, &options).await;
         assert!(matches!(
             res,
-            Err(TxnError::Storage(
-                StorageError::InvalidIdentifier { .. }
-            ))
+            Err(TxnError::Storage(StorageError::InvalidIdentifier { .. }))
         ));
     }
 
@@ -3960,11 +3908,7 @@ mod tests {
         assert!(d.contains("octets_envoyes: 5"));
     }
 
-    fn initialize_device_store(
-        store: &Store,
-        eq: &DeviceId,
-        schema: Arc<YangContext>,
-    ) {
+    fn initialize_device_store(store: &Store, eq: &DeviceId, schema: Arc<YangContext>) {
         store
             .validate_commit(NewCommit {
                 author: "init".into(),

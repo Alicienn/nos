@@ -26,14 +26,14 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use nos_data::diff::diff;
-use nos_store::errors::StorageError;
 use nos_store::engine::{DeviceChange, TransactionWrite};
-use nos_txn::application::{Cleanup, ApplicationResult, cleanup_after_failure};
+use nos_store::errors::StorageError;
+use nos_txn::application::{ApplicationResult, Cleanup, cleanup_after_failure};
 use nos_txn::errors::EffectOnDevice;
 use nos_txn::plan::{PlanStep, effect_point_index};
 use nos_txn::tracked::{
-    TransactionState, BrandKind, IdTransaction, UnfinishedTransaction,
-    close_transactions_unfinished, start_message, failure_message, unfinished_transactions,
+    BrandKind, IdTransaction, TransactionState, UnfinishedTransaction,
+    close_transactions_unfinished, failure_message, start_message, unfinished_transactions,
 };
 
 use std::collections::BTreeMap;
@@ -44,32 +44,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_connect::errors::{ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType};
+use nos_connect::errors::{ConnectionError, RpcError, RpcErrorType, RpcLabel, RpcSeverity};
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
-    OptionsEdition, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, Filter,
+    NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::drifts::{compare, verify_drifts_on_session};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::{read_device_config, sync_on_session};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
-use nos_txn::application::{OptionsApplication, ApplicationReport, apply_plan};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
+use nos_txn::application::{ApplicationReport, OptionsApplication, apply_plan};
 use nos_txn::errors::TxnError;
 use nos_txn::plan::{Plan, compute_plan};
 use nos_txn::tracked::{TransactionMark, parse_message};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp124t";
 const PROFILE_NAME: &str = "profil-wp124t";
@@ -263,7 +261,11 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
 
 fn operation_name(xml: &str) -> String {
     match NodeXml::parse(xml) {
-        Ok(r) if r.name == "rpc" => r.children.first().map(|e| e.name.clone()).unwrap_or_default(),
+        Ok(r) if r.name == "rpc" => r
+            .children
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default(),
         Ok(r) => r.name,
         Err(_) => "illisible".to_owned(),
     }
@@ -388,9 +390,7 @@ impl DeviceSession for Spy {
         version: Option<&str>,
         format: &str,
     ) -> Result<String, ConnectionError> {
-        self.inner
-            .obtain_schema(identifier, version, format)
-            .await
+        self.inner.obtain_schema(identifier, version, format).await
     }
 
     async fn edit(
@@ -538,11 +538,7 @@ impl Params {
     }
 }
 
-async fn start_sim(
-    ids: &Credentials,
-    params: &Params,
-    outages: Vec<Failure>,
-) -> SimulatorHandle {
+async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) -> SimulatorHandle {
     let mut cfg = ConfigSimulator::new_value(
         "sim-wp124t",
         AuthSim::Password {
@@ -590,10 +586,7 @@ impl Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
         let store = leak(ok(Store::in_memory(), "magasin"));
-        let profile = ok(
-            DeviceProfile::from_yaml(&params.profile_yaml()),
-            "profil",
-        );
+        let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profil");
         let r1 = ok(
             Device::new(
                 "r1",
@@ -641,10 +634,7 @@ impl Bench {
 
     fn device(&self) -> Device {
         present(
-            ok(
-                Inventory::on(self.store).obtain(&self.id()),
-                "obtenir r1",
-            ),
+            ok(Inventory::on(self.store).obtain(&self.id()), "obtenir r1"),
             "r1",
         )
     }
@@ -667,9 +657,7 @@ impl Bench {
     /// Ordinary session (not spied) on the test simulator.
     async fn session(&self) -> ClientNetconf {
         ok(
-            self.connector()
-                .open(&self.target_of(self.sim), None)
-                .await,
+            self.connector().open(&self.target_of(self.sim), None).await,
             "ouverture de la session",
         )
     }
@@ -782,8 +770,7 @@ impl Bench {
     }
 
     async fn apply(&self, plan: &Plan) -> Result<ApplicationReport, TxnError> {
-        self.apply_with(plan, &self.options("alice", "j1"))
-            .await
+        self.apply_with(plan, &self.options("alice", "j1")).await
     }
 
     async fn apply_with(
@@ -888,10 +875,7 @@ struct CaptureState {
 
 impl CaptureState {
     fn events(&self) -> Vec<SeenEvent> {
-        self.events
-            .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self.events.lock().map(|e| e.clone()).unwrap_or_default()
     }
 }
 
@@ -899,8 +883,7 @@ struct Visitor<'a>(&'a mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for Visitor<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -1117,7 +1100,11 @@ async fn application_bytes_identical_to_plan() {
         return;
     };
     // profile without `validate`: the simulator does not know it, `sent` would not contain it
-    let bench = Bench::create(ids, Params::candidate(config_departure()).without_validate()).await;
+    let bench = Bench::create(
+        ids,
+        Params::candidate(config_departure()).without_validate(),
+    )
+    .await;
     let plan = bench.plan_to(&wanted_config());
     assert!(!plan.load.is_empty());
     let (report, _) = applied(bench.apply(&plan).await);
@@ -1126,7 +1113,9 @@ async fn application_bytes_identical_to_plan() {
         .sim
         .log()
         .into_iter()
-        .filter(|m| matches!(m.direction, Direction::Received) && operation_name(&m.xml) == "edit-config")
+        .filter(|m| {
+            matches!(m.direction, Direction::Received) && operation_name(&m.xml) == "edit-config"
+        })
         .collect();
     assert_eq!(editions.len(), 1, "un seul edit-config");
     assert!(
@@ -1252,7 +1241,11 @@ async fn application_error_validate() {
         ]
     );
     assert!(!bench.ops().contains(&"commit".to_owned()), "pas de commit");
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
 }
 
 // exigence: RFC6241-8.3.4.1-MUST-1
@@ -1289,7 +1282,11 @@ async fn application_error_commit() {
             "unlock"
         ]
     );
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
 }
 
 // exigence: RFC6241-7.5-MUST-1
@@ -1314,7 +1311,11 @@ async fn application_lock_refused() {
     );
     assert_eq!(bench.ops(), ["lock"], "pas d'unlock pour le lock refusé");
     assert!(!bench.ops_sim().contains(&"edit-config".to_owned()));
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     let _ = other.close().await;
 }
 
@@ -1346,7 +1347,11 @@ async fn application_verification_failed() {
         "vérification échouée : {e:?}"
     );
     assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     let marks = bench.marks();
     assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "modifie"));
 }
@@ -1398,7 +1403,11 @@ async fn application_timeout_exceeded() {
         ),
         "délai dépassé au commit : {e:?}"
     );
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     let marks = bench.marks();
     assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "incertain"));
 }
@@ -1427,10 +1436,7 @@ async fn application_history_complete() {
     let bench = Bench::create(ids, Params::candidate(config_departure())).await;
     let plan = bench.plan_to(&wanted_config());
     let n0 = bench.copy().version;
-    let (report, n) = applied(
-        bench.apply_with(&plan, &bench.options("alice", "j1"))
-            .await,
-    );
+    let (report, n) = applied(bench.apply_with(&plan, &bench.options("alice", "j1")).await);
     assert_eq!(
         n,
         CommitNumber(n0.0 + 2),
@@ -1446,8 +1452,7 @@ async fn application_history_complete() {
     assert!(last.devices.contains(&bench.id()));
     assert!(last.message.starts_with("j1"), "{}", last.message);
     assert!(
-        last
-            .message
+        last.message
             .trim_end()
             .ends_with(&format!("transaction {}", report.id)),
         "{}",
@@ -1546,7 +1551,11 @@ async fn application_out_of_sync() {
     let received_list = bench.ops_sim();
     assert!(!received_list.contains(&"edit-config".to_owned()));
     assert!(!received_list.contains(&"commit".to_owned()));
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
 }
 
@@ -1633,7 +1642,11 @@ async fn application_application_unverified() {
         "application non vérifiée : {e:?}"
     );
     assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     let marks = bench.marks();
     assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "modifie"));
     let to_resolve = bench.transactions();
@@ -1730,10 +1743,7 @@ async fn application_unlock_failed_after_reread() {
     let bench = Bench::create(ids, params).await;
     let plan = bench.plan_to(&wanted_config());
     let (report, n) = applied(bench.apply(&plan).await);
-    assert!(
-        !report.warnings.is_empty(),
-        "succès avec avertissement"
-    );
+    assert!(!report.warnings.is_empty(), "succès avec avertissement");
     assert_eq!(bench.copy().version, n, "la copie est écrite");
     assert!(bench.copy().tree == bench.tree_sim());
 }
@@ -1745,8 +1755,8 @@ async fn application_unlock_failed_after_reread() {
 // exigence: NSO-TXN-ATOMIQUE-03
 #[test]
 fn application_for_failure_table() {
-    use PlanStep::*;
     use IdDatastore::{Candidate, Running};
+    use PlanStep::*;
     let rpc = ConnectionError::Rpc {
         device: "r1".to_owned(),
         errors: Vec::new(),
@@ -1851,9 +1861,9 @@ fn application_for_failure_table() {
 // exigence: RFC6241-7.6-MUST-1
 #[test]
 fn application_cleanup_after_failure_table() {
-    use PlanStep::*;
-    use IdDatastore::{Candidate, Running};
     use Cleanup::{Abandon, Unlock as Rendre};
+    use IdDatastore::{Candidate, Running};
+    use PlanStep::*;
     // candidate, lock, validate
     let a = [
         LockAction(Candidate),
@@ -1987,7 +1997,11 @@ async fn application_abandon_future_after_commit() {
         matches!(bench.marks()[0].kind, BrandKind::Begin { .. }),
         "aucune clôture écrite"
     );
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
@@ -2126,11 +2140,7 @@ async fn application_cleanup_failed() {
         step_and_effect(&e),
         Some(("envoi", EffectOnDevice::Unchanged))
     );
-    assert_eq!(
-        e.rpc_label(),
-        Some("invalid-value"),
-        "l'erreur d'origine"
-    );
+    assert_eq!(e.rpc_label(), Some("invalid-value"), "l'erreur d'origine");
     assert_eq!(
         bench.ops(),
         [
@@ -2147,7 +2157,11 @@ async fn application_cleanup_failed() {
         .filter(|evnt| evnt.level == tracing::Level::WARN)
         .count();
     assert!(warnings >= 1, "un WARN pour le nettoyage qui échoue");
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     assert!(bench.copy().tree == copy_before.tree, "copie inchangée");
 }
 
@@ -2175,7 +2189,11 @@ async fn application_control_sync_unreadable() {
         !bench.ops().contains(&"edit-config".to_owned()),
         "rien envoyé"
     );
-    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(
+        bench.state().version,
+        prior.version,
+        "aucun commit de config"
+    );
     let marks = bench.marks();
     assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "inchange"));
 }
@@ -2189,10 +2207,7 @@ async fn application_refused_after_uncertain_failure() {
     let bench = Bench::create(ids, timeout_on_commit()).await;
     let plan = bench.plan_to(&wanted_config());
     let first = failure(bench.apply(&plan).await);
-    assert_eq!(
-        first.effect_on_device(),
-        EffectOnDevice::Uncertain
-    );
+    assert_eq!(first.effect_on_device(), EffectOnDevice::Uncertain);
     let plan = bench.plan_to(&wanted_config());
     bench.sim.clear_log();
     let prior = bench.state();
@@ -2203,7 +2218,10 @@ async fn application_refused_after_uncertain_failure() {
     );
     assert!(bench.sim.log().is_empty(), "aucune connexion");
     assert_eq!(bench.state(), prior);
-    assert_eq!(bench.transactions()[0].state, TransactionState::UncertainFailure);
+    assert_eq!(
+        bench.transactions()[0].state,
+        TransactionState::UncertainFailure
+    );
     // the explicit close lifts the refusal (the simulator failure was unique)
     assert_eq!(bench.close("acquittement").len(), 1);
     applied(bench.apply(&plan).await);
@@ -2238,7 +2256,10 @@ async fn application_refused_after_failure_modified() {
         "transaction inachevée : {e:?}"
     );
     assert!(bench.sim.log().is_empty(), "aucune connexion");
-    assert_eq!(bench.transactions()[0].state, TransactionState::ModifiedFailure);
+    assert_eq!(
+        bench.transactions()[0].state,
+        TransactionState::ModifiedFailure
+    );
     assert_eq!(bench.close("acquittement").len(), 1);
     let after = failure(bench.apply(&plan).await);
     assert!(

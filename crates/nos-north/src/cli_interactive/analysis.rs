@@ -29,14 +29,14 @@
 //! # fn exemple(schema: &nos_yang::context::YangContext) {
 //! let context = CliContext::new();
 //! let command = parse_line("show configuration", &context, schema, None);
-//! println!("{commande:?}");
+//! println!("{command:?}");
 //! # }
 //! ```
 
-use nos_data::path::{DataPath, Step, Predicate};
-use nos_store::engine::{DeviceId, CommitNumber};
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_store::engine::{CommitNumber, DeviceId};
 use nos_yang::context::YangContext;
-use nos_yang::schema::{NodeKind, TypeKind, NodeSchema};
+use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 use thiserror::Error;
 
 use crate::tls::NorthboundTarget;
@@ -84,6 +84,12 @@ impl CliContext {
             mode: ModeCli::Operational,
             position: None,
         }
+    }
+}
+
+impl Default for CliContext {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -229,7 +235,9 @@ impl std::fmt::Debug for CliCommand {
             CliCommand::Define { target, .. } => write!(f, "Definir({target:?}, valeur masquée)"),
             CliCommand::Delete { target } => write!(f, "Supprimer({target:?})"),
             CliCommand::Validate => f.write_str("Valider"),
-            CliCommand::Commit { without_effect, .. } => write!(f, "Commit(sans_effet={without_effect})"),
+            CliCommand::Commit { without_effect, .. } => {
+                write!(f, "Commit(sans_effet={without_effect})")
+            }
             CliCommand::Abandon => f.write_str("Abandonner"),
             CliCommand::Back(version) => write!(f, "Retour({version:?})"),
             CliCommand::Root => f.write_str("Racine"),
@@ -238,9 +246,7 @@ impl std::fmt::Debug for CliCommand {
             CliCommand::Help => f.write_str("Aide"),
             CliCommand::Action { target, .. } => write!(f, "Action({target:?})"),
             CliCommand::MultipleTargets {
-                targets,
-                deletion,
-                ..
+                targets, deletion, ..
             } => write!(
                 f,
                 "CiblesMultiples({}, suppression={deletion})",
@@ -334,15 +340,13 @@ fn device_from_tokens(
     }
     let ts = ts.get(i..).unwrap_or(&[]);
     if let Some(start) = device_prefix_start(ts) {
-        return DeviceId::new(&ts[start + 2].text)
-            .map(Some)
-            .map_err(|_| {
-                error(
-                    ts[start + 2].start,
-                    "identifiant d'équipement invalide",
-                    vec![],
-                )
-            });
+        return DeviceId::new(&ts[start + 2].text).map(Some).map_err(|_| {
+            error(
+                ts[start + 2].start,
+                "identifiant d'équipement invalide",
+                vec![],
+            )
+        });
     }
     if let Some(NorthboundTarget::Device { id, .. }) = &context.position {
         return Ok(Some(id.clone()));
@@ -526,7 +530,8 @@ fn parse_internal(
     if !target_show && (word(0) == "?" || word(0) == "help") && ts.len() == 1 {
         return Ok(CliCommand::Help);
     }
-    if !target_show && (word(0) == "exit" || word(0) == "quit" || word(0) == "end") && ts.len() == 1 {
+    if !target_show && (word(0) == "exit" || word(0) == "quit" || word(0) == "end") && ts.len() == 1
+    {
         return Ok(CliCommand::Exit);
     }
     if word(0) == "configure" && ts.len() == 1 && context.mode == ModeCli::Operational {
@@ -590,12 +595,8 @@ fn parse_internal(
         start = 1;
     }
     let prefix_device = device_prefix_start(&ts).is_some();
-    let device_ref = device_from_tokens(&ts, context)?.or_else(|| {
-        context
-            .position
-            .as_ref()
-            .and_then(|c| c.device().cloned())
-    });
+    let device_ref = device_from_tokens(&ts, context)?
+        .or_else(|| context.position.as_ref().and_then(|c| c.device().cloned()));
     let (schema, base) = if let Some(id) = device_ref {
         let s = schema_device.ok_or_else(|| error(0, "schéma d'équipement requis", vec![]))?;
         (
@@ -606,10 +607,13 @@ fn parse_internal(
                     path: DataPath::root(),
                 }
             } else {
-                context.position.clone().unwrap_or(NorthboundTarget::Device {
-                    id,
-                    path: DataPath::root(),
-                })
+                context
+                    .position
+                    .clone()
+                    .unwrap_or(NorthboundTarget::Device {
+                        id,
+                        path: DataPath::root(),
+                    })
             },
         )
     } else {
@@ -706,7 +710,7 @@ fn parse_internal(
                                 show: target_show,
                                 node,
                                 module,
-                                key: key,
+                                key,
                                 previous_keys: vals,
                                 deletion,
                                 pos: val.start,
@@ -965,11 +969,7 @@ fn parse_internal(
         return Err(error(
             ts.get(start).map(|t| t.start).unwrap_or(0),
             "commande inconnue",
-            schema
-                .roots()
-                .iter()
-                .map(|x| x.name().to_owned())
-                .collect(),
+            schema.roots().iter().map(|x| x.name().to_owned()).collect(),
         ));
     }
     let target = with_path(base, path);
@@ -1293,9 +1293,7 @@ pub fn complete_now(
         parent = Some(node);
     }
     if let Some(n) = waiting_value {
-        if n.leaf_type()
-            .is_some_and(|t| t.kind() == TypeKind::Empty)
-        {
+        if n.leaf_type().is_some_and(|t| t.kind() == TypeKind::Empty) {
             return vec![];
         }
         let mut vals = if let Some(t) = n.leaf_type() {
@@ -1362,7 +1360,7 @@ pub fn complete_now(
             name
         };
         proposals.push(Proposal {
-            text: text,
+            text,
             help: description_help(node.description()),
             kind: ProposalKind::Node,
         });
@@ -1601,7 +1599,7 @@ fn lex(s: &str) -> Result<Vec<Token>, AnalysisError> {
         }
         out.push(Token {
             text: v,
-            start: start,
+            start,
             raw_len: i.saturating_sub(start),
             cite,
         });
@@ -1690,12 +1688,14 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
                 OutputFilter::IncludeContext(n, text)
             }
             "include"
-                if pattern.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p)) && ft.len() == 2 =>
+                if pattern.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p))
+                    && ft.len() == 2 =>
             {
                 OutputFilter::Include(pattern.unwrap_or(v).to_owned())
             }
             "exclude"
-                if pattern.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p)) && ft.len() == 2 =>
+                if pattern.is_some_and(|p| !p.is_empty() && regex_syntax_ok(p))
+                    && ft.len() == 2 =>
             {
                 OutputFilter::Exclude(pattern.unwrap_or(v).to_owned())
             }
@@ -1706,9 +1706,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
                 OutputFilter::Display(v.to_owned())
             }
             "select" if !v.is_empty() && ft.len() == 2 => OutputFilter::Select(v.to_owned()),
-            "de-select" if !v.is_empty() && ft.len() == 2 => {
-                OutputFilter::Deselect(v.to_owned())
-            }
+            "de-select" if !v.is_empty() && ft.len() == 2 => OutputFilter::Deselect(v.to_owned()),
             _ => {
                 return Err(error(
                     offset,
@@ -1944,7 +1942,7 @@ fn resolve_prefix<'a>(word: &str, options: &'a [&'a str]) -> Option<&'a str> {
     if word.is_empty() {
         return None;
     }
-    let mut candidates = options.iter().copied().filter(|word| word.starts_with(word));
+    let mut candidates = options.iter().copied().filter(|opt| opt.starts_with(word));
     let first = candidates.next()?;
     if first == word {
         return Some(first);
@@ -2170,12 +2168,8 @@ fn parse_show(
         }
     }
     if ctx.mode != ModeCli::Operational
-        && f.iter().any(|x| {
-            matches!(
-                x,
-                OutputFilter::Select(_) | OutputFilter::Deselect(_)
-            )
-        })
+        && f.iter()
+            .any(|x| matches!(x, OutputFilter::Select(_) | OutputFilter::Deselect(_)))
     {
         return Err(error(
             ts.last().map(|x| x.start).unwrap_or(0),
@@ -2246,7 +2240,11 @@ fn parse_multi(
             }
             let (pa, na) = alpha_number(a);
             let (problem, count) = alpha_number(b);
-            let problem = if problem.is_empty() { pa.clone() } else { problem };
+            let problem = if problem.is_empty() {
+                pa.clone()
+            } else {
+                problem
+            };
             if pa != problem || na.is_none() || count.is_none() {
                 return Err(error(pos, "bornes d'intervalle incompatibles", vec![]));
             }
@@ -2347,9 +2345,7 @@ fn parse_multi(
                     })?;
                     value_leaf = Some(canonical.text);
                     i += 1;
-                } else if !show
-                    && child.leaf_type().map(|t| t.kind()) != Some(TypeKind::Empty)
-                {
+                } else if !show && child.leaf_type().map(|t| t.kind()) != Some(TypeKind::Empty) {
                     return Err(error(pos, "valeur manquante après l'intervalle", vec![]));
                 }
                 if i < remains.len() {
@@ -2484,7 +2480,8 @@ mod tests {
         ctx.position = Some(position);
         let result = parse_line("show mtu", &ctx, schema(), Some(schema())).expect("show");
         let CliCommand::Show {
-            target: Some(target), ..
+            target: Some(target),
+            ..
         } = result
         else {
             panic!("cible show attendue");
@@ -2766,7 +2763,8 @@ mod tests {
                 "{line}"
             );
             let CliCommand::Show {
-                target: Some(target), ..
+                target: Some(target),
+                ..
             } = parse_line(line, &op(), schema(), Some(schema())).expect(line)
             else {
                 panic!("cible show attendue");
@@ -2858,7 +2856,8 @@ mod tests {
         let line = "show top link \"A..B,|!\" C";
         let c = analysis(line, &op()).expect("clé citée");
         let CliCommand::Show {
-            target: Some(target), ..
+            target: Some(target),
+            ..
         } = c
         else {
             panic!("cible show attendue");

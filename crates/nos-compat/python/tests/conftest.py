@@ -37,7 +37,7 @@ from google.protobuf import json_format  # noqa: E402
 
 from ncs._proto import pont_python_pb2 as problem  # noqa: E402
 
-_SERVICE = "nos.pont.v1.Serveur"
+_SERVICE = "nos.pont.v1.Server"
 _TOKEN_METADATA = "nos-jeton"
 
 # Calls that must cite the identifier of an open transaction.
@@ -99,6 +99,25 @@ def _serialize(response):
     if isinstance(response, (bytes, bytearray)):
         return bytes(response)
     return response.SerializeToString()
+
+
+_ERROR_ALIASES = {
+    "DONNEES": "DATA",
+    "CONFLIT": "CONFLICT",
+    "DELAI": "TIMEOUT",
+    "NON_SUPPORTE": "NOT_SUPPORTED",
+    "INTERNE": "INTERNAL",
+    "VERSION_PROTOCOLE": "PROTOCOL_VERSION",
+    "VERSION_PROTOCOL": "PROTOCOL_VERSION",
+    "IDENTITE": "IDENTITY",
+    "INCONNU": "UNKNOWN",
+}
+
+
+def _resolve_error_code(code):
+    if isinstance(code, str):
+        return problem.CodeErreur.Value("CODE_ERREUR_" + _ERROR_ALIASES.get(code, code))
+    return code
 
 
 class FauxServeur(object):
@@ -293,10 +312,7 @@ class FauxServeur(object):
                 context.abort(injection["code"], injection["message"])
             response = getattr(problem, self._response_class(name))()
             if "error" in response.DESCRIPTOR.fields_by_name:
-                code = injection["code"]
-                if isinstance(code, str):
-                    code = problem.CodeErreur.Value("CODE_ERREUR_" + code)
-                response.error.code = code
+                response.error.code = _resolve_error_code(injection["code"])
                 response.error.class_name = "ErreurFaux"
                 response.error.message = injection["message"]
             return response
@@ -322,7 +338,7 @@ class FauxServeur(object):
 
     @staticmethod
     def _error(response, code, message):
-        response.error.code = problem.CodeErreur.Value("CODE_ERREUR_" + code)
+        response.error.code = _resolve_error_code(code)
         response.error.class_name = "ErreurFaux"
         response.error.message = message
         return response
@@ -332,23 +348,23 @@ class FauxServeur(object):
     def _rpc_Hello(self, request, context):
         response = problem.BonjourReponse(version_protocole=1, emulated_ncs_version="6.1.21")
         if request.version_protocole != 1:
-            self._error(response, "VERSION_PROTOCOL", "version refusee")
+            self._error(response, "PROTOCOL_VERSION", "version refusee")
         return response
 
-    def _rpc_OuvrirSession(self, request, context):
+    def _rpc_OpenSession(self, request, context):
         identifiant = next(self._session_counter)
         self._sessions[identifiant] = {"user": request.user, "context": request.nom_contexte}
         self.ids_sessions.append(identifiant)
         return problem.OuvrirSessionReponse(session=identifiant)
 
-    def _rpc_FermerSession(self, request, context):
+    def _rpc_CloseSession(self, request, context):
         response = problem.FermerSessionReponse()
         if request.session not in self._sessions:
-            return self._error(response, "DONNEES", "session inconnue")
+            return self._error(response, "DATA", "session inconnue")
         del self._sessions[request.session]
         return response
 
-    def _rpc_OuvrirTransaction(self, request, context):
+    def _rpc_OpenTransaction(self, request, context):
         if request.session not in self._sessions:
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "session inconnue")
         identifiant = next(self._transaction_counter)
@@ -361,7 +377,7 @@ class FauxServeur(object):
         self.ids_transactions.append(identifiant)
         return problem.OuvrirTransactionReponse(transaction=identifiant)
 
-    def _rpc_FermerTransaction(self, request, context):
+    def _rpc_CloseTransaction(self, request, context):
         self._transactions.pop(request.context.transaction, None)
         self._abandonnees.discard(request.context.transaction)
         return problem.FermerTransactionReponse()

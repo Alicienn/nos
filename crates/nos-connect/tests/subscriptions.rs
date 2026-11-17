@@ -7,15 +7,15 @@
 mod tests {
     use std::time::Duration;
 
-    use nos_connect::subscriptions::{
-        ResynchronizationCause, SubscriptionTrigger, SubscriptionRequest, SelectionFilter,
-        SubscriptionLimits, YangPushUpdate, ModeGnmi, NotificationState, OperationPatch,
-        PatchYang, SelectionDatastore, PatchTracking, decode_yang_push_update,
-        decode_state_notification, read_rejection_indices,
-    };
     use nos_connect::errors::SubscriptionError;
     use nos_connect::notifications::DateTime;
     use nos_connect::notifications::GNMI_RECEIVED_SIZE_MAX_BYTES;
+    use nos_connect::subscriptions::{
+        ModeGnmi, NotificationState, OperationPatch, PatchTracking, PatchYang,
+        ResynchronizationCause, SelectionDatastore, SelectionFilter, SubscriptionLimits,
+        SubscriptionRequest, SubscriptionTrigger, YangPushUpdate, decode_state_notification,
+        decode_yang_push_update, read_rejection_indices,
+    };
     use nos_data::tree::IdDatastore;
 
     const NS_PUSH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-push";

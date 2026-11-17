@@ -7,11 +7,11 @@
 //! - `order_user_10k`: user-ordered list of 10 000 entries, 10 moves.
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use nos_data::tree::{DataTree, Position};
-use nos_data::path::DataPath;
 use nos_data::diff::{apply, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, Position};
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -113,7 +113,10 @@ fn prepare_user_trees_10k() -> (DataTree, DataTree) {
             DataPath::parse(&format!("/b-diff:racine/regle[seq='{seq}']")),
             "chemin de déplacement valide",
         );
-        ok_or_panic(b.place(&cur_path, Position::First), "déplacement en premier");
+        ok_or_panic(
+            b.place(&cur_path, Position::First),
+            "déplacement en premier",
+        );
     }
 
     (a, b)
@@ -166,10 +169,7 @@ fn apply_50k(c: &mut Criterion) {
         bencher.iter_batched(
             || a.clone(),
             |mut tree| {
-                ok_or_panic(
-                    apply(&mut tree, black_box(&d)),
-                    "appliquer doit rendre Ok",
-                );
+                ok_or_panic(apply(&mut tree, black_box(&d)), "appliquer doit rendre Ok");
                 black_box(tree);
             },
             BatchSize::SmallInput,
@@ -184,10 +184,7 @@ fn order_user_10k(c: &mut Criterion) {
     assert_eq!(d.summary().moved, 10);
     assert_eq!(d.changes().len(), 10);
     let mut verified = a.clone();
-    ok_or_panic(
-        apply(&mut verified, &d),
-        "appliquer sur liste utilisateur",
-    );
+    ok_or_panic(apply(&mut verified, &d), "appliquer sur liste utilisateur");
     assert_eq!(verified, b);
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {

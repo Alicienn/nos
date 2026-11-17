@@ -33,24 +33,24 @@ mod tests {
 
     use nos_connect::errors::ConnectionError;
     use nos_connect::gnmi::{
-        GnmiMessageKind, MaskedValues, MessageGnmi, OptionsProjection, GnmiOrigin, PlanSet,
+        GnmiMessageKind, GnmiOrigin, MaskedValues, MessageGnmi, OptionsProjection, PlanSet,
         decoder_message_gnmi, encoder_message_gnmi,
     };
     use nos_connect::openconfig::{
-        Ipv4Address, OpenConfigCatalog, CurrentFunction, Intention, IntentionBgp,
-        IntentionInterface, StaticRoutingIntent, IntentionVlan, ProfileSupport,
-        SubInterface, BgpNeighbor, apply_deviations, build_fragment, invert_deviations,
+        BgpNeighbor, CurrentFunction, Intention, IntentionBgp, IntentionInterface, IntentionVlan,
+        Ipv4Address, OpenConfigCatalog, ProfileSupport, StaticRoutingIntent, SubInterface,
+        apply_deviations, build_fragment, invert_deviations,
     };
     use nos_connect::profile::{
-        ActionDeviation, DeviationOpenconfig, OpenconfigParameters, DeviceProfile,
+        ActionDeviation, DeviationOpenconfig, DeviceProfile, OpenconfigParameters,
     };
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
     use nos_data::errors::DataError;
-    use nos_data::merge::{Edition, OperationKind, DefaultOperation, apply_edition};
+    use nos_data::merge::{DefaultOperation, Edition, OperationKind, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_data::validation::{OptionsValidation, validate};
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     // ------------------------------------------------------------------ invented schemas
 
@@ -523,15 +523,11 @@ read_filters:
         let order: Vec<CurrentFunction> = d.iter().map(|x| x.function).collect();
         assert_eq!(order, CurrentFunction::all_of_them().to_vec());
         assert_eq!(
-            catalog
-                .descriptor(CurrentFunction::Interfaces)
-                .root_modules,
+            catalog.descriptor(CurrentFunction::Interfaces).root_modules,
             ["openconfig-interfaces"]
         );
         assert_eq!(
-            catalog
-                .descriptor(CurrentFunction::Vlan)
-                .root_modules,
+            catalog.descriptor(CurrentFunction::Vlan).root_modules,
             ["openconfig-vlan"]
         );
         assert_eq!(
@@ -591,8 +587,7 @@ read_filters:
         assert_eq!(CurrentFunction::from_name("BGP"), None);
         assert_eq!(CurrentFunction::from_name("mpls"), None);
         assert_eq!(CurrentFunction::from_name(""), None);
-        let functions: Vec<CurrentFunction> =
-            four().iter().map(Intention::function).collect();
+        let functions: Vec<CurrentFunction> = four().iter().map(Intention::function).collect();
         assert_eq!(
             functions,
             [
@@ -635,11 +630,8 @@ read_filters:
         assert!(!nor.takes_charge(CurrentFunction::Vlan));
         assert!(!nor.takes_charge(CurrentFunction::Interfaces));
         // A module outside the catalog gives no function.
-        let out = ProfileSupport::from_profile(&profile(
-            "exemple-h",
-            &["openconfig-mpls"],
-            Vec::new(),
-        ));
+        let out =
+            ProfileSupport::from_profile(&profile("exemple-h", &["openconfig-mpls"], Vec::new()));
         assert!(out.functions().is_empty());
         // Deviations: filtered per function, in the order of the profile.
         let d1 = deviation(
@@ -826,10 +818,7 @@ read_filters:
             STATIC_P,
             "/static-routes/static[prefix='192.168.1.0/24']",
         ]);
-        assert_eq!(
-            value_of(&f, &[&fixed, "/prefix"]),
-            Some("192.168.1.0/24")
-        );
+        assert_eq!(value_of(&f, &[&fixed, "/prefix"]), Some("192.168.1.0/24"));
         let hop = join(&[&fixed, "/next-hops/next-hop[index='0']"]);
         assert_eq!(
             value_of(&f, &[&hop, "/config/next-hop"]),
@@ -913,9 +902,7 @@ read_filters:
         }
         // A profile that declares only the interfaces refuses the VLAN, without fallback.
         let partial = profile("exemple-i", &["openconfig-interfaces"], Vec::new());
-        assert!(
-            build_fragment(&context(), &partial, &Intention::Interface(interface())).is_ok()
-        );
+        assert!(build_fragment(&context(), &partial, &Intention::Interface(interface())).is_ok());
         let e = error_of(build_fragment(
             &context(),
             &partial,
@@ -950,11 +937,7 @@ read_filters:
         // MTU 100000.
         let mut i = interface();
         i.mtu = Some(100_000);
-        let e = error_of(build_fragment(
-            &context(),
-            &p,
-            &Intention::Interface(i),
-        ));
+        let e = error_of(build_fragment(&context(), &p, &Intention::Interface(i)));
         match e {
             ConnectionError::IntentInvalid {
                 function,
@@ -1138,15 +1121,8 @@ read_filters:
         let native = profile_without_openconfig();
         let mut v = vlan();
         v.id = 0;
-        let e = error_of(build_fragment(
-            &context(),
-            &native,
-            &Intention::Vlan(v),
-        ));
-        assert!(
-            matches!(e, ConnectionError::IntentInvalid { .. }),
-            "{e:?}"
-        );
+        let e = error_of(build_fragment(&context(), &native, &Intention::Vlan(v)));
+        assert!(matches!(e, ConnectionError::IntentInvalid { .. }), "{e:?}");
     }
 
     // exigence: BRIEF-PROD-5
@@ -1155,11 +1131,7 @@ read_filters:
         // Context without `openconfig-vlan`: the schema refuses the VLAN fragment, the error is typed.
         let without_vlan = compile(&[OC_INTERFACES, OC_IF_IP, OC_NETWORK_INSTANCE]);
         let p = profile_complete("exemple-a");
-        let e = error_of(build_fragment(
-            &without_vlan,
-            &p,
-            &Intention::Vlan(vlan()),
-        ));
+        let e = error_of(build_fragment(&without_vlan, &p, &Intention::Vlan(vlan())));
         assert!(matches!(e, ConnectionError::Data(_)), "{e:?}");
         // Interfaces, on the other hand, are built in this context.
         assert!(build_fragment(&without_vlan, &p, &Intention::Interface(interface())).is_ok());
@@ -1314,10 +1286,7 @@ read_filters:
     // exigence: BRIEF-PROD-5
     #[test]
     fn i04_static_route_out_of_range() {
-        let v4 = |length: u8| StaticRoutingIntent {
-            length,
-            ..route()
-        };
+        let v4 = |length: u8| StaticRoutingIntent { length, ..route() };
         for length in [33u8, 64, 255] {
             assert!(
                 matches!(
@@ -1423,10 +1392,7 @@ read_filters:
         let mut without_description = interface();
         without_description.description = None;
         let i2 = Intention::Interface(without_description);
-        assert_eq!(
-            build(&p, &i2),
-            build(&profile_complete("exemple-a"), &i2)
-        );
+        assert_eq!(build(&p, &i2), build(&profile_complete("exemple-a"), &i2));
     }
 
     // exigence: BRIEF-PROD-5
@@ -1461,10 +1427,7 @@ read_filters:
             expected.remove(&join(&[IF1, "/config/mtu"])).as_deref(),
             Some("1500")
         );
-        expected.insert(
-            join(&[IF1, "/hardware-port/config/mtu"]),
-            "1500".to_owned(),
-        );
+        expected.insert(join(&[IF1, "/hardware-port/config/mtu"]), "1500".to_owned());
         assert_eq!(moved, expected);
     }
 
@@ -1570,10 +1533,7 @@ read_filters:
             ActionDeviation::Ignore,
         )]);
         let i = Intention::Interface(interface());
-        assert_eq!(
-            build(&p, &i),
-            build(&profile_complete("exemple-a"), &i)
-        );
+        assert_eq!(build(&p, &i), build(&profile_complete("exemple-a"), &i));
         let fragment = build(&profile_complete("exemple-a"), &i);
         let after = apply_deviations(&p, CurrentFunction::Interfaces, fragment.clone());
         assert_eq!(after, Ok(fragment));
@@ -1598,8 +1558,7 @@ read_filters:
         ]);
         let i = Intention::Interface(interface());
         let standard = build(&profile_complete("exemple-a"), &i);
-        let step =
-            apply_deviations(&p, CurrentFunction::Interfaces, standard).expect("déviations");
+        let step = apply_deviations(&p, CurrentFunction::Interfaces, standard).expect("déviations");
         assert_eq!(step, build(&p, &i));
         // Without deviation: identity.
         let without = profile_complete("exemple-b");
@@ -1751,8 +1710,7 @@ read_filters:
         // The encoded `SetRequest` decodes into an equal plan: what is displayed is what is sent.
         let bytes =
             encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
-        let decode =
-            decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage");
+        let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage");
         assert_eq!(decode, MessageGnmi::WriteRequest(plan.clone()));
         // The text of the plan: one line per operation, in send order.
         let text = plan.describe(Some(&context()), &MaskedValues::by_default());
@@ -1761,8 +1719,8 @@ read_filters:
         assert!(lines.iter().all(|l| l.starts_with("update ")), "{text}");
         // NETCONF: the XML sent is re-read as the tree of the plan (same fragment).
         let xml = encoder_xml(&fragment, &EncodingOptions::default());
-        let reread = decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default())
-            .expect("XML relu");
+        let reread =
+            decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default()).expect("XML relu");
         assert_eq!(reread, fragment);
     }
 
@@ -1787,10 +1745,9 @@ read_filters:
         .expect("ajout");
         assert_ne!(departure, reference);
         // Removal of the interface entry from the fragment: back to the starting configuration.
-        let entry = DataPath::parse(
-            "/openconfig-interfaces:interfaces/interface[name='Ethernet1']",
-        )
-        .expect("chemin");
+        let entry =
+            DataPath::parse("/openconfig-interfaces:interfaces/interface[name='Ethernet1']")
+                .expect("chemin");
         let mut removal = Edition::new_value(ctx);
         removal
             .add(&entry, Some(OperationKind::Removal), None, None)

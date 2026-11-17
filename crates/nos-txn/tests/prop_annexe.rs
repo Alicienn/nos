@@ -14,28 +14,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver,
+    Capabilities, ClientNetconf, Connector, ExchangeObserver, NetconfConnector,
 };
 use nos_connect::netconf_transport::SshTarget;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::DataTree;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::tree::DataTree;
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::engine::{Timestamp, DeviceId, Store};
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_store::engine::{DeviceId, Store, Timestamp};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, Clock, OptionsTransaction, TransactionReport,
-    Transaction,
+    Clock, DeviceProvider, OptionsTransaction, Transaction, TransactionContext, TransactionReport,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp325t";
 const MODULE_NAME: &str = "nos-wp325t";
@@ -246,11 +245,13 @@ impl DeviceProvider for BenchProvider {
 
     fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError> {
         match Capabilities::from_uris(&device.capabilities) {
-            Ok(c) => self.profile.effective_settings(&c).map_err(|_| {
-                TxnError::DeviceNotSynchronized {
-                    device: device.id.clone(),
-                }
-            }),
+            Ok(c) => {
+                self.profile
+                    .effective_settings(&c)
+                    .map_err(|_| TxnError::DeviceNotSynchronized {
+                        device: device.id.clone(),
+                    })
+            }
             Err(_) => Err(TxnError::DeviceNotSynchronized {
                 device: device.id.clone(),
             }),
@@ -409,12 +410,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             sims.insert(spec.name.clone(), sim);
@@ -427,10 +423,7 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -498,7 +491,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -714,7 +710,11 @@ fn prop_annex_all_or_nothing_with_config() {
             match issue {
                 Ok(_) => {
                     apply_model(&mut expected, &requests);
-                    (seen == expected && !effective_denial, "réussite", seen.len())
+                    (
+                        seen == expected && !effective_denial,
+                        "réussite",
+                        seen.len(),
+                    )
                 }
                 Err(_) => (seen.is_empty() && effective_denial, "échec", seen.len()),
             }
@@ -778,8 +778,7 @@ fn prop_annex_last_written_wins() {
 // exigence: BRIEF-SIG-1
 #[test]
 fn prop_annex_does_not_change_messages_to_devices() {
-    let Some(ids) = parent_or_child("prop_annex_does_not_change_messages_to_devices")
-    else {
+    let Some(ids) = parent_or_child("prop_annex_does_not_change_messages_to_devices") else {
         return;
     };
     let mut runner = TestRunner::new(setting());
@@ -802,7 +801,10 @@ fn prop_annex_does_not_change_messages_to_devices() {
                 .collect();
             let without = bench.transaction(&requested, &[]);
             let with = bench.transaction(&requested, &requests_as_annexes(&requests));
-            let plan_without = ok(without.schedule(&bench.ctx(), &bench.options()), "plan sans");
+            let plan_without = ok(
+                without.schedule(&bench.ctx(), &bench.options()),
+                "plan sans",
+            );
             let ctx = bench.ctx();
             let options = bench.options();
             let plan_with = ok(with.schedule(&ctx, &options), "plan avec");

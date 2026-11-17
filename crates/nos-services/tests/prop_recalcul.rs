@@ -20,20 +20,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::{Difference, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
 use nos_services::recalculation::RecalculationEngine;
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::OperationTemplate;
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const MODULE_SVC: &str = "nos-wp318t-svc";
@@ -148,18 +146,12 @@ fn effect(
     })
 }
 
-fn read_u32(
-    point: &str,
-    data: &DataTree,
-    text: &str,
-) -> Result<Option<u32>, ServiceError> {
+fn read_u32(point: &str, data: &DataTree, text: &str) -> Result<Option<u32>, ServiceError> {
     let c = DataPath::parse(text).map_err(|e| failure(point, e))?;
-    Ok(
-        match data.obtain(&c).and_then(|v| v.value().cloned()) {
-            Some(DataValue::Uint32(n)) => Some(n),
-            _ => None,
-        },
-    )
+    Ok(match data.obtain(&c).and_then(|v| v.value().cloned()) {
+        Some(DataValue::Uint32(n)) => Some(n),
+        _ => None,
+    })
 }
 
 /// Text values of the leaves `name`, `device`, `class_name`, `link` of the instance.
@@ -379,7 +371,10 @@ impl Data {
         }
         for (link, throughput) in &self.links {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
-            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "lien global");
+            ok(
+                a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                "lien global",
+            );
         }
         if let Some(note) = &self.note {
             let c = path(&format!("/{MODULE_SVC}:reserve/note"));
@@ -394,7 +389,10 @@ impl Data {
                 let c = path(&format!(
                     "/{MODULE_SVC}:vpn[name='{name}']/lien[equipement='{device}']/debit"
                 ));
-                ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "lien du vpn");
+                ok(
+                    a.define_leaf(&c, DataValue::Uint32(*throughput)),
+                    "lien du vpn",
+                );
             }
         }
         for (name, (device, class_name)) in &self.tunnels {
@@ -450,7 +448,11 @@ impl Data {
                 .keys()
                 .map(|n| (id_of("tunnel", n), POINT_TUNNEL)),
         );
-        v.extend(self.bridges.keys().map(|n| (id_of("pont", n), BRIDGE_PROBE)));
+        v.extend(
+            self.bridges
+                .keys()
+                .map(|n| (id_of("pont", n), BRIDGE_PROBE)),
+        );
         v.extend(
             self.opaque_items
                 .keys()
@@ -572,15 +574,24 @@ impl World {
             "point vpn",
         );
         ok(
-            registry.record(POINT_TUNNEL, Implementation::Callback(Arc::new(TunnelCallback))),
+            registry.record(
+                POINT_TUNNEL,
+                Implementation::Callback(Arc::new(TunnelCallback)),
+            ),
             "point tunnel",
         );
         ok(
-            registry.record(BRIDGE_PROBE, Implementation::Callback(Arc::new(BridgeCallback))),
+            registry.record(
+                BRIDGE_PROBE,
+                Implementation::Callback(Arc::new(BridgeCallback)),
+            ),
             "point pont",
         );
         ok(
-            registry.record(POINT_OPAQUE, Implementation::Callback(Arc::new(OpaqueCallback))),
+            registry.record(
+                POINT_OPAQUE,
+                Implementation::Callback(Arc::new(OpaqueCallback)),
+            ),
             "point opaque",
         );
         let schemas: Arc<dyn SchemasProvider> = Arc::new(Provider {
@@ -951,12 +962,7 @@ fn same_configs(world: &World, a: &DevicesState, b: &DevicesState) -> bool {
 
 /// Desired configs by the instance alone (created on empty devices); empty if the instance
 /// does not exist in `state`.
-fn evaluate_only(
-    world: &World,
-    state: &State,
-    instance: &IdInstance,
-    point: &str,
-) -> DevicesState {
+fn evaluate_only(world: &World, state: &State, instance: &IdInstance, point: &str) -> DevicesState {
     if !state.spec.instances().iter().any(|(i, _)| i == instance) {
         return DevicesState::new();
     }

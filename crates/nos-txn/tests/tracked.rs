@@ -42,32 +42,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_connect::errors::{ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType};
+use nos_connect::errors::{ConnectionError, RpcError, RpcErrorType, RpcLabel, RpcSeverity};
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
-    OptionsEdition, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, Filter,
+    NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_data::tree::{DataTree, IdDatastore};
 
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_on_session;
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Simulator,
+    Authentication as AuthSim, ConfigSimulator, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
-use nos_txn::application::{OptionsApplication, ApplicationReport, apply_plan};
+use nos_testkit::sim_store::{LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
+use nos_txn::application::{ApplicationReport, OptionsApplication, apply_plan};
 use nos_txn::errors::TxnError;
 use nos_txn::plan::{Plan, compute_plan};
 use nos_txn::tracked::{TransactionMark, parse_message};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp124t";
 const PROFILE_NAME: &str = "profil-wp124t";
@@ -357,9 +355,7 @@ impl DeviceSession for Spy {
         version: Option<&str>,
         format: &str,
     ) -> Result<String, ConnectionError> {
-        self.inner
-            .obtain_schema(identifier, version, format)
-            .await
+        self.inner.obtain_schema(identifier, version, format).await
     }
 
     async fn edit(
@@ -485,11 +481,7 @@ impl Params {
     }
 }
 
-async fn start_sim(
-    ids: &Credentials,
-    params: &Params,
-    outages: Vec<Failure>,
-) -> SimulatorHandle {
+async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) -> SimulatorHandle {
     let mut cfg = ConfigSimulator::new_value(
         "sim-wp124t",
         AuthSim::Password {
@@ -530,10 +522,7 @@ impl Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
         let store = leak(ok(Store::in_memory(), "magasin"));
-        let profile = ok(
-            DeviceProfile::from_yaml(&params.profile_yaml()),
-            "profil",
-        );
+        let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profil");
         let r1 = ok(
             Device::new(
                 "r1",
@@ -581,10 +570,7 @@ impl Bench {
 
     fn device(&self) -> Device {
         present(
-            ok(
-                Inventory::on(self.store).obtain(&self.id()),
-                "obtenir r1",
-            ),
+            ok(Inventory::on(self.store).obtain(&self.id()), "obtenir r1"),
             "r1",
         )
     }
@@ -676,8 +662,7 @@ impl Bench {
     }
 
     async fn apply(&self, plan: &Plan) -> Result<ApplicationReport, TxnError> {
-        self.apply_with(plan, &self.options("alice", "j1"))
-            .await
+        self.apply_with(plan, &self.options("alice", "j1")).await
     }
 
     async fn apply_with(
@@ -748,10 +733,7 @@ impl CaptureState {
     }
 
     fn events(&self) -> Vec<SeenEvent> {
-        self.events
-            .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self.events.lock().map(|e| e.clone()).unwrap_or_default()
     }
 }
 
@@ -759,8 +741,7 @@ struct Visitor<'a>(&'a mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for Visitor<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
@@ -814,11 +795,7 @@ where
         }
     }
 
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
         let mut fields = BTreeMap::new();
         event.record(&mut Visitor(&mut fields));
         let span = ctx.event_span(event).map(|s| s.name().to_owned());
@@ -918,7 +895,7 @@ async fn tracked_span_transaction() {
         Some("r1")
     );
     assert_eq!(
-        root.fields.get("fingerprint_plan"),
+        root.fields.get("empreinte_plan"),
         Some(&plan.fingerprint.to_string())
     );
 }
@@ -1026,7 +1003,11 @@ async fn tracked_error_event() {
         .collect();
     assert_eq!(errors.len(), 1, "un événement ERROR : {errors:?}");
     let evnt = &errors[0];
-    assert_eq!(evnt.span.as_deref(), Some("envoi"), "dans le span de l'étape");
+    assert_eq!(
+        evnt.span.as_deref(),
+        Some("envoi"),
+        "dans le span de l'étape"
+    );
     let field = |name: &str| evnt.fields.get(name).map(String::as_str);
     assert_eq!(field("equipement"), Some("r1"));
     assert_eq!(field("etape"), Some("envoi"));

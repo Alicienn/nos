@@ -11,22 +11,21 @@ use std::sync::Arc;
 use nos_connect::netconf_client::Capabilities;
 use nos_connect::netconf_client::NetconfConnector;
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
-use nos_store::audit::{ConfigAudit, EventKind, ActorIdentity, AuditLog, EntryListener};
-use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, NewCommit};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+use nos_store::audit::{ActorIdentity, AuditLog, ConfigAudit, EntryListener, EventKind};
+use nos_store::engine::{DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_txn::errors::ProposalError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::proposals::{
-    ProposalContent, ProposalIdentifier, DeploymentReport, ProposalStatus,
-    WorkflowProposal,
+    DeploymentReport, ProposalContent, ProposalIdentifier, ProposalStatus, WorkflowProposal,
 };
-use nos_txn::rules::{PermissionControl, RuleDefinition, SeverityLevel, RuleSet};
-use nos_txn::transaction::{TransactionContext, DeviceProvider, Clock};
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_txn::rules::{PermissionControl, RuleDefinition, RuleSet, SeverityLevel};
+use nos_txn::transaction::{Clock, DeviceProvider, TransactionContext};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const MODULE: &str = r#"
 module wp720t-lab {
@@ -132,8 +131,7 @@ struct Bench {
 fn bench(authorize: bool) -> Bench {
     let store = Arc::new(Store::in_memory().expected("magasin en mémoire"));
     let audit = Arc::new(
-        AuditLog::open(Arc::clone(&store), ConfigAudit::default())
-            .expected("journal d'audit"),
+        AuditLog::open(Arc::clone(&store), ConfigAudit::default()).expected("journal d'audit"),
     );
     Bench {
         store: Arc::clone(&store),
@@ -169,7 +167,8 @@ fn content(schemas: &Arc<YangContext>, value: &str) -> ProposalContent {
 
 // exigence: BRIEF-SIG-3
 fn create(bench: &Bench, name: &str, value: &str) -> nos_txn::proposals::Proposal {
-    bench.workflow
+    bench
+        .workflow
         .create(
             content(&bench.schemas, value),
             actor(name),
@@ -180,10 +179,7 @@ fn create(bench: &Bench, name: &str, value: &str) -> nos_txn::proposals::Proposa
 }
 
 // exigence: BRIEF-SIG-1
-fn compute(
-    bench: &Bench,
-    proposal: nos_txn::proposals::Proposal,
-) -> nos_txn::proposals::Proposal {
+fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::proposals::Proposal {
     let id = DeviceId::new("routeur-laboratoire").expected("identifiant équipement");
     let device = Device::new(
         "routeur-laboratoire",
@@ -211,7 +207,8 @@ fn compute(
 
     let empty = DataTree::new(Arc::clone(&bench.schemas));
     let difference = diff(&empty, &empty).expected("configuration initiale vide");
-    bench.store
+    bench
+        .store
         .validate_commit(NewCommit {
             author: "testeur".to_owned(),
             message: "configuration initiale de laboratoire".to_owned(),
@@ -243,9 +240,9 @@ fn compute(
     let connector = NetconfConnector::new();
     let locks = LockManager::new();
     let clock = FixedClock;
-    let ctx =
-        TransactionContext::new(&bench.store, &connector, &locks, &provider, &clock);
-    bench.workflow
+    let ctx = TransactionContext::new(&bench.store, &connector, &locks, &provider, &clock);
+    bench
+        .workflow
         .compute_plan(&ctx, proposal.id, actor("auteur-lab"))
         .expected("calcul du plan de proposition")
 }
@@ -253,7 +250,8 @@ fn compute(
 // exigence: BRIEF-SIG-1
 fn create_in_review(bench: &Bench, name: &str, value: &str) -> nos_txn::proposals::Proposal {
     let proposal = compute(bench, create(bench, name, value));
-    bench.workflow
+    bench
+        .workflow
         .submit(proposal.id, actor("relecteur-lab"))
         .expected("mise en revue de la proposition")
 }
@@ -284,12 +282,11 @@ fn test_prop_create_draft() {
 // exigence: BRIEF-SIG-3
 fn test_prop_create_from_git_branch() {
     let bench = bench(true);
-    let export = nos_store::git_export::ExportGit::new(
-        nos_store::git_export::ConfigExportGit::new_value(
+    let export =
+        nos_store::git_export::ExportGit::new(nos_store::git_export::ConfigExportGit::new_value(
             std::env::temp_dir().join("wp720t-export"),
-        ),
-    )
-    .expected("dépôt Git de test");
+        ))
+        .expected("dépôt Git de test");
     let outcome = bench.workflow.create_from_branch(
         &export,
         "branche-laboratoire",
@@ -354,10 +351,7 @@ fn test_prop_four_eyes_author_refused() {
             .ok_or("empreinte de plan absente")
             .expected("empreinte calculée"),
     );
-    assert!(matches!(
-        error,
-        Err(ProposalError::SelfApprovalForbidden)
-    ));
+    assert!(matches!(error, Err(ProposalError::SelfApprovalForbidden)));
 }
 
 #[test]
@@ -423,10 +417,7 @@ async fn test_prop_deploy_nominal() {
             actor("operateur-lab"),
         )
         .await;
-    assert!(matches!(
-        outcome,
-        Err(ProposalError::NotApproved { .. })
-    ));
+    assert!(matches!(outcome, Err(ProposalError::NotApproved { .. })));
 }
 
 #[tokio::test]
@@ -448,10 +439,7 @@ async fn test_prop_deploy_independent_change() {
             actor("operateur-lab"),
         )
         .await;
-    assert!(matches!(
-        outcome,
-        Err(ProposalError::NotApproved { .. })
-    ));
+    assert!(matches!(outcome, Err(ProposalError::NotApproved { .. })));
 }
 
 #[tokio::test]
@@ -473,10 +461,7 @@ async fn test_prop_deploy_derived_plan_expired() {
             actor("operateur-lab"),
         )
         .await;
-    assert!(matches!(
-        outcome,
-        Err(ProposalError::NotApproved { .. })
-    ));
+    assert!(matches!(outcome, Err(ProposalError::NotApproved { .. })));
     assert_ne!(proposal.status, ProposalStatus::Stale);
 }
 
@@ -499,10 +484,7 @@ async fn test_prop_deploy_via_waves() {
             actor("operateur-lab"),
         )
         .await;
-    assert!(matches!(
-        outcome,
-        Err(ProposalError::NotApproved { .. })
-    ));
+    assert!(matches!(outcome, Err(ProposalError::NotApproved { .. })));
     assert!(!matches!(outcome, Ok(DeploymentReport::Waves(_))));
 }
 
@@ -539,10 +521,7 @@ fn test_prop_blocked_by_rule() {
     let outcome = bench
         .workflow
         .validate(proposal.id, actor("relecteur-lab"), fingerprint);
-    assert!(matches!(
-        outcome,
-        Err(ProposalError::BlockedByRule { .. })
-    ));
+    assert!(matches!(outcome, Err(ProposalError::BlockedByRule { .. })));
 }
 
 #[test]
@@ -557,7 +536,10 @@ fn test_prop_reject_with_reason() {
     let rejected = rejection.expected("rejet");
     assert_eq!(rejected.status, ProposalStatus::RejectedProposal);
     assert_eq!(
-        rejected.notice.last().and_then(|notice| notice.pattern.as_deref()),
+        rejected
+            .notice
+            .last()
+            .and_then(|notice| notice.pattern.as_deref()),
         Some("motif-laboratoire")
     );
 }
@@ -583,10 +565,7 @@ fn test_prop_transitions_forbidden() {
             .ok_or("empreinte de plan absente")
             .expected("empreinte calculée"),
     );
-    assert!(matches!(
-        error,
-        Err(ProposalError::InvalidState { .. })
-    ));
+    assert!(matches!(error, Err(ProposalError::InvalidState { .. })));
 }
 
 #[test]
@@ -657,9 +636,16 @@ async fn test_prop_two_proposals_concurrent() {
 fn test_prop_list_paginated_bound() {
     let bench = bench(true);
     for index_value in 0..3 {
-        let _ = create(&bench, "auteur-lab", &format!("configuration-{index_value}"));
+        let _ = create(
+            &bench,
+            "auteur-lab",
+            &format!("configuration-{index_value}"),
+        );
     }
-    let first_one = bench.workflow.list_entries(None, None, 1).expected("première page");
+    let first_one = bench
+        .workflow
+        .list_entries(None, None, 1)
+        .expected("première page");
     assert_eq!(first_one.len(), 1);
     let following = bench
         .workflow

@@ -10,7 +10,7 @@ use tonic::{
 
 use crate::{
     errors::StorageError,
-    replication::{RaftTimeouts, Cluster},
+    replication::{Cluster, RaftTimeouts},
 };
 
 /// First supported protocol version.
@@ -83,18 +83,14 @@ impl NodeCertificates {
 }
 
 fn contains_marker(data: &[u8], marker: &str) -> bool {
-    data
-        .windows(marker.len())
+    data.windows(marker.len())
         .any(|window| window == marker.as_bytes())
 }
 
 fn verify_pem(data: &[u8], type_pem: &str, field: &str) -> Result<Vec<u8>, StorageError> {
     let start = format!("-----BEGIN {type_pem}-----");
     let end = format!("-----END {type_pem}-----");
-    if data.is_empty()
-        || !contains_marker(data, &start)
-        || !contains_marker(data, &end)
-    {
+    if data.is_empty() || !contains_marker(data, &start) || !contains_marker(data, &end) {
         return Err(pem_error(field, "bloc PEM absent ou incomplet"));
     }
     Ok(data.to_vec())

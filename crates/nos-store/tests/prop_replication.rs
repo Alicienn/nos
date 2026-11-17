@@ -9,15 +9,12 @@ use std::{
 };
 
 use nos_store::{
+    engine::{DeviceChange, DeviceId, NewCommit, Operation, ReplicatedWrite, Store, Timestamp},
     errors::StorageError,
     format::SchemasProvider,
     history_log::LogFilter,
-    engine::{
-        DeviceChange, ReplicatedWrite, Timestamp, DeviceId, Store, NewCommit,
-        Operation,
-    },
     replication::log::{
-        SnapshotBuilder, ReplicatedEntry, StateMachine, decode_replicated_entry,
+        ReplicatedEntry, SnapshotBuilder, StateMachine, decode_replicated_entry,
         encode_replicated_entry,
     },
 };
@@ -27,7 +24,10 @@ use proptest::prelude::*;
 struct NoSchema;
 
 impl SchemasProvider for NoSchema {
-    fn schema(&self, _fingerprint: SchemaFingerprint) -> Option<Arc<nos_yang::context::YangContext>> {
+    fn schema(
+        &self,
+        _fingerprint: SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
         None
     }
 }

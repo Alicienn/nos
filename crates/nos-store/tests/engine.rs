@@ -16,16 +16,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    CommitNumber, DeviceChange, DeviceId, NewCommit, Store, StoreOptions, Timestamp,
+};
 use nos_store::errors::StorageError;
 use nos_store::format::VERSION_FORMAT;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-    StoreOptions,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const T_STORE: &str = r#"
 module t-store {
@@ -172,12 +171,7 @@ fn initial_changes(device: &str, config: &DataTree) -> Vec<DeviceChange> {
     ]
 }
 
-fn change_sequence(
-    device: &str,
-    base: u64,
-    old: &DataTree,
-    new: &DataTree,
-) -> DeviceChange {
+fn change_sequence(device: &str, base: u64, old: &DataTree, new: &DataTree) -> DeviceChange {
     DeviceChange::Config {
         device: id(device),
         base: Some(CommitNumber(base)),
@@ -200,19 +194,14 @@ fn write_sequence(
     new: &DataTree,
 ) -> CommitNumber {
     succeeded(
-        m.validate_commit(commit(vec![change_sequence(
-            device, base, old, new,
-        )])),
+        m.validate_commit(commit(vec![change_sequence(device, base, old, new)])),
         "commit suivant",
     )
 }
 
 /// Checks that the config read from `device` is `expected`, at version `version`.
 fn verify_config(m: &Store, device: &str, expected: &DataTree, version: u64) {
-    let read_data = succeeded(
-        m.read_config(&id(device), &ctx()),
-        "lecture de la config",
-    );
+    let read_data = succeeded(m.read_config(&id(device), &ctx()), "lecture de la config");
     let read_data = read_data.unwrap_or_else(|| panic!("config de {device} absente"));
     assert!(
         read_data.tree == *expected,
@@ -231,11 +220,7 @@ fn verify_config(m: &Store, device: &str, expected: &DataTree, version: u64) {
 }
 
 fn config_absent(m: &Store, device: &str) -> bool {
-    succeeded(
-        m.read_config(&id(device), &ctx()),
-        "lecture de la config",
-    )
-    .is_none()
+    succeeded(m.read_config(&id(device), &ctx()), "lecture de la config").is_none()
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -315,10 +300,7 @@ fn engine_new_empty_base() {
     let snapshot = succeeded(m.reading(), "lecture");
     assert_eq!(succeeded(snapshot.last_commit(), "dernier_commit"), None);
     // The empty log is consistent with the empty state (S1).
-    succeeded(
-        m.rebuild_from_log(&ctx()),
-        "reconstruction du journal vide",
-    );
+    succeeded(m.rebuild_from_log(&ctx()), "reconstruction du journal vide");
     close(snapshot);
     close(m);
     // A fresh base reopens as is: creation is complete, not half done.
@@ -350,10 +332,7 @@ fn engine_write_then_read() {
     let number_value = write_sequence(&m, "r1", 1, &written, &new_value);
     assert_eq!(number_value, CommitNumber(2));
     verify_config(&m, "r1", &new_value, 2);
-    succeeded(
-        m.rebuild_from_log(&ctx()),
-        "S1 après deux commits",
-    );
+    succeeded(m.rebuild_from_log(&ctx()), "S1 après deux commits");
 }
 
 // exigence: BRIEF-TECH-7
@@ -383,10 +362,7 @@ fn engine_persistence_after_reopening() {
         succeeded(m.devices(), "equipements"),
         vec![id("r1"), id("r2")]
     );
-    succeeded(
-        m.rebuild_from_log(&ctx()),
-        "S1 après réouverture",
-    );
+    succeeded(m.rebuild_from_log(&ctx()), "S1 après réouverture");
     // Numbering continues without gap after reopening.
     assert_eq!(write_sequence(&m, "r1", 1, &r1, &r1_v2()), CommitNumber(3));
 }
@@ -629,10 +605,7 @@ fn engine_file_corrupted() {
         "écriture du fichier de hasard",
     );
     let e = error(open(&path), "ouverture d'octets pseudo-aléatoires");
-    assert!(
-        is_file_denial(&e),
-        "erreur typée attendue, obtenu : {e:?}"
-    );
+    assert!(is_file_denial(&e), "erreur typée attendue, obtenu : {e:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -658,10 +631,7 @@ fn engine_no_panic_on_bytes() {
         "création du fichier d'un octet",
     );
     let e = error(open(&one), "ouverture d'un fichier d'un octet");
-    assert!(
-        is_file_denial(&e),
-        "erreur typée attendue, obtenu : {e:?}"
-    );
+    assert!(is_file_denial(&e), "erreur typée attendue, obtenu : {e:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -686,7 +656,10 @@ fn engine_foreign_file_refused_without_modification() {
     let prior = succeeded(std::fs::read(&path), "lecture avant");
     let e = error(open(&path), "ouverture d'une base étrangère");
     match e {
-        StorageError::UnknownFormat { found_entry, expected_value } => {
+        StorageError::UnknownFormat {
+            found_entry,
+            expected_value,
+        } => {
             assert_eq!(found_entry, 0);
             assert_eq!(expected_value, VERSION_FORMAT);
         }
@@ -792,10 +765,7 @@ fn engine_numbers_without_gap_after_failures() {
     );
     // The store remains usable (no I/O error) and numbering has no gap.
     assert_eq!(write_initial(&m, "r2", &r2_v1()), CommitNumber(2));
-    succeeded(
-        m.rebuild_from_log(&ctx()),
-        "S1 après des commits refusés",
-    );
+    succeeded(m.rebuild_from_log(&ctx()), "S1 après des commits refusés");
 }
 
 // exigence: RFC8342-5.1.3-MUST-1

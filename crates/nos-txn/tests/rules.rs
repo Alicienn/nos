@@ -7,21 +7,21 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
-use nos_data::merge::{Edition, DefaultOperation};
+use nos_data::merge::{DefaultOperation, Edition};
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_store::audit::{ActorIdentity, EntryListener};
-use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
 use nos_txn::errors::RuleError;
-use nos_txn::plan::{PlanFingerprint, Plan};
+use nos_txn::plan::{Plan, PlanFingerprint};
 use nos_txn::rules::{
-    DeviceContext, RuleContext, PermissionControl, RuleDefinition, Waiver, SeverityLevel, Issue,
-    RuleSet, DeploymentMode, PathPattern, RuleRegistry, global_outcome, blocking_rules,
+    DeploymentMode, DeviceContext, Issue, PathPattern, PermissionControl, RuleContext,
+    RuleDefinition, RuleRegistry, RuleSet, SeverityLevel, Waiver, blocking_rules, global_outcome,
 };
 use nos_txn::tracked::IdTransaction;
-use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSequence};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_txn::transaction::{DevicePlan, DeviceSequence, ModeProtection, PlanTransaction};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const MODEL_TEST: &str = r#"
@@ -57,8 +57,7 @@ fn schema() -> Arc<YangContext> {
     SCHEMA
         .get_or_init(|| {
             let mut builder = ContextBuilder::new();
-            builder = match builder.add_module_text(MODEL_TEST, FormatSource::Yang)
-            {
+            builder = match builder.add_module_text(MODEL_TEST, FormatSource::Yang) {
                 Ok(c) => c,
                 Err(e) => panic!("module synthétique invalide: {e}"),
             };
@@ -182,7 +181,11 @@ fn definition_touch(name: &str, pattern: &str, severity: SeverityLevel) -> RuleD
 
 // exigence: BRIEF-PRUD-2
 fn set_touch(name: &str, pattern: &str) -> RuleSet {
-    match RuleSet::compile(vec![definition_touch(name, pattern, SeverityLevel::Blocked)]) {
+    match RuleSet::compile(vec![definition_touch(
+        name,
+        pattern,
+        SeverityLevel::Blocked,
+    )]) {
         Ok(j) => j,
         Err(e) => panic!("règle synthétique invalide: {e}"),
     }
@@ -298,8 +301,7 @@ fn test_rule_management_deduction_ip_contact() {
     );
     set.management_address_patterns =
         vec![
-            match PathPattern::parse("/wp717t-regles:system/interface[name=$interface]/address")
-            {
+            match PathPattern::parse("/wp717t-regles:system/interface[name=$interface]/address") {
                 Ok(pattern) => pattern,
                 Err(e) => panic!("motif synthétique invalide: {e}"),
             },

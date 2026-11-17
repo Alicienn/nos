@@ -24,13 +24,13 @@
 
 use std::path::PathBuf;
 
-use nos_data::path::DataPath;
 use nos_data::errors::DataError;
+use nos_data::path::DataPath;
 use nos_yang::context::SchemaFingerprint;
 use thiserror::Error;
 
+use crate::engine::{CommitNumber, DeviceId, Timestamp};
 use crate::migration::MigrationProblem;
-use crate::engine::{Timestamp, DeviceId, CommitNumber};
 
 /// Written `none_one` when there is no version, the number otherwise (helper for formatting messages).
 fn version_text(version: &Option<CommitNumber>) -> String {
@@ -114,7 +114,9 @@ pub enum StorageError {
     },
 
     /// The file's format version is not the one this code knows how to read.
-    #[error("format de stockage inconnu : version {found_entry} trouvée, version {expected_value} attendue")]
+    #[error(
+        "format de stockage inconnu : version {found_entry} trouvée, version {expected_value} attendue"
+    )]
     UnknownFormat {
         /// Version written in the file.
         found_entry: u16,
@@ -583,18 +585,16 @@ pub enum GitError {
 impl std::fmt::Debug for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GitError::InvalidRepository { .. } => f.write_str("DepotInvalide { details: [EXPURGES] }"),
-            GitError::AbsentBranch { .. } => {
-                f.write_str("BrancheAbsente { details: [EXPURGES] }")
+            GitError::InvalidRepository { .. } => {
+                f.write_str("DepotInvalide { details: [EXPURGES] }")
             }
+            GitError::AbsentBranch { .. } => f.write_str("BrancheAbsente { details: [EXPURGES] }"),
             GitError::Repository { .. } => f.write_str("Depot { details: [EXPURGES] }"),
             GitError::Conflict { .. } => f.write_str("Conflit { details: [EXPURGES] }"),
             GitError::Write { .. } => f.write_str("Ecriture { details: [EXPURGES] }"),
             GitError::SecretDetected { .. } => f.write_str("SecretDetecte { details: [EXPURGES] }"),
             GitError::Read { .. } => f.write_str("Lecture { details: [EXPURGES] }"),
-            GitError::InvalidPath { .. } => {
-                f.write_str("CheminInvalide { details: [EXPURGES] }")
-            }
+            GitError::InvalidPath { .. } => f.write_str("CheminInvalide { details: [EXPURGES] }"),
             GitError::Encoding { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
             GitError::Locked { .. } => f.write_str("Verrouille { details: [EXPURGES] }"),
             GitError::QueueStopped => f.write_str("FileArretee"),

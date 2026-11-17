@@ -34,64 +34,61 @@ mod tests {
 
     use nos_connect::errors::ConnectionError;
     use nos_connect::netconf_client::{
-        Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+        Connector, DeviceSession, ExchangeObserver, NetconfConnector,
     };
     use nos_connect::netconf_transport::SshTarget;
     use nos_connect::profile::{DeviceProfile, EffectiveSettings};
     use nos_connect::schemas::CacheSchemas;
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::diff::{Difference, diff};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_devices::drifts::{DriftReport, verify_drifts as verifier_ecarts_equipement};
     use nos_devices::errors::DeviceError;
     use nos_devices::identifiers::{MasterKey, encrypt};
     use nos_devices::inventory::{
-        Device, Inventory, DeviceModification, CredentialsSource, encode_record,
+        CredentialsSource, Device, DeviceModification, Inventory, encode_record,
     };
     use nos_devices::sync::{
         SyncReport, load_models as charger_modeles_equipement,
         sync_from as synchroniser_depuis_equipement,
     };
     use nos_north::commands::{
-        DeviceBlock, ExitCode, CommandJ2, ConfirmedTimeout, HistoryFilter, OutputFormat,
-        LinePath, Modification, Engine, TransactionsEngine, ChangeNature, PreparedRollback,
-        help, help_j2, parse_arguments, parse_arguments_j2, parse_instant,
-        is_commit_marker, execute, execute_j2, format_timestamp, separate_globals_j2,
+        ChangeNature, CommandJ2, ConfirmedTimeout, DeviceBlock, Engine, ExitCode, HistoryFilter,
+        LinePath, Modification, OutputFormat, PreparedRollback, TransactionsEngine, execute,
+        execute_j2, format_timestamp, help, help_j2, is_commit_marker, parse_arguments,
+        parse_arguments_j2, parse_instant, separate_globals_j2,
     };
     use nos_north::errors::NorthError;
+    use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
     use nos_store::errors::StorageError;
     use nos_store::history_log::{
-        DetailCommit, LogFilter, TimeFilter, ChangeNature as NatureChangementStore,
-        CommitSummary,
-    };
-    use nos_store::engine::{
-        DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
+        ChangeNature as NatureChangementStore, CommitSummary, DetailCommit, LogFilter, TimeFilter,
     };
     use nos_store::returned::ReturnScope;
-    use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+    use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, HostKey, SharedHostKey, ConfigSimulator,
-        LogMessage, ModuleYang, SimulatorHandle, Direction, Simulator,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, HostKey, LogMessage,
+        ModuleYang, SharedHostKey, Simulator, SimulatorHandle,
     };
     use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml};
     use nos_txn::application::apply_plan as appliquer_plan_equipement;
-    use nos_txn::application::{OptionsApplication, ApplicationReport};
+    use nos_txn::application::{ApplicationReport, OptionsApplication};
     use nos_txn::confirmed::{
-        ConfirmationInProgress, OptionsConfirmation, ConfirmationReport, cancel, confirm,
+        ConfirmationInProgress, ConfirmationReport, OptionsConfirmation, cancel, confirm,
         confirmations_state,
     };
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, prepare_plan};
+    use nos_txn::locks::LockManager;
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, prepare_plan};
     use nos_txn::tracked::{
         IdTransaction, UnfinishedTransaction, close_transactions_unfinished,
         unfinished_transactions,
     };
     use nos_txn::transaction::{
-        ReturnTarget as CibleRetourTxn, TransactionContext, DeviceProvider, Clock,
-        OptionsTransaction, PlanTransaction, ResumptionReport, TransactionReport, Transaction,
-        start_target_message, resume_transactions, multiple_unfinished_transactions,
+        Clock, DeviceProvider, OptionsTransaction, PlanTransaction, ResumptionReport,
+        ReturnTarget as CibleRetourTxn, Transaction, TransactionContext, TransactionReport,
+        multiple_unfinished_transactions, resume_transactions, start_target_message,
     };
-    use nos_txn::locks::LockManager;
     use nos_yang::context::YangContext;
     use proptest::prelude::{ProptestConfig, Strategy, prop_assert_eq, proptest};
 
@@ -206,8 +203,7 @@ mod tests {
 
     /// Value of field `préfixed value` on an output line (`fingerprint : ...`).
     fn field(text: &str, path_prefix: &str) -> Option<String> {
-        text
-            .lines()
+        text.lines()
             .find_map(|l| l.strip_prefix(path_prefix).map(|s| s.trim().to_owned()))
     }
 
@@ -442,8 +438,7 @@ defaults_mode: explicit
         /// Engine without simulator (the testbed adds some); `counter` counts the connections.
         fn new(counter: Arc<AtomicUsize>, response_s: u32) -> BenchEngineDay2 {
             let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profil");
-            let folder =
-                Folder(std::env::temp_dir().join(format!("wp219t-cache-{}", random())));
+            let folder = Folder(std::env::temp_dir().join(format!("wp219t-cache-{}", random())));
             let schema = Arc::new(Mutex::new(None));
             BenchEngineDay2 {
                 store: Store::in_memory().expect("magasin"),
@@ -636,11 +631,7 @@ defaults_mode: explicit
             })
         }
 
-        async fn sync_from(
-            &self,
-            id: &DeviceId,
-            author: &str,
-        ) -> Result<SyncReport, NorthError> {
+        async fn sync_from(&self, id: &DeviceId, author: &str) -> Result<SyncReport, NorthError> {
             let eq = self.device(id)?;
             let schema = self.schema_or_load(id, author).await?;
             synchroniser_depuis_equipement(
@@ -662,8 +653,7 @@ defaults_mode: explicit
             author: &str,
             reason: &str,
         ) -> Result<Vec<CommitNumber>, NorthError> {
-            close_transactions_unfinished(&self.store, id, author, self.now(), reason)
-                .map_err(and)
+            close_transactions_unfinished(&self.store, id, author, self.now(), reason).map_err(and)
         }
 
         async fn transactions_to_resolve(
@@ -738,10 +728,7 @@ defaults_mode: explicit
                 .map_err(and)
         }
 
-        async fn log(
-            &self,
-            device: Option<&DeviceId>,
-        ) -> Result<Vec<CommitSummary>, NorthError> {
+        async fn log(&self, device: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             self.store
                 .log(&LogFilter {
                     device: device.cloned(),
@@ -904,9 +891,7 @@ defaults_mode: explicit
         ) -> Result<Option<DataTree>, NorthError> {
             self.device(id)?;
             let schema = self.models(id).await?;
-            self.store
-                .read_version_a(id, instant, &schema)
-                .map_err(es)
+            self.store.read_version_a(id, instant, &schema).map_err(es)
         }
 
         async fn log_filter(
@@ -1069,8 +1054,7 @@ defaults_mode: explicit
             namespace_names: NS.to_owned(),
             text: YANG.to_owned(),
         }];
-        config.capabilities_additional =
-            vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
+        config.capabilities_additional = vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
         config.config_initial = Some(Arc::new(config_sim(&desc_initial(name))));
         config.behaviors.outages = outages;
         Simulator::start(config).await.expect("simulateur")
@@ -1189,7 +1173,9 @@ defaults_mode: explicit
         fn commits_success_after(&self, n: u64) -> Vec<CommitSummary> {
             self.log()
                 .into_iter()
-                .filter(|c| c.number_value.0 > n && IdTransaction::from_message(&c.message).is_some())
+                .filter(|c| {
+                    c.number_value.0 > n && IdTransaction::from_message(&c.message).is_some()
+                })
                 .collect()
         }
 
@@ -1303,13 +1289,7 @@ defaults_mode: explicit
 
     /// Test master key (32 bytes) in base 64, and recognizable secret values.
     fn secrets_test() -> (String, String, String) {
-        let hex = format!(
-            "{}{}{}{}",
-            random(),
-            random(),
-            random(),
-            random()
-        );
+        let hex = format!("{}{}{}{}", random(), random(), random(), random());
         let key = base64(&hex.as_bytes()[..32]);
         (
             key,
@@ -1347,7 +1327,12 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(addition.code, ExitCode::Success, "ajouter : {}", addition.err);
+        assert_eq!(
+            addition.code,
+            ExitCode::Success,
+            "ajouter : {}",
+            addition.err
+        );
         let user = std::env::var("NOS_J2_V_U").unwrap_or_default();
         let password = std::env::var("NOS_J2_V_P").unwrap_or_default();
         let key = std::env::var(VAR_KEY).unwrap_or_default();
@@ -1461,7 +1446,12 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(addition.code, ExitCode::Success, "ajouter : {}", addition.err);
+        assert_eq!(
+            addition.code,
+            ExitCode::Success,
+            "ajouter : {}",
+            addition.err
+        );
         let prior = launch_on(&engine, &a(&["equipements"])).await;
         let ident = launch_on(
             &engine,
@@ -1499,12 +1489,13 @@ defaults_mode: explicit
 
     /// Applies a change to `r1` alone (description of `eth0`).
     async fn apply_r1(bench: &Bench, description: &str, extra: &[&str]) -> Output {
-        bench.launch_v(cmd(
-            &["transaction", "appliquer"],
-            blocks(&[("r1", description)]),
-            extra,
-        ))
-        .await
+        bench
+            .launch_v(cmd(
+                &["transaction", "appliquer"],
+                blocks(&[("r1", description)]),
+                extra,
+            ))
+            .await
     }
 
     /// `r1` and `r2` synced (version `v1`), then a transaction that changes both
@@ -1581,9 +1572,7 @@ defaults_mode: explicit
                     les_blocs[1],
                     DeviceBlock {
                         id: id("r2"),
-                        modifications: vec![Modification::Delete {
-                            path: path(ETH1)
-                        }],
+                        modifications: vec![Modification::Delete { path: path(ETH1) }],
                     }
                 );
                 assert_eq!(message, Some("deploy".to_owned()));
@@ -1631,7 +1620,10 @@ defaults_mode: explicit
         let base = blocks(&[("r1", "a")]);
         let attempts: Vec<(Vec<&str>, Option<ConfirmedTimeout>)> = vec![
             (vec!["--confirme"], Some(ConfirmedTimeout::DefaultValue)),
-            (vec!["--confirme", "90"], Some(ConfirmedTimeout::Seconds(90))),
+            (
+                vec!["--confirme", "90"],
+                Some(ConfirmedTimeout::Seconds(90)),
+            ),
             (
                 vec!["--confirme", "--persist", "jeton-1"],
                 Some(ConfirmedTimeout::DefaultValue),
@@ -1934,10 +1926,7 @@ defaults_mode: explicit
             "nos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]",
             "<bloc> := --equipement <id> <modification>...",
         ] {
-            assert!(
-                text.contains(line),
-                "ligne de grammaire absente : {line}"
-            );
+            assert!(text.contains(line), "ligne de grammaire absente : {line}");
         }
         // The J1 lines are always there; no option takes a secret.
         for line in help().lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -2148,10 +2137,7 @@ defaults_mode: explicit
             vec!["historique", "--equipement", "r1"],
         ] {
             let j1 = parse_arguments(&a(&args)).expect("commande de J1 valide");
-            assert_eq!(
-                parse_arguments_j2(&a(&args)).ok(),
-                Some(CommandJ2::J1(j1))
-            );
+            assert_eq!(parse_arguments_j2(&a(&args)).ok(), Some(CommandJ2::J1(j1)));
         }
     }
 
@@ -2247,8 +2233,7 @@ defaults_mode: explicit
         assert_eq!(ident.len(), 16, "identifiant de transaction : {}", s.out);
         let version = applied_version(&s.out);
         assert!(version > prior, "version : {version}");
-        let line =
-            format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
+        let line = format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
         assert!(
             s.out.lines().any(|l| l == line),
             "ligne attendue « {line} » : {}",
@@ -2356,7 +2341,11 @@ defaults_mode: explicit
             *g = Some((id("r1"), "concurrente".to_owned()));
         }
         let s = bench
-            .launch_v(cmd(&["transaction", "appliquer"], blocks(&modifications), &[]))
+            .launch_v(cmd(
+                &["transaction", "appliquer"],
+                blocks(&modifications),
+                &[],
+            ))
             .await;
         assert_eq!(
             s.code,
@@ -2390,7 +2379,8 @@ defaults_mode: explicit
         let mut bench = Bench::ready().await;
         // `r2` cuts the connection to `commit`, then refuses any reconnection: the abort cannot
         // bring it back to the copy.
-        bench.redirect_to_sim_on_failure("r2", failure_commit_cut_then_connections_refused())
+        bench
+            .redirect_to_sim_on_failure("r2", failure_commit_cut_then_connections_refused())
             .await;
         let prior = bench.last();
         let s = bench
@@ -2724,11 +2714,7 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(bad.code, ExitCode::Usage, "sortie : {}", bad.out);
-        assert!(
-            bad.err.starts_with("erreur : "),
-            "erreur : {}",
-            bad.err
-        );
+        assert!(bad.err.starts_with("erreur : "), "erreur : {}", bad.err);
         assert!(
             !bad.err.contains("autre-jeton"),
             "la valeur du jeton est recopiée : {}",
@@ -2775,9 +2761,11 @@ defaults_mode: explicit
         // Open transaction (simulated abrupt stop) on `r1`, whose target matches nothing;
         // then a manual change on the device.
         bench.engine.mark_start_j2(&id("r1"), 0x67a1_c2e1);
-        bench.sim("r1")
+        bench
+            .sim("r1")
             .replace_config(Datastore::Running, config_sim("manuelle"));
-        bench.sim("r1")
+        bench
+            .sim("r1")
             .replace_config(Datastore::Candidate, config_sim("manuelle"));
         let s = bench.launch(&["transaction", "reprendre"]).await;
         assert_eq!(
@@ -2797,7 +2785,10 @@ defaults_mode: explicit
         assert!(bench.running("r1").contains("manuelle"));
         let opened_items =
             multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
-        assert!(!opened_items.is_empty(), "la transaction doit rester ouverte");
+        assert!(
+            !opened_items.is_empty(),
+            "la transaction doit rester ouverte"
+        );
         // With `--overwrite`: back to the copy, transaction closed.
         let e = bench
             .launch(&["transaction", "reprendre", "--ecraser"])
@@ -2848,8 +2839,7 @@ defaults_mode: explicit
         );
         let list = bench.launch(&["equipements"]).await;
         assert!(
-            list
-                .out
+            list.out
                 .lines()
                 .any(|l| l == format!("r1  192.0.2.99:2022  {PROFILE_NAME}")),
             "equipements : {}",
@@ -2866,17 +2856,16 @@ defaults_mode: explicit
         let unknown = bench
             .launch(&["equipement", "r9", "modifier", "--port", "22"])
             .await;
-        assert_eq!(
-            unknown.code,
-            ExitCode::UnknownDevice,
-            "{}",
-            unknown.err
-        );
+        assert_eq!(unknown.code, ExitCode::UnknownDevice, "{}", unknown.err);
         let port = bench
             .launch(&["equipement", "r1", "modifier", "--port", "0"])
             .await;
         assert_eq!(port.code, ExitCode::Usage, "{}", port.err);
-        assert_eq!(bench.connections(), connections, "modifier ne se connecte pas");
+        assert_eq!(
+            bench.connections(),
+            connections,
+            "modifier ne se connecte pas"
+        );
     }
 
     // exigence: BRIEF-SEC-2
@@ -2914,10 +2903,7 @@ defaults_mode: explicit
                 "le test enfant n'a pas tourné (mode {mode})"
             );
             assert!(
-                !contains_one_secret(
-                    &text,
-                    &[key.as_str(), user.as_str(), password.as_str()]
-                ),
+                !contains_one_secret(&text, &[key.as_str(), user.as_str(), password.as_str()]),
                 "un secret apparaît dans la sortie de l'enfant (mode {mode})"
             );
         }
@@ -2969,7 +2955,8 @@ defaults_mode: explicit
         // Expected lines: the transaction commits in the window (markers hidden), from the most
         // recent to the oldest, in the format of `line_history`.
         let expected = |since: u64, until: u64| -> String {
-            bench.log()
+            bench
+                .log()
                 .iter()
                 .filter(|c| {
                     c.timestamp.0 >= T0 + 1_000 * since
@@ -3178,17 +3165,11 @@ defaults_mode: explicit
         let x0 = bench.launch(&["equipement", "r1", "show-config"]).await;
         assert!(x0.out.contains("ancienne-r1"), "copie : {}", x0.out);
         bench.set(100);
-        assert_eq!(
-            apply_r1(&bench, "v1", &[]).await.code,
-            ExitCode::Success
-        );
+        assert_eq!(apply_r1(&bench, "v1", &[]).await.code, ExitCode::Success);
         let x1 = bench.launch(&["equipement", "r1", "show-config"]).await;
         assert!(x1.out.contains("v1") && x1.out != x0.out);
         bench.set(200);
-        assert_eq!(
-            apply_r1(&bench, "v2", &[]).await.code,
-            ExitCode::Success
-        );
+        assert_eq!(apply_r1(&bench, "v2", &[]).await.code, ExitCode::Success);
         let connections = bench.connections();
         // Between the first and second transaction: version `v1`, exact content.
         let s = bench
@@ -3289,7 +3270,11 @@ defaults_mode: explicit
             .launch(&["equipement", "r1", "show-config", "--version", "999999"])
             .await;
         assert_eq!(unknown_entry.code, ExitCode::Usage, "{}", unknown_entry.out);
-        assert!(unknown_entry.err.contains("999999"), "erreur : {}", unknown_entry.err);
+        assert!(
+            unknown_entry.err.contains("999999"),
+            "erreur : {}",
+            unknown_entry.err
+        );
         assert!(unknown_entry.out.is_empty());
         assert_eq!(bench.connections(), connections, "aucune connexion");
     }
@@ -3302,7 +3287,11 @@ defaults_mode: explicit
     async fn j2_return_plan_applied_nothing() {
         let (bench, v1, _) = bench_return(true).await;
         let (prior, connections) = (bench.last(), bench.connections());
-        let (r1, r2, r3) = (bench.running("r1"), bench.running("r2"), bench.running("r3"));
+        let (r1, r2, r3) = (
+            bench.running("r1"),
+            bench.running("r2"),
+            bench.running("r3"),
+        );
         let s = bench
             .launch_v(a(&["retour", &v1.to_string(), "--plan"]))
             .await;
@@ -3342,7 +3331,11 @@ defaults_mode: explicit
         assert_eq!(bench.last(), prior, "aucun commit");
         assert!(!s.out.contains("appliquée"));
         assert_eq!(
-            (bench.running("r1"), bench.running("r2"), bench.running("r3")),
+            (
+                bench.running("r1"),
+                bench.running("r2"),
+                bench.running("r3")
+            ),
             (r1, r2, r3)
         );
     }
@@ -3357,8 +3350,7 @@ defaults_mode: explicit
         let ident = id_of_output(&s.out);
         let version = applied_version(&s.out);
         assert!(version > prior, "une nouvelle version était attendue");
-        let line =
-            format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
+        let line = format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
         assert!(
             s.out.lines().any(|l| l == line),
             "ligne attendue « {line} » : {}",
@@ -3437,8 +3429,7 @@ defaults_mode: explicit
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         let version = applied_version(&s.out);
         let ident = id_of_output(&s.out);
-        let line =
-            format!("transaction {ident} : appliquée (version {version} ; 1 équipement(s))");
+        let line = format!("transaction {ident} : appliquée (version {version} ; 1 équipement(s))");
         assert!(
             s.out.lines().any(|l| l == line),
             "ligne attendue « {line} » : {}",
@@ -3545,10 +3536,8 @@ defaults_mode: explicit
     /// Body run in the child process: all commands with recognizable identifiers;
     /// no identifier value must appear.
     async fn child_secrets_body() {
-        let user =
-            std::env::var("NOS_J2_SECRET_U").expect("variable de l'utilisateur de test");
-        let password =
-            std::env::var("NOS_J2_SECRET_P").expect("variable du mot de passe de test");
+        let user = std::env::var("NOS_J2_SECRET_U").expect("variable de l'utilisateur de test");
+        let password = std::env::var("NOS_J2_SECRET_P").expect("variable du mot de passe de test");
         let bench = Bench::start(&["r1", "r2"]).await;
         bench.add("r1").await;
         bench.add("r2").await;
@@ -3594,7 +3583,14 @@ defaults_mode: explicit
         let resumption = bench.launch(&["transaction", "reprendre"]).await;
         note(&resumption);
         for output in [
-            &plan, &applied_one, &waiting, &state, &confirmed_entry, &attente2, &cancelled, &resumption,
+            &plan,
+            &applied_one,
+            &waiting,
+            &state,
+            &confirmed_entry,
+            &attente2,
+            &cancelled,
+            &resumption,
         ] {
             assert_eq!(
                 output.code,
@@ -3640,7 +3636,11 @@ defaults_mode: explicit
         note(&port);
         let errors: Vec<Vec<String>> = vec![
             a(&["equipement", "r1", "sync-from"]),
-            cmd(&["transaction", "appliquer"], blocks(&[("r1", "e-r1")]), &[]),
+            cmd(
+                &["transaction", "appliquer"],
+                blocks(&[("r1", "e-r1")]),
+                &[],
+            ),
             a(&["retour", "999999"]),
             a(&["transaction", "confirmer", "00000000deadbeef"]),
             a(&["transaction", "appliquer", "--equipement", "r2"]),
@@ -3713,7 +3713,11 @@ defaults_mode: explicit
         // Unknown command: usage error.
         let unknown_entry = bench.launch(&["bidule"]).await;
         assert_eq!(unknown_entry.code, ExitCode::Usage);
-        assert!(unknown_entry.err.contains("bidule"), "erreur : {}", unknown_entry.err);
+        assert!(
+            unknown_entry.err.contains("bidule"),
+            "erreur : {}",
+            unknown_entry.err
+        );
         assert!(unknown_entry.out.is_empty());
     }
 }

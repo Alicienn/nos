@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use nos_store::engine::DeviceId;
 use nos_txn::errors::TxnError;
+use nos_txn::locks::{LockGuard, LockManager, LockWaiting};
 use nos_txn::tracked::IdTransaction;
-use nos_txn::locks::{LockWaiting, LockGuard, LockManager};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -90,11 +90,7 @@ fn holder(v: &LockManager, name: &str) -> Option<IdTransaction> {
 }
 
 fn waited_names(v: &LockManager) -> Vec<u64> {
-    v.state()
-        .waits
-        .iter()
-        .map(|a| a.owner.value())
-        .collect()
+    v.state().waits.iter().map(|a| a.owner.value()).collect()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -568,11 +564,7 @@ async fn lock_reentrance_denied_immediately() {
         .await;
         assert!(prior.elapsed() < ms(1), "le refus est immédiat");
         let r = ok(r, "ré-entrance : attente au lieu d'un refus");
-        let Err(TxnError::LockAlreadyHeld {
-            device,
-            owner,
-        }) = r
-        else {
+        let Err(TxnError::LockAlreadyHeld { device, owner }) = r else {
             panic!("VerrouDejaTenu attendu, obtenu {r:?}");
         };
         assert_eq!(device, eq("B"));
@@ -596,18 +588,11 @@ async fn lock_same_transaction_pending_ask_again() {
     assert_eq!(waited_names(&v), vec![2]);
     // transaction 2 requests again while its first request waits
     let prior = Instant::now();
-    let r = tokio::time::timeout(
-        Duration::from_secs(1),
-        v.acquire(&keys(&["A"]), t(2), None),
-    )
-    .await;
+    let r =
+        tokio::time::timeout(Duration::from_secs(1), v.acquire(&keys(&["A"]), t(2), None)).await;
     assert!(prior.elapsed() < ms(1), "le refus est immédiat");
     let r = ok(r, "double demande : attente au lieu d'un refus");
-    let Err(TxnError::LockAlreadyHeld {
-        device,
-        owner,
-    }) = r
-    else {
+    let Err(TxnError::LockAlreadyHeld { device, owner }) = r else {
         panic!("VerrouDejaTenu attendu, obtenu {r:?}");
     };
     assert_eq!(device, eq("A"));

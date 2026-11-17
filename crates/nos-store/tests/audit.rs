@@ -5,13 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nos_store::audit::{
-    ConfigAudit, AuditEvent, AuditFilter, EventKind, ActorIdentity, AuditLog,
-    EntryListener, Outcome, annex_entry_key,
+    ActorIdentity, AuditEvent, AuditFilter, AuditLog, ConfigAudit, EntryListener, EventKind,
+    Outcome, annex_entry_key,
 };
+use nos_store::engine::{DeviceChange, DeviceId, NewCommit, Store, StoreOptions, Timestamp};
 use nos_store::errors::AuditError;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, StoreOptions,
-};
 
 // exigence: BRIEF-SIG-3
 fn store() -> Arc<Store> {
@@ -90,9 +88,7 @@ fn test_audit_write_complete() {
         .with_session("session-test-7")
         .unwrap_or_else(|err| panic!("session : {err:?}"));
     e.paths.push(nos_store::audit::TouchPath {
-        device: Some(
-            DeviceId::new("edge-7").unwrap_or_else(|err| panic!("id : {err:?}")),
-        ),
+        device: Some(DeviceId::new("edge-7").unwrap_or_else(|err| panic!("id : {err:?}"))),
         path: "/lab:systeme/nom".to_owned(),
         operation: nos_store::audit::OperationPath::Modify,
         value: Some("routeur-test".to_owned()),
@@ -144,10 +140,7 @@ fn test_audit_events_sessions() {
             EventKind::AuthenticationFailure
         ]
     );
-    assert!(matches!(
-        list[2].event.outcome,
-        Outcome::Failure { .. }
-    ));
+    assert!(matches!(list[2].event.outcome, Outcome::Failure { .. }));
 }
 
 // exigence: BRIEF-SIG-3
@@ -163,9 +156,7 @@ fn test_audit_filters_multiple() {
         let mut e = event(u, t, EventKind::Commit);
         e.actor.listener = p;
         e.paths.push(nos_store::audit::TouchPath {
-            device: Some(
-                DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")),
-            ),
+            device: Some(DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}"))),
             path: g.to_owned(),
             operation: nos_store::audit::OperationPath::Modify,
             value: None,
@@ -176,8 +167,7 @@ fn test_audit_filters_multiple() {
     filter.since = Some(Timestamp(10));
     filter.until = Some(Timestamp(30));
     filter.user = Some("alice".to_owned());
-    filter.device =
-        Some(DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")));
+    filter.device = Some(DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")));
     filter.path_prefix = Some("/lab:interfaces".to_owned());
     filter.listener = Some(EntryListener::Restconf);
     let results = j.list_entries(&filter);
@@ -240,10 +230,7 @@ fn test_audit_chain_integrity_valid() {
     let m = store();
     let j = log(&m);
     for n in 0..1_000 {
-        assert!(
-            j.record(&event("robot", n, EventKind::Action))
-                .is_ok()
-        );
+        assert!(j.record(&event("robot", n, EventKind::Action)).is_ok());
     }
     let proof = j.verify_chain(None);
     assert!(proof.is_ok(), "la chaîne sans altération doit être valide");
@@ -256,10 +243,7 @@ fn test_audit_chain_integrity_valid() {
 fn test_audit_chain_tampering_detected() {
     let m = store();
     let j = log(&m);
-    assert!(
-        j.record(&event("robot", 1, EventKind::Action))
-            .is_ok()
-    );
+    assert!(j.record(&event("robot", 1, EventKind::Action)).is_ok());
     let key = annex_entry_key(1);
     let mut bytes = m
         .read_annex(&key)
@@ -317,8 +301,8 @@ fn test_audit_atomicity_with_commit() {
         quota_bytes: Some(1),
         ..ConfigAudit::default()
     };
-    let j_full = AuditLog::open(Arc::clone(&m), limit)
-        .unwrap_or_else(|e| panic!("journal quota : {e:?}"));
+    let j_full =
+        AuditLog::open(Arc::clone(&m), limit).unwrap_or_else(|e| panic!("journal quota : {e:?}"));
     let outcome = j_full.validate_commit_audited(commit_empty("alice", 2), &event_item);
     assert!(
         matches!(outcome, Err(AuditError::FullDisk { .. })),
@@ -344,8 +328,8 @@ fn test_audit_failure_disk_full() {
         quota_bytes: Some(1),
         ..ConfigAudit::default()
     };
-    let j = AuditLog::open(Arc::clone(&m), config)
-        .unwrap_or_else(|e| panic!("journal quota : {e:?}"));
+    let j =
+        AuditLog::open(Arc::clone(&m), config).unwrap_or_else(|e| panic!("journal quota : {e:?}"));
     let outcome = j.record(&event("alice", 1, EventKind::Action));
     assert!(
         matches!(outcome, Err(AuditError::FullDisk { .. })),
@@ -385,14 +369,10 @@ fn test_audit_failure_abrupt_stop() {
     );
     let path = folder.join("audit.redb");
     let m = Arc::new(
-        Store::open(&path, StoreOptions::default())
-            .unwrap_or_else(|e| panic!("ouverture : {e:?}")),
+        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("ouverture : {e:?}")),
     );
     let j = log(&m);
-    assert!(
-        j.record(&event("alice", 1, EventKind::Commit))
-            .is_ok()
-    );
+    assert!(j.record(&event("alice", 1, EventKind::Commit)).is_ok());
     drop(j);
     drop(m);
     let m2 = Arc::new(
@@ -514,8 +494,7 @@ fn test_audit_pages_and_users_bounded() {
     let j = log(&m);
     for (name, time) in [("zoe", 10), ("alice", 20), ("zoe", 30)] {
         assert!(
-            j.record(&event(name, time, EventKind::Action))
-                .is_ok(),
+            j.record(&event(name, time, EventKind::Action)).is_ok(),
             "chaque entrée doit être écrite"
         );
     }

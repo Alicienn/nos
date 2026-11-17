@@ -34,8 +34,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 
 use nos_data::tree::DataTree;
-use nos_store::audit::{AuditEvent, ActorIdentity};
-use nos_store::engine::{Timestamp, DeviceId};
+use nos_store::audit::{ActorIdentity, AuditEvent};
+use nos_store::engine::{DeviceId, Timestamp};
 
 use crate::errors::RuleError;
 use crate::plan::PlanFingerprint;
@@ -437,11 +437,7 @@ impl PathPattern {
         rec(&self.steps, &targets, count, 0, 0, variables)
     }
 
-    fn matches_sub_tree(
-        &self,
-        path: &str,
-        variables: &BTreeMap<String, Vec<String>>,
-    ) -> bool {
+    fn matches_sub_tree(&self, path: &str, variables: &BTreeMap<String, Vec<String>>) -> bool {
         let mut targets = [None; PATTERN_STEPS_MAX];
         let Some(count) = fill_steps(path, &mut targets) else {
             return false;
@@ -566,9 +562,7 @@ impl SecurityRule {
         for pe in &plan.devices {
             let id = &pe.plan.device;
             let Some(ctx) = context.devices.get(id) else {
-                return Err(RuleError::AbsentContext {
-                    device: id.clone(),
-                });
+                return Err(RuleError::AbsentContext { device: id.clone() });
             };
             if self.permission_exemption.as_ref().is_some_and(|d| {
                 context
@@ -598,7 +592,10 @@ impl SecurityRule {
             }
             let changes = pe.plan.difference.changes();
             match &self.condition {
-                ConditionRule::Touch { pattern, operations } => {
+                ConditionRule::Touch {
+                    pattern,
+                    operations,
+                } => {
                     for (index_value, cur_path) in changes.iter().enumerate() {
                         let kind = operation_kind(&cur_path.kind);
                         if !operations.contains(&kind) {
@@ -617,10 +614,8 @@ impl SecurityRule {
                             }
                         };
                         let targeted = pattern.corresponds(path, &vars)
-                            || (matches!(
-                                kind,
-                                OperationKind::Creation | OperationKind::Deletion
-                            ) && pattern.matches_sub_tree(path, &vars));
+                            || (matches!(kind, OperationKind::Creation | OperationKind::Deletion)
+                                && pattern.matches_sub_tree(path, &vars));
                         if targeted {
                             violations.push(violation(
                                 id,
@@ -664,9 +659,7 @@ impl SecurityRule {
                 ConditionRule::MassDeletion { percentage_max } => {
                     let deleted = changes
                         .iter()
-                        .filter(|c| {
-                            matches!(c.kind, nos_data::diff::ChangeKind::Deleted { .. })
-                        })
+                        .filter(|c| matches!(c.kind, nos_data::diff::ChangeKind::Deleted { .. }))
                         .count();
                     if (deleted as u128).saturating_mul(100)
                         > (ctx.base_size as u128).saturating_mul(u128::from(*percentage_max))
@@ -928,7 +921,7 @@ impl Waiver {
 
     /// Audit event of kind `Waiver` (justification masked).
     pub fn audit_event(&self) -> AuditEvent {
-        use nos_store::audit::{EventKind, EntryListener};
+        use nos_store::audit::{EntryListener, EventKind};
         let actor = ActorIdentity::new_value(&self.actor.user, EntryListener::Internal)
             .unwrap_or_else(|_| self.actor.clone());
         let mut event_item = AuditEvent::new(self.timestamp, actor, EventKind::Waiver);
@@ -1147,7 +1140,10 @@ impl RuleSet {
             BTreeMap::new();
         let mut verdicts = Vec::with_capacity(self.rules.len());
         for r in &self.rules {
-            if let ConditionRule::Touch { pattern, operations } = &r.condition
+            if let ConditionRule::Touch {
+                pattern,
+                operations,
+            } = &r.condition
                 && r.permission_exemption.is_none()
                 && !pattern.text.contains('$')
                 && let Some(violations) =
@@ -1169,7 +1165,10 @@ impl RuleSet {
                 continue;
             }
             let v = r.evaluate_with_paths(plan, &augmented_context, Some(&paths))?;
-            if let ConditionRule::Touch { pattern, operations } = &r.condition
+            if let ConditionRule::Touch {
+                pattern,
+                operations,
+            } = &r.condition
                 && r.permission_exemption.is_none()
                 && !pattern.text.contains('$')
             {
@@ -1217,9 +1216,7 @@ impl RuleSet {
                     permission: r.permission_waiver.clone(),
                 });
             };
-            if actor.user != d.actor.user
-                || !permissions.authorized(actor, &r.permission_waiver)
-            {
+            if actor.user != d.actor.user || !permissions.authorized(actor, &r.permission_waiver) {
                 return Err(RuleError::InsufficientPermissions {
                     user: d.actor.user.clone(),
                     permission: r.permission_waiver.clone(),
@@ -1300,7 +1297,9 @@ mod tests {
         if let Ok(pattern) = pattern {
             let variables = BTreeMap::from([("management".to_owned(), vec!["mgmt".to_owned()])]);
             assert!(pattern.corresponds("/m:system/interface[name='mgmt']/shutdown", &variables));
-            assert!(!pattern.corresponds("/m:system/interface[name='client']/shutdown", &variables));
+            assert!(
+                !pattern.corresponds("/m:system/interface[name='client']/shutdown", &variables)
+            );
         }
     }
 
@@ -1432,8 +1431,10 @@ mod tests {
 
     #[test]
     fn waiver_builds_audit_event_and_refuses_invalid_justification() {
-        let actor =
-            ActorIdentity::new_value("operateur-securite", nos_store::audit::EntryListener::Internal);
+        let actor = ActorIdentity::new_value(
+            "operateur-securite",
+            nos_store::audit::EntryListener::Internal,
+        );
         assert!(actor.is_ok());
         if let Ok(actor) = actor {
             let author =
@@ -1514,11 +1515,11 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use crate::tracked::IdTransaction;
-        use crate::transaction::{ModeProtection, DevicePlan, DeviceSequence};
-        use nos_data::tree::IdDatastore;
+        use crate::transaction::{DevicePlan, DeviceSequence, ModeProtection};
         use nos_data::defaults::DefaultMode;
         use nos_data::diff::diff;
-        use nos_data::merge::{Edition, DefaultOperation};
+        use nos_data::merge::{DefaultOperation, Edition};
+        use nos_data::tree::IdDatastore;
         use nos_store::engine::CommitNumber;
         use nos_yang::context::{ContextBuilder, FormatSource};
 
@@ -1537,8 +1538,7 @@ mod tests {
               }
             }
         "#;
-        let builder =
-            ContextBuilder::new().add_module_text(model, FormatSource::Yang);
+        let builder = ContextBuilder::new().add_module_text(model, FormatSource::Yang);
         assert!(builder.is_ok());
         let builder = match builder {
             Ok(c) => c,

@@ -19,19 +19,17 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
 use nos_store::format::{
-    RecordedChange, RecordedCommit, FINGERPRINT_LABEL, LogEntry, AppliedState,
-    SchemasProvider, VERSION_FORMAT, decode_tree, decoder_config, decode_entry,
-    decode_summary, encode_tree, encoder_config, encode_entry, checksum_control,
+    AppliedState, FINGERPRINT_LABEL, LogEntry, RecordedChange, RecordedCommit, SchemasProvider,
+    VERSION_FORMAT, checksum_control, decode_entry, decode_summary, decode_tree, decoder_config,
+    encode_entry, encode_tree, encoder_config,
 };
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_yang::context::{ContextBuilder, YangContext, SchemaFingerprint, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 use proptest::prelude::*;
 
 const T_STORE: &str = r#"
@@ -442,7 +440,10 @@ fn format_tree_truncated_bytes() {
 fn format_config_round_trip_and_bytes() {
     let a = tree_rich();
     let fingerprint = ctx().fingerprint();
-    let bytes = succeeded(encoder_config(CommitNumber(42), fingerprint, &a), "encodage");
+    let bytes = succeeded(
+        encoder_config(CommitNumber(42), fingerprint, &a),
+        "encodage",
+    );
     // Framing (§4.2) and start of body (§4.7): version u64, tag, 32 bytes of fingerprint.
     assert_eq!(&bytes[0..2], &VERSION_FORMAT.to_le_bytes());
     let n = bytes.len();
@@ -517,7 +518,10 @@ fn format_version_unknown() {
         w
     }] {
         match error(decoder(&attempt), "version inconnue") {
-            StorageError::UnknownFormat { found_entry, expected_value } => {
+            StorageError::UnknownFormat {
+                found_entry,
+                expected_value,
+            } => {
                 assert_eq!(found_entry, unknown_entry);
                 assert_eq!(expected_value, VERSION_FORMAT);
             }
@@ -599,8 +603,7 @@ fn format_incoherent_fields_refused() {
     assert!(is_corrupted(&error(decoder(&o), "UTF-8 invalide")));
     // Field length greater than the remaining bytes: refused without allocation.
     let mut o = a.bytes.clone();
-    o[a.offset_record_length..a.offset_record_length + 4]
-        .copy_from_slice(&u32::MAX.to_le_bytes());
+    o[a.offset_record_length..a.offset_record_length + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     redo_crc(&mut o);
     assert!(is_corrupted(&error(decoder(&o), "longueur démesurée")));
     // The summary checks the framing and the CRC.
@@ -613,10 +616,7 @@ fn format_incoherent_fields_refused() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_label_unknown_fingerprint_refused() {
-    let e = entry(
-        1,
-        vec![config_recorded("r1", None, &empty(), &tree_rich())],
-    );
+    let e = entry(1, vec![config_recorded("r1", None, &empty(), &tree_rich())]);
     let mut bytes = encoder(&e);
     let label = FINGERPRINT_LABEL.as_bytes();
     let position = bytes
@@ -659,10 +659,7 @@ fn format_encoder_rejects_incoherent_entry() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_schema_absent() {
-    let e = entry(
-        1,
-        vec![config_recorded("r1", None, &empty(), &tree_rich())],
-    );
+    let e = entry(1, vec![config_recorded("r1", None, &empty(), &tree_rich())]);
     let bytes = encoder(&e);
     match error(decode_entry(&bytes, &NoneValue), "aucun schéma connu") {
         StorageError::SchemaAbsent { fingerprint } => assert_eq!(fingerprint, ctx().fingerprint()),
@@ -723,20 +720,14 @@ fn format_index_first_is_one() {
     let mut state = AppliedState::empty();
     assert_eq!(state.last_index(), 0);
     let e = error(
-        state.apply(
-            &entry(0, vec![record_saved("r1", Some(vec![1]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(0, vec![record_saved("r1", Some(vec![1]))]), &ctx()),
         "index 0",
     );
     assert!(is_corrupted(&e), "obtenu : {e:?}");
     assert_eq!(state.last_index(), 0);
     assert!(state.records().is_empty());
     succeeded(
-        state.apply(
-            &entry(1, vec![record_saved("r1", Some(vec![1]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(1, vec![record_saved("r1", Some(vec![1]))]), &ctx()),
         "index 1",
     );
     assert_eq!(state.last_index(), 1);
@@ -748,10 +739,7 @@ fn format_index_first_is_one() {
 fn format_index_with_gap_refused() {
     let mut state = AppliedState::empty();
     succeeded(
-        state.apply(
-            &entry(1, vec![record_saved("r1", Some(vec![1]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(1, vec![record_saved("r1", Some(vec![1]))]), &ctx()),
         "index 1",
     );
     // Index `last + 2`: refused, state unchanged.
@@ -769,10 +757,7 @@ fn format_index_with_gap_refused() {
     assert_eq!(state.records().get(&id("r1")), Some(&vec![1u8]));
     // The expected entry is still accepted afterwards.
     succeeded(
-        state.apply(
-            &entry(2, vec![record_saved("r2", Some(vec![2]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(2, vec![record_saved("r2", Some(vec![2]))]), &ctx()),
         "index 2",
     );
     assert_eq!(state.last_index(), 2);
@@ -783,34 +768,22 @@ fn format_index_with_gap_refused() {
 fn format_index_replayed_refused() {
     let mut state = AppliedState::empty();
     succeeded(
-        state.apply(
-            &entry(1, vec![record_saved("r1", Some(vec![1]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(1, vec![record_saved("r1", Some(vec![1]))]), &ctx()),
         "index 1",
     );
     succeeded(
-        state.apply(
-            &entry(2, vec![record_saved("r2", Some(vec![2]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(2, vec![record_saved("r2", Some(vec![2]))]), &ctx()),
         "index 2",
     );
     // Index entry `last` again, with different content: refused, state unchanged.
     let e = error(
-        state.apply(
-            &entry(2, vec![record_saved("r2", Some(vec![99]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(2, vec![record_saved("r2", Some(vec![99]))]), &ctx()),
         "index rejoué",
     );
     assert!(is_corrupted(&e), "obtenu : {e:?}");
     // An older index too.
     let e = error(
-        state.apply(
-            &entry(1, vec![record_saved("r1", Some(vec![99]))]),
-            &ctx(),
-        ),
+        state.apply(&entry(1, vec![record_saved("r1", Some(vec![99]))]), &ctx()),
         "index ancien",
     );
     assert!(is_corrupted(&e), "obtenu : {e:?}");
@@ -842,12 +815,7 @@ fn initial_values(device: &str, config: &DataTree) -> Vec<DeviceChange> {
     ]
 }
 
-fn sequence(
-    device: &str,
-    base: u64,
-    old: &DataTree,
-    new: &DataTree,
-) -> Vec<DeviceChange> {
+fn sequence(device: &str, base: u64, old: &DataTree, new: &DataTree) -> Vec<DeviceChange> {
     vec![DeviceChange::Config {
         device: id(device),
         base: Some(CommitNumber(base)),
@@ -867,7 +835,10 @@ fn replay(commits: &[NewCommit]) -> AppliedState {
         let bytes = encoder(&e);
         let reread_entry = succeeded(decoder(&bytes), "décodage d'une entrée du journal");
         assert_eq!(reread_entry, e);
-        succeeded(state.apply(&reread_entry, &ctx()), "application d'une entrée");
+        succeeded(
+            state.apply(&reread_entry, &ctx()),
+            "application d'une entrée",
+        );
     }
     state
 }

@@ -10,19 +10,19 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use nos_connect::netconf_client::NetconfConnector;
 use nos_connect::profile::DeviceProfile;
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 use nos_devices::drifts::{SyncState, compare, verify_drifts};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
-use nos_store::engine::{Timestamp, Store};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+use nos_store::engine::{Store, Timestamp};
 use nos_testkit::sim_netconf::{
     Authentication as AuthentificationSim, ConfigSimulator, ModuleYang, Simulator,
 };
 use nos_testkit::sim_store::{NS_NETCONF_BASE, NodeXml};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nosopensource:bench:ecarts";
 const MODULE: &str = "ecarts-bench";
@@ -193,8 +193,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
             namespace_names: NS.to_owned(),
             text: YANG_BENCH.to_owned(),
         }];
-        config.capabilities_additional =
-            vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
+        config.capabilities_additional = vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
 
         let xml_initial = prepare_xml_data_50k();
         config.config_initial = Some(Arc::new(xml_initial));
@@ -235,10 +234,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
             "inventaire ajouter",
         );
 
-        let diff_initial = ok_or_panic(
-            diff(&DataTree::new(Arc::clone(&ctx)), &tree),
-            "diff",
-        );
+        let diff_initial = ok_or_panic(diff(&DataTree::new(Arc::clone(&ctx)), &tree), "diff");
         let mut tx = ok_or_panic(store.writing(), "tx");
         ok_or_panic(
             tx.add(nos_store::engine::DeviceChange::Config {

@@ -34,21 +34,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
-use nos_data::tree::DataTree;
 use nos_data::diff::Difference;
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_data::tree::DataTree;
+use nos_yang::context::{SchemaFingerprint, YangContext};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 use sha2::{Digest, Sha256};
 
 use crate::audit::{
-    EVENT_PATHS_MAX, ANNEX_ANCHOR_KEY, ANNEX_HEADER_KEY, TouchPath, EVENT_DETAILS_MAX,
-    Fingerprint, AuditEntry, AuditEvent, EventKind, ActorIdentity, AUDIT_BATCH_MAX_BYTES,
-    BATCH_MAX, OperationPath, EntryListener, Outcome, EVENT_SIZE_MAX, annex_entry_key,
+    ANNEX_ANCHOR_KEY, ANNEX_HEADER_KEY, AUDIT_BATCH_MAX_BYTES, ActorIdentity, AuditEntry,
+    AuditEvent, BATCH_MAX, EVENT_DETAILS_MAX, EVENT_PATHS_MAX, EVENT_SIZE_MAX, EntryListener,
+    EventKind, Fingerprint, OperationPath, Outcome, TouchPath, annex_entry_key,
 };
 use crate::errors::StorageError;
-use crate::format::{
-    RecordedChange, RecordedCommit, LogEntry, SchemasProvider, VERSION_FORMAT,
-};
+use crate::format::{LogEntry, RecordedChange, RecordedCommit, SchemasProvider, VERSION_FORMAT};
 
 pub(crate) const LOG_TABLE: TableDefinition<u64, &[u8]> =
     TableDefinition::new(crate::format::LOG_TABLE);
@@ -409,7 +407,7 @@ fn validate_key(key: &str) -> Result<(), StorageError> {
 ///     timestamp: Timestamp(1_700_000_000_000),
 ///     changes: Vec::new(),
 /// })?;
-/// println!("commit {numero}");
+/// println!("commit {number_value}");
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone)]
@@ -552,10 +550,7 @@ const _: fn() = || {
     requires_send_sync::<Store>();
 };
 
-fn initialize_base(
-    db: &redb::Database,
-    interval_snapshots: u32,
-) -> Result<(), StorageError> {
+fn initialize_base(db: &redb::Database, interval_snapshots: u32) -> Result<(), StorageError> {
     let write_tx = db.begin_write().map_err(|e| StorageError::Engine {
         message: format!("impossible d'ouvrir la transaction d'initialisation : {e}"),
     })?;
@@ -585,18 +580,16 @@ fn initialize_base(
             .map_err(|e| StorageError::Engine {
                 message: format!("création table annexes : {e}"),
             })?;
-        let _ =
-            write_tx
-                .open_table(TABLE_ANNEXES_VERSIONS)
-                .map_err(|e| StorageError::Engine {
-                    message: format!("création table annexes_versions : {e}"),
-                })?;
-        let mut table_meta =
-            write_tx
-                .open_table(TABLE_META)
-                .map_err(|e| StorageError::Engine {
-                    message: format!("création table meta : {e}"),
-                })?;
+        let _ = write_tx
+            .open_table(TABLE_ANNEXES_VERSIONS)
+            .map_err(|e| StorageError::Engine {
+                message: format!("création table annexes_versions : {e}"),
+            })?;
+        let mut table_meta = write_tx
+            .open_table(TABLE_META)
+            .map_err(|e| StorageError::Engine {
+                message: format!("création table meta : {e}"),
+            })?;
         table_meta
             .insert("version_format", &VERSION_FORMAT.to_le_bytes()[..])
             .map_err(|e| StorageError::Engine {
@@ -741,8 +734,7 @@ fn verify_existing_base(
                     });
                 }
                 let raw = u64::from_le_bytes([
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
-                    bytes[7],
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                 ]);
                 let interval_short = raw.clamp(1, u32::MAX as u64) as u32;
                 Some(interval_short)
@@ -950,10 +942,7 @@ impl Store {
     }
 
     /// Attaches a replication gateway; a second attachment is refused.
-    pub fn attach_replication(
-        &self,
-        gateway: Arc<dyn GatewayWrite>,
-    ) -> Result<(), StorageError> {
+    pub fn attach_replication(&self, gateway: Arc<dyn GatewayWrite>) -> Result<(), StorageError> {
         let mut guard = self.gateway.lock().unwrap_or_else(|p| p.into_inner());
         if guard.is_some() {
             return Err(StorageError::Engine {
@@ -1004,7 +993,11 @@ impl Store {
     }
 
     /// Reads a versioned auxiliary value.
-    pub fn read_auxiliary(&self, space: &str, key: &str) -> Result<Option<AuxiliaryValue>, StorageError> {
+    pub fn read_auxiliary(
+        &self,
+        space: &str,
+        key: &str,
+    ) -> Result<Option<AuxiliaryValue>, StorageError> {
         validate_space(space)?;
         validate_key(key)?;
         let complete_key = format!("{space}/{key}");
@@ -1458,12 +1451,11 @@ impl Store {
                 reason: e.to_string(),
             })?;
             last_key = key.value().to_string();
-            let id_device =
-                DeviceId::new(key.value()).map_err(|e| StorageError::Corrupted {
-                    table: "configs".to_owned(),
-                    key: key.value().to_string(),
-                    reason: e.to_string(),
-                })?;
+            let id_device = DeviceId::new(key.value()).map_err(|e| StorageError::Corrupted {
+                table: "configs".to_owned(),
+                key: key.value().to_string(),
+                reason: e.to_string(),
+            })?;
             ids.push(id_device);
         }
         ids.sort();
@@ -1475,14 +1467,14 @@ impl Store {
         schemas: &dyn SchemasProvider,
     ) -> Result<(), StorageError> {
         let view = self.reading()?;
-        let table_log =
-            view.rx
-                .open_table(LOG_TABLE)
-                .map_err(|e| StorageError::Corrupted {
-                    table: "journal".to_owned(),
-                    key: "journal".to_owned(),
-                    reason: e.to_string(),
-                })?;
+        let table_log = view
+            .rx
+            .open_table(LOG_TABLE)
+            .map_err(|e| StorageError::Corrupted {
+                table: "journal".to_owned(),
+                key: "journal".to_owned(),
+                reason: e.to_string(),
+            })?;
 
         let mut index_log_expected: u64 = 1;
         let iter = table_log.iter().map_err(|e| StorageError::Corrupted {
@@ -1504,21 +1496,19 @@ impl Store {
                 reason: e.to_string(),
             })?;
             index_log_expected = key.value().saturating_add(1);
-            let (entry, annexes) =
-                crate::format::decode_entry_with_annexes(bytes.value(), schemas).map_err(
-                    |e| match e {
-                        StorageError::Corrupted {
-                            table,
-                            key: c,
-                            reason,
-                        } if c == "entree" => StorageError::Corrupted {
-                            table,
-                            key: key.value().to_string(),
-                            reason,
-                        },
-                        other => other,
+            let (entry, annexes) = crate::format::decode_entry_with_annexes(bytes.value(), schemas)
+                .map_err(|e| match e {
+                    StorageError::Corrupted {
+                        table,
+                        key: c,
+                        reason,
+                    } if c == "entree" => StorageError::Corrupted {
+                        table,
+                        key: key.value().to_string(),
+                        reason,
                     },
-                )?;
+                    other => other,
+                })?;
             if entry.index != key.value() {
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
@@ -1584,7 +1574,8 @@ impl Store {
                         tracked.consecutive_zeros = 0;
                         tracked.a_config = true;
                         let config_replayed =
-                            state.configs()
+                            state
+                                .configs()
                                 .get(&eq)
                                 .ok_or_else(|| StorageError::Corrupted {
                                     table: "configs".to_owned(),
@@ -1761,13 +1752,11 @@ impl Store {
                     reason: e.to_string(),
                 })?;
         let mut last_key_version = String::from("(debut)");
-        let iter_versions = table_versions
-            .iter()
-            .map_err(|e| StorageError::Corrupted {
-                table: "versions".to_owned(),
-                key: last_key_version.clone(),
-                reason: e.to_string(),
-            })?;
+        let iter_versions = table_versions.iter().map_err(|e| StorageError::Corrupted {
+            table: "versions".to_owned(),
+            key: last_key_version.clone(),
+            reason: e.to_string(),
+        })?;
         let mut stored_versions_map: BTreeMap<(String, u64), Vec<u8>> = BTreeMap::new();
         for line in iter_versions {
             let (cle_guard, val) = line.map_err(|e| StorageError::Corrupted {
@@ -1900,9 +1889,7 @@ fn read_u32_audit(b: &[u8], p: &mut usize) -> Result<u32, StorageError> {
         .get(*p..end)
         .ok_or_else(|| audit_corrupted("audit".to_owned(), "entier u32 d'audit tronqué"))?;
     *p = end;
-    Ok(u32::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-    ]))
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 fn read_u64_audit(b: &[u8], p: &mut usize) -> Result<u64, StorageError> {
@@ -1980,7 +1967,10 @@ fn validate_audit_entry(entry: &AuditEntry) -> Result<(), StorageError> {
         .as_ref()
         .is_some_and(|t| t.len() != 32 || !t.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err(audit_corrupted(key, "identifiant de trace d'audit invalide"));
+        return Err(audit_corrupted(
+            key,
+            "identifiant de trace d'audit invalide",
+        ));
     }
     for c in &evnt.paths {
         if c.path.len() > 4096 || c.value.as_ref().is_some_and(|v| v.len() > 16 * 1024) {
@@ -2098,7 +2088,12 @@ pub(crate) fn decode_audit_entry(b: &[u8]) -> Result<AuditEntry, StorageError> {
         3 => EntryListener::JsonRpc,
         4 => EntryListener::Python,
         5 => EntryListener::Internal,
-        _ => return Err(audit_corrupted("audit".to_owned(), "porte d'audit inconnue")),
+        _ => {
+            return Err(audit_corrupted(
+                "audit".to_owned(),
+                "porte d'audit inconnue",
+            ));
+        }
     };
     let source_address = match read_audit_byte(b, &mut p)? {
         0 => None,
@@ -2504,9 +2499,8 @@ impl CommitPrepare {
                 let mut had_config = false;
 
                 for r in range.rev() {
-                    let (cle_guard, val) = r.map_err(|e| {
-                        convert_insert_error(e, &format!("lecture version {eq}"))
-                    })?;
+                    let (cle_guard, val) =
+                        r.map_err(|e| convert_insert_error(e, &format!("lecture version {eq}")))?;
                     let (_, number) = cle_guard.value();
                     let bytes = val.value();
                     let tag = if bytes.is_empty() {
@@ -2572,9 +2566,7 @@ impl CommitPrepare {
 
                     table_versions
                         .insert((eq.as_str(), self.number_value.0), datum.as_slice())
-                        .map_err(|e| {
-                            convert_insert_error(e, &format!("insertion version {eq}"))
-                        })?;
+                        .map_err(|e| convert_insert_error(e, &format!("insertion version {eq}")))?;
                 } else if let Some(None) = self.modified_configs.get(eq) {
                     let tag = if had_config { 2u8 } else { 3u8 };
                     table_versions
@@ -2638,10 +2630,7 @@ impl CommitPrepare {
     }
 }
 
-fn validate_write_tx(
-    store: &Store,
-    write_tx: redb::WriteTransaction,
-) -> Result<(), StorageError> {
+fn validate_write_tx(store: &Store, write_tx: redb::WriteTransaction) -> Result<(), StorageError> {
     match write_tx.commit() {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -2729,9 +2718,7 @@ impl TransactionWrite<'_> {
         } else if let Some(v) = overlay.and_then(|o| o.annexes_versions.get(&complete_key)) {
             *v
         } else {
-            self.store
-                .commit_number_annex(&complete_key)?
-                .map(|n| n.0)
+            self.store.commit_number_annex(&complete_key)?.map(|n| n.0)
         };
         if operation.expected_version.is_some() && operation.expected_version != found_entry {
             return Err(StorageError::WithConflict {
@@ -2846,13 +2833,10 @@ impl TransactionWrite<'_> {
             index = expected_idx;
             previous = entry.fingerprint;
 
-            let index_key =
-                user_index_audit_key(&entry.event.actor.user, index);
+            let index_key = user_index_audit_key(&entry.event.actor.user, index);
             if !index_users.contains_key(&index_key) {
-                let existing = decoder_index_audit(
-                    &index_key,
-                    self.read_current_annex(&index_key, overlay)?,
-                )?;
+                let existing =
+                    decoder_index_audit(&index_key, self.read_current_annex(&index_key, overlay)?)?;
                 index_users.insert(index_key.clone(), existing);
             }
             if let Some(indices) = index_users.get_mut(&index_key) {
@@ -2961,10 +2945,8 @@ impl TransactionWrite<'_> {
                     }
                     self.modified_configs.insert(device.clone(), None);
                 }
-                self.modified_records
-                    .insert(device.clone(), record.clone());
-                self.changes
-                    .push(RecordedChange::Record { device, record });
+                self.modified_records.insert(device.clone(), record.clone());
+                self.changes.push(RecordedChange::Record { device, record });
                 Ok(())
             }
             DeviceChange::Config {
@@ -3041,8 +3023,7 @@ impl TransactionWrite<'_> {
                 };
 
                 if self.removed_configs.contains(&device) {
-                    self.removed_then_recreated_configs
-                        .insert(device.clone());
+                    self.removed_then_recreated_configs.insert(device.clone());
                 }
 
                 self.modified_configs
@@ -3106,12 +3087,10 @@ impl TransactionWrite<'_> {
                     .changes
                     .iter()
                     .map(|c| match c {
-                        RecordedChange::Record { device, record } => {
-                            DeviceChange::Record {
-                                device: device.clone(),
-                                record: record.clone(),
-                            }
-                        }
+                        RecordedChange::Record { device, record } => DeviceChange::Record {
+                            device: device.clone(),
+                            record: record.clone(),
+                        },
                         RecordedChange::Config {
                             device,
                             base,
@@ -3143,12 +3122,9 @@ impl TransactionWrite<'_> {
         let guard = self._guard.take();
         let store = self.store;
         let prepare = self.prepare(author, message, timestamp)?;
-        let write_tx = store
-            .db
-            .begin_write()
-            .map_err(|e| StorageError::Engine {
-                message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
-            })?;
+        let write_tx = store.db.begin_write().map_err(|e| StorageError::Engine {
+            message: format!("impossible d'ouvrir la transaction d'écriture : {e}"),
+        })?;
         prepare.apply_in_write_tx(store, &write_tx)?;
         validate_write_tx(store, write_tx)?;
         drop(guard);
@@ -3329,12 +3305,11 @@ impl Snapshot<'_> {
                 reason: e.to_string(),
             })?;
             last_key = key.value().to_string();
-            let id_device =
-                DeviceId::new(key.value()).map_err(|e| StorageError::Corrupted {
-                    table: "fiches".to_owned(),
-                    key: key.value().to_string(),
-                    reason: e.to_string(),
-                })?;
+            let id_device = DeviceId::new(key.value()).map_err(|e| StorageError::Corrupted {
+                table: "fiches".to_owned(),
+                key: key.value().to_string(),
+                reason: e.to_string(),
+            })?;
             records.push((id_device, val.value().to_vec()));
         }
         records.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3992,11 +3967,8 @@ mod tests {
         let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
         let path = nos_data::path::DataPath::parse("/test-cfg:c/v").unwrap();
         a1.define_text(&path, "val1").unwrap();
-        let diff1 = nos_data::diff::diff(
-            &nos_data::tree::DataTree::new(Arc::clone(&ctx)),
-            &a1,
-        )
-        .unwrap();
+        let diff1 =
+            nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&ctx)), &a1).unwrap();
 
         let mut a2 = a1.clone();
         a2.define_text(&path, "val2").unwrap();
@@ -4085,11 +4057,8 @@ mod tests {
         // 2. First config -> tag 1 (snapshot)
         let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
         a1.define_text(&path, "1").unwrap();
-        let d1 = nos_data::diff::diff(
-            &nos_data::tree::DataTree::new(Arc::clone(&ctx)),
-            &a1,
-        )
-        .unwrap();
+        let d1 =
+            nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&ctx)), &a1).unwrap();
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "cfg1".to_owned(),
@@ -4173,11 +4142,8 @@ mod tests {
 
         let mut a4 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
         a4.define_text(&path, "re").unwrap();
-        let d4 = nos_data::diff::diff(
-            &nos_data::tree::DataTree::new(Arc::clone(&ctx)),
-            &a4,
-        )
-        .unwrap();
+        let d4 =
+            nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&ctx)), &a4).unwrap();
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
             message: "re-cfg".to_owned(),
@@ -4649,11 +4615,8 @@ mod tests {
             // Commit 2 (config version 1) -> tag 1 (first snapshot)
             let mut a1 = nos_data::tree::DataTree::new(Arc::clone(&ctx));
             a1.define_text(&route, "1").unwrap();
-            let d1 = nos_data::diff::diff(
-                &nos_data::tree::DataTree::new(Arc::clone(&ctx)),
-                &a1,
-            )
-            .unwrap();
+            let d1 = nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&ctx)), &a1)
+                .unwrap();
             let mut tx = m.writing().unwrap();
             tx.add(DeviceChange::Config {
                 device: id.clone(),
@@ -4718,8 +4681,7 @@ mod tests {
             assert_eq!(m.options().interval_snapshots, 3);
 
             // No Corrompu, the reconstruction succeeds because it uses the recorded interval 3
-            m.rebuild_from_log(&ctx)
-                .expect("reconstruction ok");
+            m.rebuild_from_log(&ctx).expect("reconstruction ok");
 
             // Check that the tags are unchanged
             let rx = m.db.begin_read().unwrap();
@@ -4923,8 +4885,7 @@ mod tests {
         std::fs::create_dir_all(folder).expect("créer le dossier de mesures");
         let path = folder.join(format!("annexes-{}.nos", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let store =
-            Store::open(&path, StoreOptions::default()).expect("magasin sur disque");
+        let store = Store::open(&path, StoreOptions::default()).expect("magasin sur disque");
 
         let mut change = Vec::with_capacity(10_000);
         for index in 0..10_000_u32 {
@@ -4952,17 +4913,13 @@ mod tests {
         let log_length = {
             let reading = store.db.begin_read().expect("lecture du journal");
             let log = reading.open_table(LOG_TABLE).expect("table du journal");
-            log
-                .get(log_number.0)
+            log.get(log_number.0)
                 .expect("entrée du journal")
                 .expect("entrée présente")
                 .value()
                 .len()
         };
-        assert_eq!(
-            store.annex_keys("").expect("clés mesurées").len(),
-            10_000
-        );
+        assert_eq!(store.annex_keys("").expect("clés mesurées").len(), 10_000);
 
         let mut durations_without = Vec::new();
         let mut durations_with = Vec::new();
@@ -5002,8 +4959,7 @@ mod tests {
 
         let mut output = std::fs::File::create("../../target/wp325-mesures-annexes.txt")
             .expect("fichier de mesures");
-        writeln!(output, "journal_10k_annexes_octets={log_length}")
-            .expect("écrire mesure journal");
+        writeln!(output, "journal_10k_annexes_octets={log_length}").expect("écrire mesure journal");
         writeln!(output, "commit_sans_annexe_ns={durations_without:?}")
             .expect("écrire mesures sans annexe");
         writeln!(output, "commit_avec_annexe_ns={durations_with:?}")
@@ -5034,8 +4990,7 @@ mod tests {
         user: &str,
         timestamp: Timestamp,
     ) -> AuditEntry {
-        let actor =
-            ActorIdentity::new_value(user, EntryListener::Cli).expect("acteur valide");
+        let actor = ActorIdentity::new_value(user, EntryListener::Cli).expect("acteur valide");
         let event = AuditEvent::new(timestamp, actor, EventKind::Commit);
         let mut entry = AuditEntry {
             index,
@@ -5102,14 +5057,8 @@ mod tests {
             store.apply_replicated_entry(CommitNumber(0), &writing),
             Err(StorageError::Engine { .. })
         ));
-        assert!(matches!(
-            store.writing(),
-            Err(StorageError::ReadOnly)
-        ));
-        assert_eq!(
-            store.last_commit().expect("dernier"),
-            Some(CommitNumber(1))
-        );
+        assert!(matches!(store.writing(), Err(StorageError::ReadOnly)));
+        assert_eq!(store.last_commit().expect("dernier"), Some(CommitNumber(1)));
         assert_eq!(
             store
                 .read_auxiliary("file", "c1")
@@ -5164,10 +5113,7 @@ mod tests {
             store.apply_replicated_entry(CommitNumber(2), &conflict),
             Err(StorageError::WithConflict { .. })
         ));
-        assert_eq!(
-            store.last_commit().expect("dernier"),
-            Some(CommitNumber(1))
-        );
+        assert_eq!(store.last_commit().expect("dernier"), Some(CommitNumber(1)));
         assert!(
             store
                 .read_annex(ANNEX_HEADER_KEY)
@@ -5196,11 +5142,9 @@ mod tests {
                 .expect("appliquer avec audit"),
             ApplicationResult::WasApplied
         );
-        let audit_log = crate::audit::AuditLog::open(
-            Arc::clone(&store),
-            crate::audit::ConfigAudit::default(),
-        )
-        .expect("ouvrir audit");
+        let audit_log =
+            crate::audit::AuditLog::open(Arc::clone(&store), crate::audit::ConfigAudit::default())
+                .expect("ouvrir audit");
         let proof = audit_log.verify_chain(None).expect("chaine valide");
         assert_eq!(proof.last_index, 1);
         assert_eq!(proof.fingerprint_head, e1.fingerprint);

@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use nos_connect::netconf_client::Connector;
 use nos_store::audit::{ActorIdentity, AuditLog};
-use nos_store::engine::{Timestamp, DeviceId, Store};
+use nos_store::engine::{DeviceId, Store, Timestamp};
 
 use crate::errors::WavesError;
 use crate::plan::ModificationTarget;
@@ -229,10 +229,7 @@ impl WaveOptions {
             return Err(invalid("seuil_tolerance", "doit être entre 0 et 100"));
         }
         if !(1..=DEVICES_MAX).contains(&device_count) {
-            return Err(invalid(
-                "nombre_equipements",
-                "doit être entre 1 et 10 000",
-            ));
+            return Err(invalid("nombre_equipements", "doit être entre 1 et 10 000"));
         }
         let waves = device_count / self.parallelism_health
             + usize::from(!device_count.is_multiple_of(self.parallelism_health));
@@ -514,10 +511,7 @@ impl WaveDeployment {
     /// assert_eq!(plan.waves[0].devices.len(), 1);
     /// # Ok(()) }
     /// ```
-    pub fn build(
-        strategy: WavesStrategy,
-        devices: Vec<DeviceId>,
-    ) -> Result<WavePlan, WavesError> {
+    pub fn build(strategy: WavesStrategy, devices: Vec<DeviceId>) -> Result<WavePlan, WavesError> {
         let error = |field: &str, reason: &str| WavesError::InvalidStrategy {
             field: field.to_owned(),
             reason: reason.to_owned(),
@@ -551,10 +545,7 @@ impl WaveDeployment {
                 if *size == 0 {
                     return Err(error("taille", "doit être supérieure à zéro"));
                 }
-                targets
-                    .chunks(*size)
-                    .map(<[DeviceId]>::to_vec)
-                    .collect()
+                targets.chunks(*size).map(<[DeviceId]>::to_vec).collect()
             }
             WavesStrategy::Percentage(pourcentage) => {
                 if !(1..=100).contains(pourcentage) {
@@ -567,10 +558,7 @@ impl WaveDeployment {
                     let size = n / 100 * usize::from(*pourcentage)
                         + usize::from(!(n % 100 * usize::from(*pourcentage)).is_multiple_of(100));
                     let size = size.max(1);
-                    targets
-                        .chunks(size)
-                        .map(<[DeviceId]>::to_vec)
-                        .collect()
+                    targets.chunks(size).map(<[DeviceId]>::to_vec).collect()
                 }
             }
             WavesStrategy::Groups(list) => {
@@ -582,9 +570,7 @@ impl WaveDeployment {
                     }
                     for id in group {
                         if !set.contains(id) {
-                            return Err(WavesError::UnknownTarget {
-                                device: id.clone(),
-                            });
+                            return Err(WavesError::UnknownTarget { device: id.clone() });
                         }
                         if !seen_items.insert(id.clone()) {
                             return Err(error("groupes", "un équipement est répété"));
@@ -855,10 +841,12 @@ mod tests {
                 ..WaveOptions::default()
             },
         ];
-        assert!(case.iter().all(|options| matches!(
-            options.verify(1),
-            Err(WavesError::InvalidStrategy { .. })
-        )));
+        assert!(
+            case.iter().all(|options| matches!(
+                options.verify(1),
+                Err(WavesError::InvalidStrategy { .. })
+            ))
+        );
         assert!(matches!(
             WaveOptions::default().verify(0),
             Err(WavesError::InvalidStrategy { .. })
@@ -893,9 +881,7 @@ mod tests {
             DeploymentState::Failed {
                 reason: "secret".to_owned(),
             },
-            DeploymentState::Partial {
-                devices: ids(1),
-            },
+            DeploymentState::Partial { devices: ids(1) },
             DeploymentState::Cancelled,
         ] {
             let rendered = format!("{state:?}");
@@ -903,17 +889,9 @@ mod tests {
         }
 
         let targets = ids(3);
-        assert!(
-            WaveDeployment::build(WavesStrategy::Percentage(50), targets.clone()).is_ok()
-        );
-        assert!(
-            WaveDeployment::build(WavesStrategy::Percentage(100), targets.clone())
-                .is_ok()
-        );
-        assert!(
-            WaveDeployment::build(WavesStrategy::Percentage(101), targets.clone())
-                .is_err()
-        );
+        assert!(WaveDeployment::build(WavesStrategy::Percentage(50), targets.clone()).is_ok());
+        assert!(WaveDeployment::build(WavesStrategy::Percentage(100), targets.clone()).is_ok());
+        assert!(WaveDeployment::build(WavesStrategy::Percentage(101), targets.clone()).is_err());
         assert!(
             WaveDeployment::build(
                 WavesStrategy::Groups(vec![vec![targets[0].clone()]]),
@@ -926,10 +904,7 @@ mod tests {
             Err(_) => targets[0].clone(),
         };
         assert!(matches!(
-            WaveDeployment::build(
-                WavesStrategy::Groups(vec![vec![absent]]),
-                targets.clone()
-            ),
+            WaveDeployment::build(WavesStrategy::Groups(vec![vec![absent]]), targets.clone()),
             Err(WavesError::UnknownTarget { .. })
         ));
         let size = DEVICES_MAX + 1;
@@ -960,7 +935,7 @@ mod tests {
                 driver: WaveDriver::new(),
             };
             let rendered = format!("{deployment:?}");
-            assert!(rendered.contains("devices: 0"));
+            assert!(rendered.contains("equipements: 0"));
             assert!(!rendered.contains("operateur-test"));
         }
     }

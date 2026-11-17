@@ -36,14 +36,14 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nos_yang::library::{LibraryIdentifier, ModuleSet, SourceModules};
 use nos_yang::context::{FormatSource, parse_module};
 use nos_yang::errors::YangError;
+use nos_yang::library::{LibraryIdentifier, ModuleSet, SourceModules};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::errors::ConnectionError;
-use crate::netconf_client::{CAP_MONITORING, Filter, DeviceSession};
+use crate::netconf_client::{CAP_MONITORING, DeviceSession, Filter};
 
 /// A schema from the list `/netconf-state/schemas` (RFC 6022 §2.1.3). Each version of a module
 /// is a separate entry.
@@ -246,9 +246,7 @@ pub const MODULE_CAP: usize = 4_096;
 pub const BYTES_CAP: usize = 64 * 1024 * 1024;
 
 /// Reads the device's module set.
-pub async fn read_library<S: DeviceSession>(
-    session: &mut S,
-) -> Result<ModuleSet, ConnectionError> {
+pub async fn read_library<S: DeviceSession>(session: &mut S) -> Result<ModuleSet, ConnectionError> {
     let caps = session.capabilities().clone();
     let mut library_read: Option<ModuleSet> = None;
 
@@ -270,8 +268,7 @@ pub async fn read_library<S: DeviceSession>(
         match session.read_state(Some(&filter)).await {
             Ok(bytes) => {
                 if !bytes.is_empty() {
-                    match ModuleSet::from_library_xml(&bytes, "ietf-datastores:running")
-                    {
+                    match ModuleSet::from_library_xml(&bytes, "ietf-datastores:running") {
                         Ok(j) => {
                             library_read = Some(j);
                             break;
@@ -292,7 +289,8 @@ pub async fn read_library<S: DeviceSession>(
         }
     }
 
-    let set_hello = ModuleSet::from_capabilities(&caps.all_of_them).map_err(ConnectionError::Schema);
+    let set_hello =
+        ModuleSet::from_capabilities(&caps.all_of_them).map_err(ConnectionError::Schema);
 
     match (library_read, set_hello) {
         (Some(mut biblio), Ok(hello)) => {
@@ -397,9 +395,7 @@ impl CacheSchemas {
                         message: e.to_string(),
                     })?;
                 if total_bytes.saturating_add(content.len()) > BYTES_CAP {
-                    return Err(ConnectionError::MessageTooBig {
-                        limit: BYTES_CAP,
-                    });
+                    return Err(ConnectionError::MessageTooBig { limit: BYTES_CAP });
                 }
                 total_bytes = total_bytes.saturating_add(content.len());
                 content
@@ -416,15 +412,13 @@ impl CacheSchemas {
                     .await?;
 
                 if total_bytes.saturating_add(content.len()) > BYTES_CAP {
-                    return Err(ConnectionError::MessageTooBig {
-                        limit: BYTES_CAP,
-                    });
+                    return Err(ConnectionError::MessageTooBig { limit: BYTES_CAP });
                 }
                 total_bytes = total_bytes.saturating_add(content.len());
 
                 // Checks that the text parses and matches the requested module
-                let analysis = parse_module(&content, FormatSource::Yang)
-                    .map_err(ConnectionError::Schema)?;
+                let analysis =
+                    parse_module(&content, FormatSource::Yang).map_err(ConnectionError::Schema)?;
                 if analysis.name != name {
                     return Err(ConnectionError::Schema(YangError::InvalidLibrary {
                         reason: format!(
@@ -454,8 +448,8 @@ impl CacheSchemas {
             };
 
             // Recursive dependency analysis
-            let analysis = parse_module(&yang_text, FormatSource::Yang)
-                .map_err(ConnectionError::Schema)?;
+            let analysis =
+                parse_module(&yang_text, FormatSource::Yang).map_err(ConnectionError::Schema)?;
 
             for dep_item in analysis.dependencies {
                 let dependency_name = dep_item.name;
@@ -482,9 +476,7 @@ impl CacheSchemas {
                 if already_seen.insert((dependency_name.clone(), dependency_revision.clone())) {
                     if already_seen.len() > MODULE_CAP {
                         return Err(ConnectionError::DeniedOperation {
-                            reason: format!(
-                                "plafond du nombre de modules ({MODULE_CAP}) dépassé"
-                            ),
+                            reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
                         });
                     }
                     validate_name_and_revision(&dependency_name, dependency_revision.as_deref())?;
@@ -659,7 +651,8 @@ impl SourceModules for CacheSchemas {
                 if let Some(remains) = fname.strip_prefix(&prefix) {
                     if let Some(rev) = remains.strip_suffix(".yang").filter(|r| is_revision(r)) {
                         candidates.push((rev.to_owned(), FormatSource::Yang, entry.path()));
-                    } else if let Some(rev) = remains.strip_suffix(".yin").filter(|r| is_revision(r))
+                    } else if let Some(rev) =
+                        remains.strip_suffix(".yin").filter(|r| is_revision(r))
                     {
                         candidates.push((rev.to_owned(), FormatSource::Yin, entry.path()));
                     }

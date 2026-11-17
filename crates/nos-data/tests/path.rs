@@ -4,9 +4,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use nos_data::path::{DataPath, Step, Predicate};
 use nos_data::errors::DataError;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::path::{DataPath, Predicate, Step};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use nos_yang::schema::NodeKind;
 
 const T_DATA: &str = r#"
@@ -75,10 +75,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_DATA, FormatSource::Yang),
             "module t-donnees",
         );
-        let b = succeeded(
-            b.add_module_text(T_AUG, FormatSource::Yang),
-            "module t-aug",
-        );
+        let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
         Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
@@ -132,7 +129,10 @@ fn p01_round_trip_canonical_forms() {
     let c = cur_path("/t-donnees:racine/interface[nom=\"l'un\"]");
     assert_eq!(c.steps()[1].predicate, key("nom", "l'un"));
     let c = cur_path("/t-donnees:racine/interface[nom='a']/groupes[.='g1']");
-    assert_eq!(c.steps()[2].predicate, Predicate::DataValue("g1".to_owned()));
+    assert_eq!(
+        c.steps()[2].predicate,
+        Predicate::DataValue("g1".to_owned())
+    );
     assert_eq!(DataPath::root().to_string(), "/");
 }
 
@@ -299,10 +299,7 @@ fn p08_navigation() {
         Some(&Step::simple(Some("t-donnees"), "mtu"))
     );
     assert_eq!(root.last_step(), None);
-    assert_eq!(
-        entry.join(Step::simple(Some("t-donnees"), "mtu")),
-        leaf
-    );
+    assert_eq!(entry.join(Step::simple(Some("t-donnees"), "mtu")), leaf);
     assert!(entry.is_prefix_of(&leaf));
     assert!(leaf.is_prefix_of(&leaf));
     assert!(!leaf.is_prefix_of(&entry));

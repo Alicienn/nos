@@ -34,29 +34,29 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::DataPath;
     use nos_data::codec_json::OperationTree;
     use nos_data::defaults::DefaultMode;
     use nos_data::diff::diff;
     use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_north::cli_interactive::session::SessionCli;
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
     use nos_north::netconf_server::session::{
-        HostKey, ConfigSsh, CliSessionFactory, TerminalParameters, SshServer, SessionBytes,
-        Subsystem, start_ssh_server,
+        CliSessionFactory, ConfigSsh, HostKey, SessionBytes, SshServer, Subsystem,
+        TerminalParameters, start_ssh_server,
     };
     use nos_north::tls::{
-        Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, InfoSession, ListenerLimits, Method,
-        NorthboundModification, NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock,
-        ReadVersion,
+        Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity, InfoSession,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, PlanStep, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, PlanStep};
     use nos_txn::tracked::{IdTransaction, commit_message};
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, any, prop_assert, prop_oneof, proptest,
     };
@@ -362,11 +362,7 @@ module ex-cli {
             self.g().locks.get(&ds).cloned()
         }
 
-        fn set_internal_lock(
-            &self,
-            identity: &Identity,
-            ds: Datastore,
-        ) -> Result<(), NorthError> {
+        fn set_internal_lock(&self, identity: &Identity, ds: Datastore) -> Result<(), NorthError> {
             let mut e = self.g();
             let me = session_of(identity);
             if let Some(v) = e.locks.get(&ds)
@@ -399,8 +395,7 @@ module ex-cli {
         fn build_plan(e: &mut CoreState) -> Result<NorthPlan, NorthError> {
             let difference =
                 diff(&e.running, &e.candidate).map_err(|x| NorthError::Data(Box::new(x)))?;
-            let device =
-                DeviceId::new("sim-r1").map_err(|x| NorthError::Storage(Box::new(x)))?;
+            let device = DeviceId::new("sim-r1").map_err(|x| NorthError::Storage(Box::new(x)))?;
             e.sequence += 1;
             let empty = difference.is_empty();
             let mut plan = Plan {
@@ -519,9 +514,7 @@ module ex-cli {
             for m in modifications {
                 match m.target {
                     ModificationTarget::Edition(ed) => {
-                        if let Err(x) =
-                            apply_edition(&mut desired, &ed, DefaultOperation::Merge)
-                        {
+                        if let Err(x) = apply_edition(&mut desired, &ed, DefaultOperation::Merge) {
                             return ready(Err(NorthError::Data(Box::new(x))));
                         }
                     }
@@ -755,10 +748,12 @@ module ex-cli {
             let mut e = self.g();
             e.calls.push("etat_confirmation".to_owned());
             let clock = e.clock;
-            ready(Ok(e.confirmation.as_ref().map(|c| NorthConfirmationState {
-                persist: c.persist.clone(),
-                seconds_remaining: c.deadline.saturating_sub(clock),
-                user: c.user.clone(),
+            ready(Ok(e.confirmation.as_ref().map(|c| {
+                NorthConfirmationState {
+                    persist: c.persist.clone(),
+                    seconds_remaining: c.deadline.saturating_sub(clock),
+                    user: c.user.clone(),
+                }
             })))
         }
 
@@ -865,7 +860,12 @@ module ex-cli {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if password == self.secret {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusée".to_owned(),
@@ -1104,11 +1104,7 @@ module ex-cli {
     }
 
     impl CliSessionFactory for TestFactory {
-        fn open(
-            &self,
-            info: InfoSession,
-            terminal: TerminalParameters,
-        ) -> Box<dyn SessionBytes> {
+        fn open(&self, info: InfoSession, terminal: TerminalParameters) -> Box<dyn SessionBytes> {
             Box::new(SessionCli::new_value(self.ctx.clone(), info, terminal))
         }
     }
@@ -1322,11 +1318,11 @@ module ex-cli {
         assert_eq!(s.bench.ctx.sessions.count(), 0);
         if let Ok(mut channel) = handle.channel_open_session().await {
             let _ = channel.request_shell(true).await;
-            let l = read_up_to(&mut channel, Duration::from_millis(800), |t| t.contains('#')).await;
-            assert!(
-                !l.text.contains('#'),
-                "aucune invite sans authentification"
-            );
+            let l = read_up_to(&mut channel, Duration::from_millis(800), |t| {
+                t.contains('#')
+            })
+            .await;
+            assert!(!l.text.contains('#'), "aucune invite sans authentification");
         }
         assert_eq!(s.bench.ctx.sessions.count(), 0);
         s.server.stop().await;
@@ -1411,10 +1407,7 @@ module ex-cli {
             .await;
         drop(handle);
         let registry = s.bench.ctx.sessions.clone();
-        assert!(
-            wait(|| registry.count() == 0).await,
-            "session non retirée"
-        );
+        assert!(wait(|| registry.count() == 0).await, "session non retirée");
         let core = s.bench.core.clone();
         assert!(wait(|| core.lock_of(Datastore::Candidate).is_none()).await);
         assert!(core.g().terminated_items.contains(&id));
@@ -1592,7 +1585,11 @@ module ex-cli {
             Some("R2"),
             "running change"
         );
-        assert_eq!(b.core.sends_count(), 1, "l'équipement simulé a reçu le plan");
+        assert_eq!(
+            b.core.sends_count(),
+            1,
+            "l'équipement simulé a reçu le plan"
+        );
         assert!(b.core.g().sends[0].load.contains("R2"));
         let e = b.core.g();
         assert_eq!(e.history_log.len(), 1, "une transaction dans l'historique");
@@ -1961,10 +1958,7 @@ module ex-cli {
         );
         assert!(message.starts_with("cli commit"));
         let call = &e.applied_list[e.applied_list.len() - 1];
-        assert_eq!(
-            call.options.comment.as_deref(),
-            Some("demo-commentaire")
-        );
+        assert_eq!(call.options.comment.as_deref(), Some("demo-commentaire"));
         assert_eq!(call.options.label.as_deref(), Some("etiquette-A"));
     }
 
@@ -2056,9 +2050,7 @@ module ex-cli {
         let lines: Vec<&str> = s.lines().collect();
         // One line per leaf.
         assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("name") && l.contains("R1")),
+            lines.iter().any(|l| l.contains("name") && l.contains("R1")),
             "ligne de la feuille name : {s:?}"
         );
         let l_mtu = lines
@@ -2185,9 +2177,7 @@ module ex-cli {
             "feuille name : {xml:?}"
         );
         assert!(xml.contains("1500"));
-        let json = t
-            .command("show running-config ex top | display json")
-            .await;
+        let json = t.command("show running-config ex top | display json").await;
         let Some(json) = between(&json, '{', '}') else {
             panic!("aucun JSON dans la sortie : {json:?}");
         };
@@ -2266,7 +2256,10 @@ module ex-cli {
             }
             everything.push_str(&t.send(b" ").await);
         }
-        assert!(everything.contains("2120"), "la fin doit arriver page après page");
+        assert!(
+            everything.contains("2120"),
+            "la fin doit arriver page après page"
+        );
         t.send(&[0x03]).await;
         // `| nomore` removes the pagination.
         let mut t2 = b.terminal("bob").await;
@@ -2443,7 +2436,10 @@ module ex-cli {
         t.send(&[0x15]).await;
         let children = t.send(b"ex top ?").await;
         for word in ["name", "description", "item", "slot"] {
-            assert!(children.contains(word), "l'aide liste {word} : {children:?}");
+            assert!(
+                children.contains(word),
+                "l'aide liste {word} : {children:?}"
+            );
         }
         t.send(&[0x15]).await;
         assert!(t.in_configuration());
@@ -2458,8 +2454,14 @@ module ex-cli {
         t.line("help").await;
         t.line("who").await;
         let everything = t.command("show history").await;
-        assert!(everything.contains("help"), "première commande : {everything:?}");
-        assert!(everything.contains("who"), "deuxième commande : {everything:?}");
+        assert!(
+            everything.contains("help"),
+            "première commande : {everything:?}"
+        );
+        assert!(
+            everything.contains("who"),
+            "deuxième commande : {everything:?}"
+        );
         let line = everything.lines().find(|l| l.contains("help"));
         let Some(line) = line else {
             panic!("ligne de `help` attendue : {everything:?}");
@@ -2572,10 +2574,7 @@ module ex-cli {
         let l = read_up_to(&mut c_b, TIMEOUT, |_| false).await;
         assert!(l.closed, "la session visée doit être fermée");
         let registry = s.bench.ctx.sessions.clone();
-        assert!(
-            wait(|| registry.count() == 1).await,
-            "bob sort du registre"
-        );
+        assert!(wait(|| registry.count() == 1).await, "bob sort du registre");
         let core = s.bench.core.clone();
         assert!(
             wait(|| core.lock_of(Datastore::Candidate).is_none()).await,

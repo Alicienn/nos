@@ -30,28 +30,29 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::Duration;
 
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::codec_json::OperationTree;
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_north::errors::NorthError;
     use nos_north::netconf_server::operations::capabilities_announced;
-    use nos_north::netconf_server::session::{HostKey, ConfigSsh};
+    use nos_north::netconf_server::session::{ConfigSsh, HostKey};
     use nos_north::restconf::{
-        ConfigListeners, Listeners, HttpsServer, start_https, start_listeners,
+        ConfigListeners, HttpsServer, Listeners, start_https, start_listeners,
     };
     use nos_north::tls::{
-        Authenticator, NorthboundTarget, Core, ConfigTls, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        Authenticator, ConfigTls, Core, Datastore, FutureCore, Identity, Listener, ListenerLimits,
+        ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+        NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+        ReadVersion,
     };
-    use nos_store::history_log::CommitSummary;
     use nos_store::engine::DeviceId;
+    use nos_store::history_log::CommitSummary;
     use nos_testkit::client_netconf::{
-        ClientNetconf, ClientError, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
+        ClientError, ClientNetconf, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
     };
     use nos_testkit::sim_netconf::VersionBase;
     use nos_testkit::sim_store::Datastore as DatastoreClient;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use russh::client;
     use russh::keys::PublicKeyOrCertificate;
     use russh::{ChannelMsg, Disconnect};
@@ -228,8 +229,7 @@ module ex {
         fn tree(&self) -> Result<DataTree, NorthError> {
             let mut tree = DataTree::new(self.schema.clone());
             let path = DataPath::parse("/ex:systeme/nom-hote").map_err(not_expected_for)?;
-            tree
-                .define_text(&path, HOST_NAME)
+            tree.define_text(&path, HOST_NAME)
                 .map_err(not_expected_for)?;
             Ok(tree)
         }
@@ -446,7 +446,12 @@ module ex {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if name == USER && password == PASSWORD {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
@@ -842,11 +847,7 @@ module ex {
         }
     }
 
-    async fn netconf(
-        port: u16,
-        name: &str,
-        password: &str,
-    ) -> Result<SessionNetconf, ClientError> {
+    async fn netconf(port: u16, name: &str, password: &str) -> Result<SessionNetconf, ClientError> {
         ClientNetconf::connect(ConnectionParameters {
             host: "127.0.0.1".to_owned(),
             port,
@@ -898,11 +899,7 @@ module ex {
             "le lien vise la racine : {}",
             r.body
         );
-        assert_eq!(
-            b.core.reads_config(),
-            0,
-            "host-meta ne touche pas le cœur"
-        );
+        assert_eq!(b.core.reads_config(), 0, "host-meta ne touche pas le cœur");
         server.stop().await;
     }
 
@@ -939,10 +936,7 @@ module ex {
         let (datastore, target, name, listener, session) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
         assert!(target.device().is_none() && target.path().is_root());
-        assert_eq!(
-            name, USER,
-            "l'identité authentifiée accompagne l'appel"
-        );
+        assert_eq!(name, USER, "l'identité authentifiée accompagne l'appel");
         assert_eq!(listener, Listener::Restconf);
         assert_eq!(session, None, "RESTCONF n'a pas de session");
         server.stop().await;
@@ -991,9 +985,7 @@ module ex {
         );
         assert_eq!(b.core.operations(), 1, "le faux cœur compte l'appel");
         assert!(
-            acquire_lock(&b.core.state)
-                .last_operation
-                .contains("reset"),
+            acquire_lock(&b.core.state).last_operation.contains("reset"),
             "l'opération relayée est reset"
         );
         server.stop().await;
@@ -1011,27 +1003,9 @@ module ex {
             "/restconf/inconnu",
             "/restconf/operations/ex:absente",
         ] {
-            let r = send_request(
-                &b,
-                port,
-                "GET",
-                path,
-                identifiers(),
-                &[ACCEPTED_JSON],
-                &[],
-            )
-            .await;
+            let r = send_request(&b, port, "GET", path, identifiers(), &[ACCEPTED_JSON], &[]).await;
             let r = if path.ends_with("absente") {
-                send_request(
-                    &b,
-                    port,
-                    "POST",
-                    path,
-                    identifiers(),
-                    &[ACCEPTED_JSON],
-                    &[],
-                )
-                .await
+                send_request(&b, port, "POST", path, identifiers(), &[ACCEPTED_JSON], &[]).await
             } else {
                 r
             };
@@ -1317,7 +1291,8 @@ module ex {
         .await;
         assert_eq!(state.status, 200, "restconf-state : {}", state.body);
         assert!(
-            state.body
+            state
+                .body
                 .contains("urn:ietf:params:restconf:capability:depth:1.0"),
             "capacités annoncées : {}",
             state.body
@@ -1346,7 +1321,10 @@ module ex {
             "{{\"ex:systeme\":{{\"nom-hote\":\"{}\"}}}}",
             "x".repeat(8000)
         );
-        let types = [("Content-Type", "application/yang-data+json"), ACCEPTED_JSON];
+        let types = [
+            ("Content-Type", "application/yang-data+json"),
+            ACCEPTED_JSON,
+        ];
         let writing = send_request(
             &b,
             port,
@@ -1596,7 +1574,10 @@ module ex {
         let mut cut_entry = netconf_ok(port).await;
         let id2 = cut_entry.id_session();
         assert_ne!(id, id2, "numéro de session jamais réutilisé tant qu'il vit");
-        let lock = cut_entry.lock(DatastoreClient::Running).await.expect("lock");
+        let lock = cut_entry
+            .lock(DatastoreClient::Running)
+            .await
+            .expect("lock");
         assert!(lock.ok, "lock accepté : {}", lock.raw);
         assert_eq!(b.core.locks(), vec![(id2, Datastore::Running)]);
         drop(cut_entry);
@@ -1725,12 +1706,14 @@ module ex {
         let mut netconf = netconf_ok(port_netconf).await;
         let mut t = terminal(port_cli).await.expect("session CLI");
         t.read_until("nos# ").await.expect("invite");
-        assert_eq!(
-            b.context.sessions.count(),
-            2,
-            "deux sessions en même temps"
-        );
-        let ids: Vec<u32> = b.context.sessions.list_entries().iter().map(|i| i.id).collect();
+        assert_eq!(b.context.sessions.count(), 2, "deux sessions en même temps");
+        let ids: Vec<u32> = b
+            .context
+            .sessions
+            .list_entries()
+            .iter()
+            .map(|i| i.id)
+            .collect();
         assert_ne!(
             ids[0], ids[1],
             "numéros de session distincts (registre partagé)"
@@ -1757,9 +1740,7 @@ module ex {
         })
         .await;
         t.send("show configuration\r").await;
-        t.read_until(HOST_NAME)
-            .await
-            .expect("la CLI répond encore");
+        t.read_until(HOST_NAME).await.expect("la CLI répond encore");
         t.close().await;
         server_netconf.stop().await;
         server_cli.stop().await;
@@ -1855,7 +1836,10 @@ module ex {
         without_certificate.certificate = absent.clone();
         let mut without_key = b.tls.clone();
         without_key.private_key = absent.clone();
-        for (what, tls) in [("certificat", without_certificate), ("clé privée", without_key)] {
+        for (what, tls) in [
+            ("certificat", without_certificate),
+            ("clé privée", without_key),
+        ] {
             let port = port_free();
             let r = start_https(address(port), &tls, b.context.clone()).await;
             assert!(is_tls(&r), "HTTPS sans {what} : erreur Tls attendue");
@@ -1918,7 +1902,10 @@ module ex {
 
         // The CLI is the last listener started: HTTPS and NETCONF must be stopped.
         let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
-        let p_cli = occupied.local_addr().expect("adresse du port occupé").port();
+        let p_cli = occupied
+            .local_addr()
+            .expect("adresse du port occupé")
+            .port();
         let (p_https, p_netconf) = (port_free(), port_free());
         let r = start_listeners(
             &b.config_listeners(p_https, p_netconf, p_cli),
@@ -1947,7 +1934,10 @@ module ex {
 
         // NETCONF taken: HTTPS, started before, is stopped; the CLI is not started.
         let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
-        let p_netconf = occupied.local_addr().expect("adresse du port occupé").port();
+        let p_netconf = occupied
+            .local_addr()
+            .expect("adresse du port occupé")
+            .port();
         let (p_https, p_cli) = (port_free(), port_free());
         let r = start_listeners(
             &b.config_listeners(p_https, p_netconf, p_cli),

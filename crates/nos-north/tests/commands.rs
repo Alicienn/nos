@@ -31,14 +31,14 @@ mod tests {
 
     use nos_connect::errors::ConnectionError;
     use nos_connect::netconf_client::{
-        Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+        Connector, DeviceSession, ExchangeObserver, NetconfConnector,
     };
     use nos_connect::netconf_transport::SshTarget;
     use nos_connect::profile::DeviceProfile;
     use nos_connect::schemas::CacheSchemas;
-    use nos_data::tree::DataTree;
-    use nos_data::path::DataPath;
     use nos_data::diff::Difference;
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_devices::drifts::{DriftReport, verify_drifts as verifier_ecarts_equipement};
     use nos_devices::errors::DeviceError;
     use nos_devices::inventory::{Device, Inventory};
@@ -46,26 +46,24 @@ mod tests {
         SyncReport, load_models as charger_modeles_equipement,
         sync_from as synchroniser_depuis_equipement,
     };
-    use nos_north::commands::{ExitCode, Command, Engine, help, parse_arguments, execute};
+    use nos_north::commands::{Command, Engine, ExitCode, execute, help, parse_arguments};
     use nos_north::errors::NorthError;
+    use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
     use nos_store::errors::StorageError;
-    use nos_store::history_log::{DetailCommit, LogFilter, CommitSummary};
-    use nos_store::engine::{
-        DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-    };
-    use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
+    use nos_store::history_log::{CommitSummary, DetailCommit, LogFilter};
+    use nos_testkit::sim_behaviors::{Effect, Failure, Repetition, Trigger};
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, LogMessage, ModuleYang,
-        SimulatorHandle, Direction, Simulator,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, LogMessage, ModuleYang,
+        Simulator, SimulatorHandle,
     };
     use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, TagError};
     use nos_txn::application::OptionsApplication;
     use nos_txn::application::{ApplicationReport, apply_plan as appliquer_plan_equipement};
     use nos_txn::errors::{EffectOnDevice, TxnError};
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, prepare_plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, prepare_plan};
     use nos_txn::tracked::{
-        COMMIT_SCOPE, SEND_SCOPE, IdTransaction, UnfinishedTransaction,
-        close_transactions_unfinished, start_message, failure_message, unfinished_transactions,
+        COMMIT_SCOPE, IdTransaction, SEND_SCOPE, UnfinishedTransaction,
+        close_transactions_unfinished, failure_message, start_message, unfinished_transactions,
     };
     use nos_yang::context::YangContext;
 
@@ -153,8 +151,7 @@ mod tests {
 
     /// Value of field `préfixed value` on an output line (`fingerprint : ...`).
     fn field(text: &str, path_prefix: &str) -> Option<String> {
-        text
-            .lines()
+        text.lines()
             .find_map(|l| l.strip_prefix(path_prefix).map(|s| s.trim().to_owned()))
     }
 
@@ -398,11 +395,7 @@ defaults_mode: explicit
             })
         }
 
-        async fn sync_from(
-            &self,
-            id: &DeviceId,
-            author: &str,
-        ) -> Result<SyncReport, NorthError> {
+        async fn sync_from(&self, id: &DeviceId, author: &str) -> Result<SyncReport, NorthError> {
             let eq = self.device(id)?;
             let schema = self.schema_or_load(id, author).await?;
             synchroniser_depuis_equipement(
@@ -424,8 +417,7 @@ defaults_mode: explicit
             author: &str,
             reason: &str,
         ) -> Result<Vec<CommitNumber>, NorthError> {
-            close_transactions_unfinished(&self.store, id, author, self.now(), reason)
-                .map_err(and)
+            close_transactions_unfinished(&self.store, id, author, self.now(), reason).map_err(and)
         }
 
         async fn transactions_to_resolve(
@@ -500,10 +492,7 @@ defaults_mode: explicit
                 .map_err(and)
         }
 
-        async fn log(
-            &self,
-            device: Option<&DeviceId>,
-        ) -> Result<Vec<CommitSummary>, NorthError> {
+        async fn log(&self, device: Option<&DeviceId>) -> Result<Vec<CommitSummary>, NorthError> {
             self.store
                 .log(&LogFilter {
                     device: device.cloned(),
@@ -569,8 +558,7 @@ defaults_mode: explicit
             let sim = Simulator::start(config).await.expect("simulateur");
 
             let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profil");
-            let folder =
-                Folder(std::env::temp_dir().join(format!("wp125t-cache-{}", random())));
+            let folder = Folder(std::env::temp_dir().join(format!("wp125t-cache-{}", random())));
             let counter = Arc::new(AtomicUsize::new(0));
             let engine = BenchEngine {
                 store: Store::in_memory().expect("magasin"),
@@ -683,10 +671,7 @@ defaults_mode: explicit
         }
 
         fn last_commit(&self) -> Option<CommitNumber> {
-            self.engine
-                .store
-                .last_commit()
-                .expect("dernier commit")
+            self.engine.store.last_commit().expect("dernier commit")
         }
 
         /// Plan computed by the API of `nos-txn` for the given description of `eth0`.
@@ -698,10 +683,7 @@ defaults_mode: explicit
                 .expect("lecture de la copie")
                 .expect("copie présente");
             desired
-                .define_text(
-                    &DataPath::parse(DESC_ETH0).expect("chemin"),
-                    description,
-                )
+                .define_text(&DataPath::parse(DESC_ETH0).expect("chemin"), description)
                 .expect("valeur");
             self.engine
                 .compute_plan(&self.id, ModificationTarget::Wanted(desired))
@@ -1284,12 +1266,7 @@ defaults_mode: explicit
                 &set(DESC_ETH0, "nouvelle"),
             ])
             .await;
-        assert_eq!(
-            uncertain.code,
-            ExitCode::UnknownEffect,
-            "{}",
-            uncertain.err
-        );
+        assert_eq!(uncertain.code, ExitCode::UnknownEffect, "{}", uncertain.err);
         let to_resolve = bench.to_resolve().await;
         assert_eq!(to_resolve.len(), 1);
         let id_tx = to_resolve[0].id.to_string();
@@ -1381,7 +1358,8 @@ defaults_mode: explicit
     async fn cmd_sync_from_closure_transactions() {
         let bench = Bench::ready().await;
         // Case 1: transaction to resolve, then sync-from with drift.
-        bench.engine
+        bench
+            .engine
             .mark_failure(&bench.id, 0x11, EffectOnDevice::Uncertain);
         assert_eq!(bench.to_resolve().await.len(), 1);
         bench.change_device("modifie hors outil");
@@ -1554,17 +1532,20 @@ defaults_mode: explicit
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
         let v_application = count_after(&ap.out, "version ").expect("version appliquée");
         let n = bench.sync_version.to_string();
-        let former = bench.launch(&["historique", &n, "--equipement", "r1"]).await;
+        let former = bench
+            .launch(&["historique", &n, "--equipement", "r1"])
+            .await;
         assert_eq!(former.code, ExitCode::Success, "{}", former.err);
         assert!(former.out.contains("initiale"));
         assert!(former.out.contains("ancienne"));
-        assert!(
-            !former.out.contains("nouvelle"),
-            "sortie : {}",
-            former.out
-        );
+        assert!(!former.out.contains("nouvelle"), "sortie : {}", former.out);
         let recent_alarm = bench
-            .launch(&["historique", &v_application.to_string(), "--equipement", "r1"])
+            .launch(&[
+                "historique",
+                &v_application.to_string(),
+                "--equipement",
+                "r1",
+            ])
             .await;
         assert_eq!(recent_alarm.code, ExitCode::Success, "{}", recent_alarm.err);
         assert!(recent_alarm.out.contains("nouvelle"));
@@ -1587,7 +1568,8 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
-        bench.engine
+        bench
+            .engine
             .mark_failure(&bench.id, 0x33, EffectOnDevice::Modified);
         let closed = bench
             .launch(&[
@@ -1620,12 +1602,7 @@ defaults_mode: explicit
         let with = bench.launch(&["historique", "--marqueurs"]).await;
         assert_eq!(markers(&with.out), (true, true, true), "{}", with.out);
         let device = bench.launch(&["historique", "--equipement", "r1"]).await;
-        assert_eq!(
-            markers(&device.out),
-            (true, true, true),
-            "{}",
-            device.out
-        );
+        assert_eq!(markers(&device.out), (true, true, true), "{}", device.out);
     }
 
     // ------------------------------------------------------------------ tests: transactions to resolve
@@ -1637,9 +1614,11 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         // Oldest first: Ouverte, then EchecIncertain, then EchecModifie.
         bench.engine.mark_start(&bench.id, 0xA1);
-        bench.engine
+        bench
+            .engine
             .mark_failure(&bench.id, 0xB2, EffectOnDevice::Uncertain);
-        bench.engine
+        bench
+            .engine
             .mark_failure(&bench.id, 0xC3, EffectOnDevice::Modified);
         let id_a = IdTransaction::from_value(0xA1).to_string();
         let id_b = IdTransaction::from_value(0xB2).to_string();
@@ -1771,28 +1750,30 @@ defaults_mode: explicit
         let fingerprint = field(&plan.out, "empreinte : ").unwrap_or_default();
         note(plan);
         note(
-            bench.launch(&[
-                "equipement",
-                "r1",
-                "appliquer",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-                "--empreinte",
-                &fingerprint,
-            ])
-            .await,
+            bench
+                .launch(&[
+                    "equipement",
+                    "r1",
+                    "appliquer",
+                    "--set",
+                    &set(DESC_ETH0, "nouvelle"),
+                    "--empreinte",
+                    &fingerprint,
+                ])
+                .await,
         );
         note(
-            bench.launch(&[
-                "equipement",
-                "r1",
-                "appliquer",
-                "--set",
-                &set(DESC_ETH0, "autre"),
-                "--empreinte",
-                &fingerprint,
-            ])
-            .await,
+            bench
+                .launch(&[
+                    "equipement",
+                    "r1",
+                    "appliquer",
+                    "--set",
+                    &set(DESC_ETH0, "autre"),
+                    "--empreinte",
+                    &fingerprint,
+                ])
+                .await,
         );
         note(bench.launch(&["equipement", "r1", "check-sync"]).await);
         bench.change_device("modifie hors outil");
@@ -1801,7 +1782,8 @@ defaults_mode: explicit
         note(bench.launch(&["equipement", "r1", "acquitter"]).await);
         note(bench.launch(&["historique"]).await);
         note(
-            bench.launch(&["historique", "--equipement", "r1", "--marqueurs"])
+            bench
+                .launch(&["historique", "--equipement", "r1", "--marqueurs"])
                 .await,
         );
         assert!(!everything.is_empty());

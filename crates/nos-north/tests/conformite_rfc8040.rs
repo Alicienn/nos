@@ -49,33 +49,34 @@ mod tests {
     use std::time::Duration;
 
     use nos_connect::profile::EffectiveSettings;
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::{DataPath, Predicate};
     use nos_data::codec_json::{
-        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
     use nos_data::defaults::DefaultMode;
     use nos_data::errors::DataError;
     use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::path::{DataPath, Predicate};
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
-    use nos_north::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError, SituationHttp};
     use nos_north::netconf_server::operations::OperationsNetconf;
     use nos_north::netconf_server::session::{InfoSession, RpcProcessing};
-    use nos_north::restconf::data::{BodyFormat, RestconfResponse, RestconfRequest};
+    use nos_north::restconf::data::{BodyFormat, RestconfRequest, RestconfResponse};
     use nos_north::restconf::request::HttpMethod;
-    use nos_north::restconf::{discovery, data, operations};
+    use nos_north::restconf::{data, discovery, operations};
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
 
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, compute_plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, compute_plan};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     use serde_json::Value;
 
@@ -298,20 +299,17 @@ mod tests {
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
-        tree
-            .define_text(&cur_path(path), value)
+        tree.define_text(&cur_path(path), value)
             .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
-        tree
-            .create(&cur_path(path))
+        tree.create(&cur_path(path))
             .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
-        tree
-            .obtain(&cur_path(path))
+        tree.obtain(&cur_path(path))
             .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
@@ -545,11 +543,9 @@ mod tests {
                 Some(id) => match set.devices.get_mut(id) {
                     Some(a) => a,
                     None => {
-                        return Err(NorthError::Transaction(Box::new(
-                            TxnError::UnknownDevice {
-                                device: id.clone(),
-                            },
-                        )));
+                        return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                            device: id.clone(),
+                        })));
                     }
                 },
             };
@@ -564,12 +560,7 @@ mod tests {
         Ok(())
     }
 
-    fn compute(
-        id: &DeviceId,
-        base: &DataTree,
-        desired: &DataTree,
-        version: u64,
-    ) -> Res<Plan> {
+    fn compute(id: &DeviceId, base: &DataTree, desired: &DataTree, version: u64) -> Res<Plan> {
         let stored = ConfigStored {
             fingerprint_schema: base.fingerprint_schema(),
             tree: base.clone(),
@@ -626,10 +617,7 @@ mod tests {
                 populate_device(&mut copy);
                 devices.insert(device_id(name), copy);
             }
-            let set = Set {
-                server,
-                devices,
-            };
+            let set = Set { server, devices };
             let mut data_state = DataTree::new(Arc::clone(&s.server));
             populate_state(&mut data_state);
             let core = TestCore {
@@ -763,11 +751,9 @@ mod tests {
             ));
             for (id, tree) in &desired.devices {
                 let Some(base) = state.running.devices.get(id) else {
-                    return Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    )));
+                    return Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    })));
                 };
                 plans.push((Some(id.clone()), compute(id, base, tree, version)?));
             }
@@ -966,23 +952,16 @@ mod tests {
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
-            Arc::clone(
-                &self
-                    .schema_server
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()),
-            )
+            Arc::clone(&self.schema_server.lock().unwrap_or_else(|e| e.into_inner()))
         }
 
         fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             let outcome = if self.acquire_lock().running.devices.contains_key(id) {
                 Ok(Arc::clone(&schemas().device))
             } else {
-                Err(NorthError::Transaction(Box::new(
-                    TxnError::UnknownDevice {
-                        device: id.clone(),
-                    },
-                )))
+                Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                    device: id.clone(),
+                })))
             };
             Box::pin(ready(outcome))
         }
@@ -1014,11 +993,9 @@ mod tests {
                 NorthboundTarget::Server(path) => Ok(extract_path(&set.server, path)),
                 NorthboundTarget::Device { id, path } => match set.devices.get(id) {
                     Some(a) => Ok(extract_path(a, path)),
-                    None => Err(NorthError::Transaction(Box::new(
-                        TxnError::UnknownDevice {
-                            device: id.clone(),
-                        },
-                    ))),
+                    None => Err(NorthError::Transaction(Box::new(TxnError::UnknownDevice {
+                        device: id.clone(),
+                    }))),
                 },
             };
             Box::pin(ready(outcome))
@@ -1030,7 +1007,9 @@ mod tests {
             target: &NorthboundTarget,
         ) -> FutureCore<'_, Option<DataTree>> {
             let outcome = match target {
-                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Server(path) => {
+                    Ok(extract_path(&self.acquire_lock().state, path))
+                }
                 NorthboundTarget::Device { .. } => Ok(None),
             };
             Box::pin(ready(outcome))
@@ -1119,7 +1098,8 @@ mod tests {
                 return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("poser_verrou {}", datastore.name()));
             if state.transaction_in_progress {
                 return Box::pin(ready(Err(protocole(
@@ -1163,7 +1143,8 @@ mod tests {
 
         fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls
+            state
+                .calls
                 .push(format!("liberer_verrou {}", datastore.name()));
             let is_held = state
                 .locks
@@ -1211,9 +1192,7 @@ mod tests {
         }
 
         fn confirm(&self, identity: &Identity, persist_id: Option<&str>) -> FutureCore<'_, ()> {
-            Box::pin(ready(
-                self.confirm_or_cancel(identity, persist_id, false),
-            ))
+            Box::pin(ready(self.confirm_or_cancel(identity, persist_id, false)))
         }
 
         fn cancel_confirmation(
@@ -1333,7 +1312,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if password == PASSWORD {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
@@ -1609,8 +1593,8 @@ mod tests {
 
     impl Rep {
         fn from_text(raw: &str) -> Rep {
-            let root = parse_xml(raw)
-                .unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
+            let root =
+                parse_xml(raw).unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
             Rep {
                 raw: raw.to_owned(),
                 root,
@@ -1668,11 +1652,7 @@ mod tests {
                 limits,
             ));
             let ops = Arc::new(OperationsNetconf::new_items(Arc::clone(&context)));
-            Bench {
-                core,
-                context,
-                ops,
-            }
+            Bench { core, context, ops }
         }
 
         /// A fabricated session (outside the registry): number `id`.
@@ -1786,7 +1766,8 @@ mod tests {
 
     impl WithoutHeader for RestconfRequest {
         fn without_header(mut self, name: &str) -> Self {
-            self.in_headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            self.in_headers
+                .retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             self
         }
     }
@@ -2180,7 +2161,12 @@ mod tests {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             if name == "alice" && password == PASSWORD {
-                Ok(Identity::new_value(name, Method::Password, address, listener))
+                Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                ))
             } else {
                 Err(denial())
             }
@@ -2202,7 +2188,8 @@ mod tests {
             address: IpAddr,
             listener: Listener,
         ) -> Result<Identity, NorthError> {
-            let name = nos_north::tls::name_from_certificate(der, &self.rules).ok_or_else(denial)?;
+            let name =
+                nos_north::tls::name_from_certificate(der, &self.rules).ok_or_else(denial)?;
             Ok(Identity::new_value(
                 &name,
                 Method::Certificate,
@@ -2443,7 +2430,8 @@ mod tests {
             .await?;
         flow.write_all(request.as_bytes()).await?;
         let mut received = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(10), flow.read_to_end(&mut received)).await;
+        let _ =
+            tokio::time::timeout(Duration::from_secs(10), flow.read_to_end(&mut received)).await;
         let text = String::from_utf8_lossy(&received).into_owned();
         let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
         let status = head
@@ -2562,7 +2550,11 @@ mod tests {
         require_status(&r, 200);
         assert_eq!(header(&r, "Content-Type"), Some(JSON));
         let r = bench
-            .send(get(uri).without_header("Accept").header("Accept", "text/html"))
+            .send(
+                get(uri)
+                    .without_header("Accept")
+                    .header("Accept", "text/html"),
+            )
             .await;
         require_arbitrary_error_type(&r, 406, "invalid-value");
         r
@@ -2575,47 +2567,55 @@ mod tests {
             bench.send(get(BASE)).await,
             bench.send(get("/restconf/data/ex:top/simple=zzz")).await,
             bench.send(get("/restconf/data/top")).await,
-            bench.send(get("/restconf/operations/ex:redemarrer"))
+            bench.send(get("/restconf/operations/ex:redemarrer")).await,
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            bench.send(request(HttpMethod::Head, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Options, "/restconf/data/ex:top"))
                 .await,
-            bench.send(request(HttpMethod::Options, "/restconf/data/ex:top"))
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
                 .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
-                    .with_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
-                    .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            bench.send(request(
-                HttpMethod::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
-            bench.send(request(HttpMethod::Put, "/restconf/data/ex:top/nom"))
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
+            bench
+                .send(request(HttpMethod::Put, "/restconf/data/ex:top/nom"))
                 .await,
         ];
         responses.push(
-            bench.send(
-                get("/restconf/data/ex:top")
-                    .without_header("Accept")
-                    .header("Accept", "text/html"),
-            )
-            .await,
+            bench
+                .send(
+                    get("/restconf/data/ex:top")
+                        .without_header("Accept")
+                        .header("Accept", "text/html"),
+                )
+                .await,
         );
         let mut statuses: Vec<u16> = responses.iter().map(|r| r.status).collect();
         statuses.sort_unstable();
@@ -2652,11 +2652,12 @@ mod tests {
             require_error(&r, 415, "invalid-value");
         }
         assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
-        bench.send(
-            request(HttpMethod::Put, "/restconf/data/ex:top/nom")
-                .with_body("application/x-foo", br#"{"ex:nom":"x"}"#),
-        )
-        .await
+        bench
+            .send(
+                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                    .with_body("application/x-foo", br#"{"ex:nom":"x"}"#),
+            )
+            .await
     }
 
     async fn verify_body_without_content_type_400() -> RestconfResponse {
@@ -2749,19 +2750,11 @@ mod tests {
 
     async fn verify_data_uri_encoded_slash() -> RestconfResponse {
         let bench = Bench::new();
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=a%2Fb"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Fb")).await;
         require_status(&r, 200);
-        assert!(
-            contains_chain(&r, "barre"),
-            "entrée « a/b » : {}",
-            text(&r)
-        );
+        assert!(contains_chain(&r, "barre"), "entrée « a/b » : {}", text(&r));
         // Single decoding: `x%2541` is the literal key "x%41" ...
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=x%2541"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=x%2541")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
         // ... and `x%41` is the key "xA", which does not exist.
@@ -2831,9 +2824,7 @@ mod tests {
         // `bonus` comes from module `example-aug`: the prefix is mandatory on module change.
         let r = bench.send(get("/restconf/data/ex:top/bonus")).await;
         require_error(&r, 400, "unknown-element");
-        let r = bench
-            .send(get("/restconf/data/ex:top/ex-aug:bonus"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/ex-aug:bonus")).await;
         require_status(&r, 200);
         assert!(contains_chain(&r, "valeur-bonus"), "{}", text(&r));
         r
@@ -2862,9 +2853,7 @@ mod tests {
     async fn verify_data_uri_encoded_comma() -> RestconfResponse {
         let bench = Bench::new();
         // `a%2Cb` is ONE key "a,b".
-        let r = bench
-            .send(get("/restconf/data/ex:top/simple=a%2Cb"))
-            .await;
+        let r = bench.send(get("/restconf/data/ex:top/simple=a%2Cb")).await;
         require_status(&r, 200);
         assert!(
             contains_chain(&r, "virgule"),
@@ -2973,11 +2962,7 @@ mod tests {
             .into_iter()
             .filter(|a| a.contains("plan") || a.contains("candidate"))
             .collect();
-        assert_eq!(
-            calls,
-            ["prepare_plan", "apply_plan"],
-            "appels du cœur"
-        );
+        assert_eq!(calls, ["prepare_plan", "apply_plan"], "appels du cœur");
         assert_eq!(
             bench.core.commit_count(),
             2,
@@ -3118,7 +3103,8 @@ mod tests {
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
         // Only state data changes: neither ETag nor timestamp moves, but the data is read.
-        bench.core
+        bench
+            .core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "42"));
         let state = bench.send(get(BASE)).await;
         assert_eq!(
@@ -3133,11 +3119,7 @@ mod tests {
             Some(etag_top1.as_str()),
             "ETag de la ressource"
         );
-        let v = value_json(
-            &bench
-                .send(get("/restconf/data/ex:top/etat/compteur"))
-                .await,
-        );
+        let v = value_json(&bench.send(get("/restconf/data/ex:top/etat/compteur")).await);
         assert_eq!(member(&v, "compteur").and_then(Value::as_u64), Some(42));
         r
     }
@@ -3158,7 +3140,8 @@ mod tests {
         assert_eq!(header(&r2, "ETag"), Some(etag.as_str()));
         assert_eq!(header(&r2, "Last-Modified"), Some(modified.as_str()));
         // A configuration write: the ETag is kept up to date and returned in the read response.
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/nom", "autre-nom"));
         let r3 = bench.send(get(BASE)).await;
         let etag3 = header(&r3, "ETag").unwrap_or_default().to_owned();
@@ -3186,7 +3169,8 @@ mod tests {
             .to_owned();
         assert!(!e0.is_empty() && !d0.is_empty());
         // A configuration descendant changes: the ancestor's ETag changes (and that of the datastore).
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let e1 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
@@ -3204,7 +3188,8 @@ mod tests {
         assert_ne!(d1, d0, "ETag du datastore");
         assert!(!f1.is_empty(), "ETag de la ressource modifiée");
         // An even deeper descendant.
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/paire[k1='a'][k2='b']/val", "profond"));
         let e2 = header(&bench.send(get("/restconf/data/ex:top")).await, "ETag")
             .unwrap_or_default()
@@ -3335,9 +3320,7 @@ mod tests {
 
     async fn verify_get_resource_operation_405() -> RestconfResponse {
         let bench = Bench::new();
-        let r = bench
-            .send(get("/restconf/operations/ex:redemarrer"))
-            .await;
+        let r = bench.send(get("/restconf/operations/ex:redemarrer")).await;
         require_error(&r, 405, "operation-not-supported");
         assert!(
             permitted_methods(&r).contains(&"POST".to_owned()),
@@ -3382,7 +3365,8 @@ mod tests {
         let ds0 = date(&bench.send(get(BASE)).await);
         assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
         // A configuration descendant changes (next commit, one hour later).
-        bench.core
+        bench
+            .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
         assert_ne!(ds1, ds0, "le datastore a été modifié");
@@ -3394,13 +3378,11 @@ mod tests {
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
         // Only a state data item changes: no timestamp moves.
-        bench.core
+        bench
+            .core
             .modify_state(|a| set(a, "/ex:top/etat/compteur", "9"));
         assert_eq!(date(&bench.send(get(BASE)).await), ds1);
-        assert_eq!(
-            date(&bench.send(get("/restconf/data/ex:top")).await),
-            top1
-        );
+        assert_eq!(date(&bench.send(get("/restconf/data/ex:top")).await), top1);
         assert_eq!(
             date(&bench.send(get("/restconf/data/ex:top/simple=a")).await),
             entree1
@@ -3838,28 +3820,33 @@ mod tests {
             bench.send(get("/restconf/data/ex:top")).await,
             bench.send(get(BASE)).await,
             bench.send(request(HttpMethod::Options, BASE)).await,
-            bench.send(request(HttpMethod::Head, "/restconf/data/ex:top"))
+            bench
+                .send(request(HttpMethod::Head, "/restconf/data/ex:top"))
                 .await,
-            bench.send(
-                request(HttpMethod::Post, "/restconf/data/ex:top")
-                    .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Put, "/restconf/data/ex:top/nom")
-                    .with_json(r#"{"ex:nom":"z"}"#),
-            )
-            .await,
-            bench.send(
-                request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
-                    .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
-            )
-            .await,
-            bench.send(request(
-                HttpMethod::Delete,
-                "/restconf/data/ex:top/simple=b",
-            ))
-            .await,
+            bench
+                .send(
+                    request(HttpMethod::Post, "/restconf/data/ex:top")
+                        .with_json(r#"{"ex:simple":[{"id":"n"}]}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Put, "/restconf/data/ex:top/nom")
+                        .with_json(r#"{"ex:nom":"z"}"#),
+                )
+                .await,
+            bench
+                .send(
+                    request(HttpMethod::Patch, "/restconf/data/ex:top/simple=a")
+                        .with_json(r#"{"ex:simple":[{"id":"a","note":"z"}]}"#),
+                )
+                .await,
+            bench
+                .send(request(
+                    HttpMethod::Delete,
+                    "/restconf/data/ex:top/simple=b",
+                ))
+                .await,
         ];
         for r in &responses {
             assert!(
@@ -4306,10 +4293,7 @@ mod tests {
         for (request, expected) in case {
             let bench = Bench::new();
             let r = bench
-                .send(post(
-                    &format!("/restconf/data/ex:top?{request}"),
-                    NEW_ENTRY,
-                ))
+                .send(post(&format!("/restconf/data/ex:top?{request}"), NEW_ENTRY))
                 .await;
             require_status(&r, 201);
             assert_eq!(order_ids(&bench).await, expected, "{request}");
@@ -4317,9 +4301,7 @@ mod tests {
         // Without `insert`, the entry is appended to the end of a user-ordered list.
         let bench = Bench::new();
         require_status(
-            &bench
-                .send(post("/restconf/data/ex:top", NEW_ENTRY))
-                .await,
+            &bench.send(post("/restconf/data/ex:top", NEW_ENTRY)).await,
             201,
         );
         assert_eq!(order_ids(&bench).await, ["x", "y", "n"]);
@@ -4348,11 +4330,9 @@ mod tests {
             assert_eq!(order_ids(&bench).await, expected, "{request}");
         }
         let bench = Bench::new();
-        bench.send(put(
-            "/restconf/data/ex:top/ordre=n?insert=first",
-            NEW_ENTRY,
-        ))
-        .await
+        bench
+            .send(put("/restconf/data/ex:top/ordre=n?insert=first", NEW_ENTRY))
+            .await
     }
 
     // ------------------------------------------------------------------ YANG library (§1.3, §10)
@@ -4510,7 +4490,10 @@ mod tests {
             })
             .await;
             assert!(reading.is_ok(), "{name} : pas de réponse dans les 10 s");
-            assert!(received.len() >= 7, "{name} : alerte attendue, reçu {received:?}");
+            assert!(
+                received.len() >= 7,
+                "{name} : alerte attendue, reçu {received:?}"
+            );
             assert_eq!(received[0], 0x15, "{name} : enregistrement d'alerte");
             assert_eq!(received[6], 70, "{name} : alerte protocol_version");
         }
@@ -4539,10 +4522,7 @@ mod tests {
         let mut received = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut received)).await;
         let text = String::from_utf8_lossy(&received);
-        assert!(
-            !text.contains("HTTP/1.1"),
-            "aucune réponse HTTP : {text:?}"
-        );
+        assert!(!text.contains("HTTP/1.1"), "aucune réponse HTTP : {text:?}");
         assert!(!text.contains("coeur"), "aucune donnée : {text:?}");
         assert_eq!(bench.core.commit_count(), 1);
         // Control: the same request over TLS is served.
@@ -4673,7 +4653,8 @@ mod tests {
             test_address(),
             Listener::Restconf,
         );
-        bench.core
+        bench
+            .core
             .history_log(&identity, 1)
             .await
             .unwrap_or_else(|e| panic!("historique : {e:?}"))
@@ -4792,7 +4773,11 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("HTTPS : {e}"));
         assert_eq!(r.status, 401, "{}", r.body);
-        assert!(r.in_headers.contains("WWW-Authenticate"), "{}", r.in_headers);
+        assert!(
+            r.in_headers.contains("WWW-Authenticate"),
+            "{}",
+            r.in_headers
+        );
     }
 
     // ------------------------------------------------------------------ discovery
@@ -4843,7 +4828,11 @@ mod tests {
         );
         // In XML: element `restconf` in the namespace of `ietf-restconf`.
         let r = bench
-            .send(get("/restconf").without_header("Accept").header("Accept", XML))
+            .send(
+                get("/restconf")
+                    .without_header("Accept")
+                    .header("Accept", XML),
+            )
             .await;
         require_status(&r, 200);
         assert!(
@@ -4926,7 +4915,8 @@ mod tests {
         require_status(&r, 204);
         assert!(r.body.is_empty(), "RPC sans sortie : aucun corps");
         assert_eq!(
-            bench.core
+            bench
+                .core
                 .calls()
                 .iter()
                 .filter(|a| a.as_str() == "operation /ex:redemarrer")
@@ -5025,10 +5015,7 @@ mod tests {
     async fn rfc8040_3_6_3_must_1() {
         let bench = Bench::new();
         let r = bench
-            .send(request(
-                HttpMethod::Post,
-                "/restconf/operations/ex:echouer",
-            ))
+            .send(request(HttpMethod::Post, "/restconf/operations/ex:echouer"))
             .await;
         require_error(&r, 500, "operation-failed");
         let error = json_error(&r);
@@ -5254,11 +5241,17 @@ mod tests {
         let bench = Bench::new();
         // `config`: without the state nodes.
         let top = top_json(&bench, "?content=config").await;
-        assert!(has_member(&top, "nom") && !has_member(&top, "etat"), "{top}");
+        assert!(
+            has_member(&top, "nom") && !has_member(&top, "etat"),
+            "{top}"
+        );
         // `nonconfig`: state only.
         let top = top_json(&bench, "?content=nonconfig").await;
         assert!(has_member(&top, "etat"), "{top}");
-        assert!(!has_member(&top, "nom") && !has_member(&top, "simple"), "{top}");
+        assert!(
+            !has_member(&top, "nom") && !has_member(&top, "simple"),
+            "{top}"
+        );
         // `all` and without parameter: both.
         for request in ["?content=all", ""] {
             let top = top_json(&bench, request).await;
@@ -5281,10 +5274,7 @@ mod tests {
             "point=/restconf/data/ex:top/ordre=x",
         ] {
             let r = bench
-                .send(post(
-                    &format!("/restconf/data/ex:top?{request}"),
-                    NEW_ENTRY,
-                ))
+                .send(post(&format!("/restconf/data/ex:top?{request}"), NEW_ENTRY))
                 .await;
             require_error(&r, 400, "invalid-value");
         }
@@ -5492,9 +5482,7 @@ mod tests {
         let bench = Bench::new();
         for value in ["autre", "", "TRIM", "report_all"] {
             let r = bench
-                .send(get(&format!(
-                    "/restconf/data/ex:top?with-defaults={value}"
-                )))
+                .send(get(&format!("/restconf/data/ex:top?with-defaults={value}")))
                 .await;
             require_error(&r, 400, "invalid-value");
         }
@@ -5562,7 +5550,10 @@ mod tests {
         // Values encoded in `%xx`: decoded once.
         let top = top_json(&bench, "?fields=n%6Fm").await;
         assert_eq!(top["nom"], serde_json::json!("coeur"), "{top}");
-        assert!(!has_member(&top, "simple"), "seul `nom` est demandé : {top}");
+        assert!(
+            !has_member(&top, "simple"),
+            "seul `nom` est demandé : {top}"
+        );
         let top = top_json(&bench, "?depth=%31").await;
         assert!(has_member(&top, "nom"), "{top}");
         let top = top_json(&bench, "?with-defaults=tr%69m").await;
@@ -5639,7 +5630,11 @@ mod tests {
             .filter(|c| c.starts_with("urn:ietf:params:restconf:capability:defaults:1.0"))
             .collect();
         assert_eq!(defaults.len(), 1, "{announced_items:?}");
-        assert!(defaults[0].contains("basic-mode=explicit"), "{}", defaults[0]);
+        assert!(
+            defaults[0].contains("basic-mode=explicit"),
+            "{}",
+            defaults[0]
+        );
     }
 
     // exigence: RFC8040-9.1.2-MUST-6

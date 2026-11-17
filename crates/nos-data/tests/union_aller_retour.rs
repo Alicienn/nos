@@ -4,15 +4,15 @@ use std::fmt::Write as FmtWrite;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_json::{
     JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_json, encoder_json,
 };
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
 use nos_data::diff::{ChangeKind, diff};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const YANG: &str = r#"
 module t-union {
@@ -51,11 +51,10 @@ module t-union {
 "#;
 
 fn context() -> Arc<YangContext> {
-    let builder =
-        match ContextBuilder::new().add_module_text(YANG, FormatSource::Yang) {
-            Ok(builder) => builder,
-            Err(error) => panic!("module YANG de test invalide : {error}"),
-        };
+    let builder = match ContextBuilder::new().add_module_text(YANG, FormatSource::Yang) {
+        Ok(builder) => builder,
+        Err(error) => panic!("module YANG de test invalide : {error}"),
+    };
     match builder.compile() {
         Ok(context) => Arc::new(context),
         Err(error) => panic!("schéma YANG de test invalide : {error}"),
@@ -90,8 +89,7 @@ fn path(text: &str) -> DataPath {
 
 fn entry_count(tree: &DataTree, parent_path: &str, list_name: &str) -> Option<usize> {
     Some(
-        tree
-            .obtain(&path(parent_path))?
+        tree.obtain(&path(parent_path))?
             .children()
             .into_iter()
             .filter(|child| child.name() == list_name)
@@ -134,7 +132,8 @@ fn key_union_recognizes_same_entry_after_reread_xml() {
 
     assert!(diff(&json, &reread).expect("diff valide").is_empty());
     assert!(
-        reread.obtain(&path("/t-union:racine/entree[cle='42']"))
+        reread
+            .obtain(&path("/t-union:racine/entree[cle='42']"))
             .is_some()
     );
 }
@@ -198,7 +197,11 @@ fn join_system_union_normalizes_keys_and_detects_creation() {
     let reread = read_xml(&ctx, &xml);
 
     assert!(diff(&json, &reread).expect("diff valide").is_empty());
-    assert!(diff(&reread, &json).expect("diff inverse valide").is_empty());
+    assert!(
+        diff(&reread, &json)
+            .expect("diff inverse valide")
+            .is_empty()
+    );
 
     let with_creation = read_json(
         &ctx,
@@ -258,16 +261,14 @@ fn relocation_user_by_alias_keeps_one_id_and_allows_reinsertion() {
     let container = path("/t-union:racine");
     let entry = path("/t-union:racine/entree-utilisateur[cle='42']");
 
-    tree
-        .place(&entry, nos_data::tree::Position::First)
+    tree.place(&entry, nos_data::tree::Position::First)
         .expect("déplacement par alias");
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),
         Some(2)
     );
     assert_eq!(
-        tree
-            .obtain(&container)
+        tree.obtain(&container)
             .map(|view| view.children().first().map(|child| child.path())),
         Some(Some(entry.clone()))
     );
@@ -293,7 +294,11 @@ fn union_nested_uint8_against_string_and_import_by_alias() {
     );
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
-    assert!(diff(&json, &reread).expect("diff union imbriquée").is_empty());
+    assert!(
+        diff(&json, &reread)
+            .expect("diff union imbriquée")
+            .is_empty()
+    );
 
     let mut merge = read_json(
         &ctx,
@@ -309,10 +314,7 @@ fn union_nested_uint8_against_string_and_import_by_alias() {
     merge
         .graft(&path("/t-union:racine/entree[cle='42']"), source_entry)
         .expect("import par alias");
-    assert_eq!(
-        entry_count(&merge, "/t-union:racine", "entree"),
-        Some(1)
-    );
+    assert_eq!(entry_count(&merge, "/t-union:racine", "entree"), Some(1));
 }
 
 #[test]
@@ -335,7 +337,9 @@ fn decode_list_union_fifty_thousand_entries_guards_all_keys() {
     let decoding_start = Instant::now();
     let tree = read_json(&ctx, &json);
     let decoding_duration = decoding_start.elapsed();
-    eprintln!("JSON {count} clés: génération {generation_duration:?}, décodage {decoding_duration:?}");
+    eprintln!(
+        "JSON {count} clés: génération {generation_duration:?}, décodage {decoding_duration:?}"
+    );
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),
         Some(count)

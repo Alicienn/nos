@@ -90,16 +90,16 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 
-use nos_yang::context::{YangContext, SchemaNodeId};
-use nos_yang::schema::{NodeKind, TypeKind, NodeSchema};
+use nos_yang::context::{SchemaNodeId, YangContext};
+use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 
-use crate::tree::{DataTree, NodeView};
-use crate::path::{DataPath, Step, Predicate};
 use crate::codec_xml::{ElementIgnore, Unknowns};
 use crate::defaults::DefaultMode;
 use crate::errors::DataError;
-use crate::value::DataValue;
+use crate::path::{DataPath, Predicate, Step};
+use crate::tree::{DataTree, NodeView};
 use crate::validation::Scope;
+use crate::value::DataValue;
 
 /// JSON syntax tree specific to the decoder: the objects are ordered and the numbers
 /// stay lexical, so as to lose neither integer precision nor decimal representation.
@@ -263,7 +263,11 @@ impl<'a> JsonValue<'a> {
             ),
             Self::Array(values) => format!(
                 "[{}]",
-                values.iter().map(Self::rendered).collect::<Vec<_>>().join(",")
+                values
+                    .iter()
+                    .map(Self::rendered)
+                    .collect::<Vec<_>>()
+                    .join(",")
             ),
             Self::String(s) => json_string(s),
             Self::Number(n) => n.to_string(),
@@ -937,8 +941,7 @@ pub fn decode_json_detailed(
             .get("ietf-restconf:data")
             .is_some_and(JsonValue::is_object);
     let mut document = if wrapped {
-        root
-            .as_object_mut()
+        root.as_object_mut()
             .and_then(|m| m.remove("ietf-restconf:data"))
             .unwrap_or(JsonValue::Null)
     } else {
@@ -992,10 +995,10 @@ pub fn decode_json_detailed(
                         path: DataPath::root().join(Step::simple(module, local)),
                     });
                 };
-                let path = DataPath::root()
-                    .join(Step::simple(Some(sibling.module()), sibling.name()));
+                let path =
+                    DataPath::root().join(Step::simple(Some(sibling.module()), sibling.name()));
                 if !meta_views.insert(sibling.id()) {
-                    return Err(DataError::DuplicatedItem { path: path });
+                    return Err(DataError::DuplicatedItem { path });
                 }
                 match sibling.kind() {
                     NodeKind::Leaf => {
@@ -1093,7 +1096,7 @@ pub fn decode_json_detailed(
         let path = DataPath::root().join(Step::simple(Some(node.module()), node.name()));
         let value_key = format!("{}:{}", node.module(), node.name());
         let Some(root_value) = data.get(&value_key) else {
-            return Err(DataError::UnknownPath { path: path });
+            return Err(DataError::UnknownPath { path });
         };
         if node.kind() == NodeKind::Leaf && marked {
             if let Some(value) = tree.obtain(&path).and_then(|v| v.value()).cloned() {
@@ -1104,9 +1107,7 @@ pub fn decode_json_detailed(
         } else if node.kind() == NodeKind::LeavesList {
             let values = root_value
                 .as_array()
-                .ok_or_else(|| DataError::UnknownPath {
-                    path: path.clone(),
-                })?;
+                .ok_or_else(|| DataError::UnknownPath { path: path.clone() })?;
             let tags = mark
                 .as_array()
                 .ok_or_else(|| kind(&path, "tableau parallèle de métadonnées attendu"))?;
@@ -1157,12 +1158,11 @@ fn wrap_context<'a>(
         Some(x) => x,
         None => return Err(kind(&DataPath::root(), "un membre est attendu")),
     };
-    let (modu, local) =
-        received
-            .split_once(':')
-            .ok_or_else(|| DataError::UnknownNamespace {
-                space: String::new(),
-            })?;
+    let (modu, local) = received
+        .split_once(':')
+        .ok_or_else(|| DataError::UnknownNamespace {
+            space: String::new(),
+        })?;
     let steps = path.steps();
     if resource && steps.is_empty() {
         return Err(kind(path, "le chemin racine ne désigne aucun nœud"));
@@ -1177,17 +1177,13 @@ fn wrap_context<'a>(
     } else {
         Some(
             ctx.node(&schema_path(steps, target_index - 1))
-                .map_err(|_| DataError::UnknownPath {
-                    path: path.clone(),
-                })?,
+                .map_err(|_| DataError::UnknownPath { path: path.clone() })?,
         )
     };
     let target = if resource {
         Some(
             ctx.node(&schema_path(steps, steps.len() - 1))
-                .map_err(|_| DataError::UnknownPath {
-                    path: path.clone(),
-                })?,
+                .map_err(|_| DataError::UnknownPath { path: path.clone() })?,
         )
     } else if target_index == 0 {
         ctx.roots()
@@ -1197,14 +1193,10 @@ fn wrap_context<'a>(
         parent_schema.and_then(|p| p.child(Some(modu), local))
     };
     let Some(target) = target else {
-        return Err(DataError::UnknownPath {
-            path: path.clone(),
-        });
+        return Err(DataError::UnknownPath { path: path.clone() });
     };
     if target.module() != modu || target.name() != local {
-        return Err(DataError::UnknownPath {
-            path: path.clone(),
-        });
+        return Err(DataError::UnknownPath { path: path.clone() });
     }
     let singleton = Some(target);
     if matches!(
@@ -1225,9 +1217,7 @@ fn wrap_context<'a>(
             for (k, v) in expected {
                 let list = ctx
                     .node(&schema_path(steps, steps.len() - 1))
-                    .map_err(|_| DataError::UnknownPath {
-                        path: path.clone(),
-                    })?;
+                    .map_err(|_| DataError::UnknownPath { path: path.clone() })?;
                 let key = list.keys().into_iter().find(|key| key.name() == k);
                 let canonical = if let Some(key) = key {
                     let key_value = item
@@ -1262,9 +1252,7 @@ fn wrap_context<'a>(
         if resource && let Predicate::DataValue(expected) = &steps[steps.len() - 1].predicate {
             let typed = ctx
                 .node(&schema_path(steps, steps.len() - 1))
-                .map_err(|_| DataError::UnknownPath {
-                    path: path.clone(),
-                })?;
+                .map_err(|_| DataError::UnknownPath { path: path.clone() })?;
             let received = items
                 .first()
                 .ok_or_else(|| kind(path, "valeur de liste de feuilles absente"))?;
@@ -1282,9 +1270,7 @@ fn wrap_context<'a>(
     } else if resource && let Predicate::DataValue(expected) = &steps[steps.len() - 1].predicate {
         let typed = ctx
             .node(&schema_path(steps, steps.len() - 1))
-            .map_err(|_| DataError::UnknownPath {
-                path: path.clone(),
-            })?;
+            .map_err(|_| DataError::UnknownPath { path: path.clone() })?;
         let actual = scalar(ctx, typed, &value, path)?.canonical_form();
         let expected_canonical = DataValue::from_lexical(typed, expected)?.canonical_form();
         if actual != expected_canonical {
@@ -1321,19 +1307,15 @@ fn wrap_context<'a>(
                 JsonValue::Object(obj) => obj,
                 _ => JsonObject::default(),
             };
-            let list =
-                ctx.node(&schema_path(steps, idx))
-                    .map_err(|_| DataError::UnknownPath {
-                        path: path.clone(),
-                    })?;
+            let list = ctx
+                .node(&schema_path(steps, idx))
+                .map_err(|_| DataError::UnknownPath { path: path.clone() })?;
             for (k, v) in keys {
                 let key = list
                     .keys()
                     .into_iter()
                     .find(|key| key.name() == k)
-                    .ok_or_else(|| DataError::UnknownPath {
-                        path: path.clone(),
-                    })?;
+                    .ok_or_else(|| DataError::UnknownPath { path: path.clone() })?;
                 let typed = DataValue::from_lexical(key, v)?;
                 let json = json_scalar_owned(&typed);
                 ent.insert(k.clone(), json);
@@ -1493,14 +1475,10 @@ pub fn encode_json_target(
         DefaultMode::Explicit => tree,
     };
     let Some(n) = source.obtain(path) else {
-        return Err(DataError::UnknownPath {
-            path: path.clone(),
-        });
+        return Err(DataError::UnknownPath { path: path.clone() });
     };
     if options.scope == Scope::Config && !n.schema().is_config() {
-        return Err(DataError::NodeNotConfig {
-            path: path.clone(),
-        });
+        return Err(DataError::NodeNotConfig { path: path.clone() });
     }
     if !include(&n, options) {
         return Ok("{}".to_owned());
@@ -1568,10 +1546,7 @@ pub fn decoder_operation_json(
         JsonDecodingContext::OperationEntry(p) => (p, OperationDirection::Entry),
         JsonDecodingContext::OperationOutput(p) => (p, OperationDirection::Output),
         _ => {
-            return Err(kind(
-                &DataPath::root(),
-                "contexte d'opération attendu",
-            ));
+            return Err(kind(&DataPath::root(), "contexte d'opération attendu"));
         }
     };
     let text = prepare_json(bytes, options)?;
@@ -1639,8 +1614,7 @@ pub fn decoder_operation_json(
                 continue;
             }
             return Err(DataError::UnknownPath {
-                path: operation
-                    .join(Step::simple(module.or(Some(schema_body.module())), local)),
+                path: operation.join(Step::simple(module.or(Some(schema_body.module())), local)),
             });
         };
         if !consumed.insert(child.id()) {
@@ -1716,13 +1690,17 @@ fn decode_operation_nodes(
             value: scalar(ctx, n, v, &cur_path)?,
         }]),
         NodeKind::LeavesList => {
-            let arr = v.as_array().ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
+            let arr = v
+                .as_array()
+                .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
             let mut nodes = Vec::new();
             let mut seen_values = HashSet::new();
             for x in arr {
                 let val = scalar(ctx, n, x, &cur_path)?;
                 if !seen_values.insert(val.clone()) {
-                    return Err(DataError::DuplicatedItem { path: cur_path.clone() });
+                    return Err(DataError::DuplicatedItem {
+                        path: cur_path.clone(),
+                    });
                 }
                 nodes.push(NodeOperation::ListLeaf {
                     node: n.id(),
@@ -1732,7 +1710,9 @@ fn decode_operation_nodes(
             Ok(nodes)
         }
         NodeKind::List => {
-            let arr = v.as_array().ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
+            let arr = v
+                .as_array()
+                .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
             let mut out = Vec::new();
             let mut seen_entries = HashSet::new();
             for item in arr {
@@ -1746,7 +1726,9 @@ fn decode_operation_nodes(
                             .get(&format!("{}:{}", key.module(), key.name()))
                             .is_some()
                     {
-                        return Err(DataError::DuplicatedItem { path: cur_path.clone() });
+                        return Err(DataError::DuplicatedItem {
+                            path: cur_path.clone(),
+                        });
                     }
                     let x = obj
                         .get(key.name())
@@ -1762,7 +1744,9 @@ fn decode_operation_nodes(
                     .map(|(id, value)| (*id, value.canonical_form()))
                     .collect::<Vec<_>>();
                 if !seen_entries.insert(entry_key) {
-                    return Err(DataError::DuplicatedItem { path: cur_path.clone() });
+                    return Err(DataError::DuplicatedItem {
+                        path: cur_path.clone(),
+                    });
                 }
                 let mut children = Vec::new();
                 let mut seen_children = HashSet::new();
@@ -1801,14 +1785,16 @@ fn decode_operation_nodes(
                 }
                 out.push(NodeOperation::List {
                     node: n.id(),
-                    keys: keys,
-                    children: children,
+                    keys,
+                    children,
                 });
             }
             Ok(out)
         }
         NodeKind::Container { .. } | NodeKind::Entry | NodeKind::Output => {
-            let obj = v.as_object().ok_or_else(|| kind(&cur_path, "objet attendu"))?;
+            let obj = v
+                .as_object()
+                .ok_or_else(|| kind(&cur_path, "objet attendu"))?;
             let mut children = Vec::new();
             let mut seen_children = HashSet::new();
             for (k, x) in obj {
@@ -1860,11 +1846,9 @@ fn operation_node_json(
         | NodeOperation::Container { node, .. }
         | NodeOperation::List { node, .. } => *node,
     };
-    let s = ctx
-        .node_by_id(id)
-        .ok_or_else(|| DataError::UnknownPath {
-            path: DataPath::root(),
-        })?;
+    let s = ctx.node_by_id(id).ok_or_else(|| DataError::UnknownPath {
+        path: DataPath::root(),
+    })?;
     let name = if s.module() == parent_module {
         s.name().to_owned()
     } else {
@@ -1883,11 +1867,9 @@ fn operation_node_json(
         NodeOperation::List { keys, children, .. } => {
             let mut fields = Vec::new();
             for (id, val) in keys {
-                let key = ctx
-                    .node_by_id(*id)
-                    .ok_or_else(|| DataError::UnknownPath {
-                        path: DataPath::root(),
-                    })?;
+                let key = ctx.node_by_id(*id).ok_or_else(|| DataError::UnknownPath {
+                    path: DataPath::root(),
+                })?;
                 fields.push((key.name().to_owned(), scalar_json(val)));
             }
             fields.extend(operation_nodes_json(
@@ -1987,17 +1969,14 @@ fn operation_node_id(n: &NodeOperation) -> SchemaNodeId {
     }
 }
 
-fn prepare_json<'a>(
-    bytes: &'a [u8],
-    options: &JsonDecodingOptions,
-) -> Result<&'a str, DataError> {
+fn prepare_json<'a>(bytes: &'a [u8], options: &JsonDecodingOptions) -> Result<&'a str, DataError> {
     if bytes.len() > options.max_size {
         return Err(DataError::ExcessiveSize {
             limit: options.max_size,
         });
     }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|e| json_err(bytes, e.valid_up_to(), e.to_string()))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| json_err(bytes, e.valid_up_to(), e.to_string()))?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
@@ -2011,9 +1990,7 @@ fn parse_json<'a>(
     match JsonParser::parse(text.as_bytes(), limit) {
         Ok(value) => Ok(value),
         Err(ParseJsonError::Depth) => Err(DataError::ExcessiveDepth { limit }),
-        Err(ParseJsonError::TooManyValues) => {
-            Err(DataError::ExcessiveSize { limit: text.len() })
-        }
+        Err(ParseJsonError::TooManyValues) => Err(DataError::ExcessiveSize { limit: text.len() }),
         Err(error) => Err(parse_json_error(error, text.as_bytes())),
     }
 }
@@ -2021,9 +1998,7 @@ fn parse_json<'a>(
 fn parse_json_error(error: ParseJsonError, bytes: &[u8]) -> DataError {
     match error {
         ParseJsonError::Depth => DataError::ExcessiveDepth { limit: 256 },
-        ParseJsonError::TooManyValues => DataError::ExcessiveSize {
-            limit: bytes.len(),
-        },
+        ParseJsonError::TooManyValues => DataError::ExcessiveSize { limit: bytes.len() },
         ParseJsonError::Duplicate(name, parents) => DataError::DuplicateJsonMember {
             path: parent_paths(&parents),
             name,
@@ -2192,9 +2167,7 @@ fn decode_node(
                     let sibling_path =
                         cur_path.join(Step::simple(Some(sibling.module()), sibling.name()));
                     if !metadata_seen.insert(sibling.id()) {
-                        return Err(DataError::DuplicatedItem {
-                            path: sibling_path,
-                        });
+                        return Err(DataError::DuplicatedItem { path: sibling_path });
                     }
                     match sibling.kind() {
                         NodeKind::Leaf => {
@@ -2244,7 +2217,12 @@ fn decode_node(
                                 x.clone(),
                             ));
                         }
-                        _ => return Err(kind(&cur_path, "métadonnée sur ce genre non prise en charge")),
+                        _ => {
+                            return Err(kind(
+                                &cur_path,
+                                "métadonnée sur ce genre non prise en charge",
+                            ));
+                        }
                     }
                     continue;
                 }
@@ -2303,9 +2281,9 @@ fn decode_node(
                     let values = value
                         .as_array()
                         .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
-                    let tags = mark
-                        .as_array()
-                        .ok_or_else(|| kind(&cur_path, "tableau parallèle de métadonnées attendu"))?;
+                    let tags = mark.as_array().ok_or_else(|| {
+                        kind(&cur_path, "tableau parallèle de métadonnées attendu")
+                    })?;
                     if values.len() != tags.len() {
                         return Err(kind(
                             &cur_path,
@@ -2365,10 +2343,7 @@ fn decode_node(
                     return Err(DataError::DuplicatedItem { path: entry });
                 }
                 for (k, val) in &keyvals {
-                    a.define_leaf(
-                        &entry.join(Step::simple(Some(n.module()), k)),
-                        val.clone(),
-                    )?;
+                    a.define_leaf(&entry.join(Step::simple(Some(n.module()), k)), val.clone())?;
                 }
                 let mut entry_marks = HashSet::new();
                 let mut entry_list_marks = Vec::new();
@@ -2441,7 +2416,9 @@ fn decode_node(
                             })?;
                             let data = obj
                                 .get(child.name())
-                                .or_else(|| obj.get(&format!("{}:{}", child.module(), child.name())))
+                                .or_else(|| {
+                                    obj.get(&format!("{}:{}", child.module(), child.name()))
+                                })
                                 .and_then(JsonValue::as_array)
                                 .ok_or_else(|| kind(&entry, "tableau de valeurs attendu"))?;
                             if tags.len() != data.len() {
@@ -2463,8 +2440,7 @@ fn decode_node(
                                 let mut ignored_metadata = Vec::new();
                                 verify_meta_extra(
                                     tag,
-                                    &entry
-                                        .join(Step::simple(Some(child.module()), child.name())),
+                                    &entry.join(Step::simple(Some(child.module()), child.name())),
                                     o,
                                     &mut ignored_metadata,
                                 )?;
@@ -2585,7 +2561,8 @@ fn decode_node(
                         && let Some(values) = x.as_array()
                     {
                         for (value, tag) in values.iter().zip(tags) {
-                            if tag.as_object().is_some() && metadata_flag(tag, &entry, child.name())?
+                            if tag.as_object().is_some()
+                                && metadata_flag(tag, &entry, child.name())?
                             {
                                 let typed = scalar(a.schema(), child, value, &entry)?;
                                 let p = entry.join(Step::new_value(
@@ -2646,11 +2623,7 @@ fn kind(c: &DataPath, r: &str) -> DataError {
         reason: r.to_owned(),
     }
 }
-fn metadata_flag(
-    v: &JsonValue,
-    path: &DataPath,
-    attribute: &str,
-) -> Result<bool, DataError> {
+fn metadata_flag(v: &JsonValue, path: &DataPath, attribute: &str) -> Result<bool, DataError> {
     let Some(meta) = v.as_object() else {
         return Err(kind(path, "objet de métadonnées attendu"));
     };
@@ -2727,10 +2700,7 @@ fn scalar(
     c: &DataPath,
 ) -> Result<DataValue, DataError> {
     let leaf_type = n.leaf_type();
-    if let Some(union) = leaf_type
-        .as_ref()
-        .filter(|t| t.kind() == TypeKind::Union)
-    {
+    if let Some(union) = leaf_type.as_ref().filter(|t| t.kind() == TypeKind::Union) {
         return scalar_union(ctx, n, v, c, union.union_members());
     }
     let leafref_target = leaf_type
@@ -3144,15 +3114,15 @@ fn render_object(m: &[(String, String)], out: &mut String, indent: Option<u8>, d
 #[cfg(test)]
 mod tests {
     use super::{
-        JsonParser, JsonDecodingContext, JsonObject, JsonValue, JsonDecodingOptions,
-        JsonEncodingOptions, OperationDirection, parse_json, decode_json_detailed,
-        decoder_operation_json, encoder_json, encode_json_target, encoder_operation_json, json_err,
-        json_string,
+        JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, JsonObject, JsonParser,
+        JsonValue, OperationDirection, decode_json_detailed, decoder_operation_json,
+        encode_json_target, encoder_json, encoder_operation_json, json_err, json_string,
+        parse_json,
     };
-    use crate::path::DataPath;
     use crate::codec_xml::Unknowns;
     use crate::defaults::DefaultMode;
     use crate::errors::DataError;
+    use crate::path::DataPath;
     use nos_yang::context::{ContextBuilder, FormatSource};
     use std::borrow::Cow;
     use std::fmt::Write as _;
@@ -3610,8 +3580,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            decoder_operation_json(&schema, br#"{}"#, &JsonDecodingContext::Data, &opts)
-                .is_err()
+            decoder_operation_json(&schema, br#"{}"#, &JsonDecodingContext::Data, &opts).is_err()
         );
     }
 
@@ -3696,9 +3665,8 @@ mod tests {
             ..JsonDecodingOptions::default()
         };
         let input = br#"{"@ordre:defaulted":{"ietf-netconf-with-defaults:default":true},"ordre:defaulted":"x","@ordre:root-tags":[null],"ordre:root-tags":["tag"],"ordre:root":{"items":[{"k":1,"@ll":[null,{"ietf-netconf-with-defaults:default":true}],"ll":["a","b"]}]}}"#;
-        let (tree, _) =
-            decode_json_detailed(&schema, input, &JsonDecodingContext::Data, &options)
-                .expect("métadonnées RFC 7952");
+        let (tree, _) = decode_json_detailed(&schema, input, &JsonDecodingContext::Data, &options)
+            .expect("métadonnées RFC 7952");
         let output = encoder_json(
             &tree,
             &JsonEncodingOptions {
@@ -3993,13 +3961,9 @@ mod tests {
         );
 
         let string_json = br#"{"ordre:root":{"choice":"abc"}}"#;
-        let (tree, _) = decode_json_detailed(
-            &schema,
-            string_json,
-            &JsonDecodingContext::Data,
-            &options,
-        )
-        .expect("membre string valide");
+        let (tree, _) =
+            decode_json_detailed(&schema, string_json, &JsonDecodingContext::Data, &options)
+                .expect("membre string valide");
         assert_eq!(
             tree.obtain(&bool_path).and_then(|v| v.value()).cloned(),
             Some(crate::value::DataValue::Chain("abc".to_owned()))
@@ -4028,19 +3992,13 @@ mod tests {
         }
         let bad_string = br#"{"ordre:root":{"choice":"A1"}}"#;
         assert!(matches!(
-            decode_json_detailed(
-                &schema,
-                bad_string,
-                &JsonDecodingContext::Data,
-                &options
-            ),
+            decode_json_detailed(&schema, bad_string, &JsonDecodingContext::Data, &options),
             Err(DataError::InvalidValue { .. })
         ));
 
         let decimal = br#"{"ordre:root":{"decimal-choice":"1.25"}}"#;
-        let (_, _) =
-            decode_json_detailed(&schema, decimal, &JsonDecodingContext::Data, &options)
-                .expect("decimal64 en chaîne");
+        let (_, _) = decode_json_detailed(&schema, decimal, &JsonDecodingContext::Data, &options)
+            .expect("decimal64 en chaîne");
         let numeric_decimal = br#"{"ordre:root":{"decimal-choice":1.25}}"#;
         assert!(matches!(
             decode_json_detailed(

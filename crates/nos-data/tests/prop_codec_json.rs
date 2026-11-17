@@ -8,19 +8,18 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet, HashSet};
     use std::sync::{Arc, OnceLock};
 
-    use nos_data::tree::DataTree;
-    use nos_data::path::{DataPath, Step, Predicate};
     use nos_data::codec_json::{
-        JsonDecodingContext, EnvelopeJson, JsonDecodingOptions, JsonEncodingOptions,
-        decoder_json, decode_json_detailed, decoder_operation_json, encoder_json,
-        encode_json_to,
+        EnvelopeJson, JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions,
+        decode_json_detailed, decoder_json, decoder_operation_json, encode_json_to, encoder_json,
     };
-    use nos_data::codec_xml::{Unknowns, DecodingOptions, decoder_xml, encoder_xml};
+    use nos_data::codec_xml::{DecodingOptions, Unknowns, decoder_xml, encoder_xml};
     use nos_data::defaults::DefaultMode;
     use nos_data::errors::DataError;
-    use nos_data::value::DataValue;
+    use nos_data::path::{DataPath, Predicate, Step};
+    use nos_data::tree::DataTree;
     use nos_data::validation::Scope;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
+    use nos_data::value::DataValue;
+    use nos_yang::context::{ContextBuilder, FormatSource, Identity, YangContext};
     use proptest::prelude::*;
 
     const R: &str = "ex-reseau";
@@ -835,9 +834,7 @@ module ex-extra {
                 prop_assert!(READ_LABELS.contains(&err.netconf_label()));
             }
             for context in [
-                JsonDecodingContext::OperationEntry(
-                    DataPath::root().join(e(R, "redemarrer")),
-                ),
+                JsonDecodingContext::OperationEntry(DataPath::root().join(e(R, "redemarrer"))),
                 JsonDecodingContext::OperationOutput(ifc("eth0").join(e(R, "tester"))),
             ] {
                 if let Err(err) = decoder_operation_json(&ctx(), bytes, &context, &options) {

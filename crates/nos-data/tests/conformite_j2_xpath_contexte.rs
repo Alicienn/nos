@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use nos_data::tree::DataTree;
 use nos_data::path::DataPath;
-use nos_data::xpath::{XPathContext, Expression, Prefixes, XPathValue};
+use nos_data::tree::DataTree;
+use nos_data::xpath::{Expression, Prefixes, XPathContext, XPathValue};
 use nos_yang::context::{ContextBuilder, FormatSource};
 
 const MODULE: &str = r#"
@@ -56,10 +56,7 @@ fn evaluate(a: &DataTree, departure: &DataPath, text: &str) -> XPathValue {
         .with("cx", "ex-ctx")
         .with_current_module("ex-ctx");
     let c = XPathContext::new(a, departure);
-    ok(
-        ok(Expression::parse(text, &p), text).evaluate(&c),
-        text,
-    )
+    ok(ok(Expression::parse(text, &p), text).evaluate(&c), text)
 }
 
 fn chain(a: &DataTree, departure: &DataPath, text: &str) -> String {

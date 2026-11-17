@@ -765,8 +765,7 @@ fn resolve_leaf_list(
             ),
         }),
         Predicate::DataValue(text) => {
-            let value =
-                DataValue::from_lexical(node, text).map_err(|e| with_path(e, written()))?;
+            let value = DataValue::from_lexical(node, text).map_err(|e| with_path(e, written()))?;
             Ok((Predicate::DataValue(value.canonical_form()), vec![value]))
         }
     }
@@ -1183,7 +1182,10 @@ mod tests {
         assert_eq!(h1.name(), "h1");
         assert_eq!(predicate_text(&Predicate::NoneValue), "");
         assert_eq!(predicate_text(&key("k", "v")), "[k='v']");
-        assert_eq!(predicate_text(&Predicate::DataValue("v".to_owned())), "[.='v']");
+        assert_eq!(
+            predicate_text(&Predicate::DataValue("v".to_owned())),
+            "[.='v']"
+        );
     }
 
     // exigence: RFC7950-9.13-MUST-1

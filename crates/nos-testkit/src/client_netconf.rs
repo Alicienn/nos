@@ -15,10 +15,10 @@ use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use thiserror::Error;
 
-use crate::sim_netconf::{LogMessage, Direction, VersionBase};
+use crate::sim_netconf::{Direction, LogMessage, VersionBase};
 use crate::sim_store::{
-    Datastore, RpcError, XmlError, NS_NETCONF_BASE, NodeXml, OperationDefault, ErrorOption,
-    Severity,
+    Datastore, ErrorOption, NS_NETCONF_BASE, NodeXml, OperationDefault, RpcError, Severity,
+    XmlError,
 };
 
 /// End-of-message for base 1.0 (RFC 6242 §4.3).
@@ -134,9 +134,7 @@ impl ClientNetconf {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn connect(
-        parameters: ConnectionParameters,
-    ) -> Result<SessionNetconf, ClientError> {
+    pub async fn connect(parameters: ConnectionParameters) -> Result<SessionNetconf, ClientError> {
         let timeout = parameters.timeout;
         match tokio::time::timeout(timeout, establish(parameters)).await {
             Ok(outcome) => outcome,
@@ -383,7 +381,10 @@ impl SessionNetconf {
     /// # }
     /// ```
     pub async fn unlock(&mut self, ds: Datastore) -> Result<RpcResponse, ClientError> {
-        let content = format!("<unlock><target><{}/></target></unlock>", datastore_name(ds));
+        let content = format!(
+            "<unlock><target><{}/></target></unlock>",
+            datastore_name(ds)
+        );
         self.rpc(&content).await
     }
 
@@ -862,13 +863,12 @@ async fn authenticate(
             .await
             .map_err(|e| ssh_error(parameters, &e))?,
         Secret::PrivateKey(path) => {
-            let key = russh::keys::load_secret_key(path, None).map_err(|_| {
-                ClientError::Connection {
+            let key =
+                russh::keys::load_secret_key(path, None).map_err(|_| ClientError::Connection {
                     host: parameters.host.clone(),
                     port: parameters.port,
                     reason: "clé privée illisible".to_string(),
-                }
-            })?;
+                })?;
             let hash = handle
                 .best_supported_rsa_hash()
                 .await
@@ -907,7 +907,8 @@ fn connection_error(
     received_entry: Option<&str>,
     e: &russh::Error,
 ) -> ClientError {
-    if let (HostKeyPolicy::Fingerprint(expected_value), Some(received_entry)) = (&parameters.host_key, received_entry)
+    if let (HostKeyPolicy::Fingerprint(expected_value), Some(received_entry)) =
+        (&parameters.host_key, received_entry)
         && !fingerprint_accepted(&parameters.host_key, received_entry)
     {
         return ClientError::HostKeyRefused {
@@ -1124,10 +1125,7 @@ mod tests {
         for o in m.iter().take(m.len() - 1) {
             assert!(push(&mut d, &[*o]).is_empty());
         }
-        assert_eq!(
-            push(&mut d, &m[m.len() - 1..]),
-            vec!["<a/>x".to_string()]
-        );
+        assert_eq!(push(&mut d, &m[m.len() - 1..]), vec!["<a/>x".to_string()]);
     }
 
     #[test]
@@ -1225,7 +1223,10 @@ mod tests {
             VersionBase::V1_1.urn().to_string(),
         ];
         let everything = [VersionBase::V1_0, VersionBase::V1_1];
-        assert_eq!(choose_version(&everything, &two).unwrap(), VersionBase::V1_1);
+        assert_eq!(
+            choose_version(&everything, &two).unwrap(),
+            VersionBase::V1_1
+        );
         assert_eq!(
             choose_version(&[VersionBase::V1_0], &two).unwrap(),
             VersionBase::V1_0
@@ -1266,7 +1267,10 @@ mod tests {
             Err(ClientError::Xml(_))
         ));
         let bad_value = format!("<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error/></rpc-reply>");
-        assert!(matches!(read_response(&bad_value), Err(ClientError::Xml(_))));
+        assert!(matches!(
+            read_response(&bad_value),
+            Err(ClientError::Xml(_))
+        ));
     }
 
     #[test]

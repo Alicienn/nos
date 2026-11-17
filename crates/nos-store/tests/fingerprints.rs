@@ -13,18 +13,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use nos_data::tree::{DataTree, Position};
-use nos_data::path::{DataPath, Predicate};
 use nos_data::diff::diff;
 use nos_data::errors::DataError;
+use nos_data::path::{DataPath, Predicate};
+use nos_data::tree::{DataTree, Position};
 use nos_data::value::DataValue;
-use nos_store::fingerprints::{BranchFingerprint, branches_different, fingerprint_tree};
-use nos_store::errors::StorageError;
 use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Snapshot, Store, NewCommit,
-    CommitNumber, StoreOptions,
+    CommitNumber, DeviceChange, DeviceId, NewCommit, Snapshot, Store, StoreOptions, Timestamp,
 };
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_store::errors::StorageError;
+use nos_store::fingerprints::{BranchFingerprint, branches_different, fingerprint_tree};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use sha2::{Digest, Sha256};
 
 const EXAMPLE_ST: &str = r#"
@@ -279,11 +278,7 @@ fn fingerprint_change_local() {
     def(&mut after, &leaf("eth0", "description"), "a2");
 
     // The leaf, its ancestors and the root change.
-    for path in [
-        leaf("eth0", "description"),
-        iface("eth0"),
-        CONF.to_owned(),
-    ] {
+    for path in [leaf("eth0", "description"), iface("eth0"), CONF.to_owned()] {
         let e1 = exists(fp(&prior, &path), &path);
         let e2 = exists(fp(&after, &path), &path);
         assert_ne!(e1, e2, "{path} aurait dû changer");
@@ -437,15 +432,15 @@ fn fingerprint_text_format() {
     let text = e.to_string();
     assert_eq!(text.len(), 64);
     assert!(
-        text
-            .chars()
+        text.chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
     );
     // Exact round trip.
     let reread_entry: BranchFingerprint = succeeded(text.parse(), "relecture");
     assert_eq!(reread_entry, e);
     // Uppercase letters are accepted; we read back the same bytes.
-    let uppercase_chars: BranchFingerprint = succeeded(text.to_ascii_uppercase().parse(), "majuscules");
+    let uppercase_chars: BranchFingerprint =
+        succeeded(text.to_ascii_uppercase().parse(), "majuscules");
     assert_eq!(uppercase_chars, e);
     // Known bytes.
     let b = BranchFingerprint::from_bytes([0xAB; 32]);
@@ -525,10 +520,7 @@ fn fingerprint_reference_vector() {
     assert_eq!(lu(&a, &leaf("eth0", "name")), hex(&name));
     assert_eq!(lu(&a, &iface("eth0")), hex(&entry));
     assert_eq!(lu(&a, CONF), hex(&conf));
-    assert_eq!(
-        exists(root(&a), "racine").to_string(),
-        hex(&computed_root)
-    );
+    assert_eq!(exists(root(&a), "racine").to_string(), hex(&computed_root));
     assert_eq!(
         exists(root(&empty()), "racine vide").to_string(),
         hex(&tree_empty)
@@ -681,7 +673,11 @@ fn fingerprint_ignores_default_brand() {
     );
     let mut ordinary = cfg(&[("eth0", "a", "")]);
     def(&mut ordinary, &path, "64");
-    assert!(brand.obtain(&cur_path(&path)).is_some_and(|v| v.is_default()));
+    assert!(
+        brand
+            .obtain(&cur_path(&path))
+            .is_some_and(|v| v.is_default())
+    );
     assert!(
         ordinary
             .obtain(&cur_path(&path))
@@ -690,10 +686,7 @@ fn fingerprint_ignores_default_brand() {
     // Same fingerprint for the node, its entry, `conf` and the root.
     assert!(fp(&brand, &path).is_some());
     assert_eq!(fp(&brand, &path), fp(&ordinary, &path));
-    assert_eq!(
-        fp(&brand, &iface("eth0")),
-        fp(&ordinary, &iface("eth0"))
-    );
+    assert_eq!(fp(&brand, &iface("eth0")), fp(&ordinary, &iface("eth0")));
     assert_eq!(fp(&brand, CONF), fp(&ordinary, CONF));
     assert_eq!(root(&brand), root(&ordinary));
     // But the value matters: 65 gives another fingerprint.
@@ -852,9 +845,7 @@ fn branches_different_schemas_differ() {
     let r = branches_different(&a, &b, &DataPath::root());
     assert!(matches!(
         r,
-        Err(StorageError::Data(
-            DataError::SchemaDifferent { .. }
-        ))
+        Err(StorageError::Data(DataError::SchemaDifferent { .. }))
     ));
     // With content on both sides, and some `sub`.
     let mut a2 = DataTree::new(ctx());
@@ -864,17 +855,13 @@ fn branches_different_schemas_differ() {
     let r = branches_different(&a2, &b2, &cur_path(CONF));
     assert!(matches!(
         r,
-        Err(StorageError::Data(
-            DataError::SchemaDifferent { .. }
-        ))
+        Err(StorageError::Data(DataError::SchemaDifferent { .. }))
     ));
     // The schema check passes before the path check `sub`.
     let r = branches_different(&a2, &b2, &cur_path("/ex-st:inconnu"));
     assert!(matches!(
         r,
-        Err(StorageError::Data(
-            DataError::SchemaDifferent { .. }
-        ))
+        Err(StorageError::Data(DataError::SchemaDifferent { .. }))
     ));
     // Same schema, `sub` out of schema: `InvalidPath`.
     let r = branches_different(&a2, &a2.clone(), &cur_path("/ex-st:inconnu"));

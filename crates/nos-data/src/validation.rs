@@ -28,12 +28,12 @@ use nos_yang::context::YangContext;
 use nos_yang::errors::YangError;
 use nos_yang::schema::{NodeKind, NodeSchema};
 
-use crate::tree::{DataTree, NodeView};
-use crate::path::{DataPath, Step, Predicate};
 use crate::defaults::{case_with_node_present, is_when_sub_condition};
 use crate::diff::Difference;
 use crate::errors::{DataError, ValidationError, ValidationKind, ValidationReport};
-use crate::xpath::{XPathContext, Expression, XPathLimits, Prefixes};
+use crate::path::{DataPath, Predicate, Step};
+use crate::tree::{DataTree, NodeView};
+use crate::xpath::{Expression, Prefixes, XPathContext, XPathLimits};
 
 /// Which part of the data is validated.
 ///
@@ -100,10 +100,8 @@ fn verify_node_mandatory(
 ) {
     let (scope, statuts_when) = validation_when;
     if is_when_sub_condition(schema_node) {
-        let node_path = parent_data_path.join(Step::simple(
-            Some(schema_node.module()),
-            schema_node.name(),
-        ));
+        let node_path =
+            parent_data_path.join(Step::simple(Some(schema_node.module()), schema_node.name()));
         let active = statuts_when.and_then(|statuses| {
             statuses
                 .get(&node_path)
@@ -126,10 +124,8 @@ fn verify_node_mandatory(
                     None => true,
                 };
                 if active {
-                    let leaf_path = parent_data_path.join(Step::simple(
-                        Some(schema_node.module()),
-                        schema_node.name(),
-                    ));
+                    let leaf_path = parent_data_path
+                        .join(Step::simple(Some(schema_node.module()), schema_node.name()));
                     if tree.obtain(&leaf_path).is_none() {
                         errors.push(ValidationError {
                             path: parent_data_path.clone(),
@@ -198,10 +194,8 @@ fn verify_node_mandatory(
             }
         }
         NodeKind::Container { presence: false } => {
-            let path_np = parent_data_path.join(Step::simple(
-                Some(schema_node.module()),
-                schema_node.name(),
-            ));
+            let path_np =
+                parent_data_path.join(Step::simple(Some(schema_node.module()), schema_node.name()));
             for child in schema_node.children() {
                 verify_node_mandatory(
                     tree,
@@ -215,10 +209,8 @@ fn verify_node_mandatory(
             }
         }
         NodeKind::Container { presence: true } => {
-            let path_p = parent_data_path.join(Step::simple(
-                Some(schema_node.module()),
-                schema_node.name(),
-            ));
+            let path_p =
+                parent_data_path.join(Step::simple(Some(schema_node.module()), schema_node.name()));
             if tree.obtain(&path_p).is_some() {
                 for child in schema_node.children() {
                     verify_node_mandatory(
@@ -395,10 +387,7 @@ fn data_error_to_validation_error(
             message: format!("le nœud '{node_path}' est non-config"),
         },
         other => {
-            let cur_path = other
-                .path()
-                .cloned()
-                .unwrap_or_else(|| node_path.clone());
+            let cur_path = other.path().cloned().unwrap_or_else(|| node_path.clone());
             let msg = other.to_string();
             let kind = ValidationKind::InvalidValue {
                 value: value_opt.unwrap_or_default().to_owned(),
@@ -433,7 +422,7 @@ fn data_error_to_validation_error(
 /// # fn exemple(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
 /// match revalidate_in(a, target) {
 ///     Ok(new) => println!("{} nœuds", new.size()),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```
@@ -529,7 +518,10 @@ pub fn revalidate_in(
                 _ => &empty_keys,
             };
             for cle_cible in &expected_keys {
-                if !present_keys.iter().any(|(name, _)| name == cle_cible.name()) {
+                if !present_keys
+                    .iter()
+                    .any(|(name, _)| name == cle_cible.name())
+                {
                     errors.push(ValidationError {
                         path: path.clone(),
                         kind: ValidationKind::MissingKey {
@@ -591,9 +583,7 @@ pub fn revalidate_in(
                     ));
                 }
             }
-            NodeKind::LeavesList
-            | NodeKind::Container { presence: true }
-            | NodeKind::List => {
+            NodeKind::LeavesList | NodeKind::Container { presence: true } | NodeKind::List => {
                 if let Err(e) = new.create(&path) {
                     let val_txt = match view.schema().kind() {
                         NodeKind::LeavesList => view.value().map(|v| v.canonical_form()),
@@ -897,15 +887,13 @@ fn verify_leafref(
     for (path_prefix, target) in prefixes {
         p = p.with(&path_prefix, &target);
     }
-    let outcome = Expression::parse(&text, &p).and_then(|e| {
-        e.evaluate_nodes(&XPathContext::new(tree, path).with_limits(options.limits))
-    });
+    let outcome = Expression::parse(&text, &p)
+        .and_then(|e| e.evaluate_nodes(&XPathContext::new(tree, path).with_limits(options.limits)));
     match outcome {
         Ok(targets) => {
             let canonical_form = value.canonical_form();
             let found = targets.iter().any(|c| {
-                tree
-                    .obtain(c)
+                tree.obtain(c)
                     .and_then(|v| v.value())
                     .is_some_and(|v| v.canonical_form() == canonical_form)
             });
@@ -1081,13 +1069,11 @@ fn verify_recursive_bound(
         NodeKind::List | NodeKind::LeavesList => {
             let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
             let n = if schema.kind() == NodeKind::List {
-                tree
-                    .roots()
+                tree.roots()
                     .into_iter()
                     .chain(tree.browse().map(|(_, v)| v))
                     .filter(|v| {
-                        v.schema().id() == schema.id()
-                            && v.path().parent().as_ref() == Some(parent)
+                        v.schema().id() == schema.id() && v.path().parent().as_ref() == Some(parent)
                     })
                     .count()
             } else {
@@ -1140,7 +1126,7 @@ fn verify_recursive_bound(
 /// 1. those of [`validate`] (mandatory leaves and choices, nodes `config false` in scope
 ///    `Config`);
 /// 2. mandatory leaves and choices **under a true `when`** (which `validate` ignores: J1
-/// skips any node under `when`); under a false `when`, they are not checked;
+///    skips any node under `when`); under a false `when`, they are not checked;
 /// 3. `when`: a present node whose `when` is false: `WhenFalse` (`RFC7950-8.1-MUST-10`). The
 ///    `when` are evaluated in dependency order (`RFC7950-7.21.5-MUST-3`); a
 ///    circular dependency (`RFC7950-7.21.5-MUST-4`) yields `InvalidExpression` on the nodes of the
@@ -1148,35 +1134,35 @@ fn verify_recursive_bound(
 ///    whose `when` is false (`XPathContext::with_masked_nodes`, hence the dependency
 ///    order). For a `when` of the node itself, the context node is a dummy node (with no
 ///    value and no child: `with_dummy_nodes`; an absent node is never evaluated: nothing is created).
-/// For a `when`
-/// coming from a `uses`, a `augment`, a `choice` or a `case` (`ConditionWhen::parent_context`
-/// true), the context is the nearest ancestor that is a data node (the root otherwise) and
-/// the instances of the nodes added by the statement are masked;
+///    For a `when`
+///    coming from a `uses`, a `augment`, a `choice` or a `case` (`ConditionWhen::parent_context`
+///    true), the context is the nearest ancestor that is a data node (the root otherwise) and
+///    the instances of the nodes added by the statement are masked;
 /// 4. `must`: for each present node (leaf, container, list entry, leaf-list
-/// entry), each false `must`: `MustViolation` (`RFC7950-7.5.3-MUST-1`,
-/// `RFC7950-8.1-MUST-11`). A container without `presence` is evaluated only if it is present in
-/// the tree (i.e. if it has children); an empty list evaluates nothing. Reason: validation
-/// walks the nodes of the given tree (I4 of WP102: no empty container); evaluating the
-/// `must` of each container without `presence` (empty) would make the verdict depend solely on the list
-/// of loaded models, including for functions the device has not configured. Deliberate
-/// deviation from RFC 7950 §7.5.3 (“each node of the accessible tree”). **Contrast** with
-/// `min-elements` (point 7): there, the absence of entries is itself the violation, so the
-/// check traverses containers without `presence` that are absent;
+///    entry), each false `must`: `MustViolation` (`RFC7950-7.5.3-MUST-1`,
+///    `RFC7950-8.1-MUST-11`). A container without `presence` is evaluated only if it is present in
+///    the tree (i.e. if it has children); an empty list evaluates nothing. Reason: validation
+///    walks the nodes of the given tree (I4 of WP102: no empty container); evaluating the
+///    `must` of each container without `presence` (empty) would make the verdict depend solely on the list
+///    of loaded models, including for functions the device has not configured. Deliberate
+///    deviation from RFC 7950 §7.5.3 (“each node of the accessible tree”). **Contrast** with
+///    `min-elements` (point 7): there, the absence of entries is itself the violation, so the
+///    check traverses containers without `presence` that are absent;
 /// 5. `leafref` and `instance-identifier` with `require-instance true`: a value without target instance
-/// target: `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). A target list
-/// empty: any value has no instance; `require-instance false`: no check;
+///    target: `InstanceRequired` (`RFC7950-9.9-MUST-1`, `RFC7950-8.1-MUST-12`). A target list
+///    empty: any value has no instance; `require-instance false`: no check;
 /// 6. `unique`: for each clause, the entries whose **all** leaves of the clause are
-/// present are compared; an entry with an absent leaf is ignored (`RFC7950-7.8.3-MUST-4`,
-/// `RFC7950-8.1-MUST-13`). For a group of n ≥ 2 equal entries: n − 1 errors
-/// `NonUniqueValue`, one per entry except the first of the group in document order, each
-/// with `other_entry` = that first entry and `leaves` = the paths of the leaves of the
-/// clause; the `message` has the format set by `ValidationKind::NonUniqueValue` (it cites both
-/// entries);
+///    present are compared; an entry with an absent leaf is ignored (`RFC7950-7.8.3-MUST-4`,
+///    `RFC7950-8.1-MUST-13`). For a group of n ≥ 2 equal entries: n − 1 errors
+///    `NonUniqueValue`, one per entry except the first of the group in document order, each
+///    with `other_entry` = that first entry and `leaves` = the paths of the leaves of the
+///    clause; the `message` has the format set by `ValidationKind::NonUniqueValue` (it cites both
+///    entries);
 /// 7. `min-elements` and `max-elements`: `TooFewElements` (`RFC7950-7.7.5-MUST-1`) and
-/// `TooManyElements`. The reference ancestor follows the module ancestor rule (a container
-/// without `presence` absent does not prevent the check; a container with `presence` absent, an
-/// absent entry or an absent `case` suspends it). `path` of the error (`error-path`): that of
-/// the parent, and the `name` of the list is in the kind: together they designate the list.
+///    `TooManyElements`. The reference ancestor follows the module ancestor rule (a container
+///    without `presence` absent does not prevent the check; a container with `presence` absent, an
+///    absent entry or an absent `case` suspends it). `path` of the error (`error-path`): that of
+///    the parent, and the `name` of the list is in the kind: together they designate the list.
 ///
 /// An evaluator error (`XPathError`) on a model expression yields
 /// `InvalidExpression` on the node concerned, and the check of this expression stops there.
@@ -1199,7 +1185,7 @@ fn verify_recursive_bound(
 /// # fn exemple(a: &nos_data::tree::DataTree) {
 /// match validate_complete(a, &OptionsValidationComplete::default()) {
 ///     Ok(()) => println!("valide"),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```
@@ -1370,7 +1356,7 @@ pub fn validate_modifications(
 /// # fn exemple(a: &mut nos_data::tree::DataTree) {
 /// match apply_deletions(a, &OptionsValidationComplete::default()) {
 ///     Ok(removed_entries) => println!("{} nœud(s) retiré(s)", removed_entries.len()),
-///     Err(report) => println!("{rapport}"),
+///     Err(report) => println!("{report}"),
 /// }
 /// # }
 /// ```
@@ -1534,12 +1520,7 @@ mod tests {
         assert_eq!(report_config.errors[0].kind, ValidationKind::NodeNotConfig);
 
         // In All scope: permitted
-        let all_result = validate(
-            &a,
-            &OptionsValidation {
-                scope: Scope::All,
-            },
-        );
+        let all_result = validate(&a, &OptionsValidation { scope: Scope::All });
         assert!(all_result.is_ok());
     }
 
@@ -1579,7 +1560,9 @@ mod tests {
     #[test]
     fn test_error_data_to_validation_error() {
         let cur_path = DataPath::parse("/test-val:config-root/port").unwrap();
-        let e1 = DataError::UnknownPath { path: cur_path.clone() };
+        let e1 = DataError::UnknownPath {
+            path: cur_path.clone(),
+        };
         let ev1 = data_error_to_validation_error(e1, &cur_path, None);
         assert_eq!(ev1.kind, ValidationKind::NodeUnknown);
 
@@ -1596,7 +1579,9 @@ mod tests {
         );
         assert!(ev2.message.contains("id") && ev2.message.contains("vrf"));
 
-        let e3 = DataError::NodeNotConfig { path: cur_path.clone() };
+        let e3 = DataError::NodeNotConfig {
+            path: cur_path.clone(),
+        };
         let ev3 = data_error_to_validation_error(e3, &cur_path, None);
         assert_eq!(ev3.kind, ValidationKind::NodeNotConfig);
 
@@ -1629,14 +1614,11 @@ mod tests {
             .expect("module état");
         let ctx = Arc::new(b.compile().expect("compilation état"));
         let tree = DataTree::new(ctx);
-        let outcome = validate(
-            &tree,
-            &OptionsValidation {
-                scope: Scope::All,
-            },
-        );
+        let outcome = validate(&tree, &OptionsValidation { scope: Scope::All });
         assert!(outcome.is_err());
-        assert!(outcome.err().is_some_and(|r| r.errors.iter().any(|e| matches!(e.kind, ValidationKind::MissingMandatory { ref name } if name == "requis"))));
+        assert!(outcome.err().is_some_and(|r| r.errors.iter().any(
+            |e| matches!(e.kind, ValidationKind::MissingMandatory { ref name } if name == "requis")
+        )));
     }
 
     #[test]
@@ -1651,8 +1633,7 @@ mod tests {
             .add_module_text(YANG, FormatSource::Yang)
             .expect("module cible");
         let target = b.compile().expect("compilation cible");
-        let path =
-            DataPath::from_steps(vec![Step::simple(Some("autre-module"), "racine")]);
+        let path = DataPath::from_steps(vec![Step::simple(Some("autre-module"), "racine")]);
         assert!(matches!(
             find_node_in_schema(&target, &path),
             Err(ValidationKind::NodeUnknown)
@@ -1685,27 +1666,26 @@ mod tests {
             .expect("module cible");
         let target = Arc::new(b_target.compile().expect("compilation cible"));
         let mut tree = DataTree::new(source);
-        tree
-            .define_text(
-                &DataPath::parse("/test-ancetre:racine/retire/detail").unwrap(),
-                "x",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse("/test-ancetre:racine/etat/compte").unwrap(),
-                "1",
-            )
-            .unwrap();
+        tree.define_text(
+            &DataPath::parse("/test-ancetre:racine/retire/detail").unwrap(),
+            "x",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/test-ancetre:racine/etat/compte").unwrap(),
+            "1",
+        )
+        .unwrap();
         let report = match revalidate_in(&tree, &target) {
             Err(r) => r,
             Ok(_) => panic!("la revalidation doit échouer"),
         };
         assert_eq!(report.errors.len(), 2);
         assert!(
-            report.errors.iter().any(
-                |e| e.path == DataPath::parse("/test-ancetre:racine/retire").unwrap()
-            )
+            report
+                .errors
+                .iter()
+                .any(|e| e.path == DataPath::parse("/test-ancetre:racine/retire").unwrap())
         );
         assert!(
             report
@@ -1749,26 +1729,22 @@ mod tests {
             .expect("cible");
         let target = Arc::new(b_target.compile().expect("compilation cible"));
         let mut tree = DataTree::new(source);
-        tree
-            .define_text(
-                &DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap(),
-                "s",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse("/test-reconstr:racine/actif/valeur").unwrap(),
-                "p",
-            )
-            .unwrap();
-        tree
-            .define_text(
-                &DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap(),
-                "v",
-            )
-            .unwrap();
-        tree
-            .create(&DataPath::parse("/test-reconstr:racine/noms[.='a']").unwrap())
+        tree.define_text(
+            &DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap(),
+            "s",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/test-reconstr:racine/actif/valeur").unwrap(),
+            "p",
+        )
+        .unwrap();
+        tree.define_text(
+            &DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap(),
+            "v",
+        )
+        .unwrap();
+        tree.create(&DataPath::parse("/test-reconstr:racine/noms[.='a']").unwrap())
             .unwrap();
         let rebuilt = revalidate_in(&tree, &target).expect("reconstruction compatible");
         assert!(
@@ -1783,9 +1759,7 @@ mod tests {
         );
         assert!(
             rebuilt
-                .obtain(
-                    &DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap()
-                )
+                .obtain(&DataPath::parse("/test-reconstr:racine/item[id='1']/valeur").unwrap())
                 .is_some()
         );
         assert!(

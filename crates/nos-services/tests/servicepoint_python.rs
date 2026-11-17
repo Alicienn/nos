@@ -31,30 +31,26 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::sandbox::Sandbox;
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
-use nos_services::preview::{
-    PreviewFormat, PreviewOptions, make_preview,
-};
+use nos_services::preview::{PreviewFormat, PreviewOptions, make_preview};
 use nos_services::recalculation::RecalculationEngine;
 use nos_services::redeployment::redeploy;
+use nos_services::sandbox::Sandbox;
 use nos_services::servicepoint::{
-    ServiceTransactionAccess, CallbackCapabilities, ChangeContext, CallbackContext,
-    ExternalCallbackError, FutureCallback, Implementation, TemplateParameters, Properties,
-    ServiceCallback, ExternalServiceCallback, ServicePointRegistry, CallbackResult,
+    CallbackCapabilities, CallbackContext, CallbackResult, ChangeContext, ExternalCallbackError,
+    ExternalServiceCallback, FutureCallback, Implementation, Properties, ServiceCallback,
+    ServicePointRegistry, ServiceTransactionAccess, TemplateParameters,
 };
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
 use nos_services::template::{OperationTemplate, Template};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS_DEVICE: &str = "urn:nos:wp616t:eq";
 const NS_SVC: &str = "urn:nos:wp616t:svc";
@@ -259,8 +255,7 @@ fn configs(values: &Values) -> DevicesState {
 
 /// Value of a leaf of `conf` in a device config.
 fn leaf(tree: &DataTree, name: &str) -> Option<String> {
-    tree
-        .obtain(&path(&format!("/{MOD_DEVICE}:conf/{name}")))
+    tree.obtain(&path(&format!("/{MOD_DEVICE}:conf/{name}")))
         .and_then(|v| v.value().map(|x| x.canonical_form()))
 }
 
@@ -270,14 +265,11 @@ fn last_name(c: &DataPath) -> String {
 
 /// (device, leaf) written by the instance, from the plan's memory.
 fn modifications(plan: &PlanService, instance: &IdInstance) -> BTreeSet<(String, String)> {
-    ok(
-        plan.memory_after().modifications(instance),
-        "modifications",
-    )
-    .iter()
-    .map(|m| (m.device.clone(), last_name(&m.path)))
-    .filter(|(_, name)| LEAVES.contains(&name.as_str()))
-    .collect()
+    ok(plan.memory_after().modifications(instance), "modifications")
+        .iter()
+        .map(|m| (m.device.clone(), last_name(&m.path)))
+        .filter(|(_, name)| LEAVES.contains(&name.as_str()))
+        .collect()
 }
 
 /// The plan's target configs are exactly `expected` for `touches`, and touch nothing else.
@@ -667,7 +659,10 @@ impl Fake {
         }
     }
 
-    async fn execute(&self, ctx: &CallbackContext) -> Result<CallbackResult, ExternalCallbackError> {
+    async fn execute(
+        &self,
+        ctx: &CallbackContext,
+    ) -> Result<CallbackResult, ExternalCallbackError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.note("creer");
         let access = &ctx.access;
@@ -727,10 +722,7 @@ impl Fake {
                 .map_err(service)?;
         }
         if let Some(parameters) = &self.template {
-            access
-                .apply_template(parameters)
-                .await
-                .map_err(service)?;
+            access.apply_template(parameters).await.map_err(service)?;
         }
         if let Some(d) = failure {
             for e in &self.ghosts {
@@ -838,7 +830,7 @@ fn source_template(point: &str) -> String {
     <device>
       <name>r1</name>
       <config>
-        <conf xmlns="{NS_DEVICE}"><serveur>{{masked}}</serveur></conf>
+        <conf xmlns="{NS_DEVICE}"><serveur>{{masque}}</serveur></conf>
       </config>
     </device>
   </devices>
@@ -1225,10 +1217,7 @@ async fn r08_pre_and_post_modification_out_of_memory() {
         "modification",
     );
     let log = f.log();
-    assert_eq!(
-        log[3..],
-        ["pre:Modification", "creer", "post:Modification"]
-    );
+    assert_eq!(log[3..], ["pre:Modification", "creer", "post:Modification"]);
     // deletion: the pre/post config remains, the create config disappears
     let e2 = next(&e1b, d2, &modification);
     let deletion = ok(
@@ -1310,7 +1299,9 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
     for (failure, text) in case {
         bad.set(Some(failure));
         // two services in the same transaction: the failure of one aborts everything
-        let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1"), create("lien", "l1")]).await);
+        let e = expect_failure(
+            compute(&m, &state, vec![create("vpn", "v1"), create("lien", "l1")]).await,
+        );
         match &e {
             ServiceError::CallbackFailed { point, reason } => {
                 assert_eq!(point, "lien-ext-p", "l'erreur nomme le point de service");
@@ -1437,12 +1428,7 @@ async fn r13_preview_equal_application() {
     assert_eq!(f.calls(), 1);
     assert!(!plan.is_empty());
     let text = ok(
-        make_preview(
-            &plan,
-            None,
-            PreviewFormat::Diff,
-            &PreviewOptions::default(),
-        ),
+        make_preview(&plan, None, PreviewFormat::Diff, &PreviewOptions::default()),
         "prévisualisation",
     );
     assert!(text.contains("mtu") && text.contains("1400"), "{text}");
@@ -1460,12 +1446,7 @@ async fn r13_preview_equal_application() {
     assert_eq!(real.targets(), plan.targets());
     assert!(real.memory_after() == plan.memory_after());
     let real_text = ok(
-        make_preview(
-            &real,
-            None,
-            PreviewFormat::Diff,
-            &PreviewOptions::default(),
-        ),
+        make_preview(&real, None, PreviewFormat::Diff, &PreviewOptions::default()),
         "texte réel",
     );
     assert_eq!(real_text, text);
@@ -1646,7 +1627,10 @@ async fn r16_two_services_in_parallel() {
     );
     let (pa, problem) = (ok(pa, "service a"), ok(problem, "service b"));
     // the two callbacks were in progress at the same time
-    assert!(rendezvous.joined.load(Ordering::SeqCst), "rappels concurrents");
+    assert!(
+        rendezvous.joined.load(Ordering::SeqCst),
+        "rappels concurrents"
+    );
     assert!(start.elapsed() < Duration::from_secs(7));
     // independent results, each instance's memory kept separate
     verify_plan(

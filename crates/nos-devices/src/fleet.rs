@@ -11,13 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nos_connect::errors::{ConnectionError, RpcError};
-use nos_connect::netconf_client::{
-    Capabilities, Connector, Filter, OptionsEdition, DeviceSession,
-};
+use nos_connect::netconf_client::{Capabilities, Connector, DeviceSession, Filter, OptionsEdition};
 use nos_connect::profile::EffectiveSettings;
-use nos_data::tree::IdDatastore;
 use nos_data::diff::Difference;
-use nos_store::engine::{Timestamp, DeviceId, Store};
+use nos_data::tree::IdDatastore;
+use nos_store::engine::{DeviceId, Store, Timestamp};
 use nos_yang::context::YangContext;
 
 use crate::drifts::SyncState;
@@ -339,13 +337,7 @@ fn select(
             let index = states.lock().map_err(|_| FleetError::InvalidSettings)?;
             inventory
                 .iter()
-                .filter(|eq| {
-                    index
-                        .get(&eq.id)
-                        .copied()
-                        .unwrap_or(SyncState::NeverSynced)
-                        == *state
-                })
+                .filter(|eq| index.get(&eq.id).copied().unwrap_or(SyncState::NeverSynced) == *state)
                 .cloned()
                 .collect()
         }
@@ -531,10 +523,7 @@ impl Scheduler {
     }
 
     fn record_batch(&self) -> Result<u64, FleetError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| FleetError::InvalidSettings)?;
+        let mut state = self.state.lock().map_err(|_| FleetError::InvalidSettings)?;
         let id = state.next_batch;
         state.next_batch = id.checked_add(1).ok_or(FleetError::InvalidSettings)?;
         state.queue_batches.push_back(id);
@@ -589,9 +578,7 @@ struct ScheduledTaskGuard {
 
 impl Drop for ScheduledTaskGuard {
     fn drop(&mut self) {
-        self.scheduler
-            .planned_tasks
-            .fetch_sub(1, Ordering::SeqCst);
+        self.scheduler.planned_tasks.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -945,10 +932,7 @@ struct ExecutionDependencies<C: Connector> {
     timestamp: Timestamp,
 }
 
-fn read_device_store(
-    store: &Store,
-    id: &DeviceId,
-) -> Result<Device, FleetError> {
+fn read_device_store(store: &Store, id: &DeviceId) -> Result<Device, FleetError> {
     let bytes = store
         .read_record(id)
         .map_err(|e| {
@@ -958,9 +942,7 @@ fn read_device_store(
             }))
         })?
         .ok_or_else(|| {
-            FleetError::Device(Box::new(DeviceError::UnknownDevice {
-                id: id.clone(),
-            }))
+            FleetError::Device(Box::new(DeviceError::UnknownDevice { id: id.clone() }))
         })?;
     decode_record(id, &bytes).map_err(|e| FleetError::Device(Box::new(e)))
 }
@@ -987,8 +969,7 @@ async fn execute_device<C: Connector>(
                     dependency_list.connector.open(&target, None),
                 )
                 .await;
-                let ns_opening =
-                    u64::try_from(t0_opening.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                let ns_opening = u64::try_from(t0_opening.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 waiting_nanos.fetch_add(ns_opening, Ordering::Relaxed);
 
                 match opening {
@@ -996,9 +977,10 @@ async fn execute_device<C: Connector>(
                         device: id.clone(),
                         timeout: setting.operation_timeout,
                     }),
-                    Ok(Err(e)) => Err(FleetError::Device(Box::new(
-                        DeviceError::from_connection(id.clone(), e),
-                    ))),
+                    Ok(Err(e)) => Err(FleetError::Device(Box::new(DeviceError::from_connection(
+                        id.clone(),
+                        e,
+                    )))),
                     Ok(Ok(session_brute)) => {
                         permitted.mark_session_open();
                         let mut session_opt = Some(TimerSession {
@@ -1072,10 +1054,7 @@ async fn execute_device<C: Connector>(
                                     )
                                     .await
                                     .map_err(|e| FleetError::Device(Box::new(e)))?;
-                                    Ok((
-                                        DeviceResult::Synced,
-                                        Some(SyncState::InPhase),
-                                    ))
+                                    Ok((DeviceResult::Synced, Some(SyncState::InPhase)))
                                 }
                                 Task::CustomValue(t) => {
                                     let mut adapter = SessionAdapter {
@@ -1177,7 +1156,8 @@ impl<S: DeviceSession> SessionTask for SessionAdapter<'_, S> {
                 ));
             }
             let remains = deadline.saturating_duration_since(now);
-            match tokio::time::timeout(remains, session.read_config(IdDatastore::Running, None)).await
+            match tokio::time::timeout(remains, session.read_config(IdDatastore::Running, None))
+                .await
             {
                 Ok(res) => res.map_err(|e| DeviceError::from_connection(self.id.clone(), e)),
                 Err(_) => Err(DeviceError::from_connection(
@@ -1215,11 +1195,8 @@ impl<S: DeviceSession> SessionTask for SessionAdapter<'_, S> {
             }
             let remains = deadline.saturating_duration_since(now);
             let options = OptionsEdition::default();
-            match tokio::time::timeout(
-                remains,
-                session.edit(IdDatastore::Running, load, &options),
-            )
-            .await
+            match tokio::time::timeout(remains, session.edit(IdDatastore::Running, load, &options))
+                .await
             {
                 Ok(res) => res.map_err(|e| DeviceError::from_connection(self.id.clone(), e)),
                 Err(_) => Err(DeviceError::from_connection(
@@ -1312,8 +1289,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         }
         let mut list = Vec::with_capacity(records.len());
         for (id, bytes) in records {
-            let _ =
-                decode_record(&id, &bytes).map_err(|e| FleetError::Device(Box::new(e)))?;
+            let _ = decode_record(&id, &bytes).map_err(|e| FleetError::Device(Box::new(e)))?;
             list.push(IndexEntry {
                 id,
                 estimated_bytes: 0,
@@ -1348,7 +1324,10 @@ impl<'m, C: Connector> Fleet<'m, C> {
         {
             return Err(FleetError::FleetOccupied);
         }
-        if Instant::now().checked_add(budget.operation_timeout).is_none() {
+        if Instant::now()
+            .checked_add(budget.operation_timeout)
+            .is_none()
+        {
             return Err(FleetError::InvalidSettings);
         }
         let chosen = {
@@ -1358,8 +1337,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
                 .map_err(|_| FleetError::InvalidSettings)?;
             select(&guard, &selection, &self.states)?
         };
-        let total =
-            u64::try_from(chosen.len()).map_err(|_| FleetError::InvalidSettings)?;
+        let total = u64::try_from(chosen.len()).map_err(|_| FleetError::InvalidSettings)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let progression = Arc::new(AtomicU64::new(0));
         let cancellation = Arc::new(AtomicBool::new(false));
@@ -1395,9 +1373,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         let devices_index = Arc::clone(&self.devices);
         let states = Arc::clone(&self.states);
         let scheduler = Arc::clone(&self.scheduler);
-        scheduler
-            .planned_tasks
-            .fetch_add(1, Ordering::SeqCst);
+        scheduler.planned_tasks.fetch_add(1, Ordering::SeqCst);
         let task_guard = ScheduledTaskGuard {
             scheduler: Arc::clone(&scheduler),
         };
@@ -1520,10 +1496,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
             .unwrap_or(0);
         FleetState {
             count: self.devices.lock().map(|e| e.len()).unwrap_or(0),
-            open_connections: self
-                .scheduler
-                .open_connections
-                .load(Ordering::Relaxed),
+            open_connections: self.scheduler.open_connections.load(Ordering::Relaxed),
             tasks_in_progress: self.scheduler.planned_tasks.load(Ordering::Relaxed),
             memory_counted,
             counted_peak_memory: self.scheduler.peak_memory.load(Ordering::Relaxed),
@@ -1572,23 +1545,23 @@ fn process_device_end(
 #[cfg(test)]
 mod tests {
     use super::{
-        AggregationStats, FLEET_DEVICES_MAX, INITIAL_READ_BYTES_ESTIMATE, IndexEntry,
-        FleetError, SyncState, ExecutionDependencies, Scheduler, PermittedExecution, DeviceReport,
-        DeviceResult, DeviceSelection, SessionTask, TaskOutput, DeviceTask,
-        computation_reservation, execute_device, select, bound_text,
+        AggregationStats, DeviceReport, DeviceResult, DeviceSelection, DeviceTask,
+        ExecutionDependencies, FLEET_DEVICES_MAX, FleetError, INITIAL_READ_BYTES_ESTIMATE,
+        IndexEntry, PermittedExecution, Scheduler, SessionTask, SyncState, TaskOutput, bound_text,
+        computation_reservation, execute_device, select,
     };
     use crate::errors::DeviceError;
-    use crate::fleet::{ResourceBudget, Fleet, ContextSource, Task};
-    use crate::inventory::{Device, Inventory, CredentialsSource, encode_record};
+    use crate::fleet::{ContextSource, Fleet, ResourceBudget, Task};
+    use crate::inventory::{CredentialsSource, Device, Inventory, encode_record};
     use nos_connect::errors::ConnectionError;
     use nos_connect::netconf_client::{
-        Capabilities, ClientNetconf, Connector, Filter, ExchangeObserver, OptionsEdition,
-        DeviceSession,
+        Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, Filter,
+        OptionsEdition,
     };
     use nos_connect::netconf_transport::SshTarget;
     use nos_connect::profile::EffectiveSettings;
     use nos_data::tree::IdDatastore;
-    use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store};
+    use nos_store::engine::{DeviceChange, DeviceId, Store, Timestamp};
     use nos_yang::context::YangContext;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1764,9 +1737,7 @@ mod tests {
             _dev: &'a Device,
             session: &'a mut dyn SessionTask,
         ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a,
-            >,
+            Box<dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a>,
         > {
             Box::pin(async move {
                 if !self.computation.is_zero() {
@@ -1793,9 +1764,7 @@ mod tests {
             _dev: &'a Device,
             session: &'a mut dyn SessionTask,
         ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a,
-            >,
+            Box<dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a>,
         > {
             Box::pin(async move {
                 let _ = session
@@ -1914,20 +1883,12 @@ mod tests {
             Err(FleetError::InvalidSelection { .. })
         ));
         assert!(matches!(
-            select(
-                &devices,
-                &DeviceSelection::Prefix("x".repeat(65)),
-                &states
-            ),
+            select(&devices, &DeviceSelection::Prefix("x".repeat(65)), &states),
             Err(FleetError::InvalidSelection { .. })
         ));
         let list_too_large = vec![id.clone(); FLEET_DEVICES_MAX + 1];
         assert!(matches!(
-            select(
-                &devices,
-                &DeviceSelection::List(list_too_large),
-                &states
-            ),
+            select(&devices, &DeviceSelection::List(list_too_large), &states),
             Err(FleetError::InvalidSelection { .. })
         ));
         assert!(matches!(
@@ -1936,11 +1897,7 @@ mod tests {
         ));
         let absent2 = DeviceId::new("absent2").expect("id");
         assert!(matches!(
-            select(
-                &devices,
-                &DeviceSelection::List(vec![absent2]),
-                &states
-            ),
+            select(&devices, &DeviceSelection::List(vec![absent2]), &states),
             Err(FleetError::InvalidSelection { .. })
         ));
         assert!(matches!(
@@ -1966,9 +1923,9 @@ mod tests {
         });
         stats.add(&DeviceReport {
             device: id.clone(),
-            outcome: Err(FleetError::Device(Box::new(
-                DeviceError::UnknownDevice { id },
-            ))),
+            outcome: Err(FleetError::Device(Box::new(DeviceError::UnknownDevice {
+                id,
+            }))),
             duration: Duration::from_millis(4),
             own_tool_duration: Duration::ZERO,
             device_wait_duration: Duration::from_millis(4),
@@ -1990,17 +1947,8 @@ mod tests {
     fn debug_results_and_reports_not_reveal_details() {
         assert_eq!(format!("{:?}", DeviceResult::InPhase), "EnPhase");
         assert_eq!(format!("{:?}", DeviceResult::Drift), "Ecart");
-        assert_eq!(
-            format!("{:?}", DeviceResult::Synced),
-            "Synchronise"
-        );
-        assert!(
-            !format!(
-                "{:?}",
-                DeviceResult::Custom("secret".to_owned())
-            )
-            .contains("secret")
-        );
+        assert_eq!(format!("{:?}", DeviceResult::Synced), "Synchronise");
+        assert!(!format!("{:?}", DeviceResult::Custom("secret".to_owned())).contains("secret"));
         let output = TaskOutput {
             outcome: DeviceResult::InPhase,
             difference: None,
@@ -2030,11 +1978,7 @@ mod tests {
         );
         assert!(matches!(fleet.load_inventory().await, Ok(0)));
         let tracked = fleet
-            .schedule(
-                Task::VerifyDrifts,
-                DeviceSelection::List(Vec::new()),
-                None,
-            )
+            .schedule(Task::VerifyDrifts, DeviceSelection::List(Vec::new()), None)
             .await
             .expect("suivi");
         let report = tracked.wait().await.expect("rapport");
@@ -2227,10 +2171,7 @@ mod tests {
         let store = create_store_with_devices(2, "mem");
         let inventory = Arc::new(Inventory::on(&store));
         let big_load = vec![b'x'; 2_500_000];
-        let connector = Arc::new(TestDoubleConnectorTest::new(
-            big_load,
-            Duration::ZERO,
-        ));
+        let connector = Arc::new(TestDoubleConnectorTest::new(big_load, Duration::ZERO));
         let fleet = Fleet::new_value(
             connector,
             inventory,
@@ -2373,9 +2314,7 @@ mod tests {
             _device: &'a Device,
             session: &'a mut dyn SessionTask,
         ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a,
-            >,
+            Box<dyn std::future::Future<Output = Result<TaskOutput, DeviceError>> + Send + 'a>,
         > {
             Box::pin(async move {
                 let password = Instant::now() - Duration::from_secs(1);
@@ -2443,8 +2382,7 @@ mod tests {
         assert_eq!(r_ok.total, 1);
         assert_eq!(r_ok.in_phase, 1);
 
-        *load.lock().expect("charge") =
-            b"<conf xmlns=\"urn:m\"><nom>modifie</nom></conf>".to_vec();
+        *load.lock().expect("charge") = b"<conf xmlns=\"urn:m\"><nom>modifie</nom></conf>".to_vec();
         let r_drift = fleet
             .schedule(
                 Task::VerifyDrifts,

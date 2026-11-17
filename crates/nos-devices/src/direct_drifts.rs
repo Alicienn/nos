@@ -32,10 +32,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_connect::subscriptions::{ResynchronizationCause, ObservedChange};
 use nos_connect::notifications::DateTime;
-use nos_data::tree::DataTree;
+use nos_connect::subscriptions::{ObservedChange, ResynchronizationCause};
 use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
 use nos_store::engine::DeviceId;
 
@@ -108,8 +108,7 @@ pub fn choose_source(offer: &TelemetryOffer, settings: &DetectorSettings) -> Cha
         ChangeSource::GnmiOnChange
     } else if offer.yang_periodic_push {
         ChangeSource::YangPushPeriodic {
-            period_cs: u32::try_from(settings.period_sample.as_millis() / 10)
-                .unwrap_or(u32::MAX),
+            period_cs: u32::try_from(settings.period_sample.as_millis() / 10).unwrap_or(u32::MAX),
         }
     } else if offer.gnmi_sample {
         ChangeSource::GnmiSample {
@@ -146,9 +145,7 @@ impl fmt::Debug for ChangeContent {
         match self {
             ChangeContent::Delta(c) => f.debug_tuple("Delta").field(&c.len()).finish(),
             ChangeContent::Complete(a) => f.debug_tuple("Complet").field(&a.size()).finish(),
-            ChangeContent::Resynchronize(c) => {
-                f.debug_tuple("Resynchroniser").field(c).finish()
-            }
+            ChangeContent::Resynchronize(c) => f.debug_tuple("Resynchroniser").field(c).finish(),
             ChangeContent::LostSource { reason } => f
                 .debug_struct("SourcePerdue")
                 .field("raison", reason)
@@ -446,7 +443,7 @@ impl Default for DetectorSettings {
 /// let mut d = DirectDriftDetector::new(DetectorSettings::by_default(), expected_value, resync);
 /// d.start(eq, ChangeSource::YangPushOnChange)?;
 /// for event in d.process(n)? {
-///     println!("{evenement:?}");
+///     println!("{event:?}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -516,11 +513,7 @@ impl DirectDriftDetector {
     ///
     /// `AlreadyTracked`, `LimitReached` (`max_devices`). (`Connection` and `AbsentCapability`
     /// come from the setup of the source by the caller, which wraps them.)
-    pub fn start(
-        &mut self,
-        device: DeviceId,
-        source: ChangeSource,
-    ) -> Result<(), DriftError> {
+    pub fn start(&mut self, device: DeviceId, source: ChangeSource) -> Result<(), DriftError> {
         self.settings.verify()?;
         if self.devices.contains_key(&device) {
             return Err(DriftError::AlreadyTracked { device });
@@ -563,12 +556,12 @@ impl DirectDriftDetector {
     ///
     /// `UnknownDevice`.
     pub fn stop(&mut self, device: &DeviceId) -> Result<(), DriftError> {
-        let state =
-            self.devices
-                .remove(device)
-                .ok_or_else(|| DriftError::UnknownDevice {
-                    device: device.clone(),
-                })?;
+        let state = self
+            .devices
+            .remove(device)
+            .ok_or_else(|| DriftError::UnknownDevice {
+                device: device.clone(),
+            })?;
         self.guarded_bytes = self.guarded_bytes.saturating_sub(occupancy_state(&state));
         Ok(())
     }
@@ -721,14 +714,12 @@ impl DirectDriftDetector {
                 }
             }
             let poll = self.devices.get(&eq).is_some_and(|e| {
-                matches!(e.source, ChangeSource::Poll { .. })
-                    && e.next_deadline <= now
+                matches!(e.source, ChangeSource::Poll { .. }) && e.next_deadline <= now
             });
             if poll {
                 let period = self.settings.period_poll;
                 if let Some(state) = self.devices.get_mut(&eq) {
-                    state.next_deadline =
-                        add_duration(now, period).unwrap_or(now);
+                    state.next_deadline = add_duration(now, period).unwrap_or(now);
                 }
                 let _ = self.schedule_resync_without_error(
                     &eq,
@@ -753,12 +744,12 @@ impl DirectDriftDetector {
         paths: Vec<DataPath>,
         _now: DateTime,
     ) -> Result<(), DriftError> {
-        let state =
-            self.devices
-                .get_mut(device)
-                .ok_or_else(|| DriftError::UnknownDevice {
-                    device: device.clone(),
-                })?;
+        let state = self
+            .devices
+            .get_mut(device)
+            .ok_or_else(|| DriftError::UnknownDevice {
+                device: device.clone(),
+            })?;
         state.transactions.insert(transaction, paths);
         Ok(())
     }
@@ -791,12 +782,12 @@ impl DirectDriftDetector {
                 reason: "échéance de grâce non représentable".to_owned(),
             }
         })?;
-        let state =
-            self.devices
-                .get_mut(device)
-                .ok_or_else(|| DriftError::UnknownDevice {
-                    device: device.clone(),
-                })?;
+        let state = self
+            .devices
+            .get_mut(device)
+            .ok_or_else(|| DriftError::UnknownDevice {
+                device: device.clone(),
+            })?;
         for path in paths {
             state.grace.push(GraceWindow { path, deadline });
         }
@@ -811,11 +802,7 @@ impl DirectDriftDetector {
     /// `UnknownDevice`, `Application`.
     pub fn resynchronize(&mut self, device: &DeviceId) -> Result<(), DriftError> {
         let mut events = Vec::new();
-        self.request_resynchronization(
-            device,
-            ResynchronizationPattern::Requested,
-            &mut events,
-        )
+        self.request_resynchronization(device, ResynchronizationPattern::Requested, &mut events)
     }
 
     /// The full re-read is done. `in_phase`: the guarded copy and the device are equal (then each
@@ -831,12 +818,12 @@ impl DirectDriftDetector {
         in_phase: bool,
         now: DateTime,
     ) -> Result<Vec<DriftEvent>, DriftError> {
-        let state =
-            self.devices
-                .get_mut(device)
-                .ok_or_else(|| DriftError::UnknownDevice {
-                    device: device.clone(),
-                })?;
+        let state = self
+            .devices
+            .get_mut(device)
+            .ok_or_else(|| DriftError::UnknownDevice {
+                device: device.clone(),
+            })?;
         state.resynchronization_in_progress = false;
         let mut results = Vec::new();
         if in_phase {
@@ -877,7 +864,8 @@ impl DirectDriftDetector {
             return Ok(());
         }
         let retained = self.devices.get(eq).is_some_and(|state| {
-            state.transactions
+            state
+                .transactions
                 .values()
                 .flatten()
                 .any(|p| paths_overlap(p, &change.path))
@@ -889,13 +877,12 @@ impl DirectDriftDetector {
         if retained {
             let cost = change_cost(&change.path, &change.value);
             self.verify_budget(eq, cost, true)?;
-            let state =
-                self.devices
-                    .get_mut(eq)
-                    .ok_or_else(|| DriftError::UnknownDevice {
-                        device: eq.clone(),
-                    })?;
-            state.deferred_items
+            let state = self
+                .devices
+                .get_mut(eq)
+                .ok_or_else(|| DriftError::UnknownDevice { device: eq.clone() })?;
+            state
+                .deferred_items
                 .insert(change.path, (change.value, received));
             self.guarded_bytes = self.recalculate_bytes();
             return Ok(());
@@ -903,15 +890,10 @@ impl DirectDriftDetector {
         let value_expected = self.expected_value.value_expected(eq, &change.path)?;
         let (expected, identical) = match value_expected {
             ExpectedValue::Absent => (None, change.value.is_none()),
-            ExpectedValue::Explicit(v) => {
-                (Some(v.clone()), change.value.as_ref() == Some(&v))
-            }
+            ExpectedValue::Explicit(v) => (Some(v.clone()), change.value.as_ref() == Some(&v)),
             ExpectedValue::DefaultValue(v) => (
                 Some(v.clone()),
-                change
-                    .value
-                    .as_ref()
-                    .is_none_or(|observe| observe == &v),
+                change.value.as_ref().is_none_or(|observe| observe == &v),
             ),
         };
         if identical {
@@ -950,12 +932,10 @@ impl DirectDriftDetector {
             let cost = change_cost(&change.path, &change.value)
                 .saturating_add(value_cost(expected.as_ref()));
             self.verify_budget(eq, cost, false)?;
-            let state =
-                self.devices
-                    .get_mut(eq)
-                    .ok_or_else(|| DriftError::UnknownDevice {
-                        device: eq.clone(),
-                    })?;
+            let state = self
+                .devices
+                .get_mut(eq)
+                .ok_or_else(|| DriftError::UnknownDevice { device: eq.clone() })?;
             state.waiting.insert(
                 change.path.clone(),
                 PendingChange {
@@ -982,26 +962,17 @@ impl DirectDriftDetector {
         let state = self
             .devices
             .get(eq)
-            .ok_or_else(|| DriftError::UnknownDevice {
-                device: eq.clone(),
-            })?;
+            .ok_or_else(|| DriftError::UnknownDevice { device: eq.clone() })?;
         let device_bytes = occupancy_wait(state);
         let exceeded = if deferred {
             state.deferred_items.len() >= self.settings.pending_max
-                || addition
-                    > self
-                        .settings
-                        .max_wait_bytes
-                        .saturating_sub(device_bytes)
+                || addition > self.settings.max_wait_bytes.saturating_sub(device_bytes)
         } else {
             state.waiting.len() >= self.settings.pending_max
-                || addition
-                    > self
-                        .settings
-                        .max_wait_bytes
-                        .saturating_sub(device_bytes)
+                || addition > self.settings.max_wait_bytes.saturating_sub(device_bytes)
         };
-        if self.guarded_bytes.saturating_add(addition) > self.settings.detector_max_bytes || exceeded
+        if self.guarded_bytes.saturating_add(addition) > self.settings.detector_max_bytes
+            || exceeded
         {
             let mut evnt = Vec::new();
             self.request_resynchronization(eq, ResynchronizationPattern::Overflow, &mut evnt)?;
@@ -1027,9 +998,7 @@ impl DirectDriftDetector {
         let state = self
             .devices
             .get_mut(eq)
-            .ok_or_else(|| DriftError::UnknownDevice {
-                device: eq.clone(),
-            })?;
+            .ok_or_else(|| DriftError::UnknownDevice { device: eq.clone() })?;
         state.waiting.clear();
         if !state.resynchronization_in_progress {
             self.resynchronizer.schedule_at(eq, pattern.clone())?;
@@ -1062,10 +1031,7 @@ impl DirectDriftDetector {
 
 fn add_duration(time: DateTime, duration: Duration) -> Option<DateTime> {
     let nanos = i64::try_from(duration.as_nanos()).ok()?;
-    time
-        .nanos()
-        .checked_add(nanos)
-        .map(DateTime::from_nanos)
+    time.nanos().checked_add(nanos).map(DateTime::from_nanos)
 }
 
 fn paths_overlap(a: &DataPath, b: &DataPath) -> bool {
@@ -1114,13 +1080,13 @@ fn occupancy_state(state: &DeviceState) -> usize {
 }
 
 fn occupancy_wait(state: &DeviceState) -> usize {
-    state.waiting
+    state
+        .waiting
         .iter()
-        .map(|(c, v)| {
-            change_cost(c, &v.observe).saturating_add(value_cost(v.expected.as_ref()))
-        })
+        .map(|(c, v)| change_cost(c, &v.observe).saturating_add(value_cost(v.expected.as_ref())))
         .chain(
-            state.deferred_items
+            state
+                .deferred_items
                 .iter()
                 .map(|(c, (v, _))| change_cost(c, v)),
         )
@@ -1128,11 +1094,10 @@ fn occupancy_wait(state: &DeviceState) -> usize {
 }
 
 fn occupancy_signaled(state: &DeviceState) -> usize {
-    state.signaled
+    state
+        .signaled
         .values()
-        .map(|e| {
-            change_cost(&e.path, &e.observe).saturating_add(value_cost(e.expected.as_ref()))
-        })
+        .map(|e| change_cost(&e.path, &e.observe).saturating_add(value_cost(e.expected.as_ref())))
         .fold(0usize, usize::saturating_add)
 }
 
@@ -1199,9 +1164,7 @@ mod tests {
         DateTime::from_nanos(ms * 1_000_000)
     }
 
-    fn build_detector(
-        damping: Duration,
-    ) -> (DirectDriftDetector, Arc<ExpectedMemory>) {
+    fn build_detector(damping: Duration) -> (DirectDriftDetector, Arc<ExpectedMemory>) {
         let expected_value = Arc::new(ExpectedMemory::default());
         let resync = Arc::new(MemoryResync::default());
         let mut settings = DetectorSettings::by_default();
@@ -1301,12 +1264,7 @@ mod tests {
         let transaction = LocalTransactionId(7);
         assert!(
             detector
-                .transaction_start(
-                    &device,
-                    transaction,
-                    vec![path.clone()],
-                    date_test(100)
-                )
+                .transaction_start(&device, transaction, vec![path.clone()], date_test(100))
                 .is_ok()
         );
         assert!(
@@ -1406,10 +1364,7 @@ mod tests {
             gnmi_on_change: true,
             ..TelemetryOffer::default()
         };
-        assert_eq!(
-            choose_source(&offer, &settings),
-            ChangeSource::GnmiOnChange
-        );
+        assert_eq!(choose_source(&offer, &settings), ChangeSource::GnmiOnChange);
         offer.gnmi_on_change = false;
         offer.yang_periodic_push = true;
         assert_eq!(

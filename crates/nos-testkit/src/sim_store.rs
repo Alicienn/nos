@@ -115,7 +115,12 @@ impl NodeXml {
     /// let n = NodeXml::element(None, "rpc").with_attribute(None, "message-id", "101");
     /// assert_eq!(n.attributes.len(), 1);
     /// ```
-    pub fn with_attribute(mut self, namespace_names: Option<&str>, name: &str, value: &str) -> NodeXml {
+    pub fn with_attribute(
+        mut self,
+        namespace_names: Option<&str>,
+        name: &str,
+        value: &str,
+    ) -> NodeXml {
         self.attributes.push(XmlAttribute {
             namespace_names: namespace_names.map(str::to_string),
             name: name.to_string(),
@@ -165,8 +170,11 @@ impl NodeXml {
     /// Serializes on one line, writing the elements of the given namespace
     /// with a prefix (for example `nc:rpc-reply`). Reserved for the NETCONF processor.
     pub(crate) fn serialize_with_prefix(&self, path_prefix: &str, namespace_names: &str) -> String {
-        Writer::new(false, Some((path_prefix.to_string(), namespace_names.to_string())))
-            .document(self)
+        Writer::new(
+            false,
+            Some((path_prefix.to_string(), namespace_names.to_string())),
+        )
+        .document(self)
     }
 
     /// Serializes the tree with one element per line.
@@ -661,10 +669,7 @@ impl TagError {
     /// assert_eq!(TagError::from_text("in-use"), Some(TagError::InUse));
     /// ```
     pub fn from_text(text: &str) -> Option<TagError> {
-        ALL_TAGS
-            .iter()
-            .copied()
-            .find(|t| t.as_text() == text)
+        ALL_TAGS.iter().copied().find(|t| t.as_text() == text)
     }
 }
 
@@ -753,9 +758,8 @@ impl RpcError {
     /// assert_eq!(e.to_xml().name, "rpc-error");
     /// ```
     pub fn to_xml(&self) -> NodeXml {
-        let field = |name: &str, text: &str| {
-            NodeXml::element(Some(NS_NETCONF_BASE), name).with_text(text)
-        };
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_NETCONF_BASE), name).with_text(text);
         let mut root = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
             .with_child(field("error-type", type_text(self.error_type)))
             .with_child(field("error-tag", self.tag.as_text()))
@@ -1086,11 +1090,7 @@ impl SimulatedStore {
     /// let Ok(m) = SimulatedStore::new(LightSchema::empty(), None, false) else { return };
     /// assert!(m.read(Datastore::Running, None).is_ok());
     /// ```
-    pub fn read(
-        &self,
-        ds: Datastore,
-        filter: Option<&SubtreeFilter>,
-    ) -> Result<NodeXml, RpcError> {
+    pub fn read(&self, ds: Datastore, filter: Option<&SubtreeFilter>) -> Result<NodeXml, RpcError> {
         let data = self.data(ds).ok_or_else(ds_absent)?;
         Ok(match filter {
             Some(f) => f.apply(data),
@@ -1450,8 +1450,7 @@ impl SimulatedStore {
     /// let _donnees = m.snapshot(Datastore::Running);
     /// ```
     pub fn snapshot(&self, ds: Datastore) -> NodeXml {
-        self.data(ds)
-            .map_or_else(data_empties, |d| (**d).clone())
+        self.data(ds).map_or_else(data_empties, |d| (**d).clone())
     }
 
     /// Number of lines of `serialize_indented` in the datastore (see
@@ -1687,7 +1686,11 @@ impl Engine<'_> {
     }
 
     fn operation_of(&mut self, element: &NodeXml, inherited: EffectiveOp) -> Option<EffectiveOp> {
-        let Some(attribute) = element.attributes.iter().find(|a| is_operation_attribute(a)) else {
+        let Some(attribute) = element
+            .attributes
+            .iter()
+            .find(|a| is_operation_attribute(a))
+        else {
             return Some(inherited);
         };
         match attribute.value.as_str() {
@@ -1774,14 +1777,18 @@ impl Engine<'_> {
                 last.push_str(&format!("[{key}='{}']", value.as_deref().unwrap_or("")));
             }
         }
-        let position = target.iter().position(|t| corresponds(t, element, &identity));
+        let position = target
+            .iter()
+            .position(|t| corresponds(t, element, &identity));
         match (operation, position) {
             (EffectiveOp::Create, Some(_)) => self.signal(application_error(
                 TagError::DataExists,
                 "la donnée existe déjà",
                 Some(self.running_path()),
             )),
-            (EffectiveOp::Create | EffectiveOp::Merge | EffectiveOp::Replace, None) => target.push(clean(element)),
+            (EffectiveOp::Create | EffectiveOp::Merge | EffectiveOp::Replace, None) => {
+                target.push(clean(element))
+            }
             (EffectiveOp::Replace, Some(i)) => {
                 if let Some(location) = target.get_mut(i) {
                     *location = clean(element);
@@ -1800,11 +1807,13 @@ impl Engine<'_> {
                     }
                 }
             }
-            (EffectiveOp::Delete, None) | (EffectiveOp::NoneEntry, None) => self.signal(application_error(
-                TagError::DataMissing,
-                "la donnée n'existe pas",
-                Some(self.running_path()),
-            )),
+            (EffectiveOp::Delete, None) | (EffectiveOp::NoneEntry, None) => {
+                self.signal(application_error(
+                    TagError::DataMissing,
+                    "la donnée n'existe pas",
+                    Some(self.running_path()),
+                ))
+            }
             (EffectiveOp::Delete | EffectiveOp::Remove, Some(i)) => {
                 target.remove(i);
             }
@@ -1896,8 +1905,7 @@ fn materialize(data: &NodeXml, retention: &Retention) -> NodeXml {
 }
 
 fn filter_text(node: &NodeXml) -> Option<&str> {
-    node
-        .text
+    node.text
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -1915,10 +1923,9 @@ fn name_matches(filter: &NodeXml, data: &NodeXml) -> bool {
 
 fn attributes_match(filter: &NodeXml, data: &NodeXml) -> bool {
     filter.attributes.iter().all(|a| {
-        data
-            .attributes
-            .iter()
-            .any(|b| b.namespace_names == a.namespace_names && b.name == a.name && b.value == a.value)
+        data.attributes.iter().any(|b| {
+            b.namespace_names == a.namespace_names && b.name == a.name && b.value == a.value
+        })
     })
 }
 
@@ -2373,8 +2380,7 @@ impl<'a> Parser<'a> {
                 let end = remains.find('<').unwrap_or(remains.len());
                 let raw = remains.get(..end).unwrap_or("");
                 self.pos += end;
-                let decode =
-                    decode_entities(raw).map_err(|message| self.error(start, &message))?;
+                let decode = decode_entities(raw).map_err(|message| self.error(start, &message))?;
                 if let Some(frame) = stack.last_mut()
                     && !decode.bytes().all(is_blank)
                 {
@@ -2462,7 +2468,10 @@ impl Writer {
         if level == 0
             && let Some((path_prefix, uri)) = self.force.clone()
         {
-            declarations.push_str(&format!(" xmlns:{path_prefix}=\"{}\"", escape_attribute(&uri)));
+            declarations.push_str(&format!(
+                " xmlns:{path_prefix}=\"{}\"",
+                escape_attribute(&uri)
+            ));
             self.bindings.push((path_prefix, uri));
         }
         let tag = match node.namespace_names.as_deref() {
@@ -2722,11 +2731,7 @@ impl SimulatedStore {
     /// let Ok(mut m) = SimulatedStore::new(LightSchema::empty(), None, true) else { return };
     /// assert!(!m.verify_expiration(Duration::from_secs(1), false));
     /// ```
-    pub fn verify_expiration(
-        &mut self,
-        now: std::time::Duration,
-        ignore_timer: bool,
-    ) -> bool {
+    pub fn verify_expiration(&mut self, now: std::time::Duration, ignore_timer: bool) -> bool {
         if !ignore_timer
             && self
                 .confirmation
@@ -2845,7 +2850,10 @@ mod tests {
     fn nested_and_redefined_namespaces() {
         let a = xml("<a xmlns=\"u1\"><b xmlns=\"u2\"><c/></b><d/><e xmlns=\"\"><f/></e></a>");
         assert_eq!(a.children[0].namespace_names.as_deref(), Some("u2"));
-        assert_eq!(a.children[0].children[0].namespace_names.as_deref(), Some("u2"));
+        assert_eq!(
+            a.children[0].children[0].namespace_names.as_deref(),
+            Some("u2")
+        );
         assert_eq!(a.children[1].namespace_names.as_deref(), Some("u1"));
         assert_eq!(a.children[2].namespace_names, None);
         assert_eq!(a.children[2].children[0].namespace_names, None);
@@ -2855,11 +2863,15 @@ mod tests {
         assert_eq!(p.children[1].namespace_names.as_deref(), Some("u1"));
         let attribute = xml("<a xmlns:x=\"u1\"><b xmlns:x=\"u2\" x:k=\"1\"/><c x:k=\"2\"/></a>");
         assert_eq!(
-            attribute.children[0].attributes[0].namespace_names.as_deref(),
+            attribute.children[0].attributes[0]
+                .namespace_names
+                .as_deref(),
             Some("u2")
         );
         assert_eq!(
-            attribute.children[1].attributes[0].namespace_names.as_deref(),
+            attribute.children[1].attributes[0]
+                .namespace_names
+                .as_deref(),
             Some("u1")
         );
         let lang = xml("<a xml:lang=\"fr\"/>");
@@ -2873,7 +2885,10 @@ mod tests {
             .with_child(NodeXml::element(Some("urn:x"), "b").with_text("1"));
         assert_eq!(n.serialize(), "<a xmlns=\"urn:x\"><b>1</b></a>");
         let without = NodeXml::element(Some("urn:x"), "a").with_child(NodeXml::element(None, "b"));
-        assert_eq!(without.serialize(), "<a xmlns=\"urn:x\"><b xmlns=\"\"/></a>");
+        assert_eq!(
+            without.serialize(),
+            "<a xmlns=\"urn:x\"><b xmlns=\"\"/></a>"
+        );
         let attribute = NodeXml::element(None, "a").with_attribute(Some("urn:y"), "k", "v&\"<");
         assert_eq!(
             attribute.serialize(),
@@ -2976,10 +2991,7 @@ mod tests {
             assert!(syntax(bad), "{bad}");
         }
         assert_eq!(xml("<a><![CDATA[ ]]></a>").text, None);
-        assert_eq!(
-            xml("<a>x<!--c-->y<?pi z?></a>").text.as_deref(),
-            Some("xy")
-        );
+        assert_eq!(xml("<a>x<!--c-->y<?pi z?></a>").text.as_deref(), Some("xy"));
         assert_eq!(xml("<a/><!--c--><?pi?>\n").name, "a");
         assert_eq!(xml("<a><b/>\n<b/></a>").children.len(), 2);
         assert_eq!(
@@ -2994,10 +3006,7 @@ mod tests {
                 path_prefix: "q".into()
             })
         );
-        assert_eq!(
-            NodeXml::parse("<a/><b/>"),
-            Err(XmlError::MultipleRoots)
-        );
+        assert_eq!(NodeXml::parse("<a/><b/>"), Err(XmlError::MultipleRoots));
         assert_eq!(
             NodeXml::parse("<a/><!DOCTYPE a>"),
             Err(XmlError::ForbiddenDtd)
@@ -3082,10 +3091,7 @@ mod tests {
         );
         for bad in ["/{}a", "/a//b", "/", "/a/", "", "/a{b}"] {
             assert!(
-                matches!(
-                    LightPath::parse(bad),
-                    Err(SchemaError::Path { .. })
-                ),
+                matches!(LightPath::parse(bad), Err(SchemaError::Path { .. })),
                 "{bad}"
             );
         }
@@ -3283,7 +3289,11 @@ mod tests {
         assert_eq!(union.children.len(), 1);
         let entries = &union.children[0].children;
         assert_eq!(entries.len(), 1);
-        let names: Vec<&str> = entries[0].children.iter().map(|n| n.name.as_str()).collect();
+        let names: Vec<&str> = entries[0]
+            .children
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect();
         assert_eq!(names, ["name", "mtu", "desc"]);
         // A selection that finds nothing does not retain the container.
         let nothing = filter_of(&format!("<i xmlns=\"{NS}\"><e><absent/></e></i>")).apply(&d);
@@ -3292,8 +3302,7 @@ mod tests {
         let blanks =
             filter_of(&format!("<i xmlns=\"{NS}\"><e><name>  e2 </name></e></i>")).apply(&d);
         assert_eq!(blanks.children[0].children.len(), 1);
-        let leaf =
-            filter_of(&format!("<i xmlns=\"{NS}\"><e><mtu>9</mtu></e></i>")).apply(&d);
+        let leaf = filter_of(&format!("<i xmlns=\"{NS}\"><e><mtu>9</mtu></e></i>")).apply(&d);
         assert_eq!(
             leaf.children[0].children[0].children[0].text.as_deref(),
             Some("e2")
@@ -3392,12 +3401,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(errors[0].tag, TagError::DataMissing);
         assert_eq!(errors[0].error_type, ErrorType::Application);
-        assert_eq!(
-            errors[0].path.as_deref(),
-            Some("/top/item[a='9'][b='8']")
-        );
-        let errors =
-            apply(&mut m, "<item><a>1</a></item>", ErrorOption::StopOnError).unwrap_err();
+        assert_eq!(errors[0].path.as_deref(), Some("/top/item[a='9'][b='8']"));
+        let errors = apply(&mut m, "<item><a>1</a></item>", ErrorOption::StopOnError).unwrap_err();
         assert_eq!(errors[0].tag, TagError::MissingElement);
         assert_eq!(errors[0].path.as_deref(), Some("/top/item"));
     }
@@ -3476,7 +3481,10 @@ mod tests {
         let mut m = store();
         // commit refused when candidate is locked by another session, accepted for the holder.
         m.acquire_lock(Datastore::Candidate, 2).unwrap();
-        assert_eq!(m.validate_candidate_datastore(1).unwrap_err().tag, TagError::InUse);
+        assert_eq!(
+            m.validate_candidate_datastore(1).unwrap_err().tag,
+            TagError::InUse
+        );
         m.validate_candidate_datastore(2).unwrap();
         // Releasing a lock twice: the second is an error.
         m.unlock(Datastore::Candidate, 2).unwrap();
@@ -3534,7 +3542,8 @@ mod tests {
         assert!(!without.replace_data(Datastore::Candidate, data("")));
         assert!(!without.candidate_modified());
         assert!(
-            without.read(Datastore::Candidate, Some(&filter_of("")))
+            without
+                .read(Datastore::Candidate, Some(&filter_of("")))
                 .is_err()
         );
         without.abandon_candidate(1);
@@ -3545,8 +3554,8 @@ mod tests {
     #[test]
     fn config_initial_shared_without_unnecessary_copy() {
         let shared_flag = Arc::new(data(&format!("<top xmlns=\"{NS}\"/>")));
-        let mut m =
-            SimulatedStore::new(LightSchema::empty(), Some(Arc::clone(&shared_flag)), true).unwrap();
+        let mut m = SimulatedStore::new(LightSchema::empty(), Some(Arc::clone(&shared_flag)), true)
+            .unwrap();
         assert!(Arc::ptr_eq(&m.running, &shared_flag));
         // A modification with no effect does not detach the shared configuration.
         apply(&mut m, "", ErrorOption::StopOnError).unwrap();

@@ -18,18 +18,18 @@ use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::errors::DataError;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_data::value::DataValue;
-use nos_services::sandbox::Sandbox;
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
+use nos_services::sandbox::Sandbox;
 use nos_services::servicepoint::ServicePointRegistry;
 use nos_services::template::Template;
 use nos_services::template::evaluation::SchemasProvider;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 /// Minimal test module (invented): it only declares the extension `servicepoint`.
@@ -244,21 +244,18 @@ fn text(s: &str) -> Option<DataValue> {
 }
 
 /// A sandbox with the given devices (initial config of each) and the service data.
-fn sandbox_with(
-    registry: &Arc<ServicePointRegistry>,
-    devices: &[&str],
-    data: DataTree,
-) -> Sandbox {
+fn sandbox_with(registry: &Arc<ServicePointRegistry>, devices: &[&str], data: DataTree) -> Sandbox {
     let (_, device_ref) = models();
     let mut sandbox = Sandbox::new(registry.clone());
     for name in devices {
-        sandbox.add_device(
-            name,
-            "profil-test",
-            device_ref.clone(),
-            config_initial(device_ref, name),
-        )
-        .expected();
+        sandbox
+            .add_device(
+                name,
+                "profil-test",
+                device_ref.clone(),
+                config_initial(device_ref, name),
+            )
+            .expected();
     }
     sandbox.load_data(data);
     sandbox
@@ -400,13 +397,14 @@ fn sandbox_execution_speed() {
     add_vpn(&mut data, "v1", "r1", 1500);
     let mut sandbox = Sandbox::new(registry);
     for name in ["r1", "r2"] {
-        sandbox.add_device(
-            name,
-            "profil-test",
-            device_ref.clone(),
-            config_initial(&device_ref, name),
-        )
-        .expected();
+        sandbox
+            .add_device(
+                name,
+                "profil-test",
+                device_ref.clone(),
+                config_initial(&device_ref, name),
+            )
+            .expected();
     }
     sandbox.load_data(data);
     let outcome = sandbox.execute(&[create_vpn("v1")]).expected();
@@ -510,7 +508,10 @@ fn sandbox_updates_configs_and_memory() {
     assert_eq!(value(r1, "/t-equip:systeme/nom-hote"), text("r1"));
 
     // The other device did not move; an unknown device has no config.
-    assert_eq!(sandbox.config("r2"), Some(&config_initial(device_ref, "r2")));
+    assert_eq!(
+        sandbox.config("r2"),
+        Some(&config_initial(device_ref, "r2"))
+    );
     assert!(sandbox.config("r9").is_none());
 
     assert_eq!(sandbox.memory().instances(), vec![id_vpn("v1")]);
@@ -527,7 +528,10 @@ fn sandbox_deletion_restores_config() {
     let mut sandbox = sandbox_with(&registry_complete(), &["r1"], data);
 
     sandbox.execute(&[create_vpn("v1")]).expected();
-    assert_ne!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_ne!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
 
     let outcome = sandbox
         .execute(&[OperationService::Delete {
@@ -535,7 +539,10 @@ fn sandbox_deletion_restores_config() {
         }])
         .expected();
     assert!(!outcome.plan.is_empty());
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
     assert!(sandbox.memory().instances().is_empty());
     assert_eq!(sandbox.memory(), &ServiceMemory::new_value());
 }
@@ -585,7 +592,10 @@ fn sandbox_unknown_device() {
         "SchemaEquipementAbsent(r9) attendu, obtenu {denial:?}"
     );
     // Sandbox unchanged.
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
     assert!(sandbox.config("r9").is_none());
     assert!(sandbox.memory().instances().is_empty());
 }
@@ -605,7 +615,10 @@ fn sandbox_atomic_failure() {
         matches!(&denial, Err(ServiceError::AbsentDeviceSchema { device }) if device == "r9"),
         "{denial:?}"
     );
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
     assert!(sandbox.memory().instances().is_empty());
 
     // The sandbox remains usable after the error.
@@ -621,7 +634,12 @@ fn sandbox_empty_profile_refused() {
     let mut sandbox = Sandbox::new(registry_complete());
 
     // Empty profile.
-    let denial = sandbox.add_device("r1", "", device_ref.clone(), config_initial(device_ref, "r1"));
+    let denial = sandbox.add_device(
+        "r1",
+        "",
+        device_ref.clone(),
+        config_initial(device_ref, "r1"),
+    );
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
         "profil vide : {denial:?}"
@@ -642,7 +660,8 @@ fn sandbox_empty_profile_refused() {
 
     // First correct addition, then identifier already added: the original config remains.
     let origin = config_initial(device_ref, "origine");
-    sandbox.add_device("r1", "profil-test", device_ref.clone(), origin.clone())
+    sandbox
+        .add_device("r1", "profil-test", device_ref.clone(), origin.clone())
         .expected();
     let denial = sandbox.add_device(
         "r1",
@@ -694,7 +713,10 @@ fn sandbox_instance_without_service_point() {
         matches!(&denial, Err(ServiceError::UnknownServicePoint { point }) if point == "inconnu-p"),
         "{denial:?}"
     );
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
     assert!(sandbox.memory().instances().is_empty());
 
     // Empty registry: even the right point is unknown.
@@ -705,7 +727,10 @@ fn sandbox_instance_without_service_point() {
         matches!(&denial, Err(ServiceError::UnknownServicePoint { point }) if point == "vpn-p1"),
         "{denial:?}"
     );
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
 }
 
 // exigence: BRIEF-TEST-1
@@ -713,13 +738,14 @@ fn sandbox_instance_without_service_point() {
 fn sandbox_unknown_instance_without_data() {
     let (_, device_ref) = models();
     let mut sandbox = Sandbox::new(registry_complete());
-    sandbox.add_device(
-        "r1",
-        "profil-test",
-        device_ref.clone(),
-        config_initial(device_ref, "r1"),
-    )
-    .expected();
+    sandbox
+        .add_device(
+            "r1",
+            "profil-test",
+            device_ref.clone(),
+            config_initial(device_ref, "r1"),
+        )
+        .expected();
 
     // Without `load_data`, no instance exists.
     let denial = sandbox.execute(&[create_vpn("v1")]);
@@ -727,7 +753,10 @@ fn sandbox_unknown_instance_without_data() {
         matches!(&denial, Err(ServiceError::InstanceUnknown { .. })),
         "{denial:?}"
     );
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
 }
 
 // exigence: BRIEF-TEST-1
@@ -763,7 +792,10 @@ fn sandbox_invalid_data() {
         "Donnees(Validation) qui nomme la feuille fautive attendu, obtenu {denial:?}"
     );
     // Nothing applied.
-    assert_eq!(sandbox.config("r1"), Some(&config_initial(device_ref, "r1")));
+    assert_eq!(
+        sandbox.config("r1"),
+        Some(&config_initial(device_ref, "r1"))
+    );
     assert!(sandbox.memory().instances().is_empty());
 }
 

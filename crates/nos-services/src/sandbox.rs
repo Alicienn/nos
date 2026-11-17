@@ -22,7 +22,7 @@ use nos_data::tree::DataTree;
 use nos_data::validation::{OptionsValidationComplete, validate_complete};
 use nos_yang::context::YangContext;
 
-use crate::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use crate::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use crate::errors::ServiceError;
 use crate::memory::{DevicesState, ServiceMemory};
 use crate::servicepoint::ServicePointRegistry;
@@ -41,9 +41,7 @@ impl SchemasProvider for SandboxSchemas {
     }
 
     fn profile(&self, device: &str) -> Option<String> {
-        self.devices
-            .get(device)
-            .map(|(profile, _)| profile.clone())
+        self.devices.get(device).map(|(profile, _)| profile.clone())
     }
 
     fn devices(&self) -> Vec<String> {
@@ -235,8 +233,8 @@ impl Sandbox {
             });
         };
         let provider = Arc::clone(&self.devices);
-        let cycle = CycleServices::new(Arc::clone(&self.registry), provider)
-            .with_limits(self.limits);
+        let cycle =
+            CycleServices::new(Arc::clone(&self.registry), provider).with_limits(self.limits);
         let plan = cycle.compute(&CycleEntry {
             data,
             configs: &self.configs,
@@ -247,9 +245,7 @@ impl Sandbox {
         for target in plan.targets().values() {
             let options = OptionsValidationComplete::default();
             validate_complete(target, &options).map_err(|report| {
-                ServiceError::Data(Box::new(nos_data::errors::DataError::Validation(
-                    report,
-                )))
+                ServiceError::Data(Box::new(nos_data::errors::DataError::Validation(report)))
             })?;
         }
 
@@ -326,7 +322,8 @@ mod tests {
         ));
         assert!(sandbox.config("r1").is_none());
 
-        sandbox.add_device("r1", "profil", Arc::clone(&schema), config.clone())
+        sandbox
+            .add_device("r1", "profil", Arc::clone(&schema), config.clone())
             .expect("premier ajout valide");
         assert!(matches!(
             sandbox.add_device("r1", "profil", schema, config),
@@ -386,7 +383,7 @@ mod tests {
     fn with_limits_transmits_custom_limits_to_callback() {
         use crate::servicepoint::{Implementation, ServiceCallback};
         use crate::template::evaluation::TemplateLimits;
-        use crate::template::evaluation::{TemplateContext, Effects};
+        use crate::template::evaluation::{Effects, TemplateContext};
 
         struct VerifyLimits(TemplateLimits);
         impl ServiceCallback for VerifyLimits {
@@ -426,15 +423,13 @@ mod tests {
             )
             .expect("rappel enregistré");
         let mut data = DataTree::new(Arc::clone(&schema));
-        let path = DataPath::parse("/bac-svc:service[name='s1']")
-            .expect("chemin d'instance valide");
-        data
-            .define_text(
-                &DataPath::parse("/bac-svc:service[name='s1']/name")
-                    .expect("chemin de clé valide"),
-                "s1",
-            )
-            .expect("instance créée");
+        let path =
+            DataPath::parse("/bac-svc:service[name='s1']").expect("chemin d'instance valide");
+        data.define_text(
+            &DataPath::parse("/bac-svc:service[name='s1']/name").expect("chemin de clé valide"),
+            "s1",
+        )
+        .expect("instance créée");
         let mut sandbox = Sandbox::with_data_schema(registry, schema).with_limits(limits);
         sandbox.load_data(data);
         let operation = OperationService::Create {

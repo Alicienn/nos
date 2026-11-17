@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 use nos_compat::errors::CompatError;
 use nos_compat::meta_package::CallbackModel;
 use nos_compat::python_bridge::{
-    ConfigBridge, DefinitionVm, VmError, VmState, IdVm, PythonBridge, VmStatus,
+    ConfigBridge, DefinitionVm, IdVm, PythonBridge, VmError, VmState, VmStatus,
 };
 use nos_services::errors::ServiceError;
 use nos_services::servicepoint::{
-    ServiceTransactionAccess, CallbackContext, NodeDescription, ExternalCallbackError, FutureCallback,
-    NodeKind, KeyBatch, TemplateParameters, Properties, CallbackResult,
+    CallbackContext, CallbackResult, ExternalCallbackError, FutureCallback, KeyBatch,
+    NodeDescription, NodeKind, Properties, ServiceTransactionAccess, TemplateParameters,
 };
 
 // ================================================================== test VM script
@@ -133,11 +133,11 @@ canal = grpc.insecure_channel(
         ("grpc.max_receive_message_length", 64 << 20),
     ],
 )
-stub = pbg.ServeurStub(canal)
+stub = pbg.ServerStub(canal)
 
 
 def ctx(tx=0, tp=""):
-    return pb.Contexte(vm=VM, transaction=tx, traceparent=tp)
+    return pb.Context(vm=VM, transaction=tx, traceparent=tp)
 
 
 def appeler(nom, demande, delai=60):
@@ -145,17 +145,17 @@ def appeler(nom, demande, delai=60):
         r = getattr(stub, nom)(demande, metadata=META, timeout=delai)
     except grpc.RpcError as e:
         return None, "grpc:" + e.code().name
-    if "erreur" in r.DESCRIPTOR.fields_by_name:
-        return r, str(r.erreur.code)
+    if "error" in r.DESCRIPTOR.fields_by_name:
+        return r, str(r.error.code)
     return r, "0"
 
 
 _rep, _code = appeler(
-    "Bonjour",
+    "Hello",
     pb.BonjourDemande(
         version_protocole=int(opt("version", "1")),
         vm=VM,
-        paquets=[p for p in opt("paquets").split(",") if p],
+        packages=[p for p in opt("paquets").split(",") if p],
     ),
     delai=30,
 )
@@ -164,12 +164,12 @@ if _rep is None:
     dormir_toujours()
 noter(
     "bonjour", _code, _rep.delai_nouvelle_session_ms, _rep.delai_requete_ms, _rep.delai_arret_ms,
-    _rep.rappels_simultanes_max, _rep.modele_rappel_demande, _rep.modele_rappel_effectif,
-    _rep.taille_max_ligne_journal, _rep.delai_ouverture_flux_ms, _rep.periode_surveillance_parent_ms,
-    _rep.version_ncs_emulee,
+    _rep.max_simultaneous_callbacks, _rep.modele_rappel_demande, _rep.modele_rappel_effectif,
+    _rep.max_log_line_size, _rep.delai_ouverture_flux_ms, _rep.periode_surveillance_parent_ms,
+    _rep.emulated_ncs_version,
 )
-for _c in _rep.composants:
-    noter("composant", _c.paquet, _c.composant, _c.classe, _c.phase_demarrage)
+for _c in _rep.components:
+    noter("composant", _c.package, _c.component, _c.class_name, _c.startup_phase)
 if _code != "0":
     dormir_toujours()
 if opt("apres_bonjour") == "crash":
@@ -179,33 +179,33 @@ if opt("apres_bonjour") == "crash":
 for _spec in [s for s in opt("points", "pt-%s:paquet.Service:0:0" % VM).split(";") if s]:
     _point, _classe, _pre, _post = _spec.split(":")
     _r, _c = appeler(
-        "EnregistrerPoint",
+        "RecordPoint",
         pb.EnregistrerPointDemande(
-            contexte=ctx(), point=_point, classe=_classe,
+            context=ctx(), point=_point, class_name=_classe,
             pre_modification=(_pre == "1"), post_modification=(_post == "1"),
         ),
     )
     noter("point", _point, _c)
 
-_STATUTS = {"ok": pb.STATUT_COMPOSANT_DEMARRE, "echec": pb.STATUT_COMPOSANT_EN_ECHEC}
+_STATUTS = {"ok": pb.COMPONENT_STATUS_STARTS, "echec": pb.COMPONENT_STATUS_IN_FAILURE}
 for _spec in [s for s in opt("composants").split(";") if s]:
     _paquet, _composant, _classe, _statut = _spec.split(":")
     _d = pb.EtatComposantDemande(
-        contexte=ctx(), paquet=_paquet, composant=_composant, classe=_classe, statut=_STATUTS[_statut]
+        context=ctx(), package=_paquet, component=_composant, class_name=_classe, status=_STATUTS[_statut]
     )
     if _statut == "echec":
-        _d.derniere_erreur.CopyFrom(pb.ErreurPont(
-            code=pb.CODE_ERREUR_EXCEPTION, classe="RuntimeError", message="setup a echoue",
+        _d.last_error.CopyFrom(pb.ErreurPont(
+            code=pb.CODE_ERREUR_EXCEPTION, class_name="RuntimeError", message="setup a echoue",
             trace='Traceback (most recent call last):\n  File "main.py", line 2, in setup\nRuntimeError: setup a echoue',
         ))
-    _r, _c = appeler("EtatComposant", _d)
+    _r, _c = appeler("ComponentState", _d)
     noter("etat_composant", _composant, _c)
 
 if opt("session") == "1":
     _t0 = time.time()
     _r, _c = appeler(
-        "OuvrirSession",
-        pb.OuvrirSessionDemande(contexte=ctx(), utilisateur="admin", nom_contexte="system", groupes=["admin"]),
+        "OpenSession",
+        pb.OuvrirSessionDemande(context=ctx(), user="admin", nom_contexte="system", groups=["admin"]),
     )
     noter("session", _c, _r.session if _r is not None else 0, int((time.time() - _t0) * 1000))
 
@@ -217,7 +217,7 @@ VERROU_VOL = threading.Lock()
 
 
 def _requetes():
-    yield pb.MessageVm(ouverture=pb.OuvertureFlux(vm=VM)).SerializeToString()
+    yield pb.MessageVm(opening=pb.OuvertureFlux(vm=VM)).SerializeToString()
     while True:
         m = ENVOI.get()
         if m is FIN:
@@ -226,81 +226,81 @@ def _requetes():
 
 
 def repondre_ok(idd, props):
-    ENVOI.put(pb.MessageVm(reponse=pb.ReponseRappel(
+    ENVOI.put(pb.MessageVm(response=pb.ReponseRappel(
         id_demande=idd,
-        succes=pb.SuccesRappel(proprietes=[pb.Propriete(nom=n, valeur=v) for n, v in props]),
+        success=pb.SuccesRappel(properties=[pb.Propriete(name=n, value=v) for n, v in props]),
     )).SerializeToString())
 
 
 def repondre_erreur(idd, classe, message, trace):
-    ENVOI.put(pb.MessageVm(reponse=pb.ReponseRappel(
+    ENVOI.put(pb.MessageVm(response=pb.ReponseRappel(
         id_demande=idd,
-        erreur=pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION, classe=classe, message=message, trace=trace),
+        error=pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION, class_name=classe, message=message, trace=trace),
     )).SerializeToString())
 
 
 def appels(idd, d, tx, tp):
-    r, c = appeler("OuvrirSession", pb.OuvrirSessionDemande(contexte=ctx(0, tp), utilisateur="admin", nom_contexte="system"))
+    r, c = appeler("OpenSession", pb.OuvrirSessionDemande(context=ctx(0, tp), user="admin", nom_contexte="system"))
     session = r.session if r is not None else 0
     noter("session", c, session)
     r, c = appeler(
-        "OuvrirTransaction",
-        pb.OuvrirTransactionDemande(contexte=ctx(tx, tp), session=session, rattachee_a=tx, mode=pb.MODE_ECRITURE),
+        "OpenTransaction",
+        pb.OuvrirTransactionDemande(context=ctx(tx, tp), session=session, rattachee_a=tx, mode=pb.MODE_ECRITURE),
     )
     t = r.transaction if (r is not None and r.transaction != 0) else tx
     noter("attache", c, t)
-    r, c = appeler("Lire", pb.LireDemande(contexte=ctx(t, tp), chemin="/ex:l"))
-    noter("lire", c, r.present if r is not None else "", r.valeur if r is not None else "")
-    _r, c = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(t, tp), chemin="/ex:w", valeur="9"))
+    r, c = appeler("Read", pb.LireDemande(context=ctx(t, tp), path="/ex:l"))
+    noter("lire", c, r.present if r is not None else "", r.value if r is not None else "")
+    _r, c = appeler("Write", pb.EcrireDemande(context=ctx(t, tp), path="/ex:w", value="9"))
     noter("ecrire", c)
-    r, c = appeler("Existe", pb.ExisteDemande(contexte=ctx(t, tp), chemin="/ex:e"))
-    noter("existe", c, r.existe if r is not None else "")
-    r, c = appeler("ListerCles", pb.ListerClesDemande(contexte=ctx(t, tp), chemin="/ex:liste", taille_lot=10))
-    noter("cles", c, r.suite if r is not None else "", *(["|".join(k.valeurs) for k in r.cles] if r is not None else []))
-    r, c = appeler("Schema", pb.SchemaDemande(contexte=ctx(t, tp), chemin="/ex:liste"))
-    noter("schema", c, r.noeud.nom if r is not None else "", r.noeud.genre if r is not None else "",
-          *(list(r.noeud.cles) if r is not None else []))
+    r, c = appeler("Exists", pb.ExisteDemande(context=ctx(t, tp), path="/ex:e"))
+    noter("existe", c, r.exists if r is not None else "")
+    r, c = appeler("ListKeys", pb.ListerClesDemande(context=ctx(t, tp), path="/ex:liste", batch_size=10))
+    noter("cles", c, r.sequence if r is not None else "", *(["|".join(k.values) for k in r.keys] if r is not None else []))
+    r, c = appeler("Schema", pb.SchemaDemande(context=ctx(t, tp), path="/ex:liste"))
+    noter("schema", c, r.node.name if r is not None else "", r.node.kind if r is not None else "",
+          *(list(r.node.keys) if r is not None else []))
     _r, c = appeler(
-        "AppliquerTemplate",
-        pb.AppliquerTemplateDemande(contexte=ctx(t, tp), nom="tpl-1", variables=[pb.Propriete(nom="V", valeur="'x'")], drapeaux=3),
+        "ApplyTemplate",
+        pb.AppliquerTemplateDemande(context=ctx(t, tp), name="tpl-1", variables=[pb.Propriete(name="V", value="'x'")], flags=3),
     )
     noter("template", c)
     _r, c = appeler(
-        "Journal",
-        pb.JournalDemande(contexte=ctx(t, tp), niveau=pb.NIVEAU_INFO, composant="paquet-appels", message="journal-pendant-create"),
+        "Log",
+        pb.JournalDemande(context=ctx(t, tp), level=pb.LEVEL_INFO, component="paquet-appels", message="journal-pendant-create"),
     )
     noter("journal", c)
-    _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx + 7777, tp), chemin="/ex:interdit"))
+    _r, c = appeler("Read", pb.LireDemande(context=ctx(tx + 7777, tp), path="/ex:interdit"))
     noter("tx_faux", c)
-    _r, c = appeler("FermerTransaction", pb.FermerTransactionDemande(contexte=ctx(t, tp)))
+    _r, c = appeler("CloseTransaction", pb.FermerTransactionDemande(context=ctx(t, tp)))
     noter("fermer_tx", c)
     repondre_ok(idd, [("fini", "oui")])
     time.sleep(0.5)
-    _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx, tp), chemin="/ex:apres"))
+    _r, c = appeler("Read", pb.LireDemande(context=ctx(tx, tp), path="/ex:apres"))
     noter("tx_finie", c)
 
 
 def traiter(msg):
     idd = msg.id_demande
-    if msg.WhichOneof("corps") != "create":
+    if msg.WhichOneof("body") != "create":
         repondre_ok(idd, [])
         return
     d = msg.create
-    tx = d.contexte.transaction
-    tp = d.contexte.traceparent
+    tx = d.context.transaction
+    tp = d.context.traceparent
     champs = []
-    for p in d.proprietes:
-        champs += [p.nom, p.valeur]
-    noter("create", idd, d.point, d.chemin_service, tx, tp, d.delai_ms, *champs)
+    for p in d.properties:
+        champs += [p.name, p.value]
+    noter("create", idd, d.point, d.service_path, tx, tp, d.timeout_ms, *champs)
     mode = opt("create", "ok")
-    if d.chemin_service.startswith("/m-"):
-        mode = d.chemin_service[3:].split("/")[0]
-    entree = [(p.nom, p.valeur) for p in d.proprietes]
+    if d.service_path.startswith("/m-"):
+        mode = d.service_path[3:].split("/")[0]
+    entree = [(p.name, p.value) for p in d.properties]
     if mode == "ok":
-        repondre_ok(idd, entree + [("vm", VM), ("chemin", d.chemin_service)])
+        repondre_ok(idd, entree + [("vm", VM), ("chemin", d.service_path)])
     elif mode == "ecritures":
-        _r, c1 = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/ex:a{1}/b", valeur="un"))
-        _r, c2 = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/ex:a{1}/c", valeur="deux"))
+        _r, c1 = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/ex:a{1}/b", value="un"))
+        _r, c2 = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/ex:a{1}/c", value="deux"))
         noter("ecritures", c1, c2)
         repondre_ok(idd, [("cle-1", "valeur 1"), ("cle-2", "\u00e9=2"), ("vide", "")])
     elif mode == "appels":
@@ -310,10 +310,10 @@ def traiter(msg):
             EN_VOL[0] += 1
             noter("en_vol", EN_VOL[0])
         time.sleep(0.15)
-        _r, c = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/r", valeur=d.chemin_service))
+        _r, c = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/r", value=d.service_path))
         with VERROU_VOL:
             EN_VOL[0] -= 1
-        repondre_ok(idd, entree + [("chemin", d.chemin_service), ("ecrire", c)])
+        repondre_ok(idd, entree + [("chemin", d.service_path), ("ecrire", c)])
     elif mode == "exception":
         repondre_erreur(
             idd, "ValueError\x1b[0m", "valeur refusee \x1b[31m\x00\r\n" + "m" * 3000,
@@ -332,7 +332,7 @@ def traiter(msg):
         time.sleep(25)
         repondre_ok(idd, entree)
     elif mode == "lire_lent":
-        _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx, tp), chemin="/ex:lent"))
+        _r, c = appeler("Read", pb.LireDemande(context=ctx(tx, tp), path="/ex:lent"))
         noter("lire_lent", c)
         time.sleep(60)
     elif mode == "memoire":
@@ -370,7 +370,7 @@ def traiter(msg):
 
 
 def traiter_arret(msg):
-    noter("arret", msg.id_demande, msg.arret.delai_ms)
+    noter("arret", msg.id_demande, msg.stop.timeout_ms)
     if opt("arret") == "ignorer":
         return
 
@@ -387,9 +387,9 @@ def sortie_journal():
     print("JETON-AFFICHE=" + JETON, flush=True)
     sys.stderr.write("STDERR-LONGUE-" + "x" * 5000 + "\n")
     sys.stderr.flush()
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_AVERTISSEMENT, composant="paquet-journal", message="JOURNAL-RPC-MARQUE"))
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_INFO, composant="paquet-journal", message="JOURNAL-LONG-" + "y" * 5000))
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_INFO, composant="paquet-journal", message="CTL-\x1b[31m\x00\r-MARQUE"))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_WARNING, component="paquet-journal", message="JOURNAL-RPC-MARQUE"))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_INFO, component="paquet-journal", message="JOURNAL-LONG-" + "y" * 5000))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_INFO, component="paquet-journal", message="CTL-\x1b[31m\x00\r-MARQUE"))
     time.sleep(1.5)
     sys.stdout.write("".join("RAFALE-%d\n" % i for i in range(2000)))
     sys.stdout.flush()
@@ -423,7 +423,7 @@ def sortie_inonder():
 
 
 _flux = canal.stream_stream(
-    "/nos.pont.v1.Serveur/Rappels",
+    "/nos.pont.v1.Server/Callbacks",
     request_serializer=lambda b: b,
     response_deserializer=pb.MessageServeur.FromString,
 )
@@ -435,7 +435,7 @@ elif opt("sortie") == "inonder":
     threading.Thread(target=sortie_inonder, daemon=True).start()
 try:
     for _msg in APPEL:
-        if _msg.WhichOneof("corps") == "arret":
+        if _msg.WhichOneof("body") == "stop":
             traiter_arret(_msg)
         else:
             threading.Thread(target=traiter, args=(_msg,), daemon=True).start()
@@ -655,8 +655,7 @@ impl Bench {
 
     fn notes(&self, vm: &str) -> Vec<Vec<String>> {
         let text = fs::read_to_string(self.notes_file(vm)).unwrap_or_default();
-        text
-            .lines()
+        text.lines()
             .map(|l| l.split('\t').map(unescape).collect())
             .collect()
     }
@@ -1049,7 +1048,10 @@ async fn failure_python_exception_in_create() {
             message,
             trace,
         }) => {
-            assert!(class_name.starts_with("ValueError"), "classe : {class_name:?}");
+            assert!(
+                class_name.starts_with("ValueError"),
+                "classe : {class_name:?}"
+            );
             assert!(class_name.len() <= 256 && without_control(&class_name, false));
             assert!(message.contains("valeur refusee"), "message : {message:?}");
             assert!(message.len() <= 1024, "message borné à 1 024 octets");
@@ -1116,12 +1118,7 @@ async fn failure_abrupt_exit_3() {
     assert!(!alive(first));
     let r = create(
         &bridge,
-        context(
-            "pt-sortie",
-            "/ok{2}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-sortie", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "VM relancée et servie : {r:?}");
@@ -1168,12 +1165,7 @@ async fn failure_signal_kill_and_abort() {
     }
     let r = create(
         &bridge,
-        context(
-            "pt-signaux",
-            "/ok{3}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-signaux", "/ok{3}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
@@ -1243,12 +1235,7 @@ async fn failure_endless_loop_request_timeout() {
     wait_relaunch(&bench, &bridge, "boucle", 1).await;
     let r = create(
         &bridge,
-        context(
-            "pt-boucle",
-            "/ok{3}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-boucle", "/ok{3}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
@@ -1331,7 +1318,9 @@ async fn failure_memory_endless_vm_limit() {
     )
     .await;
     match &r {
-        Err(ExternalCallbackError::Exception { class_name, .. }) => assert_eq!(class_name, "MemoryError"),
+        Err(ExternalCallbackError::Exception { class_name, .. }) => {
+            assert_eq!(class_name, "MemoryError")
+        }
         Err(ExternalCallbackError::VmDead { vm }) => assert_eq!(vm, "memoire"),
         other => panic!("MemoryError ou VmMorte attendu : {other:?}"),
     }
@@ -1392,7 +1381,8 @@ async fn failure_malformed_message_or_unknown_response() {
             assert!(
                 matches!(
                     r,
-                    Err(ExternalCallbackError::Protocol { .. } | ExternalCallbackError::VmDead { .. })
+                    Err(ExternalCallbackError::Protocol { .. }
+                        | ExternalCallbackError::VmDead { .. })
                 ),
                 "{what} : ProtocolePont attendu : {r:?}"
             );
@@ -1439,12 +1429,7 @@ async fn failure_standard_output_flooded() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let r = create(
         &bridge,
-        context(
-            "pt-inonde",
-            "/i{1}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-inonde", "/i{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "la VM inondée répond toujours : {r:?}");
@@ -1495,7 +1480,13 @@ async fn failure_crash_loop_at_startup() {
     .await
     .unwrap_or_else(|_| panic!("launch_vm bloqué"));
     assert!(matches!(r, Err(CompatError::VmStartup { .. })), "{r:?}");
-    let state = wait_status(&bridge, "crash", VmStatus::InFailure, Duration::from_secs(25)).await;
+    let state = wait_status(
+        &bridge,
+        "crash",
+        VmStatus::InFailure,
+        Duration::from_secs(25),
+    )
+    .await;
     assert!(state.last_error.is_some());
     let n = bench.pids("crash").len();
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -1657,12 +1648,7 @@ async fn failure_outage_callback_flow_during_create() {
     wait_relaunch(&bench, &bridge, "coupure", 1).await;
     let r = create(
         &bridge,
-        context(
-            "pt-coupure",
-            "/ok{2}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-coupure", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
@@ -1677,14 +1663,13 @@ async fn failure_state_directory_not_writable() {
     let bench = Bench::new("lecture");
     let config = bench.config();
     let state = config.state_directory.clone();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap_or_else(|e| panic!("{e}"));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500))
+        .unwrap_or_else(|e| panic!("{e}"));
     let state_name = state.display().to_string();
     match PythonBridge::start(config.clone()).await {
         Err(e) => assert!(
-            matches!(
-                e,
-                CompatError::Io { .. } | CompatError::VmStartup { .. }
-            ) && format!("{e} {e:?}").contains(&state_name),
+            matches!(e, CompatError::Io { .. } | CompatError::VmStartup { .. })
+                && format!("{e} {e:?}").contains(&state_name),
             "l'erreur nomme le répertoire : {e:?}"
         ),
         Ok(bridge) => {
@@ -1700,18 +1685,14 @@ async fn failure_state_directory_not_writable() {
     assert!(bench.pids("lecture").is_empty(), "aucune VM lancée");
     assert!(!config.directory_bridge().join("lecture.sock").exists());
 
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap_or_else(|e| panic!("{e}"));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|e| panic!("{e}"));
     let bridge = start(config).await;
     launch(&bridge, bench.definition("lecture", &[])).await;
     wait_ready(&bridge, "lecture").await;
     let r = create(
         &bridge,
-        context(
-            "pt-lecture",
-            "/l{1}",
-            Vec::new(),
-            Arc::new(Spy::default()),
-        ),
+        context("pt-lecture", "/l{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "le pont est utilisable après correction : {r:?}");

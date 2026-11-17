@@ -44,12 +44,13 @@ use quick_xml::events::Event;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::errors::{
-    ConnectionError, NotificationError, RpcError, RpcLabel, RpcSeverity, RpcErrorType,
+    ConnectionError, NotificationError, RpcError, RpcErrorType, RpcLabel, RpcSeverity,
 };
 use crate::netconf_client::{Capabilities, Filter};
 use crate::netconf_transport::TransportNetconf;
 
-type FutureConnection<'a, T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send + 'a>>;
+type FutureConnection<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send + 'a>>;
 type FutTransport<'a> = Pin<
     Box<dyn Future<Output = Result<Box<dyn TransportNotification>, ConnectionError>> + Send + 'a>,
 >;
@@ -211,7 +212,8 @@ impl DateTime {
         let duration = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let nanos = i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos());
+        let nanos =
+            i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos());
         DateTime::from_nanos(i64::try_from(nanos).unwrap_or(i64::MAX))
     }
 }
@@ -674,7 +676,7 @@ impl NotificationNetconf {
             flow: cap(flow, FLOW_NAME_LENGTH_MAX),
             event_time: time,
             namespace_names: ns,
-            name: name,
+            name,
             content: payload.to_vec(),
         })
     }
@@ -782,7 +784,7 @@ pub enum SubscriptionState {
 /// let session = SessionNotifications::open(transport, NotificationLimits::by_default()).await?;
 /// let mut subscribed = session.subscribe(SubscriptionRequest5277::default_value()).await?;
 /// while let Some(event) = subscribed.receive().await {
-///     println!("{evenement:?}");
+///     println!("{event:?}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -908,8 +910,8 @@ impl SessionNotifications {
                     });
                 }
                 let replay = block.contains("<replaySupport>true</replaySupport>");
-                let start = tag_text(block, "replayLogCreationTime")
-                    .and_then(|v| DateTime::parse(&v).ok());
+                let start =
+                    tag_text(block, "replayLogCreationTime").and_then(|v| DateTime::parse(&v).ok());
                 out.push(FlowDescription {
                     name: cap(&name, FLOW_NAME_LENGTH_MAX),
                     description: tag_text(block, "description").map(|v| cap(&v, 512)),
@@ -1120,12 +1122,8 @@ impl SubscriberSession {
                     if s.contains("<rpc-reply") {
                         continue;
                     }
-                    match NotificationNetconf::parse(
-                        &self.name,
-                        NETCONF_FLOW,
-                        &bytes,
-                        &self.limits,
-                    ) {
+                    match NotificationNetconf::parse(&self.name, NETCONF_FLOW, &bytes, &self.limits)
+                    {
                         Ok(n) => return Some(NotificationEvent::Notification(n)),
                         Err(e) => {
                             return Some(NotificationEvent::RejectedNotification { error: e });
@@ -1161,9 +1159,7 @@ impl SubscriberSession {
             let msg = t.receive().await?;
             if String::from_utf8_lossy(&msg).contains("<notification") {
                 match NotificationNetconf::parse(&self.name, NETCONF_FLOW, &msg, &self.limits) {
-                    Ok(n) => self
-                        .buffer
-                        .push_back(NotificationEvent::Notification(n)),
+                    Ok(n) => self.buffer.push_back(NotificationEvent::Notification(n)),
                     Err(e) => self
                         .buffer
                         .push_back(NotificationEvent::RejectedNotification { error: e }),
@@ -1337,9 +1333,7 @@ impl DurableReceiver {
             };
             if let Some(e) = result {
                 match &e {
-                    NotificationEvent::Notification(n) => {
-                        self.last = Some(n.event_time)
-                    }
+                    NotificationEvent::Notification(n) => self.last = Some(n.event_time),
                     NotificationEvent::InterruptedFlow { .. } => {
                         self.cut_view = true;
                         return Some(e);
@@ -1349,7 +1343,11 @@ impl DurableReceiver {
                 return Some(e);
             }
             self.attempts = self.attempts.saturating_add(1);
-            if self.reconnection.max_attempts.is_some_and(|m| self.attempts > m) {
+            if self
+                .reconnection
+                .max_attempts
+                .is_some_and(|m| self.attempts > m)
+            {
                 return Some(NotificationEvent::Abandoned {
                     reason: "limite de tentatives atteinte".to_owned(),
                 });
@@ -1382,22 +1380,21 @@ impl DurableReceiver {
                     continue;
                 }
             };
-            let session =
-                match SessionNotifications::open_transport(transport, self.limits).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if self
-                            .reconnection
-                            .max_attempts
-                            .is_some_and(|m| self.attempts >= m)
-                        {
-                            return Some(NotificationEvent::Abandoned {
-                                reason: cap(&e.to_string(), 128),
-                            });
-                        }
-                        continue;
+            let session = match SessionNotifications::open_transport(transport, self.limits).await {
+                Ok(s) => s,
+                Err(e) => {
+                    if self
+                        .reconnection
+                        .max_attempts
+                        .is_some_and(|m| self.attempts >= m)
+                    {
+                        return Some(NotificationEvent::Abandoned {
+                            reason: cap(&e.to_string(), 128),
+                        });
                     }
-                };
+                    continue;
+                }
+            };
             let mut demand = self.request.clone();
             demand.start = self.last;
             self.session = match session.subscribe(demand).await {
@@ -1540,10 +1537,7 @@ impl NotificationsFlow {
     }
 
     /// Installs an access control (called before any publication).
-    pub fn with_control(
-        self,
-        control: std::sync::Arc<dyn FlowAccessControl>,
-    ) -> NotificationsFlow {
+    pub fn with_control(self, control: std::sync::Arc<dyn FlowAccessControl>) -> NotificationsFlow {
         NotificationsFlow {
             _limits: self._limits,
             control: Some(control),
@@ -1837,7 +1831,10 @@ impl NotificationsFlow {
     }
 
     /// State of the subscription.
-    pub fn state(&self, id: SubscriptionIdentifier) -> Result<SubscriptionState, NotificationError> {
+    pub fn state(
+        &self,
+        id: SubscriptionIdentifier,
+    ) -> Result<SubscriptionState, NotificationError> {
         let s = self
             .state
             .lock()
@@ -2089,13 +2086,8 @@ mod tests {
         assert!(DateTime::parse("2026-02-30T12:00:00Z").is_err());
         let xml=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><lien/></notification>";
         assert!(
-            NotificationNetconf::parse(
-                "pe1",
-                NETCONF_FLOW,
-                xml,
-                &NotificationLimits::by_default()
-            )
-            .is_err()
+            NotificationNetconf::parse("pe1", NETCONF_FLOW, xml, &NotificationLimits::by_default())
+                .is_err()
         );
     }
 
@@ -2148,10 +2140,7 @@ mod tests {
     fn bounds_and_reconnection_refuse_settings_outside_contract() {
         let mut limits = NotificationLimits::by_default();
         limits.capability_queue = 4097;
-        assert_eq!(
-            limits.verify(),
-            Err(NotificationError::InvalidLimits)
-        );
+        assert_eq!(limits.verify(), Err(NotificationError::InvalidLimits));
         let mut r = ReconnectionSettings::by_default();
         r.waiting_max = Duration::from_secs(11);
         assert_eq!(r.verify(), Err(NotificationError::InvalidLimits));
@@ -2183,8 +2172,8 @@ mod tests {
                 false
             }
         }
-        let flow = NotificationsFlow::new(NotificationLimits::by_default())
-            .with_control(Arc::new(Denial));
+        let flow =
+            NotificationsFlow::new(NotificationLimits::by_default()).with_control(Arc::new(Denial));
         assert!(matches!(
             flow.declare_flow("", false),
             Err(NotificationError::InvalidRequest { .. })

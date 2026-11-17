@@ -21,16 +21,16 @@ mod tests {
 
     use nos_testkit::sim_behaviors::{Latency, Repetition};
     use nos_testkit::sim_gnmi::{
-        ControlSubscription, GnmiAuthentication, ControlCapabilities, ControlPath,
-        GnmiControlClient, ConfigGnmiSimulator, SimulatedDecision, GnmiTrigger, GetRequest,
-        SetRequest, SubscribeRequest, GnmiEffect, ControlItem, ControlEncoding,
-        TestkitError, SubscribeEvent, SimulatedLeaf, FixtureTls, SubscriptionFlow,
-        GnmiIdentifier, ServerTlsIdentity, SimulatedList, UpdateControl, ModeDatastore,
-        FlowMode, SubscriptionMode, ModelControl, ControlNotification, SetControlOperation,
-        OptionsFixtureTls, GnmiFailure, GnmiControlParameters, GnmiSimulatorHandle,
-        ControlPrefix, GetControlResponse, CapturedGnmiRequest, ControlOperationResult,
-        RpcGnmi, LightGnmiSchema, SecretGnmi, GnmiSimulator, ControlDataType, LeafType,
-        ControlValue, TlsControlVerification, decode_set_request, encode_set_request,
+        CapturedGnmiRequest, ConfigGnmiSimulator, ControlCapabilities, ControlDataType,
+        ControlEncoding, ControlItem, ControlNotification, ControlOperationResult, ControlPath,
+        ControlPrefix, ControlSubscription, ControlValue, FixtureTls, FlowMode, GetControlResponse,
+        GetRequest, GnmiAuthentication, GnmiControlClient, GnmiControlParameters, GnmiEffect,
+        GnmiFailure, GnmiIdentifier, GnmiSimulator, GnmiSimulatorHandle, GnmiTrigger, LeafType,
+        LightGnmiSchema, ModeDatastore, ModelControl, OptionsFixtureTls, RpcGnmi, SecretGnmi,
+        ServerTlsIdentity, SetControlOperation, SetRequest, SimulatedDecision, SimulatedLeaf,
+        SimulatedList, SubscribeEvent, SubscribeRequest, SubscriptionFlow, SubscriptionMode,
+        TestkitError, TlsControlVerification, UpdateControl, decode_set_request,
+        encode_set_request,
     };
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -166,8 +166,7 @@ mod tests {
         let mut c = ConfigGnmiSimulator::new_value("sim-test", f.identity_server());
         c.origin_by_default = "openconfig".to_string();
         c.schemas.insert("openconfig".to_string(), schema());
-        c.data_initial
-            .insert("openconfig".to_string(), data());
+        c.data_initial.insert("openconfig".to_string(), data());
         c.timestamp_fixed_ns = Some(T0);
         c
     }
@@ -249,8 +248,7 @@ mod tests {
 
     /// Elements of a `a/b[k=v]/c` text (without escaping: the tests do not need it).
     fn elements(text: &str) -> Vec<ControlItem> {
-        text
-            .split('/')
+        text.split('/')
             .filter(|s| !s.is_empty())
             .map(|seg| match seg.find('[') {
                 None => el(seg, &[]),
@@ -385,9 +383,7 @@ mod tests {
         r.notifications.iter().flat_map(leaves).collect()
     }
 
-    fn status<T: Debug>(
-        r: Result<T, TestkitError>,
-    ) -> (i32, String, Vec<ControlOperationResult>) {
+    fn status<T: Debug>(r: Result<T, TestkitError>) -> (i32, String, Vec<ControlOperationResult>) {
         match r {
             Err(TestkitError::Status {
                 code,
@@ -736,7 +732,10 @@ mod tests {
         assert_eq!(c2, 16);
         let (c3, _, _) = status(
             b.client
-                .write(&set_update("system/config/domain-name", &json!("x.example")))
+                .write(&set_update(
+                    "system/config/domain-name",
+                    &json!("x.example"),
+                ))
                 .await,
         );
         assert_eq!(c3, 16);
@@ -1020,11 +1019,7 @@ mod tests {
         // The prefix comes back as received, the path stays relative.
         assert_eq!(n.path_prefix, Some(path_prefix));
         assert_eq!(n.updates.len(), 1);
-        assert!(
-            n.updates[0]
-                .path
-                .equivalent(&path(None, "config/mtu"))
-        );
+        assert!(n.updates[0].path.equivalent(&path(None, "config/mtu")));
         assert_eq!(n.updates[0].value.to_json().unwrap(), json!(9000));
         // Same result as the absolute path.
         let absolute_value = b
@@ -1077,10 +1072,7 @@ mod tests {
         let mut union = fc.clone();
         union.extend(fe);
         assert_eq!(ft, union);
-        assert_eq!(
-            GetRequest::default().data_type,
-            ControlDataType::All
-        );
+        assert_eq!(GetRequest::default().data_type, ControlDataType::All);
         b.end().await;
     }
 
@@ -1285,10 +1277,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            reread.notifications[0].updates[0]
-                .value
-                .to_json()
-                .unwrap(),
+            reread.notifications[0].updates[0].value.to_json().unwrap(),
             json!(1400)
         );
         let mut expected = data();
@@ -1358,10 +1347,7 @@ mod tests {
         };
         let response = b.client.write(&request).await.unwrap();
         assert_eq!(response.results.len(), 1);
-        assert_eq!(
-            response.results[0].operation,
-            SetControlOperation::Replace
-        );
+        assert_eq!(response.results[0].operation, SetControlOperation::Replace);
         assert_eq!(response.results[0].code, 0);
         // The leaves not mentioned have disappeared; the state and the other interface are intact.
         let mut expected = data();
@@ -1858,9 +1844,7 @@ mod tests {
             .delete_out_of_band(&cur_path("interfaces/interface[name=eth1]"))
             .unwrap();
         assert_eq!(
-            b.data()["interfaces"]["interface"]
-                .as_array()
-                .map(Vec::len),
+            b.data()["interfaces"]["interface"].as_array().map(Vec::len),
             Some(1)
         );
         // Full replacement: the unknown origin gives `None`.
@@ -1883,10 +1867,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            reread.notifications[0].updates[0]
-                .value
-                .to_json()
-                .unwrap(),
+            reread.notifications[0].updates[0].value.to_json().unwrap(),
             json!("autre")
         );
         b.end().await;
@@ -2001,8 +1982,7 @@ mod tests {
         let expected: Vec<String> = (0..5).map(|k| format!("eth{k}")).collect();
         // Without the defect: always the order of the store.
         let b = Bench::new(|c| {
-            c.data_initial
-                .insert("openconfig".to_string(), data_n(5));
+            c.data_initial.insert("openconfig".to_string(), data_n(5));
         })
         .await;
         let orders = read_six_times(&b.client).await;
@@ -2011,8 +1991,7 @@ mod tests {
 
         // With the defect: same inputs, but not always in the same order.
         let b = Bench::new(|c| {
-            c.data_initial
-                .insert("openconfig".to_string(), data_n(5));
+            c.data_initial.insert("openconfig".to_string(), data_n(5));
             c.defaults.reading_reordered = true;
         })
         .await;
@@ -2116,7 +2095,10 @@ mod tests {
         assert!(is_timeout(&reading, "get"), "{reading:?}");
         assert!(t.elapsed() >= Duration::from_millis(600));
         let capabilities = impatient.capabilities().await;
-        assert!(is_timeout(&capabilities, "capabilities"), "{capabilities:?}");
+        assert!(
+            is_timeout(&capabilities, "capabilities"),
+            "{capabilities:?}"
+        );
         let writing = impatient
             .write(&set_update(
                 "system/config/domain-name",
@@ -2248,7 +2230,10 @@ mod tests {
         assert!(read().await.is_ok());
         let (code, _, _) = status(
             b.client
-                .write(&set_update("system/config/domain-name", &json!("x.example")))
+                .write(&set_update(
+                    "system/config/domain-name",
+                    &json!("x.example"),
+                ))
                 .await,
         );
         assert_eq!(code, 14);
@@ -2375,7 +2360,10 @@ mod tests {
             json!(1400)
         );
         let entry = entries_set(&b.sim).pop().unwrap();
-        assert_eq!(entry.decision, SimulatedDecision::Severed { applied_one: true });
+        assert_eq!(
+            entry.decision,
+            SimulatedDecision::Severed { applied_one: true }
+        );
         b.end().await;
     }
 
@@ -2572,10 +2560,7 @@ mod tests {
         // Each message of the stream is an entry in the log.
         let log = b.sim.log_requests();
         assert_eq!(
-            log
-                .iter()
-                .filter(|r| r.rpc == RpcGnmi::Subscribe)
-                .count(),
+            log.iter().filter(|r| r.rpc == RpcGnmi::Subscribe).count(),
             1
         );
         b.end().await;
@@ -2592,7 +2577,10 @@ mod tests {
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         assert_eq!(flow.mode(), SubscriptionMode::Poll);
         // Nothing until the client polls.
-        assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 500).await,
+            Occurrence::Timeout
+        ));
         flow.query().await.unwrap();
         let (notifs, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
@@ -2602,7 +2590,10 @@ mod tests {
             Some(&json!("sim-1"))
         );
         // The stream stays open; an out-of-band change is read at the next `Poll`.
-        assert!(matches!(event_item(&mut flow, 300).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 300).await,
+            Occurrence::Timeout
+        ));
         b.sim
             .write_out_of_band(&cur_path("system/config/hostname"), json!("sim-2"))
             .unwrap();
@@ -2657,7 +2648,10 @@ mod tests {
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         let (_, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
-        assert!(matches!(event_item(&mut flow, 700).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 700).await,
+            Occurrence::Timeout
+        ));
         let mut new = data();
         new["interfaces"]["interface"][0]["state"]["oper-status"] = json!("DOWN");
         b.sim.replace_data("openconfig", new).unwrap();
@@ -2692,14 +2686,8 @@ mod tests {
         let request = list(
             SubscriptionMode::Stream,
             vec![
-                sub(
-                    "interfaces/interface[name=eth0]/config",
-                    FlowMode::OnChange,
-                ),
-                sub(
-                    "interfaces/interface[name=eth1]/config",
-                    FlowMode::OnChange,
-                ),
+                sub("interfaces/interface[name=eth0]/config", FlowMode::OnChange),
+                sub("interfaces/interface[name=eth1]/config", FlowMode::OnChange),
             ],
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
@@ -2728,12 +2716,18 @@ mod tests {
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
         }
         // The other subscription is not touched: nothing else comes.
-        assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 500).await,
+            Occurrence::Timeout
+        ));
 
         // A rejected `Set` produces no notification (`3.4.3-MUST-2`).
         let (code, _, _) = status(b.client.write(&set_batch_invalid()).await);
         assert_eq!(code, 3);
-        assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 500).await,
+            Occurrence::Timeout
+        ));
 
         // An out-of-band write also notifies.
         b.sim
@@ -2773,7 +2767,10 @@ mod tests {
                 (format!("{c1}/mtu"), json!(9100)),
             ])
         );
-        assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 500).await,
+            Occurrence::Timeout
+        ));
         flow.close().await;
         b.end().await;
     }
@@ -2792,7 +2789,9 @@ mod tests {
 
         // Deletion of a leaf: one path in `deletions`, no update.
         let request = SetRequest {
-            deletions: vec![cur_path("interfaces/interface[name=eth1]/config/description")],
+            deletions: vec![cur_path(
+                "interfaces/interface[name=eth1]/config/description",
+            )],
             ..SetRequest::default()
         };
         b.client.write(&request).await.unwrap();
@@ -2841,7 +2840,10 @@ mod tests {
             }
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
         }
-        assert!(matches!(event_item(&mut flow, 500).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 500).await,
+            Occurrence::Timeout
+        ));
         flow.close().await;
         b.end().await;
     }
@@ -2857,8 +2859,14 @@ mod tests {
         );
         request.changes_only = true;
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
-        assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::Sync));
-        assert!(matches!(event_item(&mut flow, 400).await, Occurrence::Timeout));
+        assert!(matches!(
+            event_item(&mut flow, 5000).await,
+            Occurrence::Sync
+        ));
+        assert!(matches!(
+            event_item(&mut flow, 400).await,
+            Occurrence::Timeout
+        ));
         b.client
             .write(&set_update(
                 "system/config/domain-name",
@@ -2885,7 +2893,10 @@ mod tests {
         );
         request.changes_only = true;
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
-        assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::Sync));
+        assert!(matches!(
+            event_item(&mut flow, 5000).await,
+            Occurrence::Sync
+        ));
         assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::End));
         b.end().await;
     }
@@ -2896,10 +2907,7 @@ mod tests {
         let b = Bench::new(|_| {}).await;
         let request = list(
             SubscriptionMode::Stream,
-            vec![sub(
-                "interfaces/interface[name=eth5]",
-                FlowMode::OnChange,
-            )],
+            vec![sub("interfaces/interface[name=eth5]", FlowMode::OnChange)],
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         let (initial_items, end) = initial_state(&mut flow).await;
@@ -2935,11 +2943,7 @@ mod tests {
         // Sampling interval below the simulator minimum (10 ms by default).
         let mut too_short = sub("system/config/hostname", FlowMode::Sample);
         too_short.interval_ns = 1_000_000;
-        let (_, first) = open(
-            &b.client,
-            &list(SubscriptionMode::Stream, vec![too_short]),
-        )
-        .await;
+        let (_, first) = open(&b.client, &list(SubscriptionMode::Stream, vec![too_short])).await;
         assert_eq!(code_event(&first), 3, "{first:?}");
         // `ON_CHANGE` not supported.
         let (_, first) = open(
@@ -3030,7 +3034,10 @@ mod tests {
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         // One notification goes through, then the stream is cut: an error, neither `sync_response` nor an OK end.
-        assert!(matches!(event_item(&mut flow, 5000).await, Occurrence::Notification(_)));
+        assert!(matches!(
+            event_item(&mut flow, 5000).await,
+            Occurrence::Notification(_)
+        ));
         let sequence = event_item(&mut flow, 5000).await;
         assert!(matches!(sequence, Occurrence::Error(_)), "{sequence:?}");
         b.end().await;
@@ -3075,7 +3082,10 @@ mod tests {
         let mut last = first;
         if let Some(mut f) = flow {
             for _ in 0..16 {
-                if matches!(last, Occurrence::Error(_) | Occurrence::End | Occurrence::Timeout) {
+                if matches!(
+                    last,
+                    Occurrence::Error(_) | Occurrence::End | Occurrence::Timeout
+                ) {
                     break;
                 }
                 last = event_item(&mut f, 5000).await;
@@ -3244,7 +3254,10 @@ mod tests {
                 .unwrap();
         }
         b.client
-            .write(&set_update("system/config/domain-name", &json!("a.example")))
+            .write(&set_update(
+                "system/config/domain-name",
+                &json!("a.example"),
+            ))
             .await
             .unwrap();
         let log = b.sim.log_requests();
@@ -3302,7 +3315,10 @@ mod tests {
         assert!(!log.is_empty());
         assert_eq!(log.last().map(|e| e.number_value), Some(30));
         assert!(log[0].number_value > 1);
-        assert!(log.windows(2).all(|w| w[1].number_value == w[0].number_value + 1));
+        assert!(
+            log.windows(2)
+                .all(|w| w[1].number_value == w[0].number_value + 1)
+        );
         b.end().await;
     }
 
@@ -3589,25 +3605,18 @@ mod tests {
             json!({"a": [1, 2]})
         );
         assert_eq!(
-            ControlValue::Json(b"[true]".to_vec())
-                .to_json()
-                .unwrap(),
+            ControlValue::Json(b"[true]".to_vec()).to_json().unwrap(),
             json!([true])
         );
         assert_eq!(
             ControlValue::Text("t".to_string()).to_json().unwrap(),
             json!("t")
         );
-        assert_eq!(
-            ControlValue::Boolean(true).to_json().unwrap(),
-            json!(true)
-        );
+        assert_eq!(ControlValue::Boolean(true).to_json().unwrap(), json!(true));
         // 64-bit integers are decimal strings (RFC 7951, 6.1).
         assert_eq!(ControlValue::Integer(-5).to_json().unwrap(), json!("-5"));
         assert_eq!(
-            ControlValue::UnsignedInteger(u64::MAX)
-                .to_json()
-                .unwrap(),
+            ControlValue::UnsignedInteger(u64::MAX).to_json().unwrap(),
             json!("18446744073709551615")
         );
         for corrupted_entry in [
@@ -3687,8 +3696,7 @@ mod tests {
     }
 
     fn update_strategy() -> impl Strategy<Value = UpdateControl> {
-        (strategy_path(), value_strategy())
-            .prop_map(|(path, value)| UpdateControl { path, value })
+        (strategy_path(), value_strategy()).prop_map(|(path, value)| UpdateControl { path, value })
     }
 
     fn request_set_strategy() -> impl Strategy<Value = SetRequest> {

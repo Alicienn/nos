@@ -192,9 +192,7 @@ pub fn otlp_flush_before_output() -> Result<()> {
         provider
             .force_flush()
             .context("vidage de l'exporteur OTLP avant arrêt")?;
-        provider
-            .shutdown()
-            .context("arrêt de l'exporteur OTLP")?;
+        provider.shutdown().context("arrêt de l'exporteur OTLP")?;
     }
     Ok(())
 }
@@ -746,7 +744,9 @@ fn metrics_registry(
     callback_durations.with_label_values(&["aucun"]);
     for (point, durations) in &measures_j6.callbacks {
         for duration in durations {
-            callback_durations.with_label_values(&[point]).observe(*duration);
+            callback_durations
+                .with_label_values(&[point])
+                .observe(*duration);
         }
     }
     let packages_state = GaugeVec::new(
@@ -824,7 +824,9 @@ fn metrics_registry(
         }
         if let Some(samples) = measures_j4.durations.get(listener) {
             for duration in samples {
-                durations_j4.with_label_values(&[listener]).observe(*duration);
+                durations_j4
+                    .with_label_values(&[listener])
+                    .observe(*duration);
             }
         }
     }
@@ -1261,8 +1263,7 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn exposure_prometheus_declares_j2_measures_without_device() {
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut bytes = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut bytes)
@@ -1288,8 +1289,7 @@ mod tests {
         observer_transaction_j2(true, std::time::Duration::from_millis(7));
         observe_step_j2(std::time::Duration::from_millis(3));
         observe_lock_wait(std::time::Duration::from_millis(1));
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut bytes = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut bytes)
@@ -1304,8 +1304,7 @@ mod tests {
             let value = text
                 .lines()
                 .find_map(|line| {
-                    line
-                        .strip_prefix(name)
+                    line.strip_prefix(name)
                         .and_then(|sequence| sequence.trim().parse::<u64>().ok())
                 })
                 .expect("la métrique déclarée doit être présente");
@@ -1405,8 +1404,7 @@ mod tests {
         );
         observer_session_j4("netconf", 1);
         observer_session_j4("netconf", -1);
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut output = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut output)

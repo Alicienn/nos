@@ -15,11 +15,11 @@ use std::time::Duration;
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::Capabilities;
 use nos_connect::profile::{
-    SupportLevel, DeviceProfile, ProfileRegistry, ModelSource, matches_pattern,
+    DeviceProfile, ModelSource, ProfileRegistry, SupportLevel, matches_pattern,
 };
-use nos_data::tree::IdDatastore;
 use nos_data::defaults::DefaultMode;
 use nos_data::merge::{DefaultOperation, Deletion};
+use nos_data::tree::IdDatastore;
 
 // ---------------------------------------------------------------------------------------
 // Helpers (no unwrap or expect: the workspace lint also targets test files)
@@ -189,10 +189,7 @@ fn profile_missing_mandatory_field() {
     let e = error_of(DeviceProfile::do_load(&path), "profil sans cible");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     let text = e.to_string();
-    assert!(
-        text.contains("datastore_cible"),
-        "champ non nommé : {text}"
-    );
+    assert!(text.contains("datastore_cible"), "champ non nommé : {text}");
     assert!(
         text.contains("manque_cible.yaml"),
         "fichier non nommé : {text}"
@@ -250,10 +247,7 @@ fn profile_unknown_support_level() {
     let e = error_of(DeviceProfile::do_load(&path), "niveau inconnu");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     let text = e.to_string();
-    assert!(
-        text.contains("or-massif"),
-        "valeur reçue absente : {text}"
-    );
+    assert!(text.contains("or-massif"), "valeur reçue absente : {text}");
     for permitted in ["certifie", "simulateur", "communautaire"] {
         assert!(
             text.contains(permitted),
@@ -312,10 +306,7 @@ fn profile_no_profile_recognized() {
     );
     match e {
         ConnectionError::NoProfileRecognized { tried } => {
-            assert_eq!(
-                tried,
-                vec!["exemple".to_owned(), "exemple-bis".to_owned()]
-            );
+            assert_eq!(tried, vec!["exemple".to_owned(), "exemple-bis".to_owned()]);
         }
         other => panic!("variante inattendue : {other:?}"),
     }
@@ -404,7 +395,10 @@ fn profile_target_absent_from_hello() {
 fn profile_target_running_without_writable_running() {
     let p = profile_of("cible_running.yaml");
     let capabilities = capabilities_of("hello_exemple.xml");
-    let e = error_of(p.effective_settings(&capabilities), "running non inscriptible");
+    let e = error_of(
+        p.effective_settings(&capabilities),
+        "running non inscriptible",
+    );
     assert!(
         matches!(e, ConnectionError::IncompatibleProfile { .. }),
         "{e:?}"
@@ -550,10 +544,7 @@ fn profile_no_secret() {
         .into_iter()
         .chain(files_under(&fixtures()))
     {
-        if file
-            .extension()
-            .is_some_and(|e| e == "yaml" || e == "yml")
-        {
+        if file.extension().is_some_and(|e| e == "yaml" || e == "yml") {
             let text = fs::read_to_string(&file).unwrap_or_default();
             for line in secrets_literals(&text) {
                 faulty.push(format!("{} : {line}", file.display()));

@@ -28,10 +28,10 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use nos_north::errors::NorthError;
-    use nos_north::tls::{Authenticator, Method, Listener};
+    use nos_north::tls::{Authenticator, Listener, Method};
     use nos_north::users::{
-        ARGON2_ITERATIONS, ARGON2_MEMORY_KIO, ARGON2_PARALLELISM, LocalAuthenticator,
-        UserBase, PASSWORD_MAX, verification_count_argon2,
+        ARGON2_ITERATIONS, ARGON2_MEMORY_KIO, ARGON2_PARALLELISM, LocalAuthenticator, PASSWORD_MAX,
+        UserBase, verification_count_argon2,
     };
     use proptest::prelude::{ProptestConfig, prop_assert, prop_assume, proptest};
     use sha2::{Digest, Sha256};
@@ -238,7 +238,10 @@ mod tests {
         base.create("alice", &good).unwrap();
         assert_eq!(base.list_entries(), vec!["alice".to_owned()]);
         assert!(verified(&base, "alice", &good), "bon mot de passe refusé");
-        assert!(!verified(&base, "alice", &password("faux")), "mauvais accepté");
+        assert!(
+            !verified(&base, "alice", &password("faux")),
+            "mauvais accepté"
+        );
         assert!(
             !verified(&base, "alice", &format!("{good}x")),
             "préfixe seulement : accepté"
@@ -434,7 +437,10 @@ mod tests {
         assert_eq!(base.list_entries(), vec!["alice".to_owned()]);
         // Uppercase: a different name (names are case-sensitive).
         base.create("Alice", &m2).unwrap();
-        assert_eq!(base.list_entries(), vec!["Alice".to_owned(), "alice".to_owned()]);
+        assert_eq!(
+            base.list_entries(),
+            vec!["Alice".to_owned(), "alice".to_owned()]
+        );
     }
 
     #[test]
@@ -468,7 +474,10 @@ mod tests {
                 "le mot de passe ne doit pas être recopié"
             );
         }
-        assert!(base.list_entries().is_empty(), "aucun nom invalide n'est créé");
+        assert!(
+            base.list_entries().is_empty(),
+            "aucun nom invalide n'est créé"
+        );
         // Valid limits: 64 characters, the full allowed alphabet, `-` anywhere but at the start.
         for name in ["a".repeat(64), "Az09._-x".to_owned(), "_a".to_owned()] {
             base.create(&name, &m).unwrap();
@@ -484,8 +493,7 @@ mod tests {
         let mut base = base_with("alice", &m);
         let r = base.delete("zoe");
         assert!(is_unknown(&r, "zoe"), "absent : {r:?}");
-        base.add_public_key("alice", &line_key(point))
-            .unwrap();
+        base.add_public_key("alice", &line_key(point)).unwrap();
         base.delete("alice").unwrap();
         assert!(base.list_entries().is_empty());
         assert!(base.fingerprint("alice").is_none());
@@ -560,10 +568,7 @@ mod tests {
         // A password that is too long is refused BEFORE any hashing (no possible slowdown).
         let prior = verification_count_argon2();
         let fingerprint = base.fingerprint("alice").unwrap();
-        assert!(!UserBase::verify_fingerprint(
-            Some(&fingerprint),
-            &too_long
-        ));
+        assert!(!UserBase::verify_fingerprint(Some(&fingerprint), &too_long));
         assert!(!UserBase::verify_fingerprint(None, &too_long));
         assert_eq!(verification_count_argon2(), prior, "calcul avant refus");
         let auth = local_without_cache(base);
@@ -589,7 +594,12 @@ mod tests {
         let good = password("bon");
         let auth = local_without_cache(base_with("alice", &good));
         let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
-        for listener in [Listener::Restconf, Listener::Netconf, Listener::JsonRpc, Listener::Cli] {
+        for listener in [
+            Listener::Restconf,
+            Listener::Netconf,
+            Listener::JsonRpc,
+            Listener::Cli,
+        ] {
             let identity = auth
                 .verify_password("alice", &good, address, listener)
                 .unwrap();
@@ -724,15 +734,16 @@ mod tests {
             assert!(base.list_entries().is_empty(), "fichier absent : base vide");
             base.create("alice", &m1).unwrap();
             base.create("bob", &m2).unwrap();
-            base.add_public_key("alice", &line_key(POINT_A))
-                .unwrap();
-            base.add_public_key("alice", &line_key(POINT_B))
-                .unwrap();
+            base.add_public_key("alice", &line_key(POINT_A)).unwrap();
+            base.add_public_key("alice", &line_key(POINT_B)).unwrap();
             empreinte_alice = base.fingerprint("alice").unwrap();
             empreinte_bob = base.fingerprint("bob").unwrap();
         }
         let base = UserBase::open(&folder.base()).unwrap();
-        assert_eq!(base.list_entries(), vec!["alice".to_owned(), "bob".to_owned()]);
+        assert_eq!(
+            base.list_entries(),
+            vec!["alice".to_owned(), "bob".to_owned()]
+        );
         assert_eq!(base.fingerprint("alice").unwrap(), empreinte_alice);
         assert_eq!(base.fingerprint("bob").unwrap(), empreinte_bob);
         assert!(verified(&base, "alice", &m1));
@@ -801,7 +812,10 @@ mod tests {
         first.create("alice", &m1).unwrap();
         second.create("bob", &m2).unwrap();
         let reread = UserBase::open(&folder.base()).unwrap();
-        assert_eq!(reread.list_entries(), vec!["alice".to_owned(), "bob".to_owned()]);
+        assert_eq!(
+            reread.list_entries(),
+            vec!["alice".to_owned(), "bob".to_owned()]
+        );
         assert!(verified(&reread, "alice", &m1));
         assert!(verified(&reread, "bob", &m2));
         // A duplicate created by the other "process" is seen under the lock.
@@ -815,11 +829,7 @@ mod tests {
         let _lock = lock_argon2();
         let folder = Folder::new();
         let marker = format!("MARQUEUR-{}", random_hex(10));
-        std::fs::write(
-            folder.base(),
-            format!("{marker}\n\u{0}\u{1}pas une base\n"),
-        )
-        .unwrap();
+        std::fs::write(folder.base(), format!("{marker}\n\u{0}\u{1}pas une base\n")).unwrap();
         let r = UserBase::open(&folder.base());
         let Err(e) = r else {
             panic!("un fichier corrompu doit être refusé");
@@ -839,8 +849,7 @@ mod tests {
         let _lock = lock_argon2();
         let m = password("mdp");
         let mut base = base_with("alice", &m);
-        base.add_public_key("alice", &line_key(POINT_A))
-            .unwrap();
+        base.add_public_key("alice", &line_key(POINT_A)).unwrap();
         let fingerprint = base.fingerprint("alice").unwrap();
         let salt = fingerprint.split('$').nth(4).unwrap().to_owned();
         let display = format!("{base:?} {base:#?}");

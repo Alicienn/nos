@@ -6,10 +6,10 @@ use std::{cell::RefCell, collections::BTreeMap};
 use quick_xml::{Reader, events::Event};
 
 use super::{
-    TemplateAttributes, DefinitionMacro, ExpressionTemplate, NedIdKind, InsertionTemplate,
-    InstructionTemplate, NodeTemplate, OperationTemplate, ValueSegment, Template, CallbackType,
+    CallbackType, DefinitionMacro, ExpressionTemplate, InsertionTemplate, InstructionTemplate,
+    NedIdKind, NodeTemplate, OperationTemplate, Template, TemplateAttributes, ValueSegment,
 };
-use crate::errors::{TemplateError, TemplateLimit, PositionTemplate};
+use crate::errors::{PositionTemplate, TemplateError, TemplateLimit};
 
 const NS_CONFIG: &str = "http://tail-f.com/ns/config/1.0";
 const MAX_SIZE: usize = 8 * 1024 * 1024;
@@ -227,7 +227,7 @@ impl Template {
             name: "config-template".into(),
             namespace: root.ns,
             attributes: TemplateAttributes::default(),
-            children: children,
+            children,
             position: pos(name, src, root.pos),
         };
         Ok(Template {
@@ -306,12 +306,12 @@ fn pos(file: &str, s: &str, byte: usize) -> PositionTemplate {
     });
     PositionTemplate::new_value(file, line, col)
 }
-fn offset_line_column(source: &str, line: u32, column: u32) -> usize {
+fn offset_line_column(source: &str, target_line: u32, column: u32) -> usize {
     let mut line = 1u32;
     let mut col = 1u32;
     let mut offset = 0usize;
     for c in source.chars() {
-        if line == line && col == column {
+        if line == target_line && col == column {
             break;
         }
         offset += c.len_utf8();
@@ -845,7 +845,7 @@ fn expand_toks(
                 let Some(d) = defs.iter().find(|d| d.name == name) else {
                     return Err(TemplateError::MacroUnknown {
                         position: pos(n, s, at),
-                        name: name,
+                        name,
                     });
                 };
                 if depth >= MAX_MACRO_DEPTH {
@@ -878,8 +878,7 @@ fn expand_toks(
                     let (key, val) = values.into_iter().next().unwrap_or_default();
                     return Err(attrerr(n, s, at, &key, &val));
                 }
-                let definition_offset =
-                    offset_line_column(s, d.position.line, d.position.column);
+                let definition_offset = offset_line_column(s, d.position.line, d.position.column);
                 let body_offset = s
                     .get(definition_offset..)
                     .and_then(|tail| tail.find("?>"))
@@ -888,8 +887,7 @@ fn expand_toks(
                 if let Err(TemplateError::XmlInvalid { position, reason }) =
                     validate_xml(n, &d.body)
                 {
-                    let local_offset =
-                        offset_line_column(&d.body, position.line, position.column);
+                    let local_offset = offset_line_column(&d.body, position.line, position.column);
                     return Err(TemplateError::InMacro {
                         call: pos(n, s, at),
                         source: Box::new(xmlerr(n, s, body_offset + local_offset, &reason)),
@@ -1028,10 +1026,18 @@ fn build_nodes(
         match &ts[i] {
             Tok::Node(r) => {
                 if depth == 0 && r.name.ends_with("config-template") {
-                    let kids = build_nodes(&r.children, n, s, dependency_list, prefixes, depth + 1)?;
+                    let kids =
+                        build_nodes(&r.children, n, s, dependency_list, prefixes, depth + 1)?;
                     out.extend(kids);
                 } else {
-                    out.push(build_element(r, n, s, dependency_list, prefixes, depth + 1)?);
+                    out.push(build_element(
+                        r,
+                        n,
+                        s,
+                        dependency_list,
+                        prefixes,
+                        depth + 1,
+                    )?);
                 }
                 i += 1
             }
@@ -1058,7 +1064,8 @@ fn build_nodes(
                 i += 1
             }
             Tok::Pi(_, _) => {
-                let (nodes, next) = parse_instruction_block(ts, i, n, s, dependency_list, prefixes, depth)?;
+                let (nodes, next) =
+                    parse_instruction_block(ts, i, n, s, dependency_list, prefixes, depth)?;
                 out.extend(nodes);
                 i = next;
             }
@@ -1210,7 +1217,7 @@ fn build_element(
         name: r.name.split(':').next_back().unwrap_or(&r.name).into(),
         namespace: r.ns.clone(),
         attributes: a,
-        children: children,
+        children,
         position: p,
     })
 }
@@ -1542,8 +1549,14 @@ fn parse_instruction_block(
                 if let Some(Tok::Pi(x, ep)) = ts.get(j) {
                     let (k, a) = pi_parts(x);
                     if k == "elif" {
-                        let e =
-                            instruction_expr(a, ep + x.find(a).unwrap_or(0) + 2, *ep, n, s, dependency_list)?;
+                        let e = instruction_expr(
+                            a,
+                            ep + x.find(a).unwrap_or(0) + 2,
+                            *ep,
+                            n,
+                            s,
+                            dependency_list,
+                        )?;
                         j += 1;
                         let (b, q) = parse_sequence(
                             ts,
@@ -1612,13 +1625,11 @@ fn parse_instruction_block(
             position,
             ..
         } => (
-            vec![NodeTemplate::Instruction(
-                InstructionTemplate::ForEach {
-                    expression,
-                    body: body,
-                    position,
-                },
-            )],
+            vec![NodeTemplate::Instruction(InstructionTemplate::ForEach {
+                expression,
+                body,
+                position,
+            })],
             next + usize::from(
                 matches!(ts.get(next), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end"),
             ),
@@ -1634,7 +1645,7 @@ fn parse_instruction_block(
                 initialization,
                 condition,
                 step,
-                body: body,
+                body,
                 position,
             })],
             next + usize::from(
@@ -1749,7 +1760,10 @@ mod edits_tests {
         }
     }
 
-    fn limit_position(error: &TemplateError, expected_limit: TemplateLimit) -> Option<&PositionTemplate> {
+    fn limit_position(
+        error: &TemplateError,
+        expected_limit: TemplateLimit,
+    ) -> Option<&PositionTemplate> {
         match error {
             TemplateError::LimitExceeded { position, limit } if *limit == expected_limit => {
                 Some(position)
@@ -1890,7 +1904,14 @@ fn parse_sequence(
             *idx = j;
             let _ = args;
         } else {
-            let mut nodes = build_nodes(&ts[*idx..*idx + 1], n, s, dependency_list, prefixes, mode.depth)?;
+            let mut nodes = build_nodes(
+                &ts[*idx..*idx + 1],
+                n,
+                s,
+                dependency_list,
+                prefixes,
+                mode.depth,
+            )?;
             out.append(&mut nodes);
             *idx += 1;
         }
@@ -1929,7 +1950,7 @@ fn parse_expr_at(
     }
     let off = a.find('{').unwrap_or(0);
     Ok(ExpressionTemplate {
-        text: text,
+        text,
         position: pos(n, s, at + off),
     })
 }
@@ -1995,7 +2016,13 @@ fn parse_assignment(
     }
     Ok(Some(super::TemplateAssignment {
         name: name.into(),
-        value: parse_value(value.trim(), base + a.find(value).unwrap_or(0), n, s, dependency_list)?,
+        value: parse_value(
+            value.trim(),
+            base + a.find(value).unwrap_or(0),
+            n,
+            s,
+            dependency_list,
+        )?,
     }))
 }
 

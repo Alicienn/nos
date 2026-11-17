@@ -8,7 +8,7 @@
 //!
 //! Values are rendered as-is; masking of sensitive types is the responsibility of J6.
 
-use crate::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use crate::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use crate::errors::ServiceError;
 use crate::memory::{DevicesState, IdInstance, ModificationInstance};
 
@@ -124,8 +124,7 @@ pub fn redeploy(
 
 fn resolve_service_point(schema: &YangContext, path: &DataPath) -> Option<String> {
     let schema_path = DataPath::from_steps(
-        path
-            .steps()
+        path.steps()
             .iter()
             .map(|step| {
                 let mut without_predicate = step.clone();
@@ -218,8 +217,8 @@ mod tests {
     use crate::servicepoint::ServicePointRegistry;
     use crate::template::OperationTemplate;
     use crate::template::evaluation::SchemasProvider;
-    use nos_data::tree::DataTree;
     use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
     use nos_yang::context::{ContextBuilder, YangContext};
     use std::sync::Arc;
 
@@ -253,10 +252,7 @@ mod tests {
             memory: &memory,
             operations: &[],
         };
-        let cycle = CycleServices::new(
-            Arc::new(ServicePointRegistry::new()),
-            Arc::new(NoSchema),
-        );
+        let cycle = CycleServices::new(Arc::new(ServicePointRegistry::new()), Arc::new(NoSchema));
         assert!(matches!(
             redeploy(&cycle, &entry, &instance),
             Err(ServiceError::InstanceUnknown { .. })
@@ -301,7 +297,7 @@ mod tests {
         let rendered = format!("{drift:?}");
         assert!(!rendered.contains("secret-expected"));
         assert!(!rendered.contains("secret-found"));
-        assert!(rendered.contains("expected: true") && rendered.contains("trouve: true"));
+        assert!(rendered.contains("attendu: true") && rendered.contains("trouve: true"));
     }
 
     #[test]
@@ -348,9 +344,8 @@ mod tests {
         configs.insert("r1".to_owned(), config);
         let effects = (0..20_000)
             .map(|i| {
-                let path =
-                    DataPath::parse(&format!("/perf:config/item[name='n{i}']/value"))
-                        .unwrap_or_else(|e| panic!("chemin de mesure invalide : {e}"));
+                let path = DataPath::parse(&format!("/perf:config/item[name='n{i}']/value"))
+                    .unwrap_or_else(|e| panic!("chemin de mesure invalide : {e}"));
                 DeviceEffect {
                     device: "r1".to_owned(),
                     path,
@@ -379,10 +374,7 @@ mod tests {
             memory: &memory,
             operations: &[],
         };
-        let cycle = CycleServices::new(
-            Arc::new(ServicePointRegistry::new()),
-            Arc::new(NoSchema),
-        );
+        let cycle = CycleServices::new(Arc::new(ServicePointRegistry::new()), Arc::new(NoSchema));
         for attempt in 1..=2 {
             let start = Instant::now();
             let sync = verify_sync(&cycle, &entry, &configs, &instance)

@@ -20,38 +20,36 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, ExchangeObserver, DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, NetconfConnector,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 use nos_devices::sync::sync_from;
-use nos_store::history_log::{LogFilter, CommitSummary};
-use nos_store::engine::{
-    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
-use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+use nos_store::engine::{CommitNumber, ConfigStored, DeviceId, NewCommit, Store, Timestamp};
+use nos_store::history_log::{CommitSummary, LogFilter};
+use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
-    ConfirmedCommitVersion,
+    Authentication as AuthSim, ConfigSimulator, ConfirmedCommitVersion, Direction, ModuleYang,
+    Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_testkit::sim_store::{Datastore, LightSchema, NS_NETCONF_BASE, NodeXml, TagError};
 use nos_txn::confirmed::{
-    ConfirmationState, MarkWait, OptionsConfirmation, parse_wait_message, cancel,
-    confirm, confirmations_state,
+    ConfirmationState, MarkWait, OptionsConfirmation, cancel, confirm, confirmations_state,
+    parse_wait_message,
 };
 use nos_txn::errors::TxnError;
+use nos_txn::locks::LockManager;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::tracked::{BrandKind, IdTransaction, UnfinishedTransaction, parse_message};
 use nos_txn::transaction::{
-    TransactionContext, DeviceProvider, DeviceBrandKind, Clock, OptionsTransaction,
-    TransactionReport, TransactionResult, Transaction, parse_device_message,
-    resume_transactions, multiple_unfinished_transactions,
+    Clock, DeviceBrandKind, DeviceProvider, OptionsTransaction, Transaction, TransactionContext,
+    TransactionReport, TransactionResult, multiple_unfinished_transactions, parse_device_message,
+    resume_transactions,
 };
-use nos_txn::locks::LockManager;
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::{ProptestConfig, prop_assert};
 use proptest::test_runner::TestRunner;
 
@@ -252,7 +250,8 @@ impl TestClock {
     }
 
     fn advance(&self, duration: Duration) {
-        self.0.fetch_add(duration.as_millis() as u64, Ordering::SeqCst);
+        self.0
+            .fetch_add(duration.as_millis() as u64, Ordering::SeqCst);
     }
 }
 
@@ -537,7 +536,11 @@ fn _step_failure(operation: &str, step: OperationStep, effect: Effect) -> Failur
 /// Consumes the first `commit` received (the provisional confirmed commit) without changing anything: the next
 /// failure on `commit` therefore targets the confirmation.
 fn _ignore_first_commit() -> Failure {
-    _step_failure("commit", OperationStep::Received, Effect::Timeout(Duration::ZERO))
+    _step_failure(
+        "commit",
+        OperationStep::Received,
+        Effect::Timeout(Duration::ZERO),
+    )
 }
 
 /// `<rpc-error>` at each occurrence of the operation (only once).
@@ -609,12 +612,7 @@ impl Bench {
             )
             .with_port(port);
             ok(
-                Inventory::on(&store).add(
-                    eq,
-                    &profile_names,
-                    "alice",
-                    Timestamp(DEPARTURE_MS),
-                ),
+                Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
                 "déclaration de l'équipement",
             );
             devices.push((spec.name.clone(), spec.syncing));
@@ -633,10 +631,7 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(
-                    Inventory::on(&store).obtain(&id),
-                    "obtenir l'équipement",
-                ),
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
                 "équipement déclaré",
             );
             ok(
@@ -729,7 +724,10 @@ impl Bench {
         let mut t = Transaction::new_value();
         for (name, desired) in requested {
             ok(
-                t.modify(self.id(name), ModificationTarget::Wanted(self.tree(desired))),
+                t.modify(
+                    self.id(name),
+                    ModificationTarget::Wanted(self.tree(desired)),
+                ),
                 "modifier",
             );
         }
@@ -1117,10 +1115,7 @@ fn _brand_of(message: &str) -> Option<_Brand> {
         });
     }
     parse_message(message).map(|m| match m.kind {
-        BrandKind::Begin { device, .. } => _Brand::Begin {
-            id: m.id,
-            device,
-        },
+        BrandKind::Begin { device, .. } => _Brand::Begin { id: m.id, device },
         BrandKind::Success => _Brand::Success { id: m.id },
         BrandKind::Failure { effect } => _Brand::GlobalFailure { id: m.id, effect },
         BrandKind::Closure { reason } => _Brand::GlobalClosure { id: m.id, reason },
@@ -1175,8 +1170,9 @@ impl Bench {
         self._marks()
             .into_iter()
             .filter(|m| match m {
-                _Brand::DeviceFailure { id: i, .. }
-                | _Brand::DeviceClosure { id: i, .. } => *i == id,
+                _Brand::DeviceFailure { id: i, .. } | _Brand::DeviceClosure { id: i, .. } => {
+                    *i == id
+                }
                 _ => false,
             })
             .collect()
@@ -1220,9 +1216,7 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
 /// The (error, step) pair of a `DeviceFailure`.
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
-        TxnError::DeviceFailure {
-            device, step, ..
-        } => (device, step.as_str()),
+        TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
         other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
 }
@@ -1295,10 +1289,7 @@ async fn launch(
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
     match report.outcome {
-        TransactionResult::Waiting {
-            until,
-            persist_id,
-        } => Launch {
+        TransactionResult::Waiting { until, persist_id } => Launch {
             id: txn.id(),
             _token: persist_id,
             _until: until,
@@ -1337,12 +1328,11 @@ fn restart_from_zero(bench: &Bench) {
 
 /// All "closure" marks of a device for the transaction, with their reason.
 fn _closures(bench: &Bench, id: IdTransaction) -> Vec<(String, String)> {
-    bench._ends(id)
+    bench
+        ._ends(id)
         .into_iter()
         .filter_map(|m| match m {
-            _Brand::DeviceClosure {
-                device, reason, ..
-            } => Some((device, reason)),
+            _Brand::DeviceClosure { device, reason, .. } => Some((device, reason)),
             _ => None,
         })
         .collect()
@@ -1361,7 +1351,8 @@ async fn _wait_locks_released(bench: &'static Bench, names: &[&str]) {
 
 /// Last commit message that reads like a waiting marker.
 fn _wait_markers(bench: &Bench) -> Vec<(CommitSummary, MarkWait)> {
-    bench.commits()
+    bench
+        .commits()
         .into_iter()
         .filter_map(|c| parse_wait_message(&c.message).map(|m| (c, m)))
         .collect()
@@ -1494,11 +1485,7 @@ fn refs(names: &[String]) -> Vec<&str> {
 // Properties
 // ---------------------------------------------------------------------------------------
 
-async fn execute_single_shot(
-    ids: Credentials,
-    n: usize,
-    codes: Vec<usize>,
-) -> Result<(), String> {
+async fn execute_single_shot(ids: Credentials, n: usize, codes: Vec<usize>) -> Result<(), String> {
     let bench = Bench::create(ids, specs_a(n)).await;
     let names = names_n(n);
     let l = launch(bench, &refs(&names), None, None, "").await;
@@ -1690,8 +1677,8 @@ async fn execute_wait(ids: Credentials, d: usize, step: Vec<usize>) -> Result<()
         if !bench.commits_config().is_empty() {
             return Err(format!("commit de config à {instant} s"));
         }
-        let waits = confirmations_state(&bench.store, bench.now())
-            .map_err(|e| format!("état : {e:?}"))?;
+        let waits =
+            confirmations_state(&bench.store, bench.now()).map_err(|e| format!("état : {e:?}"))?;
         let good = waits.len() == 1
             && waits[0].brand.id == l.id
             && waits[0].state

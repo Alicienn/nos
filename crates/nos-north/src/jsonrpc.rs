@@ -52,14 +52,14 @@ macro_rules! rpc_try {
         }
     };
 }
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::codec_json::{
     JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_operation_json,
     encode_json_target, encoder_operation_json,
 };
 use nos_data::diff::diff;
 use nos_data::merge::Deletion;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_txn::plan::ModificationTarget;
 use nos_txn::plan::PlanFingerprint;
 use serde_json::{Value, json};
@@ -523,11 +523,7 @@ fn read_request(v: Value) -> ReadRequest {
             return Err((id, e));
         }
     }
-    Ok(RpcRequest {
-        id,
-        method,
-        params,
-    })
+    Ok(RpcRequest { id, method, params })
 }
 
 /// An HTTP request to `/jsonrpc`, already size-bounded. The
@@ -977,18 +973,18 @@ pub async fn process(
         responses.into_iter().next().unwrap_or_else(|| json!({"jsonrpc":"2.0","id":null,"error":json_error(&standard_error(-32600,"rpc.request.invalid","requête vide"))}))
     };
     let mut replaced_entry = false;
-    if serde_json::to_vec(&body).map_or(true, |bytes| {
-        bytes.len() > context.limits.max_response_size
-    }) {
+    if serde_json::to_vec(&body)
+        .map_or(true, |bytes| bytes.len() > context.limits.max_response_size)
+    {
         replaced_entry = true;
         if batch {
             body = json!([]);
         } else {
             let id = body.get("id").cloned().unwrap_or(Value::Null);
             body = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la réponse dépasse la taille maximale"))});
-            if serde_json::to_vec(&body).map_or(true, |bytes| {
-                bytes.len() > context.limits.max_response_size
-            }) {
+            if serde_json::to_vec(&body)
+                .map_or(true, |bytes| bytes.len() > context.limits.max_response_size)
+            {
                 body = json!({});
             }
         }
@@ -1214,7 +1210,8 @@ async fn execute(
     }
     let registered = c.sessions.list_entries();
     if !registered.iter().any(|session| session.id == sid) {
-        state.sessions
+        state
+            .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&cookie);
@@ -1267,7 +1264,8 @@ async fn execute(
     let result = match r.method {
         RpcMethod::Comet => Ok(json!({})),
         RpcMethod::Logout => {
-            state.sessions
+            state
+                .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&cookie);
@@ -1296,11 +1294,10 @@ async fn execute(
                 })
                 .map(|i| i.id)
                 .collect();
-            let other_targets = c
-                .sessions
-                .list_entries()
-                .into_iter()
-                .any(|session| ids.contains(&session.id) && session.identity.name != ident.name);
+            let other_targets =
+                c.sessions.list_entries().into_iter().any(|session| {
+                    ids.contains(&session.id) && session.identity.name != ident.name
+                });
             let authorized = other_targets
                 && c.core
                     .authorize(
@@ -1609,9 +1606,8 @@ async fn execute(
             let path_text = rpc_try!(path_text);
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
-            let path = rpc_try!(
-                DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide"))
-            );
+            let path =
+                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide")));
             let ss = state
                 .sessions
                 .lock()
@@ -1635,10 +1631,7 @@ async fn execute(
                 })
                 .unwrap_or_default();
             let Some(node) = tree.obtain(&path) else {
-                if matches!(
-                    r.method,
-                    RpcMethod::GetListKeys | RpcMethod::CountListKeys
-                ) {
+                if matches!(r.method, RpcMethod::GetListKeys | RpcMethod::CountListKeys) {
                     let mut budget =
                         budget_result(c, &r.id, &json!({"keys":[],"total_count":u64::MAX}));
                     let mut rows = Vec::new();
@@ -1717,9 +1710,8 @@ async fn execute(
                     if !sub_tree_fits_in(&node, &mut budget.remaining) {
                         return (Err(response_too_large()), None);
                     }
-                    let config =
-                        encode_json_target(&tree, &path, &JsonEncodingOptions::default())
-                            .unwrap_or_default();
+                    let config = encode_json_target(&tree, &path, &JsonEncodingOptions::default())
+                        .unwrap_or_default();
                     if value_exceeded_message_size(&json!(config), budget.remaining) {
                         return (Err(response_too_large()), None);
                     }
@@ -1764,9 +1756,8 @@ async fn execute(
             let path_text = rpc_try!(path_text);
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
-            let path = rpc_try!(
-                DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide"))
-            );
+            let path =
+                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide")));
             let mut ss = state
                 .sessions
                 .lock()
@@ -2153,7 +2144,9 @@ async fn execute(
             }
             if dry {
                 return (
-                    Ok(json!({"plan":plan.plan.display(),"empreinte":plan.fingerprint.to_string()})),
+                    Ok(
+                        json!({"plan":plan.plan.display(),"empreinte":plan.fingerprint.to_string()}),
+                    ),
                     None,
                 );
             }
@@ -2539,7 +2532,7 @@ async fn execute(
                 cookie: cookie.clone(),
                 qh,
                 start: pos,
-                end: end,
+                end,
             });
             Ok(json!({"results":out,"truncated":truncated && end == rows.len()}))
         }
@@ -2592,9 +2585,7 @@ async fn execute(
                 json!([schema_node_json(node)])
             } else if p.get("namespace").is_some() {
                 let ns = p.get("namespace").and_then(Value::as_str).unwrap_or("");
-                let module = schema
-                    .module_by_namespace(ns)
-                    .or_else(|| schema.module(ns));
+                let module = schema.module_by_namespace(ns).or_else(|| schema.module(ns));
                 let Some(module) = module else {
                     return (Err(invalid_params("namespace inconnu")), None);
                 };
@@ -2725,14 +2716,16 @@ fn confirmation_authorized(user: &str, author_commit: &str) -> bool {
 }
 
 fn session_present(state: &JsonRpcState, cookie: &str) -> bool {
-    state.sessions
+    state
+        .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains_key(cookie)
 }
 
 fn transaction_present(state: &JsonRpcState, cookie: &str, th: u64, version: u64) -> bool {
-    state.sessions
+    state
+        .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(cookie)
@@ -2748,12 +2741,7 @@ fn transaction_read_only(mode: &str) -> bool {
     mode == "read"
 }
 
-fn response_exceeded_limit(
-    total: &mut usize,
-    separator: usize,
-    size: usize,
-    limit: usize,
-) -> bool {
+fn response_exceeded_limit(total: &mut usize, separator: usize, size: usize, limit: usize) -> bool {
     *total = total.saturating_add(separator).saturating_add(size);
     *total > limit
 }
@@ -2783,18 +2771,14 @@ fn modify_tree_rpc(
             if changed {
                 Ok(())
             } else {
-                Err(nos_data::errors::DataError::DuplicatedItem {
-                    path: path.clone(),
-                })
+                Err(nos_data::errors::DataError::DuplicatedItem { path: path.clone() })
             }
         }),
         RpcMethod::Delete => tree.delete(path).and_then(|changed| {
             if changed {
                 Ok(())
             } else {
-                Err(nos_data::errors::DataError::UnknownPath {
-                    path: path.clone(),
-                })
+                Err(nos_data::errors::DataError::UnknownPath { path: path.clone() })
             }
         }),
         _ if value.is_null() => tree.delete(path).map(|_| ()),
@@ -2818,17 +2802,14 @@ fn modify_tree_rpc(
                             label_app: None,
                         });
                     }
-                    let keyed = DataPath::parse(&format!(
-                        "{text_path}[.={delimiter}{text}{delimiter}]"
-                    ))
-                    .map_err(|_| {
-                        nos_data::errors::DataError::InvalidValue {
-                            path: path.clone(),
-                            value: value.to_string(),
-                            reason: "prédicat invalide".into(),
-                            label_app: None,
-                        }
-                    })?;
+                    let keyed =
+                        DataPath::parse(&format!("{text_path}[.={delimiter}{text}{delimiter}]"))
+                            .map_err(|_| nos_data::errors::DataError::InvalidValue {
+                                path: path.clone(),
+                                value: value.to_string(),
+                                reason: "prédicat invalide".into(),
+                                label_app: None,
+                            })?;
                     tree.define_text(&keyed, text)?;
                 }
                 Ok(())
@@ -2865,9 +2846,9 @@ async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState
             .last_purge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.is_some_and(|instant| {
-            now.saturating_duration_since(instant) < SESSION_PURGE_INTERVAL
-        }) {
+        if last
+            .is_some_and(|instant| now.saturating_duration_since(instant) < SESSION_PURGE_INTERVAL)
+        {
             return;
         }
         *last = Some(now);
@@ -3120,8 +3101,7 @@ fn query_tree(
     };
     let expr = nos_data::xpath::Expression::parse_with_limits(expression, &prefixes, &limits)
         .map_err(|_| ())?;
-    let context = nos_data::xpath::XPathContext::new(tree, &DataPath::root())
-        .with_limits(limits);
+    let context = nos_data::xpath::XPathContext::new(tree, &DataPath::root()).with_limits(limits);
     let paths = expr.evaluate_nodes(&context).map_err(|_| ())?;
     let (paths, mut truncated) = cap_lines(paths, limit);
     let selected: Option<Vec<&str>> =
@@ -3184,10 +3164,7 @@ fn value_exceeded_message_size(value: &Value, maximum: usize) -> bool {
 /// Budget of a JSON-RPC response whose result is built line by line: response and message cap,
 /// minus the size of the envelope (`template` = empty result).
 fn budget_result(c: &ListenersContext, id: &IdJsonRpc, template: &Value) -> Budget {
-    let maximum = c
-        .limits
-        .message_max_size
-        .min(c.limits.max_response_size);
+    let maximum = c.limits.message_max_size.min(c.limits.max_response_size);
     Budget::new(maximum, &json!({"jsonrpc":"2.0","id":id,"result":template}))
 }
 
@@ -3269,13 +3246,13 @@ fn schema_path_without_predicates(path_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODIFICATIONS_TRANSACTION_MAX, RpcMethod, OPEN_REQUESTS_MAX, HttpRequest,
-        parse_commit_options, parse_requests, parse_requests_with_batch, cap_lines,
-        capabilities_jsonrpc, confirmation_authorized, is_json_content_type, is_list_entry,
-        modifications_limit_reached, transactions_limit_reached, executable_batch_method,
-        missing_method, query_limit, response_exceeded_limit, schema_path_without_predicates,
-        session_recorded, trace_id, transaction_read_only, value_exceeded_message_size,
-        validation_must_release_lock, version_matches,
+        HttpRequest, MODIFICATIONS_TRANSACTION_MAX, OPEN_REQUESTS_MAX, RpcMethod, cap_lines,
+        capabilities_jsonrpc, confirmation_authorized, executable_batch_method,
+        is_json_content_type, is_list_entry, missing_method, modifications_limit_reached,
+        parse_commit_options, parse_requests, parse_requests_with_batch, query_limit,
+        response_exceeded_limit, schema_path_without_predicates, session_recorded, trace_id,
+        transaction_read_only, transactions_limit_reached, validation_must_release_lock,
+        value_exceeded_message_size, version_matches,
     };
     use serde_json::json;
 
@@ -3292,9 +3269,7 @@ mod tests {
             vec![r#"{"jsonrpc":"2.0","id":1,"method":"logout"}"#; 129].join(",")
         );
         assert_eq!(
-            parse_requests(too_many.as_bytes())
-                .err()
-                .map(|e| e.type_),
+            parse_requests(too_many.as_bytes()).err().map(|e| e.type_),
             Some("rpc.request.too_big".into())
         );
     }
@@ -3351,10 +3326,8 @@ mod tests {
     // exigence: NSO-NB-JSONRPC-14
     #[test]
     fn list_entry_is_recognized_without_rendering_paths_as_text() {
-        let prefix =
-            nos_data::path::DataPath::parse("/m:top/item").expect("chemin valide");
-        let row = nos_data::path::DataPath::parse("/m:top/item[id='a']")
-            .expect("chemin valide");
+        let prefix = nos_data::path::DataPath::parse("/m:top/item").expect("chemin valide");
+        let row = nos_data::path::DataPath::parse("/m:top/item[id='a']").expect("chemin valide");
         assert!(is_list_entry(&prefix, &row));
         assert!(!is_list_entry(
             &prefix,
@@ -3515,28 +3488,29 @@ mod behavior {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::DataPath;
     use nos_data::codec_json::OperationTree;
     use nos_data::defaults::DefaultMode;
     use nos_data::diff::diff;
-    use nos_data::merge::{Edition, DefaultOperation, apply_edition};
-    use nos_data::value::DataValue;
+    use nos_data::merge::{DefaultOperation, Edition, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_data::validation::{OptionsValidationComplete, validate_complete};
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+    use nos_data::value::DataValue;
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, PlanStep, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, PlanStep};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
-    use crate::errors::{NorthError, ErrorLabel, ErrorType};
-    use crate::jsonrpc::{JsonRpcState, HttpResponse, HttpRequest, process};
+    use crate::errors::{ErrorLabel, ErrorType, NorthError};
+    use crate::jsonrpc::{HttpRequest, HttpResponse, JsonRpcState, process};
     use crate::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, Core, Datastore, FutureCore, Identity, Listener,
+        ListenerLimits, ListenersContext, Method, NorthCommitOptions, NorthConfirmationState,
+        NorthPlan, NorthboundCommitResult, NorthboundLock, NorthboundModification,
+        NorthboundTarget, ReadVersion,
     };
 
     const MODEL: &str = r#"
@@ -3573,10 +3547,8 @@ module ex {
 
     fn tree_initial(schema: &Arc<YangContext>) -> DataTree {
         let mut a = DataTree::new(schema.clone());
-        a.define_text(&path("/ex:top/name"), "alpha")
-            .expect("name");
-        a.define_text(&path("/ex:top/floor"), "10")
-            .expect("floor");
+        a.define_text(&path("/ex:top/name"), "alpha").expect("name");
+        a.define_text(&path("/ex:top/floor"), "10").expect("floor");
         for n in 1..=4 {
             let entry = format!("/ex:top/item[id='i{n}']");
             a.create(&path(&entry)).expect("entrée");
@@ -3587,8 +3559,7 @@ module ex {
     }
 
     fn text_of(tree: &DataTree, text_path: &str) -> Option<String> {
-        tree
-            .obtain(&path(text_path))?
+        tree.obtain(&path(text_path))?
             .value()
             .map(DataValue::canonical_form)
     }
@@ -3596,7 +3567,10 @@ module ex {
     fn fingerprint_tree(tree: &DataTree) -> PlanFingerprint {
         let mut text = String::new();
         for (c, v) in tree.browse() {
-            text.push_str(&format!("{c}={:?};", v.value().map(DataValue::canonical_form)));
+            text.push_str(&format!(
+                "{c}={:?};",
+                v.value().map(DataValue::canonical_form)
+            ));
         }
         let condense = Sha256::digest(text.as_bytes());
         let mut bytes = [0u8; 32];
@@ -3735,12 +3709,11 @@ module ex {
                 match m.target {
                     ModificationTarget::Wanted(b) => desired = b,
                     ModificationTarget::Edition(ed) => {
-                        if let Err(err) =
-                            apply_edition(&mut desired, &ed, DefaultOperation::Merge)
+                        if let Err(err) = apply_edition(&mut desired, &ed, DefaultOperation::Merge)
                         {
-                            return Box::pin(std::future::ready(Err(NorthError::Data(
-                                Box::new(err),
-                            ))));
+                            return Box::pin(std::future::ready(Err(NorthError::Data(Box::new(
+                                err,
+                            )))));
                         }
                     }
                 }
@@ -3925,8 +3898,7 @@ module ex {
             let difference = diff(base, &desired).map_err(|e| NorthError::Data(Box::new(e)))?;
             let empty = *base == desired;
             let fingerprint = fingerprint_tree(&desired);
-            let device =
-                DeviceId::new("sim-r1").map_err(|e| NorthError::Storage(Box::new(e)))?;
+            let device = DeviceId::new("sim-r1").map_err(|e| NorthError::Storage(Box::new(e)))?;
             let plan = Plan {
                 id: IdTransaction::new(),
                 device: device.clone(),
@@ -3971,9 +3943,12 @@ module ex {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             match self.counts.get(name) {
-                Some(expected) if expected == password => {
-                    Ok(Identity::new_value(name, Method::Password, address, listener))
-                }
+                Some(expected) if expected == password => Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                )),
                 _ => Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
                 }),
@@ -4010,10 +3985,7 @@ module ex {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        format!(
-            "pw-{nanos:x}-{:x}",
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        )
+        format!("pw-{nanos:x}-{:x}", COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 
     const ADDRESS: [u8; 4] = [192, 0, 2, 7];
@@ -4083,8 +4055,7 @@ module ex {
 
         async fn connect(&self, name: &str) -> String {
             let password = self.password.get(name).cloned().unwrap_or_default();
-            let body =
-                json!({"jsonrpc":"2.0","id":1,"method":"login","params":{"user":name,"passwd":password}});
+            let body = json!({"jsonrpc":"2.0","id":1,"method":"login","params":{"user":name,"passwd":password}});
             let (http, json) = self.post(None, &body).await;
             assert!(json.get("result").is_some(), "login refusé : {json}");
             http.in_headers
@@ -4206,7 +4177,10 @@ module ex {
             .set_value(&a, private_entry, "/ex:top/limit", json!("5"))
             .await);
         let failure = bench.validate(&a, private_entry).await;
-        assert!(failure.get("error").is_some(), "validation attendue en échec");
+        assert!(
+            failure.get("error").is_some(),
+            "validation attendue en échec"
+        );
         // The lock of the exclusive transaction still holds: bob cannot take it.
         assert_eq!(bench.core.holding_candidate(), holding);
         let r = bench
@@ -4267,7 +4241,8 @@ module ex {
             Listener::JsonRpc,
         );
         for _ in 0..3000 {
-            bench.ctx
+            bench
+                .ctx
                 .sessions
                 .open(&identity, Timestamp(0))
                 .expect("session du registre");
@@ -4471,7 +4446,11 @@ module ex {
                 received_items.insert(line.to_string());
             }
         }
-        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
+        assert_eq!(
+            received_items.len(),
+            4,
+            "des lignes ont été perdues : {received_items:?}"
+        );
     }
 
     /// A batch of two `run_query` under a response cap `maximum`, then `run_query`
@@ -4522,12 +4501,20 @@ module ex {
         let (received_items, response) =
             batch_two_run_query(run_query_response_size(2) + batch_error + 3).await;
         assert_eq!(response[1]["error"]["type"], json!("rpc.request.too_big"));
-        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
+        assert_eq!(
+            received_items.len(),
+            4,
+            "des lignes ont été perdues : {received_items:?}"
+        );
         // 2. The whole batch exceeds the cap: it is replaced by `[]`, nothing is sent, and
         //    no position advances.
         let (received_items, response) = batch_two_run_query(run_query_response_size(2) + 20).await;
         assert_eq!(response, json!([]));
-        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
+        assert_eq!(
+            received_items.len(),
+            4,
+            "des lignes ont été perdues : {received_items:?}"
+        );
     }
 
     // exigence: NSO-NB-JSONRPC-14

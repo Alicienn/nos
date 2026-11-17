@@ -38,29 +38,30 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use nos_data::tree::{DataTree, IdDatastore};
-    use nos_data::path::DataPath;
-    use nos_data::codec_json::{OperationTree, NodeOperation, OperationDirection};
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
     use nos_data::defaults::DefaultMode;
     use nos_data::diff::diff;
-    use nos_data::merge::{Edition, DefaultOperation, apply_edition};
-    use nos_data::value::DataValue;
+    use nos_data::merge::{DefaultOperation, Edition, apply_edition};
+    use nos_data::path::DataPath;
+    use nos_data::tree::{DataTree, IdDatastore};
     use nos_data::validation::{OptionsValidationComplete, validate_complete};
-    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_data::value::DataValue;
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
     use nos_north::jsonrpc::{
-        JsonRpcState, RpcMethod, HttpResponse, HttpRequest, parse_requests, process,
+        HttpRequest, HttpResponse, JsonRpcState, RpcMethod, parse_requests, process,
     };
     use nos_north::tls::{
-        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
-        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
-        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
+        AccessAction, Authenticator, ConfirmedNorthbound, Core, Datastore, FutureCore, Identity,
+        Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+        NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+        NorthboundModification, NorthboundTarget, ReadVersion,
     };
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
     use nos_store::history_log::CommitSummary;
-    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
     use nos_txn::errors::TxnError;
-    use nos_txn::plan::{ModificationTarget, PlanFingerprint, PlanStep, Plan};
+    use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint, PlanStep};
     use nos_txn::tracked::IdTransaction;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{Just, ProptestConfig, Strategy, any, prop, prop_assert, proptest};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
@@ -110,10 +111,8 @@ module ex {
     /// alphabetical order (b, a, e, c, d).
     fn tree_initial(schema: &Arc<YangContext>) -> DataTree {
         let mut a = DataTree::new(schema.clone());
-        a.define_text(&path("/ex:top/name"), "alpha")
-            .expect("name");
-        a.define_text(&path("/ex:top/floor"), "10")
-            .expect("floor");
+        a.define_text(&path("/ex:top/name"), "alpha").expect("name");
+        a.define_text(&path("/ex:top/floor"), "10").expect("floor");
         for (id, mtu) in [
             ("b", Some("9000")),
             ("a", Some("1500")),
@@ -132,8 +131,7 @@ module ex {
     }
 
     fn text_of(tree: &DataTree, text_path: &str) -> Option<String> {
-        tree
-            .obtain(&path(text_path))?
+        tree.obtain(&path(text_path))?
             .value()
             .map(DataValue::canonical_form)
     }
@@ -153,7 +151,10 @@ module ex {
     fn fingerprint_tree(tree: &DataTree) -> PlanFingerprint {
         let mut text = String::new();
         for (c, v) in tree.browse() {
-            text.push_str(&format!("{c}={:?};", v.value().map(DataValue::canonical_form)));
+            text.push_str(&format!(
+                "{c}={:?};",
+                v.value().map(DataValue::canonical_form)
+            ));
         }
         let condense = Sha256::digest(text.as_bytes());
         let mut bytes = [0u8; 32];
@@ -219,11 +220,7 @@ module ex {
         state: Mutex<FakeState>,
     }
 
-    fn protocol_error(
-        label: ErrorLabel,
-        message: &str,
-        info: Vec<(String, String)>,
-    ) -> NorthError {
+    fn protocol_error(label: ErrorLabel, message: &str, info: Vec<(String, String)>) -> NorthError {
         NorthError::Protocol {
             error_type: ErrorType::Application,
             label,
@@ -294,8 +291,7 @@ module ex {
             } else {
                 vec![PlanStep::Edit(IdDatastore::Running)]
             };
-            let device =
-                DeviceId::new("sim-r1").map_err(|e| NorthError::Storage(Box::new(e)))?;
+            let device = DeviceId::new("sim-r1").map_err(|e| NorthError::Storage(Box::new(e)))?;
             let text = format!("DRY-RUN {fingerprint}");
             let plan = Plan {
                 id: IdTransaction::new(),
@@ -382,12 +378,11 @@ module ex {
                 match m.target {
                     ModificationTarget::Wanted(b) => desired = b,
                     ModificationTarget::Edition(ed) => {
-                        if let Err(err) =
-                            apply_edition(&mut desired, &ed, DefaultOperation::Merge)
+                        if let Err(err) = apply_edition(&mut desired, &ed, DefaultOperation::Merge)
                         {
-                            return Box::pin(std::future::ready(Err(NorthError::Data(
-                                Box::new(err),
-                            ))));
+                            return Box::pin(std::future::ready(Err(NorthError::Data(Box::new(
+                                err,
+                            )))));
                         }
                     }
                 }
@@ -681,9 +676,12 @@ module ex {
             listener: Listener,
         ) -> Result<Identity, NorthError> {
             match self.counts.get(name) {
-                Some(expected) if expected == password => {
-                    Ok(Identity::new_value(name, Method::Password, address, listener))
-                }
+                Some(expected) if expected == password => Ok(Identity::new_value(
+                    name,
+                    Method::Password,
+                    address,
+                    listener,
+                )),
                 _ => Err(NorthError::Authentication {
                     reason: "refusé".to_owned(),
                 }),
@@ -797,7 +795,12 @@ module ex {
         ) -> (HttpResponse, Value) {
             let mut in_headers = Bench::in_headers(cookie);
             in_headers.extend(extra);
-            let r = self.request("POST", "/jsonrpc", in_headers, body.to_string().into_bytes());
+            let r = self.request(
+                "POST",
+                "/jsonrpc",
+                in_headers,
+                body.to_string().into_bytes(),
+            );
             let response = self.send(&r).await;
             let json = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             (response, json)
@@ -991,12 +994,7 @@ module ex {
         let (_, response) = b.post_json(Some(&c), Vec::new(), &batch).await;
         let list = response.as_array().expect("un lot donne un tableau");
         assert_eq!(list.len(), 2, "{response}");
-        let by_id = |id: u64| {
-            list
-                .iter()
-                .find(|r| r["id"] == id)
-                .expect("réponse par id")
-        };
+        let by_id = |id: u64| list.iter().find(|r| r["id"] == id).expect("réponse par id");
         let r5 = by_id(5);
         let r6 = by_id(6);
         assert!(r5["result"].get("trans").is_some(), "{r5}");
@@ -1176,7 +1174,12 @@ module ex {
         assert_eq!(error(&v)["code"], -32000);
         assert_eq!(error_type(&v), "rpc.method.failed");
         assert!(named_in_headers(&http, "set-cookie").is_empty());
-        assert!(!http.body.windows(bogus.len()).any(|f| f == bogus.as_bytes()));
+        assert!(
+            !http
+                .body
+                .windows(bogus.len())
+                .any(|f| f == bogus.as_bytes())
+        );
         let (http, v) = b.login_http("inconnu", &bogus).await;
         assert_eq!(error_type(&v), "rpc.method.failed");
         assert!(named_in_headers(&http, "set-cookie").is_empty());
@@ -1335,7 +1338,10 @@ module ex {
             }
         }
         assert!(overload, "la limite doit être appliquée");
-        assert!((3..=5).contains(&succeeded_items), "{succeeded_items} appels réussis");
+        assert!(
+            (3..=5).contains(&succeeded_items),
+            "{succeeded_items} appels réussis"
+        );
     }
 
     // ================================================================== Transactions
@@ -1565,11 +1571,7 @@ module ex {
             "l'autre transaction reste"
         );
         let still = b.rpc(&c, "delete_trans", json!({"th": th})).await;
-        assert_eq!(
-            error_type(&still),
-            "rpc.method.invalid_params",
-            "{still}"
-        );
+        assert_eq!(error_type(&still), "rpc.method.invalid_params", "{still}");
         let read = b
             .rpc(&c, "get_value", json!({"th": th, "path": "/ex:top/name"}))
             .await;
@@ -1597,7 +1599,9 @@ module ex {
             .find(|i| i.identity.name == "carol")
             .map(|i| i.id)
             .expect("session de carol");
-        let v = b.rpc(&bob, "kick_user", json!({"user": number_value})).await;
+        let v = b
+            .rpc(&bob, "kick_user", json!({"user": number_value}))
+            .await;
         assert_eq!(ok(&v), &json!({}));
         let after = b.rpc(&carol, "get_trans", Value::Null).await;
         assert_eq!(error_type(&after), "session.invalid_sessionid", "{after}");
@@ -1732,10 +1736,7 @@ module ex {
         ok(&b.rpc(&c, "commit", json!({"th": th})).await);
         let e = b.core.state();
         assert_eq!(text_of(&e.running, "/ex:top/name"), None);
-        assert_eq!(
-            leaf_list_values(&e.running, "tag"),
-            vec!["x", "y", "z"]
-        );
+        assert_eq!(leaf_list_values(&e.running, "tag"), vec!["x", "y", "z"]);
     }
 
     #[tokio::test]
@@ -1777,25 +1778,15 @@ module ex {
         let c = b.connect("alice").await;
         let th = b.trans_write(&c).await;
         let path_z = "/ex:top/item{z}";
-        let prior = b
-            .rpc(&c, "exists", json!({"th": th, "path": path_z}))
-            .await;
+        let prior = b.rpc(&c, "exists", json!({"th": th, "path": path_z})).await;
         assert_eq!(ok(&prior), &json!({"exists": false}));
-        let v = b
-            .rpc(&c, "create", json!({"th": th, "path": path_z}))
-            .await;
+        let v = b.rpc(&c, "create", json!({"th": th, "path": path_z})).await;
         assert_eq!(ok(&v), &json!({}));
-        let after = b
-            .rpc(&c, "exists", json!({"th": th, "path": path_z}))
-            .await;
+        let after = b.rpc(&c, "exists", json!({"th": th, "path": path_z})).await;
         assert_eq!(ok(&after), &json!({"exists": true}));
-        let v = b
-            .rpc(&c, "delete", json!({"th": th, "path": path_z}))
-            .await;
+        let v = b.rpc(&c, "delete", json!({"th": th, "path": path_z})).await;
         assert_eq!(ok(&v), &json!({}));
-        let end = b
-            .rpc(&c, "exists", json!({"th": th, "path": path_z}))
-            .await;
+        let end = b.rpc(&c, "exists", json!({"th": th, "path": path_z})).await;
         assert_eq!(ok(&end), &json!({"exists": false}));
     }
 
@@ -1985,11 +1976,7 @@ module ex {
                 "{}",
                 last.message
             );
-            assert!(
-                last.message.contains("[transaction "),
-                "{}",
-                last.message
-            );
+            assert!(last.message.contains("[transaction "), "{}", last.message);
         }
         // the th is released
         let still = b
@@ -2027,9 +2014,7 @@ module ex {
         ok(&b
             .rpc(&c, "validate_commit", json!({"th": th, "flags": flags}))
             .await);
-        let v = b
-            .rpc(&c, "commit", json!({"th": th, "flags": flags}))
-            .await;
+        let v = b.rpc(&c, "commit", json!({"th": th, "flags": flags})).await;
         let shows = ok(&v).to_string();
         {
             let e = b.core.state();
@@ -2140,9 +2125,7 @@ module ex {
         ok(&b
             .rpc(&c, "validate_commit", json!({"th": th, "flags": flags}))
             .await);
-        ok(&b
-            .rpc(&c, "commit", json!({"th": th, "flags": flags}))
-            .await);
+        ok(&b.rpc(&c, "commit", json!({"th": th, "flags": flags})).await);
         let e = b.core.state();
         assert_eq!(
             text_of(&e.running, "/ex:top/name").as_deref(),
@@ -2186,11 +2169,7 @@ module ex {
             let v = b
                 .rpc(&c, "commit", json!({"th": th, "flags": [flag]}))
                 .await;
-            assert_eq!(
-                error_type(&v),
-                "rpc.method.invalid_params",
-                "{flag} : {v}"
-            );
+            assert_eq!(error_type(&v), "rpc.method.invalid_params", "{flag} : {v}");
             let e = b.core.state();
             assert!(e.applied_list.is_empty(), "{flag} : rien n'est appliqué");
             assert_eq!(
@@ -2399,7 +2378,10 @@ module ex {
             let v = b.rpc(&c, "run_query", json!({"qh": qh})).await;
             consumed_all.push(chains_of_results(ok(&v)));
         }
-        assert_eq!(consumed_all, vec![vec!["b", "a"], vec!["e", "c"], vec!["d"]]);
+        assert_eq!(
+            consumed_all,
+            vec![vec!["b", "a"], vec!["e", "c"], vec!["d"]]
+        );
         let end = b.rpc(&c, "run_query", json!({"qh": qh})).await;
         assert!(
             chains_of_results(ok(&end)).is_empty(),
@@ -2489,9 +2471,8 @@ module ex {
         let (_, v) = b.post_json(Some(&c), in_header, &body).await;
         assert!(v.get("result").is_some(), "{v}");
         ok(&b.rpc(&c, "commit", json!({"th": th})).await);
-        let log =
-            String::from_utf8_lossy(&capture.0.lock().map(|v| v.clone()).unwrap_or_default())
-                .into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock().map(|v| v.clone()).unwrap_or_default())
+            .into_owned();
         assert!(
             log.contains(trace_a),
             "le trace-id de l'en-tête est repris : {log}"

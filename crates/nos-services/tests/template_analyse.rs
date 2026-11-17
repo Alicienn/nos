@@ -7,10 +7,11 @@
 //! Positions are written by hand: the sources are lists of lines (`doc(&[...])`), so the line of an element
 //! is its rank in the list, starting at 1. The column counts characters.
 
-use nos_services::errors::{TemplateError, TemplateLimit, PositionTemplate};
+use nos_services::errors::{PositionTemplate, TemplateError, TemplateLimit};
 use nos_services::template::{
-    TemplateAssignment, TemplateAttributes, ExpressionTemplate, NedIdKind, InsertionTemplate,
-    InstructionTemplate, NodeTemplate, OperationTemplate, ValueSegment, Template, CallbackType,
+    CallbackType, ExpressionTemplate, InsertionTemplate, InstructionTemplate, NedIdKind,
+    NodeTemplate, OperationTemplate, Template, TemplateAssignment, TemplateAttributes,
+    ValueSegment,
 };
 use proptest::prelude::*;
 
@@ -364,7 +365,9 @@ fn root_invalid_refused() {
         let e = parse(&source).expect_err(name);
         assert_eq!(
             e,
-            TemplateError::InvalidRoot { position: expected_value },
+            TemplateError::InvalidRoot {
+                position: expected_value
+            },
             "cas : {name}"
         );
     }
@@ -898,7 +901,9 @@ fn instructions_if_elif_else_end() {
 
     let only = parse(&doc(&[ROOT, "<?if {/x}?><b/><?end?>", END])).expect("if seul");
     let Some(InstructionTemplate::If {
-        branches, otherwise, ..
+        branches,
+        otherwise,
+        ..
     }) = instruction(&children(only.root())[0])
     else {
         panic!("attendu : un bloc Si");
@@ -986,13 +991,7 @@ fn instruction_unexpected_refused() {
         },
         Case {
             name: "macro",
-            lines: &[
-                ROOT,
-                "  <a>",
-                "    <?macro M?><?endmacro?>",
-                "  </a>",
-                END,
-            ],
+            lines: &[ROOT, "  <a>", "    <?macro M?><?endmacro?>", "  </a>", END],
             line: 3,
             column: 5,
         },
@@ -1408,7 +1407,9 @@ fn if_ned_id_recognized() {
     let otherwise = otherwise.as_ref().expect("else");
     assert_eq!(element_name(&otherwise[0]), Some("d"));
     let Some(InstructionTemplate::IfNedId {
-        branches, otherwise, ..
+        branches,
+        otherwise,
+        ..
     }) = instruction(&children(a)[1])
     else {
         panic!("attendu : SiNedId (motif seul)");
@@ -1873,12 +1874,7 @@ fn dependencies_all_for_context_change() {
         "{:?}",
         t.dependencies()
     );
-    let context = doc(&[
-        ROOT,
-        "  <a>{/x}</a>",
-        "  <?set-context-node {../m}?>",
-        END,
-    ]);
+    let context = doc(&[ROOT, "  <a>{/x}</a>", "  <?set-context-node {../m}?>", END]);
     let t = parse(&context).expect("set-context-node");
     assert!(
         t.dependencies().contains(&"/".to_owned()),

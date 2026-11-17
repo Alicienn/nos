@@ -14,15 +14,14 @@ mod tests {
 
     use nos_connect::errors::ConnectionError;
     use nos_connect::gnmi::{
-        GnmiCapabilities, GnmiPath, GnmiPathItem, GnmiEncoding, GnmiMessageKind, MessageGnmi,
-        GnmiUpdate, GnmiModel, NotificationGnmi, OptionsProjection, GnmiOrigin, PlanSet,
-        GnmiPrefix, GnmiScalar, GnmiValue, decoder_message_gnmi, decode_gnmi_value,
-        encoder_message_gnmi,
+        GnmiCapabilities, GnmiEncoding, GnmiMessageKind, GnmiModel, GnmiOrigin, GnmiPath,
+        GnmiPathItem, GnmiPrefix, GnmiScalar, GnmiUpdate, GnmiValue, MessageGnmi, NotificationGnmi,
+        OptionsProjection, PlanSet, decode_gnmi_value, decoder_message_gnmi, encoder_message_gnmi,
     };
-    use nos_data::path::DataPath;
     use nos_data::merge::{Edition, OperationKind};
+    use nos_data::path::DataPath;
     use nos_data::value::DataValue;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::*;
 
     const YANG: &str = r#"
@@ -84,9 +83,9 @@ module t-reseau {
             "[a-z][a-z0-9-]{0,8}",
             proptest::collection::btree_map("[a-z]{1,4}", r"[a-zA-Z0-9_./:\\\]-]{1,12}", 0..3),
         )
-            .prop_map(|(name, keys): (String, BTreeMap<String, String>)| {
-                GnmiPathItem { name, keys }
-            })
+            .prop_map(
+                |(name, keys): (String, BTreeMap<String, String>)| GnmiPathItem { name, keys },
+            )
     }
 
     fn path(o: GnmiOrigin) -> impl Strategy<Value = GnmiPath> {
@@ -135,14 +134,12 @@ module t-reseau {
                     updates(o),
                 )
             })
-            .prop_map(
-                |(target, deletions, replacements, updates)| PlanSet {
-                    target,
-                    deletions,
-                    replacements,
-                    updates,
-                },
-            )
+            .prop_map(|(target, deletions, replacements, updates)| PlanSet {
+                target,
+                deletions,
+                replacements,
+                updates,
+            })
     }
 
     fn notification() -> impl Strategy<Value = NotificationGnmi> {

@@ -97,16 +97,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nos_yang::context::{YangContext, SchemaFingerprint};
+use nos_yang::context::{SchemaFingerprint, YangContext};
 use nos_yang::schema::{NodeKind, NodeSchema};
 
-use crate::tree::{DataTree, Position, Subtree, NodeView};
-use crate::path::{DataPath, Step, Predicate, predicate_text};
 use crate::errors::DataError;
 use crate::merge::{
-    LoggedTree, Edition, OperationKind, Insertion, NodeEdition, Deletion, chain_of_cases,
+    Deletion, Edition, Insertion, LoggedTree, NodeEdition, OperationKind, chain_of_cases,
     children_of,
 };
+use crate::path::{DataPath, Predicate, Step, predicate_text};
+use crate::tree::{DataTree, NodeView, Position, Subtree};
 use crate::value::{DataValue, equal_for_node};
 
 /// What changes at a path.
@@ -117,7 +117,7 @@ use crate::value::{DataValue, equal_for_node};
 /// match &c.kind {
 ///     ChangeKind::Created { content, .. } => println!("créé : {}", content.size()),
 ///     ChangeKind::Deleted { .. } => println!("supprimé"),
-///     ChangeKind::ModifiedValue { prior, after } => println!("{avant:?} -> {apres:?}"),
+///     ChangeKind::ModifiedValue { prior, after } => println!("{prior:?} -> {after:?}"),
 ///     ChangeKind::Moved { .. } => println!("déplacé"),
 /// }
 /// # }
@@ -348,10 +348,8 @@ impl Difference {
                         .map_err(|e| with_path(e, c.path.clone()))?;
                 }
                 ChangeKind::Moved { prior, after } => {
-                    if !matches!(
-                        schema_node.kind(),
-                        NodeKind::List | NodeKind::LeavesList
-                    ) || !schema_node.ordered_by_user()
+                    if !matches!(schema_node.kind(), NodeKind::List | NodeKind::LeavesList)
+                        || !schema_node.ordered_by_user()
                     {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
@@ -370,10 +368,7 @@ impl Difference {
             }
         }
 
-        Ok(Difference {
-            schema,
-            changes,
-        })
+        Ok(Difference { schema, changes })
     }
 
     /// The schema of the diff.
@@ -439,12 +434,10 @@ impl Difference {
                     content: old.clone(),
                     position: former_position.clone(),
                 },
-                ChangeKind::ModifiedValue { prior, after } => {
-                    ChangeKind::ModifiedValue {
-                        prior: after.clone(),
-                        after: prior.clone(),
-                    }
-                }
+                ChangeKind::ModifiedValue { prior, after } => ChangeKind::ModifiedValue {
+                    prior: after.clone(),
+                    after: prior.clone(),
+                },
                 ChangeKind::Moved { prior, after } => ChangeKind::Moved {
                     prior: after.clone(),
                     after: prior.clone(),
@@ -741,18 +734,14 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
     for c in &d.changes {
         match &c.kind {
             ChangeKind::Deleted { old, .. } => {
-                let _view = tree
-                    .obtain(&c.path)
-                    .ok_or_else(|| DataError::Conflict {
-                        path: c.path.clone(),
-                        reason: "le nœud à delete n'existe pas".to_owned(),
-                    })?;
-                let sa = tree
-                    .sub_tree(&c.path)
-                    .ok_or_else(|| DataError::Conflict {
-                        path: c.path.clone(),
-                        reason: "impossible d'extraire le sous-arbre".to_owned(),
-                    })?;
+                let _view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
+                    path: c.path.clone(),
+                    reason: "le nœud à delete n'existe pas".to_owned(),
+                })?;
+                let sa = tree.sub_tree(&c.path).ok_or_else(|| DataError::Conflict {
+                    path: c.path.clone(),
+                    reason: "impossible d'extraire le sous-arbre".to_owned(),
+                })?;
                 if &sa != old {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
@@ -784,12 +773,10 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 }
             }
             ChangeKind::ModifiedValue { prior, .. } => {
-                let view = tree
-                    .obtain(&c.path)
-                    .ok_or_else(|| DataError::Conflict {
-                        path: c.path.clone(),
-                        reason: "la feuille à modifier n'existe pas".to_owned(),
-                    })?;
+                let view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
+                    path: c.path.clone(),
+                    reason: "la feuille à modifier n'existe pas".to_owned(),
+                })?;
                 if view.schema().is_key() {
                     return Err(DataError::ImmutableKey {
                         path: c.path.clone(),
@@ -879,8 +866,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
 
     // 3. Checking the reference positions in the final state (one read of the children per
     //    affected parent).
-    let mut creations_per_parent: HashMap<DataPath, HashSet<(String, Predicate)>> =
-        HashMap::new();
+    let mut creations_per_parent: HashMap<DataPath, HashSet<(String, Predicate)>> = HashMap::new();
     for c in &d.changes {
         if let ChangeKind::Created { .. } = c.kind {
             let parent_child = c.path.parent().unwrap_or_else(DataPath::root);
@@ -1123,8 +1109,7 @@ fn rank_of_key(node: NodeSchema<'_>) -> Option<usize> {
     if !node.is_key() {
         return None;
     }
-    node
-        .parent_data()?
+    node.parent_data()?
         .keys()
         .iter()
         .position(|key| *key == node)
@@ -1781,8 +1766,7 @@ fn add_keys_if_list(schema: &YangContext, node: &mut NodeEditionInternal) {
             if let Some((_, val_str)) = kvs.iter().find(|(k, _)| k == cle_schema.name())
                 && let Ok(val) = DataValue::from_lexical(cle_schema, val_str)
             {
-                node
-                    .children
+                node.children
                     .entry(path_key.clone())
                     .or_insert_with(|| NodeEditionInternal {
                         path: path_key,
@@ -1939,7 +1923,8 @@ impl EditBuilder {
     }
 
     fn convert_node(&self, internal: NodeEditionInternal) -> NodeEdition {
-        let mut internal_children: Vec<NodeEditionInternal> = internal.children.into_values().collect();
+        let mut internal_children: Vec<NodeEditionInternal> =
+            internal.children.into_values().collect();
         self.sort_children(&internal.path, &mut internal_children);
 
         let children = internal_children
@@ -2061,10 +2046,7 @@ impl EditBuilder {
 
                 instances.extend(g1);
                 instances.extend(g2_final);
-            } else if matches!(
-                schema.kind(),
-                NodeKind::List | NodeKind::LeavesList
-            ) {
+            } else if matches!(schema.kind(), NodeKind::List | NodeKind::LeavesList) {
                 // System-ordered list: sorted by key / value (Valeur order)
                 instances.sort_by(|a, b| {
                     let ca = key_sort_edition(a, *schema);
@@ -2159,10 +2141,14 @@ module t-diff {
         let ctx = test_ctx();
         let list = ctx.node("/t-diff:racine/union-cle").expect("liste");
         let key = list.keys().into_iter().next().expect("clé");
-        let mut keys = [DataValue::Uint8(2), DataValue::Uint8(11), DataValue::Uint8(7)]
-            .into_iter()
-            .map(|value| normalize_union_key(key, &value))
-            .collect::<Vec<_>>();
+        let mut keys = [
+            DataValue::Uint8(2),
+            DataValue::Uint8(11),
+            DataValue::Uint8(7),
+        ]
+        .into_iter()
+        .map(|value| normalize_union_key(key, &value))
+        .collect::<Vec<_>>();
         keys.sort();
 
         assert_eq!(
@@ -2236,8 +2222,7 @@ module t-donnees {
         let e = d.in_revision(Deletion::Delete);
 
         let mut c = a.clone();
-        crate::merge::apply_edition(&mut c, &e, crate::merge::DefaultOperation::Merge)
-            .unwrap();
+        crate::merge::apply_edition(&mut c, &e, crate::merge::DefaultOperation::Merge).unwrap();
         assert_eq!(c, b);
     }
 
@@ -2340,10 +2325,7 @@ module t-donnees {
                 },
             ],
         );
-        assert!(matches!(
-            err_dup,
-            Err(DataError::DuplicatedItem { .. })
-        ));
+        assert!(matches!(err_dup, Err(DataError::DuplicatedItem { .. })));
 
         // 2. Ancestor / descendant conflict
         let mut tree_base = DataTree::new(ctx.clone());
@@ -2438,8 +2420,7 @@ module t-donnees {
         let ctx = t_data_ctx();
         let mut a = DataTree::new(ctx.clone());
         for i in 0..10_000u32 {
-            let cur_path =
-                DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            let cur_path = DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
             a.place(&cur_path, Position::Last).unwrap();
         }
 
@@ -2447,8 +2428,7 @@ module t-donnees {
         // Swap 30 adjacent pairs in b
         for k in 0..30u32 {
             let i = k * 100;
-            let child_i =
-                DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            let child_i = DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
             let next_seq = i + 2;
             let pos = if next_seq < 10_000 {
                 Position::Before(Predicate::Keys(vec![(
@@ -2647,8 +2627,7 @@ module t-donnees {
 
         let mut changes = Vec::with_capacity(10_000);
         for i in 0..10_000u32 {
-            let cur_path =
-                DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
+            let cur_path = DataPath::parse(&format!("/t-donnees:racine/regle[seq='{i}']")).unwrap();
             b.place(&cur_path, Position::Last).unwrap();
             let sa = b.sub_tree(&cur_path).unwrap();
             changes.push(Change {
@@ -2683,15 +2662,13 @@ module t-donnees {
         let ctx = t_data_ctx();
         let mut a = DataTree::new(ctx.clone());
         for &s in &[1, 2, 3, 4, 5] {
-            let cur_path =
-                DataPath::parse(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
+            let cur_path = DataPath::parse(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
             a.place(&cur_path, Position::Last).unwrap();
         }
 
         let mut b = DataTree::new(ctx.clone());
         for &s in &[3, 4, 5, 1, 2] {
-            let cur_path =
-                DataPath::parse(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
+            let cur_path = DataPath::parse(&format!("/t-donnees:racine/regle[seq='{s}']")).unwrap();
             b.place(&cur_path, Position::Last).unwrap();
         }
 
@@ -2699,12 +2676,8 @@ module t-donnees {
         let ed_inv = d.inverse().in_revision(Deletion::Delete);
 
         let mut b_copy = b;
-        crate::merge::apply_edition(
-            &mut b_copy,
-            &ed_inv,
-            crate::merge::DefaultOperation::Merge,
-        )
-        .unwrap();
+        crate::merge::apply_edition(&mut b_copy, &ed_inv, crate::merge::DefaultOperation::Merge)
+            .unwrap();
         assert_eq!(b_copy, a);
     }
 
@@ -2773,8 +2746,7 @@ module t-premier {
         let children = if parent.is_empty() {
             tree.roots()
         } else {
-            tree
-                .obtain(&cur_path(parent))
+            tree.obtain(&cur_path(parent))
                 .map(|v| v.children())
                 .unwrap_or_default()
         };
@@ -2791,10 +2763,7 @@ module t-premier {
 
     /// Path and 'default' mark of each node (the `==` equality of trees ignores marks).
     fn marks(tree: &DataTree) -> Vec<(DataPath, bool)> {
-        tree
-            .browse()
-            .map(|(c, v)| (c, v.is_default()))
-            .collect()
+        tree.browse().map(|(c, v)| (c, v.is_default())).collect()
     }
 
     fn entry(key: u32, idx_a: usize) -> CommonEntry {
@@ -3110,7 +3079,9 @@ module t-premier {
         a.define_text(&cur_path("/t-premier:lx"), "x").expect("lx");
         let copy = a.clone();
         let mut source = DataTree::new(ctx.clone());
-        source.define_text(&cur_path("/t-premier:ly"), "y").expect("ly");
+        source
+            .define_text(&cur_path("/t-premier:ly"), "y")
+            .expect("ly");
         let d = Difference {
             schema: ctx,
             changes: vec![Change {

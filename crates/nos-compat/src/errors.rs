@@ -401,7 +401,9 @@ pub enum CompatError {
     },
 
     /// **J6**: `Bonjour` announces a different protocol version than the server's.
-    #[error("version du protocole du pont refusée : attendue {expected_value}, reçue {received_entry}")]
+    #[error(
+        "version du protocole du pont refusée : attendue {expected_value}, reçue {received_entry}"
+    )]
     ProtocolVersion {
         /// Server version (`VERSION_PROTOCOL`).
         expected_value: u32,

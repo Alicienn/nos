@@ -32,19 +32,19 @@
 //! test double or the simulator of `nos-testkit`.
 //!
 //! ```no_run
-//! use nos_connect::netconf_client::{Connecteur, ConnecteurNetconf, SessionEquipement};
-//! use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
-//! use nos_data::arbre::IdDatastore;
-//! # async fn exemple() -> Result<(), nos_connect::erreurs::ErreurConnexion> {
-//! let cible = CibleSsh::nouvelle(
+//! use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
+//! use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
+//! use nos_data::tree::IdDatastore;
+//! # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+//! let target = SshTarget::new_value(
 //!     "198.51.100.7",
 //!     "admin",
-//!     Authentification::MotDePasse(Secret::depuis_env("NOS_MDP_EXEMPLE")?),
-//!     VerificationHote::Empreinte("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
+//!     Authentication::Password(Secret::from_env("NOS_MDP_EXEMPLE")?),
+//!     HostVerification::Fingerprint("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
 //! );
-//! let mut session = ConnecteurNetconf::nouveau().ouvrir(&cible, None).await?;
-//! let _config = session.lire_config(IdDatastore::Running, None).await?;
-//! session.fermer().await?;
+//! let mut session = NetconfConnector::new().open(&target, None).await?;
+//! let _config = session.read_config(IdDatastore::Running, None).await?;
+//! session.close().await?;
 //! # Ok(()) }
 //! ```
 
@@ -54,18 +54,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::tree::IdDatastore;
 use nos_data::defaults::CapabilityWithDefaults;
 use nos_data::merge::DefaultOperation;
+use nos_data::tree::IdDatastore;
 use nos_yang::library::LibraryIdentifier;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::errors::{
-    ElementInfo, ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType,
-};
-use crate::netconf_transport::{SshTarget, TransportTimeouts, TransportNetconf};
+use crate::errors::{ConnectionError, ElementInfo, RpcError, RpcErrorType, RpcLabel, RpcSeverity};
+use crate::netconf_transport::{SshTarget, TransportNetconf, TransportTimeouts};
 use crate::profile::{DeviceProfile, EffectiveSettings};
 
 /// NETCONF XML namespace (RFC 6241 §3.1).
@@ -197,14 +195,14 @@ impl Capabilities {
 
     /// `true` if a received capability has this URI, parameters excluded from the comparison.
     pub fn announcement(&self, uri: &str) -> bool {
-        self.all_of_them.iter().any(|c| c.split('?').next() == Some(uri))
+        self.all_of_them
+            .iter()
+            .any(|c| c.split('?').next() == Some(uri))
     }
 }
 
 /// Local parsing of the capability `yang-library`.
-fn parse_library_identifier(
-    uris: &[String],
-) -> Result<Option<LibraryIdentifier>, ConnectionError> {
+fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>, ConnectionError> {
     let mut candidate_1_1: Option<&String> = None;
     let mut candidate_1_0: Option<&String> = None;
 
@@ -927,11 +925,7 @@ impl ClientNetconf {
         }
     }
 
-    fn verify_datastore(
-        &self,
-        ds: IdDatastore,
-        op: &str,
-    ) -> Result<&'static str, ConnectionError> {
+    fn verify_datastore(&self, ds: IdDatastore, op: &str) -> Result<&'static str, ConnectionError> {
         match ds {
             IdDatastore::Running => Ok("running"),
             IdDatastore::Candidate => {
@@ -1005,12 +999,7 @@ impl ClientNetconf {
         extract_data_with_namespaces(&rpc_response, &self.device_name, "get")
     }
 
-    fn write_filter(
-        &self,
-        buf: &mut Vec<u8>,
-        f: &Filter,
-        op: &str,
-    ) -> Result<(), ConnectionError> {
+    fn write_filter(&self, buf: &mut Vec<u8>, f: &Filter, op: &str) -> Result<(), ConnectionError> {
         match f {
             Filter::Subtree(bytes) => {
                 buf.extend_from_slice(b"<filter type=\"subtree\">");
@@ -1192,8 +1181,7 @@ impl ClientNetconf {
         let seconds = timeout
             .as_secs()
             .saturating_add(u64::from(timeout.subsec_nanos() > 0));
-        let mut body =
-            format!("<commit><confirmed/><confirm-timeout>{seconds}</confirm-timeout>");
+        let mut body = format!("<commit><confirmed/><confirm-timeout>{seconds}</confirm-timeout>");
         if let Some(token) = persist {
             body.push_str("<persist>");
             body.push_str(&escape_text(token));
@@ -1258,10 +1246,7 @@ impl ClientNetconf {
     /// let _ = client.cancel_commit(None).await;
     /// # }
     /// ```
-    pub async fn cancel_commit(
-        &mut self,
-        persist_id: Option<&str>,
-    ) -> Result<(), ConnectionError> {
+    pub async fn cancel_commit(&mut self, persist_id: Option<&str>) -> Result<(), ConnectionError> {
         if !self.capabilities.announcement(CAP_CONFIRMED_COMMIT) {
             return Err(confirmed_capacity_error(
                 &self.device_name,
@@ -1390,9 +1375,7 @@ impl ClientNetconf {
         }
 
         self.transport = Some(t);
-        let res = self
-            .execute_rpc("close-session", b"<close-session/>")
-            .await;
+        let res = self.execute_rpc("close-session", b"<close-session/>").await;
         if let Some(t) = self.transport.take() {
             let _ = t.close_transport().await;
         }
@@ -1781,10 +1764,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
                 depth = depth.saturating_sub(1);
                 let local = e.local_name();
 
-                if in_rpc_error
-                    && rpc_error_depth == Some(depth)
-                    && local.as_ref() == "rpc-error"
-                {
+                if in_rpc_error && rpc_error_depth == Some(depth) && local.as_ref() == "rpc-error" {
                     in_rpc_error = false;
                     rpc_error_depth = None;
                     errors.push(RpcError {
@@ -1862,11 +1842,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
 }
 
 /// Checks that an RPC reply contains `<ok/>`.
-fn verify_response_ok(
-    response: &[u8],
-    device_name: &str,
-    op: &str,
-) -> Result<(), ConnectionError> {
+fn verify_response_ok(response: &[u8], device_name: &str, op: &str) -> Result<(), ConnectionError> {
     let text = std::str::from_utf8(response).map_err(|e| ConnectionError::Operation {
         device: device_name.to_owned(),
         operation: op.to_owned(),
@@ -1887,8 +1863,7 @@ fn verify_response_ok(
                 let local = e.local_name();
                 if rpc_reply_depth.is_none() && local.as_ref() == "rpc-reply" {
                     rpc_reply_depth = Some(depth);
-                } else if rpc_reply_depth == Some(depth.saturating_sub(1))
-                    && local.as_ref() == "ok"
+                } else if rpc_reply_depth == Some(depth.saturating_sub(1)) && local.as_ref() == "ok"
                 {
                     ok_found = true;
                 }
@@ -1896,9 +1871,7 @@ fn verify_response_ok(
             }
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
-                if rpc_reply_depth == Some(depth.saturating_sub(1))
-                    && local.as_ref() == "ok"
-                {
+                if rpc_reply_depth == Some(depth.saturating_sub(1)) && local.as_ref() == "ok" {
                     ok_found = true;
                 }
             }
@@ -2075,7 +2048,8 @@ fn extract_data_with_namespaces(
                     for attr in e.attributes().flatten() {
                         let k = attr.key.as_ref();
                         if k == "xmlns" || k.starts_with("xmlns:") {
-                            inherited_namespaces.insert(k.to_owned(), attr.value.as_ref().to_owned());
+                            inherited_namespaces
+                                .insert(k.to_owned(), attr.value.as_ref().to_owned());
                         }
                     }
                 } else if is_data && !data_found {
@@ -2651,10 +2625,7 @@ mod tests {
         assert_eq!(e.message.as_deref(), Some("valeur hors limites"));
         assert_eq!(e.info.len(), 2);
         assert_eq!(e.info_text("bad-element"), Some("mtu"));
-        assert_eq!(
-            e.info_text("details"),
-            Some("<min>64</min><max>9000</max>")
-        );
+        assert_eq!(e.info_text("details"), Some("<min>64</min><max>9000</max>"));
     }
 
     // exigence: RFC6241-8-MUST-1
@@ -2724,19 +2695,13 @@ mod tests {
     #[test]
     fn conversions_labels_and_options() {
         assert_eq!(RpcLabel::from_text("in-use"), RpcLabel::InUse);
-        assert_eq!(
-            RpcLabel::from_text("invalid-value"),
-            RpcLabel::InvalidValue
-        );
+        assert_eq!(RpcLabel::from_text("invalid-value"), RpcLabel::InvalidValue);
         assert_eq!(RpcLabel::from_text("too-big"), RpcLabel::TooBig);
         assert_eq!(
             RpcLabel::from_text("missing-attribute"),
             RpcLabel::MissingAttribute
         );
-        assert_eq!(
-            RpcLabel::from_text("bad-attribute"),
-            RpcLabel::BadAttribute
-        );
+        assert_eq!(RpcLabel::from_text("bad-attribute"), RpcLabel::BadAttribute);
         assert_eq!(
             RpcLabel::from_text("unknown-attribute"),
             RpcLabel::UnknownAttribute
@@ -2745,10 +2710,7 @@ mod tests {
             RpcLabel::from_text("missing-element"),
             RpcLabel::MissingElement
         );
-        assert_eq!(
-            RpcLabel::from_text("bad-element"),
-            RpcLabel::BadElement
-        );
+        assert_eq!(RpcLabel::from_text("bad-element"), RpcLabel::BadElement);
         assert_eq!(
             RpcLabel::from_text("unknown-element"),
             RpcLabel::UnknownElement
@@ -2757,14 +2719,8 @@ mod tests {
             RpcLabel::from_text("unknown-namespace"),
             RpcLabel::UnknownNamespace
         );
-        assert_eq!(
-            RpcLabel::from_text("access-denied"),
-            RpcLabel::AccessDenied
-        );
-        assert_eq!(
-            RpcLabel::from_text("lock-denied"),
-            RpcLabel::LockDenied
-        );
+        assert_eq!(RpcLabel::from_text("access-denied"), RpcLabel::AccessDenied);
+        assert_eq!(RpcLabel::from_text("lock-denied"), RpcLabel::LockDenied);
         assert_eq!(
             RpcLabel::from_text("resource-denied"),
             RpcLabel::ResourceDenied
@@ -2773,14 +2729,8 @@ mod tests {
             RpcLabel::from_text("rollback-failed"),
             RpcLabel::RollbackFailed
         );
-        assert_eq!(
-            RpcLabel::from_text("data-exists"),
-            RpcLabel::DataExists
-        );
-        assert_eq!(
-            RpcLabel::from_text("data-missing"),
-            RpcLabel::DataMissing
-        );
+        assert_eq!(RpcLabel::from_text("data-exists"), RpcLabel::DataExists);
+        assert_eq!(RpcLabel::from_text("data-missing"), RpcLabel::DataMissing);
         assert_eq!(
             RpcLabel::from_text("operation-not-supported"),
             RpcLabel::OperationNotSupported
@@ -2807,10 +2757,7 @@ mod tests {
             RpcErrorType::Transport
         );
         assert_eq!(RpcErrorType::from_text("rpc"), RpcErrorType::Rpc);
-        assert_eq!(
-            RpcErrorType::from_text("protocol"),
-            RpcErrorType::Protocol
-        );
+        assert_eq!(RpcErrorType::from_text("protocol"), RpcErrorType::Protocol);
         assert_eq!(
             RpcErrorType::from_text("application"),
             RpcErrorType::Application

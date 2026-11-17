@@ -29,18 +29,18 @@ mod tests {
 
     use nos_connect::errors::{ConnectionError, RpcLabel};
     use nos_connect::netconf_client::{
-        Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
-        OptionsEdition, DeviceSession,
+        Capabilities, ClientNetconf, Connector, DeviceSession, ExchangeObserver, Filter,
+        NetconfConnector, OptionsEdition,
     };
     use nos_connect::netconf_transport::{
-        Authentication, SshTarget, TransportTimeouts, Secret, HostVerification,
+        Authentication, HostVerification, Secret, SshTarget, TransportTimeouts,
     };
     use nos_connect::profile::EffectiveSettings;
     use nos_data::tree::IdDatastore;
-    use nos_testkit::sim_behaviors::{Trigger, Effect, OperationStep, Failure, Repetition};
+    use nos_testkit::sim_behaviors::{Effect, Failure, OperationStep, Repetition, Trigger};
     use nos_testkit::sim_netconf::{
-        Authentication as AuthentificationSim, ConfigSimulator, LogMessage,
-        SimulatorHandle, Direction, Simulator,
+        Authentication as AuthentificationSim, ConfigSimulator, Direction, LogMessage, Simulator,
+        SimulatorHandle,
     };
     use nos_testkit::sim_store::{Datastore, NodeXml};
     use proptest::prelude::*;
@@ -211,7 +211,9 @@ mod tests {
     fn rpcs_received(sim: &SimulatorHandle) -> Vec<LogMessage> {
         sim.log()
             .into_iter()
-            .filter(|m| m.direction == Direction::Received && m.xml.trim_start().starts_with("<rpc"))
+            .filter(|m| {
+                m.direction == Direction::Received && m.xml.trim_start().starts_with("<rpc")
+            })
             .collect()
     }
 
@@ -449,9 +451,7 @@ mod tests {
         match e.cause() {
             ConnectionError::Rpc { errors, .. } => {
                 assert!(
-                    errors
-                        .iter()
-                        .any(|r| r.label == RpcLabel::InvalidValue),
+                    errors.iter().any(|r| r.label == RpcLabel::InvalidValue),
                     "{e}"
                 );
             }
@@ -671,8 +671,9 @@ mod tests {
             other.set(Some(c));
             let received = a.map_err(|e| TestCaseError::fail(format!("{e}")))?;
             b.map_err(|e| TestCaseError::fail(format!("{e}")))?;
-            let node = NodeXml::parse(&received)
-                .map_err(|e| TestCaseError::fail(format!("XML mal formé : {e:?} dans {received}")))?;
+            let node = NodeXml::parse(&received).map_err(|e| {
+                TestCaseError::fail(format!("XML mal formé : {e:?} dans {received}"))
+            })?;
             let persist = node.children.iter().find(|e| e.name == "persist");
             prop_assert_eq!(
                 persist.and_then(|p| p.text.as_deref()),
@@ -1075,7 +1076,10 @@ mod tests {
                 "octets envoyés = octets reçus par l'équipement"
             );
             assert!(
-                received.bytes.windows(seen.len()).any(|w| w == seen.as_bytes()),
+                received
+                    .bytes
+                    .windows(seen.len())
+                    .any(|w| w == seen.as_bytes()),
                 "le journal d'octets contient le message exact"
             );
             assert!(!seen.contains('\n') && !seen.contains('\r'), "{seen}");

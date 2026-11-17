@@ -29,28 +29,28 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use nos_connect::errors::{WriteEffect, ConnectionError};
+    use nos_connect::errors::{ConnectionError, WriteEffect};
     use nos_connect::gnmi::{
-        GnmiCapabilities, GnmiPath, ClientGnmi, GnmiPathItem, GnmiEncoding, GnmiMessageKind,
-        OperationSetKind, ClientTlsIdentity, MaskedValues, MessageGnmi, GnmiUpdate,
-        GnmiModel, NotificationGnmi, GnmiObserver, OperationGnmi, OptionsProjection,
-        GnmiOrigin, GnmiParameters, PlanSet, GnmiPrefix, GnmiScalar, GnmiDataType,
-        GnmiValue, VerificationTls, decoder_message_gnmi, decode_gnmi_value,
-        encoder_message_gnmi, encode_gnmi_value, notifications_to_tree,
+        ClientGnmi, ClientTlsIdentity, GnmiCapabilities, GnmiDataType, GnmiEncoding,
+        GnmiMessageKind, GnmiModel, GnmiObserver, GnmiOrigin, GnmiParameters, GnmiPath,
+        GnmiPathItem, GnmiPrefix, GnmiScalar, GnmiUpdate, GnmiValue, MaskedValues, MessageGnmi,
+        NotificationGnmi, OperationGnmi, OperationSetKind, OptionsProjection, PlanSet,
+        VerificationTls, decode_gnmi_value, decoder_message_gnmi, encode_gnmi_value,
+        encoder_message_gnmi, notifications_to_tree,
     };
-    use nos_connect::netconf_transport::{TransportTimeouts, Secret};
+    use nos_connect::netconf_transport::{Secret, TransportTimeouts};
+    use nos_data::merge::{Edition, Insertion, OperationKind};
+    use nos_data::path::{DataPath, Predicate, Step};
     use nos_data::tree::DataTree;
-    use nos_data::path::{DataPath, Step, Predicate};
-    use nos_data::merge::{Edition, OperationKind, Insertion};
     use nos_data::value::DataValue;
     use nos_testkit::sim_behaviors::Repetition;
     use nos_testkit::sim_gnmi::{
-        GnmiAuthentication, ConfigGnmiSimulator, GnmiTrigger, GnmiEffect, SimulatedLeaf,
-        FixtureTls, GnmiIdentifier, SimulatedList, ModelControl, OptionsFixtureTls, GnmiFailure,
-        GnmiSimulatorHandle, CapturedGnmiRequest, RpcGnmi, LightGnmiSchema, SecretGnmi,
-        GnmiSimulator, ControlDataType, LeafType, ControlValue, decode_set_request,
+        CapturedGnmiRequest, ConfigGnmiSimulator, ControlDataType, ControlValue, FixtureTls,
+        GnmiAuthentication, GnmiEffect, GnmiFailure, GnmiIdentifier, GnmiSimulator,
+        GnmiSimulatorHandle, GnmiTrigger, LeafType, LightGnmiSchema, ModelControl,
+        OptionsFixtureTls, RpcGnmi, SecretGnmi, SimulatedLeaf, SimulatedList, decode_set_request,
     };
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
+    use nos_yang::context::{ContextBuilder, FormatSource, Identity, YangContext};
     use tokio::io::AsyncReadExt;
 
     // ------------------------------------------------------------------ test schema
@@ -526,19 +526,15 @@ module t-reseau {
         let mut path: PathBuf = std::env::temp_dir();
         path.push(format!("nos-gnmi-ca-{}-{NS}.pem", std::process::id()));
         std::fs::write(&path, &b.tls.pem_authority).expect("écriture du PEM de test");
-        let good = ClientGnmi::connect(params_to(
-            &b,
-            VerificationTls::AuthorityFile(path.clone()),
-        ))
-        .await;
+        let good =
+            ClientGnmi::connect(params_to(&b, VerificationTls::AuthorityFile(path.clone()))).await;
         let _ = std::fs::remove_file(&path);
         assert!(good.is_ok(), "{good:?}");
         // Missing file: input-output error, never a connection without verification.
         let mut absent = std::env::temp_dir();
         absent.push("nos-gnmi-ca-qui-n-existe-pas.pem");
-        let e = error(
-            ClientGnmi::connect(params_to(&b, VerificationTls::AuthorityFile(absent))).await,
-        );
+        let e =
+            error(ClientGnmi::connect(params_to(&b, VerificationTls::AuthorityFile(absent))).await);
         assert!(matches!(e.cause(), ConnectionError::Io { .. }), "{e:?}");
     }
 
@@ -549,9 +545,8 @@ module t-reseau {
         // 64 well-formed hexadecimal digits, but not those of the certificate.
         let spurious = "ab".repeat(32);
         assert_ne!(spurious, b.tls.fingerprint_sha256);
-        let e = error(
-            ClientGnmi::connect(params_to(&b, VerificationTls::Fingerprint(spurious))).await,
-        );
+        let e =
+            error(ClientGnmi::connect(params_to(&b, VerificationTls::Fingerprint(spurious))).await);
         assert!(is_certificate_invalid(&e), "{e:?}");
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         assert!(b.sim.log_requests().is_empty());
@@ -645,10 +640,7 @@ module t-reseau {
                 "profondeur JSON nulle",
                 Box::new(|p| p.limits.json_max_depth = 0),
             ),
-            (
-                "nœuds JSON nuls",
-                Box::new(|p| p.limits.json_max_nodes = 0),
-            ),
+            ("nœuds JSON nuls", Box::new(|p| p.limits.json_max_nodes = 0)),
             (
                 "éléments par chemin nuls",
                 Box::new(|p| p.limits.elements_by_path_max = 0),
@@ -1057,10 +1049,7 @@ module t-reseau {
         // Limits: 64 elements, name of 256 bytes, key value of 1,024 bytes, text of 4,096.
         let sixty_four = format!("/{}", vec!["a"; 64].join("/"));
         assert_eq!(
-            analysis(&sixty_four)
-                .expect("64 éléments")
-                .elements
-                .len(),
+            analysis(&sixty_four).expect("64 éléments").elements.len(),
             64
         );
         let sixty_five = format!("/{}", vec!["a"; 65].join("/"));
@@ -1133,22 +1122,37 @@ module t-reseau {
             json_of!(&enc_short(&a, &format!("{eth0}/debit"))),
             jv!("\"18446744073709551615\"")
         );
-        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/delta"))), jv!("\"-5\""));
+        assert_eq!(
+            json_of!(&enc_short(&a, &format!("{eth0}/delta"))),
+            jv!("\"-5\"")
+        );
         assert_eq!(
             json_of!(&enc_short(&a, &format!("{eth0}/poids"))),
             jv!("\"1.50\"")
         );
-        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/mtu"))), jv!("1400"));
-        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/enabled"))), jv!("true"));
+        assert_eq!(
+            json_of!(&enc_short(&a, &format!("{eth0}/mtu"))),
+            jv!("1400")
+        );
+        assert_eq!(
+            json_of!(&enc_short(&a, &format!("{eth0}/enabled"))),
+            jv!("true")
+        );
         // `empty` : `[null]`.
-        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/boucle"))), jv!("[null]"));
+        assert_eq!(
+            json_of!(&enc_short(&a, &format!("{eth0}/boucle"))),
+            jv!("[null]")
+        );
         // `identityref` from another module: qualified by the module name (RFC 7951, 6.8).
         assert_eq!(
             json_of!(&enc_short(&a, &format!("{eth0}/type"))),
             jv!("\"t-types:cuivre\"")
         );
         // `union`: depending on the chosen type (RFC 7951, 6.10).
-        assert_eq!(json_of!(&enc_short(&a, &format!("{eth0}/vitesse"))), jv!("100"));
+        assert_eq!(
+            json_of!(&enc_short(&a, &format!("{eth0}/vitesse"))),
+            jv!("100")
+        );
         // A leaf is a bare value; a list entry is an object.
         let entry = enc_short(&a, eth0);
         assert!(matches!(entry, GnmiValue::JsonIetf(_)));
@@ -1188,8 +1192,7 @@ module t-reseau {
     fn v02b_decoding_scalars_and_forms() {
         let c = ctx();
         let eth0 = "/t-reseau:interfaces/interface[name='eth0']";
-        let decode =
-            |path: &str, value: GnmiValue| decode_gnmi_value(&c, &p(path), &value);
+        let decode = |path: &str, value: GnmiValue| decode_gnmi_value(&c, &p(path), &value);
         // Typed scalars: converted to RFC 7951 JSON before the M2 codec.
         let a = decode(
             &format!("{eth0}/mtu"),
@@ -1295,10 +1298,7 @@ module t-reseau {
         let absolutes = n.absolute_paths().expect("préfixe et chemin");
         assert_eq!(absolutes.len(), 2);
         assert_eq!(absolutes[0].path, iface_path("eth0", Some("mtu")));
-        assert_eq!(
-            absolutes[1].path,
-            iface_path("eth0", Some("description"))
-        );
+        assert_eq!(absolutes[1].path, iface_path("eth0", Some("description")));
         assert_eq!(absolutes[0].value, GnmiValue::JsonIetf(b"1400".to_vec()));
         // Origin given both by the prefix and by the path: refused.
         let mut double = n.clone();
@@ -1326,10 +1326,7 @@ module t-reseau {
         ];
         let absolutes = repeated.absolute_paths().expect("dernier gagnant");
         assert_eq!(absolutes.len(), 2);
-        assert_eq!(
-            absolutes[0].path,
-            iface_path("eth0", Some("description"))
-        );
+        assert_eq!(absolutes[0].path, iface_path("eth0", Some("description")));
         assert_eq!(absolutes[1].path, iface_path("eth0", Some("mtu")));
         assert_eq!(absolutes[1].value, GnmiValue::JsonIetf(b"2".to_vec()));
     }
@@ -1363,8 +1360,7 @@ module t-reseau {
             // A deletion in a `Get` is ignored.
             deletions: vec![iface_path("eth9", None)],
         };
-        let a =
-            notifications_to_tree(&c, std::slice::from_ref(&with_prefix)).expect("assemblage");
+        let a = notifications_to_tree(&c, std::slice::from_ref(&with_prefix)).expect("assemblage");
         let mtu = "/t-reseau:interfaces/interface[name='eth0']/mtu";
         assert_eq!(value_of(&a, mtu), Some(DataValue::Uint16(1300)));
         assert!(
@@ -1409,9 +1405,8 @@ module t-reseau {
             None,
         );
         // Profile origin: in each path, without prefix.
-        let plan =
-            PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
-                .expect("projection");
+        let plan = PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
+            .expect("projection");
         assert_eq!(plan.target, None);
         assert_eq!(plan.operation_count(), 2);
         let all: Vec<&GnmiPath> = plan
@@ -1462,10 +1457,7 @@ module t-reseau {
             .iter()
             .chain(request.updates.iter().map(|m| &m.path));
         for path in paths {
-            assert!(
-                path.origin.as_deref().unwrap_or("").is_empty(),
-                "{path}"
-            );
+            assert!(path.origin.as_deref().unwrap_or("").is_empty(), "{path}");
         }
         // The round trip through the client's decoder gives back the same plan.
         assert_eq!(
@@ -1553,10 +1545,7 @@ module t-reseau {
         let mut client = connect(&b).await;
         let path = oc(vec![el("systeme"), el("nom-hote")]);
         let notifications = client
-            .read_notifications(
-                &[path.clone(), oc(vec![el("vlan")])],
-                GnmiDataType::Config,
-            )
+            .read_notifications(&[path.clone(), oc(vec![el("vlan")])], GnmiDataType::Config)
             .await
             .expect("Get");
         // One notification per requested path, in order.
@@ -1612,12 +1601,7 @@ module t-reseau {
         assert_eq!(operation(&e), "get");
         // No `Get` was sent.
         assert_eq!(b.sim.counter_requests(RpcGnmi::Get), 0);
-        assert!(
-            limit
-                .read(&four[..3], GnmiDataType::Config)
-                .await
-                .is_ok()
-        );
+        assert!(limit.read(&four[..3], GnmiDataType::Config).await.is_ok());
     }
 
     // exigence: gNMI-spec-3.3-MUST-1, gNMI-spec-3.3.4-MUST-1, gNMI-spec-2.5-MUST-1
@@ -1700,10 +1684,7 @@ module t-reseau {
             &[0x0a_u8, 0x05, 0x01][..],
             &[0xff_u8][..],
         ] {
-            let e = error(decoder_message_gnmi(
-                bytes,
-                GnmiMessageKind::ReadResponse,
-            ));
+            let e = error(decoder_message_gnmi(bytes, GnmiMessageKind::ReadResponse));
             assert!(
                 matches!(e, ConnectionError::InvalidGnmiResponse { .. }),
                 "{bytes:?} : {e:?}"
@@ -1742,12 +1723,8 @@ module t-reseau {
             let elements: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
             format!("[{}]", elements.join(","))
         };
-        let ok = decode_gnmi_value(
-            &c,
-            &servers,
-            &GnmiValue::JsonIetf(array(1000).into_bytes()),
-        )
-        .expect("1 000 éléments");
+        let ok = decode_gnmi_value(&c, &servers, &GnmiValue::JsonIetf(array(1000).into_bytes()))
+            .expect("1 000 éléments");
         assert!(
             ok.obtain(&p("/t-reseau:systeme/serveurs[.='s999']"))
                 .is_some()
@@ -1825,9 +1802,8 @@ module t-reseau {
             Some(OperationKind::Erasure),
             None,
         );
-        let plan =
-            PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
-                .expect("projection");
+        let plan = PlanSet::from_edition(&e, &OptionsProjection::new_items(GnmiOrigin::Openconfig))
+            .expect("projection");
 
         // Order of operations: deletes, replaces, updates (in the order of the edit).
         assert_eq!(plan.target, None);
@@ -1844,10 +1820,7 @@ module t-reseau {
             oc(vec![ek("vlan", "nom", "v20"), el("description")])
         );
         assert_eq!(json_of!(&plan.updates[0].value), jv!("\"vingt\""));
-        assert_eq!(
-            plan.updates[1].path,
-            iface_path("eth0", Some("mtu"))
-        );
+        assert_eq!(plan.updates[1].path, iface_path("eth0", Some("mtu")));
         assert_eq!(json_of!(&plan.updates[1].value), jv!("1400"));
         // The plan is deterministic.
         assert_eq!(
@@ -1884,8 +1857,7 @@ module t-reseau {
             "octets observés = octets reçus"
         );
         assert_eq!(
-            decoder_message_gnmi(&sets[0].bytes, GnmiMessageKind::WriteRequest)
-                .expect("décodage"),
+            decoder_message_gnmi(&sets[0].bytes, GnmiMessageKind::WriteRequest).expect("décodage"),
             MessageGnmi::WriteRequest(plan.clone())
         );
         // Decoder independent of the testkit.
@@ -1903,7 +1875,10 @@ module t-reseau {
             .filter_map(|l| l.split(' ').next())
             .collect();
         let described = request.describe();
-        let received_verbs: Vec<&str> = described.lines().filter_map(|l| l.split(' ').next()).collect();
+        let received_verbs: Vec<&str> = described
+            .lines()
+            .filter_map(|l| l.split(' ').next())
+            .collect();
         assert_eq!(
             displayed_verbs,
             vec!["delete", "replace", "update", "update"]
@@ -1940,10 +1915,7 @@ module t-reseau {
         let plan = PlanSet::from_edition(&e, &options).expect("création");
         assert!(plan.deletions.is_empty() && plan.replacements.is_empty());
         assert_eq!(plan.updates.len(), 1);
-        assert_eq!(
-            plan.updates[0].path,
-            oc(vec![ek("vlan", "nom", "v40")])
-        );
+        assert_eq!(plan.updates[0].path, oc(vec![ek("vlan", "nom", "v40")]));
         assert_eq!(
             json_of!(&plan.updates[0].value),
             jv!(r#"{"nom":"v40","description":"quarante"}"#)
@@ -2228,7 +2200,11 @@ module t-reseau {
                 }
             }
             // No retry, whatever the code.
-            assert_eq!(b.sim.counter_requests(RpcGnmi::Set), attempts, "code {code}");
+            assert_eq!(
+                b.sim.counter_requests(RpcGnmi::Set),
+                attempts,
+                "code {code}"
+            );
         }
     }
 
@@ -2261,9 +2237,7 @@ module t-reseau {
         assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 1);
         let data = b.sim.data("openconfig").expect("données");
         // `delete` before `update`: eth0 recreated with only the wanted MTU, without the old description.
-        let list = data["interfaces"]["interface"]
-            .as_array()
-            .expect("liste");
+        let list = data["interfaces"]["interface"].as_array().expect("liste");
         assert_eq!(list.len(), 2);
         let eth0 = list
             .iter()
@@ -2285,7 +2259,10 @@ module t-reseau {
         let secret = "s3cr3t-valeur-91";
         let plan = PlanSet {
             deletions: vec![iface_path("eth1", None)],
-            replacements: vec![update(oc(vec![el("vlan"), el("description")]), "\"visible\"")],
+            replacements: vec![update(
+                oc(vec![el("vlan"), el("description")]),
+                "\"visible\"",
+            )],
             updates: vec![
                 update(oc(vec![el("systeme"), el("nom-hote")]), "\"pe1\""),
                 update(
@@ -2343,8 +2320,7 @@ module t-reseau {
         assert!(
             matches!(
                 e.cause(),
-                ConnectionError::DeniedOperation { .. }
-                    | ConnectionError::InvalidGnmiPath { .. }
+                ConnectionError::DeniedOperation { .. } | ConnectionError::InvalidGnmiPath { .. }
             ),
             "{e:?}"
         );

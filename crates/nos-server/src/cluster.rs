@@ -10,9 +10,9 @@ use std::{
 };
 
 use nos_store::{
+    engine::{CommitNumber, Store},
     errors::StorageError,
-    engine::{Store, CommitNumber},
-    replication::{ConfigCluster, ClusterEvent, Cluster, Role, ClusterStatus},
+    replication::{Cluster, ClusterEvent, ClusterStatus, ConfigCluster, Role},
 };
 
 /// Cluster configuration and maximum protocol version announced locally.
@@ -272,7 +272,10 @@ impl ClusterNode {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                if task_state.stopped.load(std::sync::atomic::Ordering::Acquire) {
+                if task_state
+                    .stopped
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
                     break;
                 }
             }
@@ -298,9 +301,7 @@ impl ClusterNode {
         if status.connected.len() <= status.members.len() / 2 {
             return Err(ClusterError::QuorumLost);
         }
-        Ok(LeaderToken {
-            term: status.term,
-        })
+        Ok(LeaderToken { term: status.term })
     }
     /// Refuses a write on a follower before any application work.
     pub fn refuse_if_follower(&self) -> Result<(), ClusterError> {
@@ -421,7 +422,8 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
         .and_then(Result::ok)
         .is_none()
     {
-        state.active_leader
+        state
+            .active_leader
             .store(false, std::sync::atomic::Ordering::Release);
         alarm(
             state,
@@ -438,7 +440,8 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
         .and_then(Result::ok)
         .is_none()
     {
-        state.active_leader
+        state
+            .active_leader
             .store(false, std::sync::atomic::Ordering::Release);
         let _ = tokio::time::timeout(state.timeout, state.tasks.stop()).await;
         alarm(
@@ -468,7 +471,8 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
 
 async fn transition_follower(state: &Arc<NodeState>, _leader: Option<&str>) {
     let _transition = state.transition.lock().await;
-    state.active_leader
+    state
+        .active_leader
         .store(false, std::sync::atomic::Ordering::Release);
     state.tasks.stop().await;
 }

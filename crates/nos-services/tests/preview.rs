@@ -24,28 +24,26 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{
     DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_edition_xml,
 };
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
 use nos_data::merge::{DefaultOperation, Deletion};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::value::DataValue;
-use nos_services::cycle::{ServiceWarning, OperationService, PlanService};
+use nos_services::cycle::{OperationService, PlanService, ServiceWarning};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
-use nos_services::preview::{
-    PreviewFormat, PreviewOptions, make_preview,
-};
+use nos_services::preview::{PreviewFormat, PreviewOptions, make_preview};
 use nos_services::template::OperationTemplate;
 use nos_services::template::evaluation::{DeviceEffect, Effects};
-use nos_store::engine::{DeviceId, CommitNumber};
-use nos_txn::plan::{PlanFingerprint, PlanStep, Plan};
+use nos_store::engine::{CommitNumber, DeviceId};
+use nos_txn::plan::{Plan, PlanFingerprint, PlanStep};
 use nos_txn::tracked::IdTransaction;
-use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSequence};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_txn::transaction::{DevicePlan, DeviceSequence, ModeProtection, PlanTransaction};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 /// Invented device model: a list of interfaces and a list of routes `ordered-by user`.
@@ -144,11 +142,7 @@ fn plan_service(
 
 /// The `DevicePlan` of a device, with the payload of a real J1 plan (`Plan::load` is
 /// the compact encoding, without envelope, of the net edit).
-fn plan_device(
-    name: &str,
-    prior: &DataTree,
-    after: &DataTree,
-) -> Option<DevicePlan> {
+fn plan_device(name: &str, prior: &DataTree, after: &DataTree) -> Option<DevicePlan> {
     let difference = ok(diff(prior, after), "différence");
     if difference.is_empty() {
         return None;
@@ -254,7 +248,8 @@ fn load_received(message: &[u8]) -> Vec<u8> {
 
 /// What each device receives when the plan is applied (name -> received payload).
 fn received_bytes(point: &PlanTransaction) -> BTreeMap<String, Vec<u8>> {
-    point.devices
+    point
+        .devices
         .iter()
         .map(|e| {
             let message = message_edit_config(&e.plan.load);
@@ -282,20 +277,13 @@ fn diff_expected(point: &PlanTransaction) -> String {
     sorted_list.sort_by(|a, b| a.sequence.device.cmp(&b.sequence.device));
     sorted_list
         .iter()
-        .map(|e| {
-            format!(
-                "équipement : {}\n{}",
-                e.sequence.device,
-                e.plan.summary()
-            )
-        })
+        .map(|e| format!("équipement : {}\n{}", e.sequence.device, e.plan.summary()))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 fn position(text: &str, pattern: &str) -> usize {
-    text
-        .find(pattern)
+    text.find(pattern)
         .unwrap_or_else(|| panic!("« {pattern} » absent de :\n{text}"))
 }
 
@@ -379,11 +367,7 @@ fn dry_run_without_connection_nor_write() {
     let memory_before = plan.memory_after().clone();
     let warnings_before = plan.warnings().to_vec();
     let fingerprint_before = point.fingerprint;
-    let loads_before: Vec<Vec<u8>> = point
-        .devices
-        .iter()
-        .map(|e| e.plan.load.clone())
-        .collect();
+    let loads_before: Vec<Vec<u8>> = point.devices.iter().map(|e| e.plan.load.clone()).collect();
 
     let options = PreviewOptions {
         with_meta_data: true,
@@ -406,11 +390,7 @@ fn dry_run_without_connection_nor_write() {
     assert_eq!(&memory_before, plan.memory_after());
     assert_eq!(warnings_before.as_slice(), plan.warnings());
     assert_eq!(fingerprint_before, point.fingerprint);
-    let loads_after: Vec<Vec<u8>> = point
-        .devices
-        .iter()
-        .map(|e| e.plan.load.clone())
-        .collect();
+    let loads_after: Vec<Vec<u8>> = point.devices.iter().map(|e| e.plan.load.clone()).collect();
     assert_eq!(loads_before, loads_after);
     // No device without a diff is touched: r3 is in neither the plan nor the outputs.
     assert_eq!(
@@ -436,7 +416,11 @@ fn dry_run_native_identical_payload_sent() {
     );
     let point = plan_transaction(&devs);
     let received_list = received_bytes(&point);
-    assert_eq!(received_list.len(), 2, "r1 et r2 reçoivent un edit-config, pas r3");
+    assert_eq!(
+        received_list.len(),
+        2,
+        "r1 et r2 reçoivent un edit-config, pas r3"
+    );
 
     let text = write(
         &PreviewOptions::default(),
@@ -455,8 +439,7 @@ fn dry_run_native_identical_payload_sent() {
         ]
         .concat();
         assert!(
-            text
-                .as_bytes()
+            text.as_bytes()
                 .windows(block.len())
                 .any(|f| f == block.as_slice()),
             "le bloc de {name} doit contenir exactement les octets reçus"
@@ -491,10 +474,7 @@ fn dryrun_format_diff() {
     let text = write(&options, &plan, None, PreviewFormat::Diff);
     assert_eq!(text, expected);
     // Two identical calls give the same text.
-    assert_eq!(
-        text,
-        write(&options, &plan, None, PreviewFormat::Diff)
-    );
+    assert_eq!(text, write(&options, &plan, None, PreviewFormat::Diff));
 }
 
 // exigence: NSO-TXN-DRYRUN-02, BRIEF-SIG-1
@@ -550,12 +530,7 @@ fn dryrun_format_xml() {
         Vec::new(),
         ServiceMemory::new_value(),
     );
-    let text = write(
-        &PreviewOptions::default(),
-        &plan,
-        None,
-        PreviewFormat::Xml,
-    );
+    let text = write(&PreviewOptions::default(), &plan, None, PreviewFormat::Xml);
     assert!(text.starts_with("<plan-service>\n"), "{text}");
     assert!(text.ends_with("</plan-service>\n"), "{text}");
     assert_eq!(text.matches("<equipement nom=").count(), 2, "{text}");
@@ -636,12 +611,7 @@ fn dry_run_with_metadata() {
     let devs: Vec<Device<'_>> = vec![("r1", &base, &after)];
     let plan = plan_service(&devs, vec![create("v1"), create("v2")], Vec::new(), memory);
 
-    let without = write(
-        &PreviewOptions::default(),
-        &plan,
-        None,
-        PreviewFormat::Diff,
-    );
+    let without = write(&PreviewOptions::default(), &plan, None, PreviewFormat::Diff);
     let with = write(
         &PreviewOptions {
             with_meta_data: true,
@@ -717,30 +687,15 @@ fn dry_run_plan_empty() {
     assert!(empty_with_warning.is_empty());
     assert!(empty_with_warning.memory_modified());
     assert_eq!(
-        write(
-            &options,
-            &empty_with_warning,
-            None,
-            PreviewFormat::Native
-        ),
+        write(&options, &empty_with_warning, None, PreviewFormat::Native),
         format!("aucun changement\n{LINE_WARNING}")
     );
     assert_eq!(
-        write(
-            &options,
-            &empty_with_warning,
-            None,
-            PreviewFormat::Diff
-        ),
+        write(&options, &empty_with_warning, None, PreviewFormat::Diff),
         format!("aucun changement\n{LINE_WARNING}")
     );
     assert_eq!(
-        write(
-            &options,
-            &empty_with_warning,
-            None,
-            PreviewFormat::Xml
-        ),
+        write(&options, &empty_with_warning, None, PreviewFormat::Xml),
         format!("<plan-service/>\n{LINE_WARNING}")
     );
 
@@ -846,12 +801,7 @@ fn dry_run_concurrent_write_visible() {
         ServiceMemory::new_value(),
     );
     assert_eq!(plan.warnings().len(), 1);
-    let text = write(
-        &PreviewOptions::default(),
-        &plan,
-        None,
-        PreviewFormat::Diff,
-    );
+    let text = write(&PreviewOptions::default(), &plan, None, PreviewFormat::Diff);
     let expected = format!(
         "équipement : r1\n\
 - /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\
@@ -928,18 +878,9 @@ fn dry_run_devices_sorted() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn formats_from_text() {
-    assert_eq!(
-        "natif".parse::<PreviewFormat>(),
-        Ok(PreviewFormat::Native)
-    );
-    assert_eq!(
-        "xml".parse::<PreviewFormat>(),
-        Ok(PreviewFormat::Xml)
-    );
-    assert_eq!(
-        "diff".parse::<PreviewFormat>(),
-        Ok(PreviewFormat::Diff)
-    );
+    assert_eq!("natif".parse::<PreviewFormat>(), Ok(PreviewFormat::Native));
+    assert_eq!("xml".parse::<PreviewFormat>(), Ok(PreviewFormat::Xml));
+    assert_eq!("diff".parse::<PreviewFormat>(), Ok(PreviewFormat::Diff));
     for refused in ["NATIF", "autre", ""] {
         let error = match refused.parse::<PreviewFormat>() {
             Ok(f) => panic!("« {refused} » ne doit pas être accepté, obtenu {f}"),
@@ -960,10 +901,7 @@ fn formats_from_text() {
     }
     // `Display` re-parsable: the round trip gives back the format.
     for format in three_formats() {
-        assert_eq!(
-            format.to_string().parse::<PreviewFormat>(),
-            Ok(format)
-        );
+        assert_eq!(format.to_string().parse::<PreviewFormat>(), Ok(format));
     }
 }
 

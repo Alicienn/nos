@@ -4,9 +4,9 @@ use std::error::Error;
 use std::time::Duration;
 
 use nos_testkit::sim_notifications::{
-    ConfigSimulatedNotifications, SimulatedSubscriptionKind, NS_NETMOD_NOTIFICATION, NS_NOTIFICATION,
-    NS_SUBSCRIBED_NOTIFICATIONS, NS_YANG_PATCH, NS_YANG_PUSH, SimulatedNotification,
-    SimNotifications, notification_xml,
+    ConfigSimulatedNotifications, NS_NETMOD_NOTIFICATION, NS_NOTIFICATION,
+    NS_SUBSCRIBED_NOTIFICATIONS, NS_YANG_PATCH, NS_YANG_PUSH, SimNotifications,
+    SimulatedNotification, SimulatedSubscriptionKind, notification_xml,
 };
 use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml};
 

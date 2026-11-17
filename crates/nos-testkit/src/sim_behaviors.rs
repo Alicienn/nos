@@ -10,7 +10,7 @@ use yaml_serde::{Mapping, Value};
 
 use crate::sim_netconf::{ConfigSimulator, VersionBase};
 use crate::sim_store::{
-    LightPath, ListDefinition, NS_NETCONF_BASE, NodeXml, LightSchema, TagError,
+    LightPath, LightSchema, ListDefinition, NS_NETCONF_BASE, NodeXml, TagError,
 };
 
 /// Deterministic pseudo-random generator, with no external dependency.
@@ -40,6 +40,7 @@ impl Random {
     /// let mut b = Random::new(42);
     /// assert_eq!(a.next(), b.next());
     /// ```
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         // SplitMix64: accepts any seed (including 0) and gives a varied sequence.
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -439,9 +440,7 @@ impl Behaviors {
     /// let r = Behaviors::from_yaml_j2("quirks:\n  avec_confirmed_commit: false\n");
     /// assert!(r.is_ok());
     /// ```
-    pub fn from_yaml_j2(
-        text: &str,
-    ) -> Result<(Behaviors, QuirksJ2), BehaviorsError> {
+    pub fn from_yaml_j2(text: &str) -> Result<(Behaviors, QuirksJ2), BehaviorsError> {
         let value: Value = yaml_serde::from_str(text).map_err(|e| BehaviorsError::Yaml {
             message: e.to_string(),
         })?;
@@ -449,11 +448,7 @@ impl Behaviors {
             return Ok((Behaviors::default(), QuirksJ2::default()));
         }
         let root = table(&value, "(racine)")?;
-        verify_keys(
-            root,
-            "(racine)",
-            &["graine", "latence", "pannes", "quirks"],
-        )?;
+        verify_keys(root, "(racine)", &["graine", "latence", "pannes", "quirks"])?;
         let mut behaviors = Behaviors::default();
         if let Some(v) = root.get("graine") {
             behaviors.seed = integer(v, "graine")?;
@@ -535,11 +530,7 @@ impl Behaviors {
             return Ok(Behaviors::default());
         }
         let root = table(&value, "(racine)")?;
-        verify_keys(
-            root,
-            "(racine)",
-            &["graine", "latence", "pannes", "quirks"],
-        )?;
+        verify_keys(root, "(racine)", &["graine", "latence", "pannes", "quirks"])?;
         let mut outcome = Behaviors::default();
         if let Some(v) = root.get("graine") {
             outcome.seed = integer(v, "graine")?;
@@ -734,7 +725,10 @@ fn read_latency(value: &Value) -> Result<Latency, BehaviorsError> {
     let duration = |key: &str| -> Result<Duration, BehaviorsError> {
         match t.get(key) {
             None => Ok(Duration::ZERO),
-            Some(v) => Ok(Duration::from_millis(integer(v, &format!("latence.{key}"))?)),
+            Some(v) => Ok(Duration::from_millis(integer(
+                v,
+                &format!("latence.{key}"),
+            )?)),
         }
     };
     Ok(Latency {
@@ -786,10 +780,7 @@ fn read_failure(value: &Value, field: &str) -> Result<Failure, BehaviorsError> {
 }
 
 /// Reads a value of the form `name` or `{name: argument}`: returns the name and the argument.
-fn form<'a>(
-    value: &'a Value,
-    field: &str,
-) -> Result<(&'a str, Option<&'a Value>), BehaviorsError> {
+fn form<'a>(value: &'a Value, field: &str) -> Result<(&'a str, Option<&'a Value>), BehaviorsError> {
     match value {
         Value::String(name) => Ok((name.as_str(), None)),
         Value::Mapping(t) if t.len() == 1 => {
@@ -1078,10 +1069,7 @@ mod tests {
 
     #[test]
     fn yaml_empty_or_null() {
-        assert_eq!(
-            Behaviors::from_yaml("").ok(),
-            Some(Behaviors::default())
-        );
+        assert_eq!(Behaviors::from_yaml("").ok(), Some(Behaviors::default()));
         assert_eq!(
             Behaviors::from_yaml("latence:\npannes:\nquirks:\n").ok(),
             Some(Behaviors::default())
@@ -1189,28 +1177,16 @@ mod tests {
             ("quirks:\n  zzz: 3\n", "zzz"),
             ("quirks:\n  capacites: 3\n", "capacites"),
             ("quirks:\n  capacites: [3]\n", "capacites"),
-            (
-                "quirks:\n  versions_base: [true]\n",
-                "versions_base",
-            ),
+            ("quirks:\n  versions_base: [true]\n", "versions_base"),
             ("quirks:\n  avec_candidate: oui\n", "avec_candidate"),
-            (
-                "quirks:\n  running_modifiable: 1\n",
-                "running_modifiable",
-            ),
+            ("quirks:\n  running_modifiable: 1\n", "running_modifiable"),
             ("quirks:\n  prefixe_reponse: 1\n", "prefixe_reponse"),
-            (
-                "quirks:\n  attributs_reponse: [[a]]\n",
-                "attributs_reponse",
-            ),
+            ("quirks:\n  attributs_reponse: [[a]]\n", "attributs_reponse"),
             (
                 "quirks:\n  attributs_reponse: [[a, 1]]\n",
                 "attributs_reponse",
             ),
-            (
-                "quirks:\n  attributs_reponse: [a]\n",
-                "attributs_reponse",
-            ),
+            ("quirks:\n  attributs_reponse: [a]\n", "attributs_reponse"),
         ];
         for (text, fragment) in case {
             let field = value_error(text);
@@ -1274,7 +1250,11 @@ mod tests {
         let entries = &config.children[0].children;
         let leaves: Vec<usize> = entries.iter().map(|e| e.children.len()).collect();
         assert_eq!(leaves, vec![4, 1]);
-        let names: Vec<&str> = entries[0].children.iter().map(|f| f.name.as_str()).collect();
+        let names: Vec<&str> = entries[0]
+            .children
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
         assert_eq!(names, vec!["name", "mtu", "description", "actif"]);
         // Remainder 4: an entry with 2 leaves (name, mtu); remainder 5: 3 leaves.
         for (target, expected) in [(8usize, vec![2usize]), (9, vec![3])] {

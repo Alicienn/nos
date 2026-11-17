@@ -24,11 +24,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_transport::{
-    Authentication, SshTarget, FrameDecoder, TransportTimeouts, END_OF_MESSAGE, SshFlow,
-    FrameMode, NETCONF_DEFAULT_PORT, Secret, TransportNetconf, HostVerification, encode_frame,
+    Authentication, END_OF_MESSAGE, FrameDecoder, FrameMode, HostVerification,
+    NETCONF_DEFAULT_PORT, Secret, SshFlow, SshTarget, TransportNetconf, TransportTimeouts,
+    encode_frame,
 };
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, Simulator, SimulatorHandle,
 };
 use proptest::prelude::*;
 use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
@@ -193,7 +194,10 @@ async fn frame_hello_end_message() {
         "envoi du hello",
     );
     let mut received = vec![0u8; expected.len()];
-    ok(bound(pair.read_exact(&mut received)).await, "lecture côté pair");
+    ok(
+        bound(pair.read_exact(&mut received)).await,
+        "lecture côté pair",
+    );
     assert_eq!(received, expected);
 }
 
@@ -260,7 +264,10 @@ async fn frame_remains_end_message_if_1_0() {
         "envoi du hello",
     );
     let mut received = vec![0u8; HELLO_CLIENT.len() + END_OF_MESSAGE.len()];
-    ok(bound(pair.read_exact(&mut received)).await, "lecture du hello");
+    ok(
+        bound(pair.read_exact(&mut received)).await,
+        "lecture du hello",
+    );
     // The peer announces only base:1.0: the client does not call passer_aux_morceaux.
     ok(
         pair.write_all(&encode_frame(
@@ -274,10 +281,7 @@ async fn frame_remains_end_message_if_1_0() {
     assert_eq!(hello_pair, HELLO_SERVER_10.as_bytes());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
 
-    ok(
-        transport.send(b"<rpc/>").await,
-        "envoi en fin de message",
-    );
+    ok(transport.send(b"<rpc/>").await, "envoi en fin de message");
     let mut bytes = vec![0u8; b"<rpc/>]]>]]>".len()];
     ok(bound(pair.read_exact(&mut bytes)).await, "lecture du rpc");
     assert_eq!(bytes, b"<rpc/>]]>]]>".to_vec());
@@ -358,10 +362,7 @@ async fn frame_chunks_initial_zero_refused() {
     ));
     // Transport side: typed error, then channel closed.
     let (first, second, send) = transport_receives_in_chunks(flow).await;
-    assert!(matches!(
-        first,
-        Err(ConnectionError::InvalidFrame { .. })
-    ));
+    assert!(matches!(first, Err(ConnectionError::InvalidFrame { .. })));
     assert!(matches!(second, Err(ConnectionError::ClosedSession)));
     assert!(matches!(send, Err(ConnectionError::ClosedSession)));
 }
@@ -377,10 +378,7 @@ async fn frame_chunks_size_zero_refused() {
         Err(ConnectionError::InvalidFrame { .. })
     ));
     let (first, second, send) = transport_receives_in_chunks(b"\n#0\n").await;
-    assert!(matches!(
-        first,
-        Err(ConnectionError::InvalidFrame { .. })
-    ));
+    assert!(matches!(first, Err(ConnectionError::InvalidFrame { .. })));
     assert!(matches!(second, Err(ConnectionError::ClosedSession)));
     assert!(matches!(send, Err(ConnectionError::ClosedSession)));
 }
@@ -401,10 +399,7 @@ async fn frame_chunks_size_too_large_refused() {
         Err(ConnectionError::InvalidFrame { .. })
     ));
     let (first, second, send) = transport_receives_in_chunks(b"\n#4294967296\n").await;
-    assert!(matches!(
-        first,
-        Err(ConnectionError::InvalidFrame { .. })
-    ));
+    assert!(matches!(first, Err(ConnectionError::InvalidFrame { .. })));
     assert!(matches!(second, Err(ConnectionError::ClosedSession)));
     assert!(matches!(send, Err(ConnectionError::ClosedSession)));
 }
@@ -625,10 +620,7 @@ fn frame_change_mode_in_middle_message_refused() {
     assert!(fed.is_ok());
     decoder.change_mode(FrameMode::Chunks);
     let next = decoder.next();
-    assert!(matches!(
-        next,
-        Err(ConnectionError::InvalidFrame { .. })
-    ));
+    assert!(matches!(next, Err(ConnectionError::InvalidFrame { .. })));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -798,10 +790,7 @@ impl Sim {
                 password: password.clone(),
             },
         );
-        let handle = ok(
-            Simulator::start(config).await,
-            "démarrage du simulateur",
-        );
+        let handle = ok(Simulator::start(config).await, "démarrage du simulateur");
         Sim {
             handle,
             user,
@@ -872,11 +861,7 @@ impl russh::server::Handler for SpySession {
         Ok(Auth::reject())
     }
 
-    async fn auth_password(
-        &mut self,
-        _user: &str,
-        password: &str,
-    ) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.state.authentications.fetch_add(1, Ordering::SeqCst);
         if password == self.state.password {
             Ok(Auth::Accept)
@@ -981,10 +966,7 @@ impl Spy {
         );
         let port = ok(listen.local_addr(), "adresse du faux serveur").port();
         let key = ok(
-            PrivateKey::new(
-                KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())),
-                "",
-            ),
+            PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())), ""),
             "clé d'hôte du faux serveur",
         );
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
@@ -1006,7 +988,9 @@ impl Spy {
             requests: Mutex::new(Vec::new()),
             received_list: Mutex::new(Vec::new()),
         });
-        let mut server = SpyServer { state: state.clone() };
+        let mut server = SpyServer {
+            state: state.clone(),
+        };
         let task = tokio::spawn(async move {
             let _ = server.run_on_socket(configuration, &listen).await;
         });
@@ -1366,8 +1350,7 @@ async fn session_error_without_secret() {
     let sim = Sim::start().await;
     let wrong_password = random("secret-");
     let mut target = sim.reliable_target();
-    target.authentication =
-        Authentication::Password(Secret::new(wrong_password.clone()));
+    target.authentication = Authentication::Password(Secret::new(wrong_password.clone()));
     let outcome = connect(&target, TransportTimeouts::default()).await;
     assert!(outcome.is_err());
     let error = outcome.err();
@@ -1381,10 +1364,7 @@ async fn session_error_without_secret() {
     let traces = String::from_utf8_lossy(&capture.0.lock().map(|t| t.clone()).unwrap_or_default())
         .into_owned();
     assert!(!display.is_empty());
-    assert!(
-        !display.contains(&wrong_password),
-        "Display : {display}"
-    );
+    assert!(!display.contains(&wrong_password), "Display : {display}");
     assert!(!debug.contains(&wrong_password), "Debug : {debug}");
     assert!(!debug_target.contains(&wrong_password));
     assert!(!traces.contains(&wrong_password), "tracing : {traces}");

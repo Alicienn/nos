@@ -212,7 +212,7 @@ def _prepare(faux, data=None):
             response.resumption.values.extend(chunk[-1])
         return response
 
-    faux._rpc_ListerCles = list_entries
+    faux._rpc_ListKeys = list_entries
 
     exclusifs = {_canonical("/ex:top/ip"): _canonical("/ex:top/host"), _canonical("/ex:top/host"): _canonical("/ex:top/ip")}
 
@@ -355,14 +355,14 @@ def test_unknown_name_attribute_error(fake_server, bridge_environment):
         root = ncs.maagic.get_root(t)
         top = root.top
         with pytest.raises(AttributeError) as info:
-            top.nonexistent
+            top.inexistant
         texte = str(info.value)
         assert "inexistant" in texte
         assert re.search(r"/(ex:)?top", texte)
         assert not hasattr(top, "inexistant")
         assert getattr(top, "inexistant", "absent") == "absent"
         with pytest.raises(AttributeError):
-            root.nonexistent
+            root.inexistant
         with pytest.raises(AttributeError):
             top.zz__port
 
@@ -429,7 +429,7 @@ def test_deletion_by_del(fake_server, bridge_environment):
         assert fake_server.data["/ex:top/port"] == "8080"
         del top.port
         del top.lst["k1"]
-        del top.present
+        del top.pres
     assert sorted(_paths(fake_server, "Delete")) == sorted(
         [_canonical("/ex:top/port"), _canonical("/ex:top/lst{k1}"), _canonical("/ex:top/pres")])
     assert "/ex:top/port" not in fake_server.data
@@ -587,7 +587,7 @@ def test_presence_container(fake_server, bridge_environment):
     _prepare(fake_server, {"/ex:top/sub/x": "one", "/ex:top/name": "r1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
-        present = top.present
+        present = top.pres
         assert isinstance(present, ncs.maagic.PresenceContainer)
         assert present.exists() is False
         assert bool(present) is False

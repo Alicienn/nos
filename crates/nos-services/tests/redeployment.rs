@@ -22,30 +22,26 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_edition_xml};
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::{ChangeKind, diff};
 use nos_data::merge::{DefaultOperation, Deletion};
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::value::DataValue;
-use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::cycle::{CycleEntry, CycleServices, OperationService, PlanService};
 use nos_services::errors::ServiceError;
 use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
-use nos_services::preview::{
-    PreviewFormat, PreviewOptions, make_preview,
-};
+use nos_services::preview::{PreviewFormat, PreviewOptions, make_preview};
 use nos_services::redeployment::{ServiceDrift, ServiceSyncState, redeploy, verify_sync};
 use nos_services::servicepoint::{Implementation, ServiceCallback, ServicePointRegistry};
 use nos_services::template::OperationTemplate;
-use nos_services::template::evaluation::{
-    TemplateContext, DeviceEffect, Effects, SchemasProvider,
-};
-use nos_store::engine::{DeviceId, CommitNumber};
-use nos_txn::plan::{PlanFingerprint, PlanStep, Plan};
+use nos_services::template::evaluation::{DeviceEffect, Effects, SchemasProvider, TemplateContext};
+use nos_store::engine::{CommitNumber, DeviceId};
+use nos_txn::plan::{Plan, PlanFingerprint, PlanStep};
 use nos_txn::tracked::IdTransaction;
-use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSequence};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_txn::transaction::{DevicePlan, DeviceSequence, ModeProtection, PlanTransaction};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 use proptest::prelude::*;
 
 const MODULE_NCS: &str = r#"module tailf-ncs {
@@ -124,8 +120,7 @@ fn schema_device() -> Arc<YangContext> {
 
 fn schema_service() -> Arc<YangContext> {
     static S: OnceLock<Arc<YangContext>> = OnceLock::new();
-    S.get_or_init(|| compile(&[MODULE_NCS, MODULE_SVC]))
-        .clone()
+    S.get_or_init(|| compile(&[MODULE_NCS, MODULE_SVC])).clone()
 }
 
 fn path(text: &str) -> DataPath {
@@ -158,13 +153,12 @@ struct VpnCallback;
 impl ServiceCallback for VpnCallback {
     fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
         let data = context.data();
-        let root =
-            data
-                .obtain(context.instance())
-                .ok_or_else(|| ServiceError::CallbackFailed {
-                    point: POINT.to_owned(),
-                    reason: "instance absente".to_owned(),
-                })?;
+        let root = data
+            .obtain(context.instance())
+            .ok_or_else(|| ServiceError::CallbackFailed {
+                point: POINT.to_owned(),
+                reason: "instance absente".to_owned(),
+            })?;
         let mut mtu = 0;
         let mut devices = Vec::new();
         for child in root.children() {
@@ -193,7 +187,10 @@ impl ServiceCallback for VpnCallback {
             };
             effects.push(new_item("/ex-eq:conf/interface[nom='eth0']", None));
             effects.push(new_item(MTU, Some(DataValue::Uint32(value))));
-            effects.push(new_item(DESCRIPTION, Some(DataValue::Chain("vpn".to_owned()))));
+            effects.push(new_item(
+                DESCRIPTION,
+                Some(DataValue::Chain("vpn".to_owned())),
+            ));
         }
         Ok(Effects::new(effects))
     }
@@ -232,26 +229,15 @@ fn data_service(mtu: u32, default_value: u32, devices: &[&str]) -> DataTree {
 fn config_device() -> DataTree {
     let mut a = DataTree::new(schema_device());
     ok(a.define_text(&path(MTU), "1500"), "mtu");
-    ok(
-        a.define_text(&path(DESCRIPTION), "ancienne"),
-        "description",
-    );
+    ok(a.define_text(&path(DESCRIPTION), "ancienne"), "description");
     a
 }
 
 /// Changes a leaf of a device (out-of-band change) and returns the new configs.
-fn out_of_band(
-    configs: &DevicesState,
-    device: &str,
-    c: &str,
-    text: &str,
-) -> DevicesState {
+fn out_of_band(configs: &DevicesState, device: &str, c: &str, text: &str) -> DevicesState {
     let mut copy = configs.clone();
     match copy.get_mut(device) {
-        Some(tree) => ok(
-            tree.define_text(&path(c), text),
-            "changement hors bande",
-        ),
+        Some(tree) => ok(tree.define_text(&path(c), text), "changement hors bande"),
         None => panic!("équipement {device} absent"),
     }
     copy
@@ -486,9 +472,7 @@ fn check_sync_device_absent_from_real() {
         "un écart par chemin du service"
     );
     assert!(
-        drifts
-            .iter()
-            .all(|e| e.device == "r1" && e.found.is_none()),
+        drifts.iter().all(|e| e.device == "r1" && e.found.is_none()),
         "{drifts:?}"
     );
     assert!(drifts.contains(&drift_mtu("9000", None)), "{drifts:?}");
@@ -675,11 +659,7 @@ fn redeploy_data_read_changed() {
         "donnée lue",
     );
     let plan = ok(
-        redeploy(
-            &m.cycle,
-            &entry(&data, &m.configs, &m.memory),
-            &id("v1"),
-        ),
+        redeploy(&m.cycle, &entry(&data, &m.configs, &m.memory), &id("v1")),
         "redeployer",
     );
     // Only the device that reads it is touched, and the new value is propagated.
@@ -707,11 +687,7 @@ fn redeploy_data_read_changed() {
 fn redeploy_without_change_empty_plan() {
     let m = world(9000, 1400, &["r1", "r2"]);
     let plan = ok(
-        redeploy(
-            &m.cycle,
-            &entry(&m.data, &m.configs, &m.memory),
-            &id("v1"),
-        ),
+        redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v1")),
         "redeployer",
     );
     // Empty plan: no device touched, so nothing to send to any simulator; memory identical.
@@ -721,12 +697,7 @@ fn redeploy_without_change_empty_plan() {
     assert!(!plan.memory_modified());
     assert_eq!(plan.memory_after(), &m.memory);
     let text = ok(
-        make_preview(
-            &plan,
-            None,
-            PreviewFormat::Diff,
-            &PreviewOptions::default(),
-        ),
+        make_preview(&plan, None, PreviewFormat::Diff, &PreviewOptions::default()),
         "previsualiser",
     );
     assert_eq!(text, "aucun changement\n");
@@ -737,11 +708,7 @@ fn redeploy_without_change_empty_plan() {
 fn redeploy_unknown_instance() {
     let m = world(9000, 1400, &["r1", "r2"]);
     // Never created: not in memory.
-    let r = redeploy(
-        &m.cycle,
-        &entry(&m.data, &m.configs, &m.memory),
-        &id("v9"),
-    );
+    let r = redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v9"));
     assert!(
         matches!(&r, Err(ServiceError::InstanceUnknown { instance }) if *instance == id("v9")),
         "{r:?}"
@@ -802,10 +769,7 @@ fn redeploy_ignores_entry_operations() {
     assert_eq!(with_operations.operations(), normal.operations());
     assert_eq!(with_operations.targets(), normal.targets());
     assert_eq!(with_operations.memory_after(), normal.memory_after());
-    assert_eq!(
-        with_operations.touched_devices(),
-        normal.touched_devices()
-    );
+    assert_eq!(with_operations.touched_devices(), normal.touched_devices());
 }
 
 // exigence: NSO-SERVICE-REDEPLOY-04, NSO-SERVICE-DRYRUN-04

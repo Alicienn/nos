@@ -41,8 +41,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nos_data::tree::DataTree;
 
 use crate::audit::{ActorIdentity, MaskingRules};
+use crate::engine::{CommitNumber, DeviceId, Timestamp};
 use crate::errors::GitError;
-use crate::engine::{Timestamp, DeviceId, CommitNumber};
 
 fn git_error(message: impl std::fmt::Display) -> GitError {
     GitError::Repository {
@@ -71,27 +71,21 @@ fn sensitive_path(path: &nos_data::path::DataPath, rules: &MaskingRules) -> bool
     // Infrastructure keys are often named in French in YANG models.
     // Comparing whole words avoids wrongly classifying "client" as a key.
     path.steps().iter().any(|step| {
-        step
-            .name
+        step.name
             .split(|character: char| !character.is_alphanumeric())
             .any(|word| matches!(word.to_lowercase().as_str(), "cle" | "clé" | "clef"))
     })
 }
 
-fn xml_tree(
-    tree: &DataTree,
-    masked: &MaskingRules,
-    path: &str,
-) -> Result<Vec<u8>, GitError> {
-    use nos_data::codec_xml::{Envelope, EncodingOptions, encoder_xml};
+fn xml_tree(tree: &DataTree, masked: &MaskingRules, path: &str) -> Result<Vec<u8>, GitError> {
+    use nos_data::codec_xml::{EncodingOptions, Envelope, encoder_xml};
     let mut copy = tree.clone();
     let sensitive: Vec<_> = copy
         .browse()
         .filter_map(|(p, n)| (n.value().is_some() && sensitive_path(&p, masked)).then_some(p))
         .collect();
     for p in sensitive {
-        copy
-            .define_text(&p, "***")
+        copy.define_text(&p, "***")
             .map_err(|_| GitError::SecretDetected {
                 file: path.to_owned(),
             })?;
@@ -267,10 +261,7 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
                     && components[2].ends_with(".xml")
                     && components[2].len() > 4);
             if !valid_config {
-                return Err(invalid_path(
-                    &path,
-                    "fichier hors arborescence autorisée",
-                ));
+                return Err(invalid_path(&path, "fichier hors arborescence autorisée"));
             }
             if output.files.len() >= BRANCH_FILES_MAX {
                 return Err(limit_error("fichiers", BRANCH_FILES_MAX));
@@ -454,13 +445,10 @@ impl DisposeFiles {
     /// # use nos_store::audit::MaskingRules;
     /// # fn exemple(a: &ConfigTree) -> Result<(), nos_store::errors::GitError> {
     /// let d = DisposeFiles::prepare(a, &MaskingRules::by_default())?;
-    /// for path in d.files.keys() { println!("{chemin}"); }
+    /// for path in d.files.keys() { println!("{path}"); }
     /// # Ok(()) }
     /// ```
-    pub fn prepare(
-        tree: &ConfigTree,
-        masking: &MaskingRules,
-    ) -> Result<DisposeFiles, GitError> {
+    pub fn prepare(tree: &ConfigTree, masking: &MaskingRules) -> Result<DisposeFiles, GitError> {
         let paths = tree
             .devices
             .len()
@@ -806,7 +794,8 @@ impl ExportGit {
         let parent = match head {
             Some(mut r) => {
                 let commit = r.peel_to_commit().map_err(git_error)?;
-                let number_value = extract_number(commit.message_raw().map_err(git_error)?.as_ref())?;
+                let number_value =
+                    extract_number(commit.message_raw().map_err(git_error)?.as_ref())?;
                 if number_value.is_none() || self.last_exported()? != number_value {
                     return Err(GitError::Conflict {
                         branch: self._config.branch.clone(),
@@ -903,9 +892,7 @@ impl ExportGit {
             .commit_as(committer, author, reference, text, tree, parents)
             .map_err(|e| {
                 if lock.exists() {
-                    GitError::Locked {
-                        path: lock.clone(),
-                    }
+                    GitError::Locked { path: lock.clone() }
                 } else {
                     GitError::Write {
                         message: format!("écriture locale du commit impossible: {e}"),
@@ -1003,10 +990,7 @@ impl ExportGit {
     /// println!("{} commit(s) exporté(s)", r.len());
     /// # Ok(()) }
     /// ```
-    pub fn catch_up(
-        &self,
-        source: &dyn SnapshotSource,
-    ) -> Result<Vec<ExportReport>, GitError> {
+    pub fn catch_up(&self, source: &dyn SnapshotSource) -> Result<Vec<ExportReport>, GitError> {
         let last = source.last_commit()?;
         let Some(last) = last else {
             return Ok(Vec::new());
@@ -1089,10 +1073,9 @@ impl GitFileExport {
                 let stop = signal.is_none();
                 let export = Arc::clone(&export);
                 let source = Arc::clone(&source);
-                let outcome =
-                    tokio::task::spawn_blocking(move || export.catch_up(source.as_ref()))
-                        .await
-                        .map_err(|_| GitError::QueueStopped)??;
+                let outcome = tokio::task::spawn_blocking(move || export.catch_up(source.as_ref()))
+                    .await
+                    .map_err(|_| GitError::QueueStopped)??;
                 let _ = outcome;
                 task_delay.store(0, Ordering::Relaxed);
                 if stop {
@@ -1151,7 +1134,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use nos_data::path::DataPath;
-    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
     const SCHEMA_TEST: &str = r#"module git-export-unit {
       yang-version 1.1; namespace "urn:nos:test:git-export-unit"; prefix geu;
@@ -1164,11 +1147,7 @@ mod tests {
             let builder = ContextBuilder::new()
                 .add_module_text(SCHEMA_TEST, FormatSource::Yang)
                 .expect("schéma unitaire intégré valide");
-            Arc::new(
-                builder
-                    .compile()
-                    .expect("compilation du schéma unitaire"),
-            )
+            Arc::new(builder.compile().expect("compilation du schéma unitaire"))
         }))
     }
 
@@ -1178,10 +1157,10 @@ mod tests {
 
     fn config_test_with_name(host_name: &str) -> DataTree {
         let mut config = DataTree::new(schema_test());
-        let name = DataPath::parse("/git-export-unit:systeme/nom-hote")
-            .expect("chemin YANG valide");
-        let secret = DataPath::parse("/git-export-unit:systeme/mot-de-passe")
-            .expect("chemin YANG valide");
+        let name =
+            DataPath::parse("/git-export-unit:systeme/nom-hote").expect("chemin YANG valide");
+        let secret =
+            DataPath::parse("/git-export-unit:systeme/mot-de-passe").expect("chemin YANG valide");
         config
             .define_text(&name, host_name)
             .expect("valeur texte valide");
@@ -1239,12 +1218,7 @@ mod tests {
 
     impl SnapshotSource for SourceTest {
         fn last_commit(&self) -> Result<Option<CommitNumber>, GitError> {
-            Ok(self
-                .snapshots
-                .keys()
-                .next_back()
-                .copied()
-                .map(CommitNumber))
+            Ok(self.snapshots.keys().next_back().copied().map(CommitNumber))
         }
 
         fn snapshot(
@@ -1330,10 +1304,7 @@ mod tests {
             type_service: "vpn/site a".to_owned(),
             instance: "site-1".to_owned(),
         };
-        assert_eq!(
-            service.file_path(),
-            "services/vpn%2Fsite%20a/site-1.xml"
-        );
+        assert_eq!(service.file_path(), "services/vpn%2Fsite%20a/site-1.xml");
         let invalid = IdService {
             type_service: "vpn".to_owned(),
             instance: "..".to_owned(),
@@ -1354,8 +1325,8 @@ mod tests {
         let id = DeviceId::new("routeur-1").expect("identifiant valide");
         let mut tree = ConfigTree::default();
         tree.devices.insert(id, Some(config_test()));
-        let output = DisposeFiles::prepare(&tree, &MaskingRules::by_default())
-            .expect("préparation XML");
+        let output =
+            DisposeFiles::prepare(&tree, &MaskingRules::by_default()).expect("préparation XML");
         let xml =
             std::str::from_utf8(&output.files["equipements/routeur-1.xml"]).expect("XML UTF-8");
         assert!(xml.contains("***"));
@@ -1422,8 +1393,7 @@ mod tests {
     fn measure_prepare_near_path_and_byte_cap() {
         use std::time::Instant;
 
-        let path =
-            DataPath::parse("/git-export-unit:systeme/nom-hote").expect("chemin valide");
+        let path = DataPath::parse("/git-export-unit:systeme/nom-hote").expect("chemin valide");
         let mut small = DataTree::new(schema_test());
         small.define_text(&path, "x").expect("valeur valide");
         let masked = MaskingRules::by_default();
@@ -1465,8 +1435,7 @@ mod tests {
             );
         }
         let start = Instant::now();
-        let files =
-            DisposeFiles::prepare(&tree, &masked).expect("préparation proche du plafond");
+        let files = DisposeFiles::prepare(&tree, &masked).expect("préparation proche du plafond");
         let duration = start.elapsed();
         let total: usize = files.files.values().map(Vec::len).sum();
         eprintln!(

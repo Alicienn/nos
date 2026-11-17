@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nos_testkit::scenario::{
-    ScenarioError, OptionsExecution, Problem, ScenarioReport, Scenario, StepStatus, exit_code,
+    OptionsExecution, Problem, Scenario, ScenarioError, ScenarioReport, StepStatus, exit_code,
 };
 
 const USAGE: &str = "usage : nos-scenario [--verify] [--rapport <fichier.yaml>] \
@@ -120,11 +120,7 @@ fn guard(filter: Option<Filter>, scenario: &Scenario) -> bool {
 fn display_problems(file: &Path, problems: &[Problem]) {
     for problem in problems {
         match &problem.step {
-            Some(step) => eprintln!(
-                "{} : étape {step} : {}",
-                file.display(),
-                problem.message
-            ),
+            Some(step) => eprintln!("{} : étape {step} : {}", file.display(), problem.message),
             None => eprintln!("{} : {}", file.display(), problem.message),
         }
     }

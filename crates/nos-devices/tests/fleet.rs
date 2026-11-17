@@ -6,21 +6,21 @@ use std::time::{Duration, Instant};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, Connector, Filter, ExchangeObserver, OptionsEdition, DeviceSession,
+    Capabilities, Connector, DeviceSession, ExchangeObserver, Filter, OptionsEdition,
 };
 use nos_connect::netconf_transport::SshTarget;
 use nos_connect::profile::EffectiveSettings;
-use nos_data::tree::{DataTree, IdDatastore};
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
 use nos_data::merge::{DefaultOperation, Deletion};
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::drifts::SyncState;
 use nos_devices::errors::{DeviceError, FleetError};
-use nos_devices::fleet::{ResourceBudget, Fleet, DeviceSelection, ContextSource, Task};
-use nos_devices::inventory::{Device, Inventory, CredentialsSource, encode_record};
-use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_devices::fleet::{ContextSource, DeviceSelection, Fleet, ResourceBudget, Task};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory, encode_record};
+use nos_store::engine::{DeviceChange, DeviceId, Store, Timestamp};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const YANG_FLEET: &str = r#"module test-flotte {
   yang-version 1.1;
@@ -178,8 +178,7 @@ fn bench(count: usize) -> Option<Bench> {
 }
 
 fn bench_with(count: usize, lines: usize, modifies: usize, bulk_device: bool) -> Option<Bench> {
-    let store_arc: &'static Arc<Store> =
-        Box::leak(Box::new(Arc::new(Store::in_memory().ok()?)));
+    let store_arc: &'static Arc<Store> = Box::leak(Box::new(Arc::new(Store::in_memory().ok()?)));
     let inventory = Arc::new(Inventory::on(store_arc.as_ref()));
     let mut transaction = store_arc.writing().ok()?;
     let schema = Arc::new(
@@ -340,10 +339,7 @@ async fn fl_cost_per_device_bounded() {
     let Some(petit_banc) = option_small_bench else {
         return;
     };
-    assert_eq!(
-        petit_banc.fleet.load_inventory().await.ok(),
-        Some(1_000)
-    );
+    assert_eq!(petit_banc.fleet.load_inventory().await.ok(), Some(1_000));
     let rss_1000 = rss_bytes();
     let option_large = bench(10_000);
     assert!(option_large.is_some(), "création du grand inventaire");
@@ -362,7 +358,8 @@ async fn fl_cost_per_device_bounded() {
 #[tokio::test]
 // exigence: BRIEF-PERF-1
 async fn fl_drifts_thousand_devices_unchanged_under_twelve_seconds() {
-    let _measure = TestMeasure::new_value("fl_drifts_thousand_devices_unchanged_under_twelve_seconds");
+    let _measure =
+        TestMeasure::new_value("fl_drifts_thousand_devices_unchanged_under_twelve_seconds");
     let option_b = bench_with(1_000, 200, 0, false);
     assert!(option_b.is_some(), "création de l'inventaire");
     let Some(b) = option_b else {
@@ -451,8 +448,7 @@ async fn fl_sync_twenty_devices_fifty_thousand_lines_overhead_under_ten_percent(
 #[tokio::test]
 // exigence: BRIEF-PERF-2
 async fn fl_sync_thousand_devices_fifty_thousand_lines_machine() {
-    let _measure =
-        TestMeasure::new_value("fl_sync_thousand_devices_fifty_thousand_lines_machine");
+    let _measure = TestMeasure::new_value("fl_sync_thousand_devices_fifty_thousand_lines_machine");
     let option_b = bench(1_000);
     assert!(option_b.is_some(), "création de l'inventaire");
     let Some(b) = option_b else {
@@ -669,17 +665,10 @@ async fn fl_selection_invalid() {
             None,
         )
         .await;
-    assert!(matches!(
-        outcome,
-        Err(FleetError::InvalidSelection { .. })
-    ));
+    assert!(matches!(outcome, Err(FleetError::InvalidSelection { .. })));
     let empty = b
         .fleet
-        .schedule(
-            Task::VerifyDrifts,
-            DeviceSelection::List(Vec::new()),
-            None,
-        )
+        .schedule(Task::VerifyDrifts, DeviceSelection::List(Vec::new()), None)
         .await;
     assert!(empty.is_ok());
     let prefix_empty = b

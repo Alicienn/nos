@@ -23,13 +23,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use nos_data::tree::DataTree;
-use nos_data::path::DataPath;
 use nos_data::errors::{XPathError, XPathLimit};
-use nos_data::xpath::{
-    XPathContext, Expression, XPathFunction, XPathLimits, Prefixes, XPathValue,
-};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_data::xpath::{Expression, Prefixes, XPathContext, XPathFunction, XPathLimits, XPathValue};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const EXAMPLE_XP: &str = r#"
 module ex-xp {
@@ -83,10 +81,7 @@ fn schema() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let mut b = ContextBuilder::new();
         for m in [EXAMPLE_XP, EXAMPLE_YP] {
-            b = succeeded(
-                b.add_module_text(m, FormatSource::Yang),
-                "module de test",
-            );
+            b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
         }
         Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
@@ -566,10 +561,7 @@ fn xpath_deref_leafref() {
         names(&["/ex-xp:interfaces/interface[name='eth1']"])
     );
     // Any other type: empty set, not an error (RFC 7950 §10.3.1).
-    assert_eq!(
-        value(&c, "deref(../xp:mtu)"),
-        XPathValue::Nodes(Vec::new())
-    );
+    assert_eq!(value(&c, "deref(../xp:mtu)"), XPathValue::Nodes(Vec::new()));
     assert_eq!(
         value(&c, "deref(../xp:name)"),
         XPathValue::Nodes(Vec::new())
@@ -586,10 +578,7 @@ fn xpath_deref_without_target() {
     let a = tree_standard();
     let c = ctx(&a, &format!("{}/mtu", e("eth1")));
     // `ref` equals `zz`: no entry with this name.
-    assert_eq!(
-        value(&c, "deref(../xp:ref)"),
-        XPathValue::Nodes(Vec::new())
-    );
+    assert_eq!(value(&c, "deref(../xp:ref)"), XPathValue::Nodes(Vec::new()));
     assert_eq!(
         value(&c, "deref(../xp:ref)/../xp:mtu"),
         XPathValue::Nodes(Vec::new())
@@ -708,10 +697,7 @@ fn xpath_provided_variable() {
         nodes(&c, "/xp:interfaces/xp:interface[xp:name=$NOM]"),
         names(&["/ex-xp:interfaces/interface[name='lo']"])
     );
-    assert_eq!(
-        c.variable("NOM"),
-        Some(&XPathValue::Chain("lo".to_owned()))
-    );
+    assert_eq!(c.variable("NOM"), Some(&XPathValue::Chain("lo".to_owned())));
 }
 
 // exigence: NSO-TEMPLATE-VALEUR-02
@@ -794,10 +780,7 @@ fn xpath_string_functions() {
         4.0
     );
     // Wrong number of arguments.
-    assert!(matches!(
-        error(&c, "concat('a')"),
-        XPathError::Type { .. }
-    ));
+    assert!(matches!(error(&c, "concat('a')"), XPathError::Type { .. }));
     assert!(matches!(
         error(&c, "contains('a')"),
         XPathError::Type { .. }
@@ -821,10 +804,7 @@ fn xpath_set_functions() {
         nodes(&root, "/xp:interfaces/xp:interface[position()=last()]"),
         names(&["/ex-xp:interfaces/interface[name='lo']"])
     );
-    assert_eq!(
-        count(&root, "count(//xp:interface[position() < 3])"),
-        2.0
-    );
+    assert_eq!(count(&root, "count(//xp:interface[position() < 3])"), 2.0);
     assert!(boolean(&root, "not(//xp:absente)"));
     assert!(!boolean(&root, "not(//xp:mtu)"));
     assert!(!boolean(&root, "not(true())"));
@@ -836,10 +816,7 @@ fn xpath_set_functions() {
     assert_eq!(chain(&c, "local-name(..)"), "interface");
     assert_eq!(chain(&c, "local-name(/yp:interfaces)"), "interfaces");
     assert_eq!(chain(&c, "name(/yp:interfaces)"), "ex-yp:interfaces");
-    assert_eq!(
-        chain(&c, "namespace-uri(/yp:interfaces)"),
-        "urn:example:yp"
-    );
+    assert_eq!(chain(&c, "namespace-uri(/yp:interfaces)"), "urn:example:yp");
     // First node in document order; empty set and root: empty string.
     assert_eq!(chain(&c, "name(//xp:interface)"), "ex-xp:interface");
     assert_eq!(chain(&c, "name(//xp:absente)"), "");
@@ -860,14 +837,8 @@ fn xpath_set_functions() {
     assert_eq!(value(&root, "id('x')"), XPathValue::Nodes(Vec::new()));
     assert!(!boolean(&root, "lang('en')"));
     // Wrong argument type.
-    assert!(matches!(
-        error(&root, "count(1)"),
-        XPathError::Type { .. }
-    ));
-    assert!(matches!(
-        error(&root, "sum('a')"),
-        XPathError::Type { .. }
-    ));
+    assert!(matches!(error(&root, "count(1)"), XPathError::Type { .. }));
+    assert!(matches!(error(&root, "sum('a')"), XPathError::Type { .. }));
 }
 
 // exigence: RFC7950-6.4-MUST-1
@@ -994,10 +965,7 @@ fn xpath_leaf_list_value_point() {
         nodes(&c, "xp:tag[.='a']"),
         names(&["/ex-xp:interfaces/interface[name='eth0']/tag[.='a']"])
     );
-    assert_eq!(
-        value(&c, "xp:tag[.='zz']"),
-        XPathValue::Nodes(Vec::new())
-    );
+    assert_eq!(value(&c, "xp:tag[.='zz']"), XPathValue::Nodes(Vec::new()));
     assert_eq!(count(&c, "count(xp:tag)"), 2.0);
     assert_eq!(chain(&c, "string(xp:tag[2])"), "b");
     assert_eq!(chain(&c, "string(xp:tag[.='a'])"), "a");
@@ -1187,10 +1155,7 @@ fn xpath_accessible_tree_limited() {
     // A context node that is not in the provided tree.
     let eth1 = norm(&complete, &e("eth1"));
     let out = XPathContext::new(&small, &eth1);
-    assert!(matches!(
-        error(&out, "."),
-        XPathError::NodeUnknown { .. }
-    ));
+    assert!(matches!(error(&out, "."), XPathError::NodeUnknown { .. }));
 }
 
 fn parentheses(n: usize) -> String {
@@ -1600,15 +1565,9 @@ fn xpath_evaluate_boolean_and_nodes() {
     let x = succeeded(parse("//xp:interface"), "analyse");
     assert_eq!(succeeded(x.evaluate_nodes(&c), "évaluer_noeuds").len(), 3);
     let n = succeeded(parse("1 + 1"), "analyse");
-    assert!(matches!(
-        n.evaluate_nodes(&c),
-        Err(XPathError::Type { .. })
-    ));
+    assert!(matches!(n.evaluate_nodes(&c), Err(XPathError::Type { .. })));
     let s = succeeded(parse("'a'"), "analyse");
-    assert!(matches!(
-        s.evaluate_nodes(&c),
-        Err(XPathError::Type { .. })
-    ));
+    assert!(matches!(s.evaluate_nodes(&c), Err(XPathError::Type { .. })));
 }
 
 // exigence: RFC7950-6.4-MUST-3
@@ -2034,10 +1993,7 @@ fn xpath_regression_arity() {
         error(&c, "substring('a')"),
         XPathError::Type { .. }
     ));
-    assert!(matches!(
-        error(&c, "position(1)"),
-        XPathError::Type { .. }
-    ));
+    assert!(matches!(error(&c, "position(1)"), XPathError::Type { .. }));
 }
 
 // exigence: BRIEF-TEST-7

@@ -37,11 +37,11 @@ use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::sim_behaviors::{
-    Random, Behaviors, Effect, OperationStep, FailuresState, Latency, Quirks,
+    Behaviors, Effect, FailuresState, Latency, OperationStep, Quirks, Random,
 };
 use crate::sim_store::{
-    XmlAttribute, Datastore, RpcError, SubtreeFilter, SimulatedStore, NS_NETCONF_BASE, NodeXml,
-    OperationDefault, ErrorOption, LightSchema, Severity, CopySource, TagError, ErrorType,
+    CopySource, Datastore, ErrorOption, ErrorType, LightSchema, NS_NETCONF_BASE, NodeXml,
+    OperationDefault, RpcError, Severity, SimulatedStore, SubtreeFilter, TagError, XmlAttribute,
     protocol_error,
 };
 
@@ -237,8 +237,7 @@ impl FrameDecoder {
                     self.raw.extend(self.buffer.drain(..4));
                     let message = std::mem::take(&mut self.message);
                     let raw = std::mem::take(&mut self.raw);
-                    let text =
-                        String::from_utf8(message).map_err(|_| FrameError::Utf8Invalid)?;
+                    let text = String::from_utf8(message).map_err(|_| FrameError::Utf8Invalid)?;
                     return Ok(Some((text, raw)));
                 }
                 BlockStep::Block { start, size } => {
@@ -366,10 +365,7 @@ impl fmt::Debug for Authentication {
                 .field("utilisateur", user)
                 .field("mot_de_passe", &"***")
                 .finish(),
-            Authentication::PublicKeys {
-                user,
-                openssh_keys,
-            } => f
+            Authentication::PublicKeys { user, openssh_keys } => f
                 .debug_struct("ClesPubliques")
                 .field("utilisateur", user)
                 .field(
@@ -745,10 +741,7 @@ impl NetconfProcessor {
     /// let store = Arc::new(Mutex::new(m));
     /// let _p = NetconfProcessor::new(store, &config);
     /// ```
-    pub fn new(
-        store: Arc<Mutex<SimulatedStore>>,
-        config: &ConfigSimulator,
-    ) -> NetconfProcessor {
+    pub fn new(store: Arc<Mutex<SimulatedStore>>, config: &ConfigSimulator) -> NetconfProcessor {
         let quirks = &config.behaviors.quirks;
         NetconfProcessor {
             store,
@@ -756,10 +749,7 @@ impl NetconfProcessor {
             capabilities_additional: config.capabilities_additional.clone(),
             running_modifiable: config.running_modifiable,
             modules: config.modules.clone(),
-            prefix_response: quirks
-                .prefix_response
-                .clone()
-                .filter(|p| !p.is_empty()),
+            prefix_response: quirks.prefix_response.clone().filter(|p| !p.is_empty()),
             attributes_response: quirks.attributes_response.clone(),
             confirmed_commit_version: config.confirmed_commit_version,
             with_validate: config.with_validate,
@@ -1189,13 +1179,7 @@ impl NetconfProcessor {
         }
         let mut store = lock(&self.store);
         if confirmed {
-            Output::since(store.confirmed_commit(
-                session,
-                timeout,
-                persist,
-                persist_id,
-                self.now(),
-            ))
+            Output::since(store.confirmed_commit(session, timeout, persist, persist_id, self.now()))
         } else {
             Output::since(store.confirm(session, persist_id, self.now()))
         }
@@ -1208,9 +1192,7 @@ impl NetconfProcessor {
                 "<cancel-commit> exige :confirmed-commit:1.1",
             ));
         }
-        Output::since(
-            lock(&self.store).cancel_commit(session, child_text(operation, "persist-id")),
-        )
+        Output::since(lock(&self.store).cancel_commit(session, child_text(operation, "persist-id")))
     }
 
     fn validate(&self, operation: &NodeXml) -> Output {
@@ -1341,9 +1323,8 @@ impl NetconfProcessor {
 
     /// `/yang-library` (RFC 8525 §3): a single module set, `complete`.
     fn yang_library(&self) -> NodeXml {
-        let field = |name: &str, text: &str| {
-            NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text)
-        };
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text);
         let mut set = NodeXml::element(Some(NS_YANG_LIBRARY), "module-set")
             .with_child(field("name", "complete"));
         for module in &self.modules {
@@ -1366,9 +1347,8 @@ impl NetconfProcessor {
 
     /// `/modules-state` (RFC 7895 §2).
     fn state_modules(&self) -> NodeXml {
-        let field = |name: &str, text: &str| {
-            NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text)
-        };
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text);
         let mut state = NodeXml::element(Some(NS_YANG_LIBRARY), "modules-state")
             .with_child(field("module-set-id", &self.fingerprint_modules()));
         for module in &self.modules {
@@ -1457,7 +1437,11 @@ impl Output {
 }
 
 fn is_rpc(root: &NodeXml) -> bool {
-    root.name == "rpc" && matches!(root.namespace_names.as_deref(), None | Some(NS_NETCONF_BASE))
+    root.name == "rpc"
+        && matches!(
+            root.namespace_names.as_deref(),
+            None | Some(NS_NETCONF_BASE)
+        )
 }
 
 fn named_child<'a>(node: &'a NodeXml, name: &str) -> Option<&'a NodeXml> {
@@ -1592,8 +1576,7 @@ impl Simulator {
                 source,
             })?;
         let behaviors = &config.behaviors;
-        let latency =
-            (behaviors.latency != Latency::default()).then_some(behaviors.latency);
+        let latency = (behaviors.latency != Latency::default()).then_some(behaviors.latency);
         let active_notifications = config.capabilities_additional.iter().any(|c| {
             c == crate::sim_notifications::CAP_NOTIFICATION
                 || c == crate::sim_notifications::CAP_INTERLEAVE
@@ -1917,8 +1900,7 @@ fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
     (0..text.len())
         .step_by(2)
         .map(|i| {
-            text
-                .get(i..i + 2)
+            text.get(i..i + 2)
                 .and_then(|p| u8::from_str_radix(p, 16).ok())
         })
         .collect()
@@ -1941,8 +1923,7 @@ fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
 /// ```
 pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
     let error = |message: String| LogError::Yaml { message };
-    let entries: Vec<LogEntry> =
-        yaml_serde::from_str(text).map_err(|e| error(e.to_string()))?;
+    let entries: Vec<LogEntry> = yaml_serde::from_str(text).map_err(|e| error(e.to_string()))?;
     entries
         .into_iter()
         .map(|e| {
@@ -2089,14 +2070,10 @@ fn identifiers(
     authentication: &Authentication,
 ) -> Result<(String, Option<String>, Vec<PublicKey>), SimulatorError> {
     match authentication {
-        Authentication::Password {
-            user,
-            password,
-        } => Ok((user.clone(), Some(password.clone()), Vec::new())),
-        Authentication::PublicKeys {
-            user,
-            openssh_keys,
-        } => {
+        Authentication::Password { user, password } => {
+            Ok((user.clone(), Some(password.clone()), Vec::new()))
+        }
+        Authentication::PublicKeys { user, openssh_keys } => {
             let keys = openssh_keys
                 .iter()
                 .map(|line| {
@@ -2260,13 +2237,8 @@ struct Manager {
 impl Handler for Manager {
     type Error = russh::Error;
 
-    async fn auth_password(
-        &mut self,
-        user: &str,
-        password: &str,
-    ) -> Result<Auth, Self::Error> {
-        let accepted = user == self.ctx.user
-            && self.ctx.password.as_deref() == Some(password);
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let accepted = user == self.ctx.user && self.ctx.password.as_deref() == Some(password);
         Ok(if accepted {
             let _ = self.state.send(ConnectionState::Authenticated);
             Auth::Accept
@@ -2730,10 +2702,7 @@ mod tests {
     #[test]
     fn decoder_block_exact_maximum_size() {
         let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
-        assert_eq!(
-            d.push(b"\n#10\n0123456789\n##\n").unwrap(),
-            ["0123456789"]
-        );
+        assert_eq!(d.push(b"\n#10\n0123456789\n##\n").unwrap(), ["0123456789"]);
         let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
         assert_eq!(
             d.push(b"\n#6\nabcdef\n#4\nghij\n##\n").unwrap(),
@@ -2758,10 +2727,7 @@ mod tests {
         // At most taille_max + 6 bytes pending without a marker.
         let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
         assert!(d.push(&[b'a'; 16]).unwrap().is_empty());
-        assert_eq!(
-            d.push(b"a"),
-            Err(FrameError::MessageTooBig { limit: 10 })
-        );
+        assert_eq!(d.push(b"a"), Err(FrameError::MessageTooBig { limit: 10 }));
         // An empty message is a message.
         let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
         assert_eq!(d.push(b"]]>]]>").unwrap(), [""]);
@@ -2906,10 +2872,7 @@ mod tests {
             user: "u".to_string(),
             openssh_keys: vec!["pas une clé".to_string()],
         });
-        assert!(matches!(
-            error,
-            Err(SimulatorError::Configuration { .. })
-        ));
+        assert!(matches!(error, Err(SimulatorError::Configuration { .. })));
     }
 
     // exigence: RFC6241-8.1-MUST-2
@@ -2977,15 +2940,9 @@ mod tests {
         let hello = format!(
             "<hello xmlns=\"urn:x\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
         );
-        assert_eq!(
-            p.process_hello_client(&hello),
-            Err(HelloError::XmlInvalid)
-        );
+        assert_eq!(p.process_hello_client(&hello), Err(HelloError::XmlInvalid));
         let other = format!("<autre xmlns=\"{BASE}\"><capabilities/></autre>");
-        assert_eq!(
-            p.process_hello_client(&other),
-            Err(HelloError::XmlInvalid)
-        );
+        assert_eq!(p.process_hello_client(&other), Err(HelloError::XmlInvalid));
         let r = p.process(
             1,
             &format!("<rpc xmlns=\"{BASE}\" xmlns:x=\"urn:z\" x:message-id=\"1\"><get/></rpc>"),
@@ -3289,10 +3246,7 @@ mod tests {
         );
         assert!(is_ok(&kill));
         assert_eq!(
-            p.store
-                .lock()
-                .unwrap()
-                .lock_holder(Datastore::Running),
+            p.store.lock().unwrap().lock_holder(Datastore::Running),
             None
         );
         assert_eq!(
@@ -3314,10 +3268,7 @@ mod tests {
         );
         assert!(r.close);
         assert_eq!(
-            p.store
-                .lock()
-                .unwrap()
-                .lock_holder(Datastore::Running),
+            p.store.lock().unwrap().lock_holder(Datastore::Running),
             None
         );
     }
@@ -3407,10 +3358,7 @@ mod tests {
             xml: "<a>\n\"quoted\": &</a>".to_string(),
             bytes: vec![1, 2, 3],
         }];
-        assert_eq!(
-            log_from_yaml(&log_to_yaml(&log)),
-            Ok(log)
-        );
+        assert_eq!(log_from_yaml(&log_to_yaml(&log)), Ok(log));
     }
 
     struct AcceptAll;
@@ -3526,10 +3474,7 @@ mod tests {
             openssh_keys: vec!["pas une clé".to_string()],
         };
         let outcome = Simulator::start(c).await;
-        assert!(matches!(
-            outcome,
-            Err(SimulatorError::Configuration { .. })
-        ));
+        assert!(matches!(outcome, Err(SimulatorError::Configuration { .. })));
     }
 
     // exigence: RFC6242-3-SHOULD-1
@@ -3671,7 +3616,12 @@ mod tests {
     /// Complete connection: authenticated, subsystem opened, `<hello>` exchanged.
     async fn session_netconf(
         sim: &SimulatorHandle,
-    ) -> (client::Handle<Tracking>, Tracking, Channel<client::Msg>, Vec<u8>) {
+    ) -> (
+        client::Handle<Tracking>,
+        Tracking,
+        Channel<client::Msg>,
+        Vec<u8>,
+    ) {
         let (mut handle, tracked) = connect_ssh(sim).await;
         authenticate(&mut handle).await;
         let mut channel = handle.channel_open_session().await.unwrap();

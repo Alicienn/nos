@@ -26,32 +26,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_connect::errors::ConnectionError;
 use nos_connect::netconf_client::{
-    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, OptionsEdition,
-    DeviceSession,
+    Capabilities, ClientNetconf, Connector, DeviceSession, Filter, NetconfConnector, OptionsEdition,
 };
-use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
 use nos_connect::schemas::CacheSchemas;
-use nos_data::tree::{DataTree, IdDatastore};
-use nos_data::path::DataPath;
 use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, IdDatastore};
 use nos_devices::errors::DeviceError;
-use nos_devices::inventory::{Device, Inventory, CredentialsSource, decode_record};
-use nos_devices::sync::{
-    SyncReport, load_models, sync_from, sync_on_session,
-};
+use nos_devices::inventory::{CredentialsSource, Device, Inventory, decode_record};
+use nos_devices::sync::{SyncReport, load_models, sync_from, sync_on_session};
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, NewCommit, Store, Timestamp};
 use nos_store::errors::StorageError;
 use nos_store::format::RecordedChange;
 use nos_store::history_log::LogFilter;
-use nos_store::engine::{
-    DeviceChange, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
-};
 use nos_testkit::sim_netconf::{
-    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
+    Authentication as AuthSim, ConfigSimulator, Direction, ModuleYang, Simulator, SimulatorHandle,
 };
 use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml};
-use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 const NS: &str = "urn:nos:wp121t";
 const PROFILE_NAME: &str = "profil-wp121t";
@@ -302,8 +297,7 @@ fn files(folder: &Path, output: &mut Vec<PathBuf>) {
 /// Bytes of the `conf` roots of the simulator's current config (reply of a `get-config`).
 fn conf_bytes(bench: &Bench) -> Vec<u8> {
     let root = bench.sim.config(Datastore::Running);
-    root
-        .children
+    root.children
         .iter()
         .filter(|e| e.name == "conf")
         .map(|e| e.serialize())
@@ -400,10 +394,7 @@ impl Bench {
     /// Current record of `r1`.
     fn device(&self) -> Device {
         present(
-            ok(
-                Inventory::on(&self.store).obtain(&self.id()),
-                "obtenir r1",
-            ),
+            ok(Inventory::on(&self.store).obtain(&self.id()), "obtenir r1"),
             "r1",
         )
     }
@@ -469,11 +460,8 @@ impl Bench {
         State {
             last: ok(self.store.last_commit(), "dernier commit"),
             commits: ok(self.store.log(&LogFilter::default()), "journal").len(),
-            copy: ok(
-                self.store.read_config(&id, &self.schema),
-                "lire la config",
-            )
-            .map(|c| (c.version, c.tree)),
+            copy: ok(self.store.read_config(&id, &self.schema), "lire la config")
+                .map(|c| (c.version, c.tree)),
         }
     }
 
@@ -680,7 +668,11 @@ async fn sync_profile_roots() {
         .filter(|m| matches!(m.direction, Direction::Received) && m.xml.contains("get-config"))
         .map(|m| m.xml)
         .collect();
-    assert_eq!(received_list.len(), 1, "un seul get-config : {received_list:?}");
+    assert_eq!(
+        received_list.len(),
+        1,
+        "un seul get-config : {received_list:?}"
+    );
     let request = &received_list[0];
     assert!(request.contains("filter"), "le get-config porte un filtre");
     assert!(request.contains("subtree"));
@@ -730,11 +722,16 @@ async fn sync_created_version() {
 
     // the record (<hello> capabilities) and the config are written in the same commit
     let detail = present(
-        ok(bench.store.detail_commit(number_value, &bench.schema), "détail"),
+        ok(
+            bench.store.detail_commit(number_value, &bench.schema),
+            "détail",
+        ),
         "détail du commit",
     );
     let record = detail.changes.iter().find_map(|c| match c {
-        RecordedChange::Record { record: Some(f), .. } => Some(f.clone()),
+        RecordedChange::Record {
+            record: Some(f), ..
+        } => Some(f.clone()),
         _ => None,
     });
     let a_config = detail
@@ -810,9 +807,7 @@ async fn sync_unreachable_device() {
     )
     .await;
     match outcome {
-        Err(DeviceError::Connection {
-            device, source, ..
-        }) => {
+        Err(DeviceError::Connection { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             assert!(
                 matches!(source.cause(), ConnectionError::Network { .. }),
@@ -944,9 +939,7 @@ async fn sync_obsolete_base() {
     .await;
     drop(test_double);
     match outcome {
-        Err(DeviceError::Storage {
-            device, source, ..
-        }) => {
+        Err(DeviceError::Storage { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             assert!(
                 matches!(source, StorageError::BaseObsolete { .. }),
@@ -1001,9 +994,7 @@ async fn sync_incompatible_schema() {
     let commits = ok(bench.store.log(&LogFilter::default()), "journal").len();
 
     match bench.syncing("alice").await.map_err(|e| *e) {
-        Err(DeviceError::Storage {
-            device, source, ..
-        }) => {
+        Err(DeviceError::Storage { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             assert!(
                 matches!(source, StorageError::SchemaIncompatible { .. }),
@@ -1044,9 +1035,7 @@ async fn sync_outage_during_read() {
     )
     .await;
     match outcome {
-        Err(DeviceError::Connection {
-            device, source, ..
-        }) => {
+        Err(DeviceError::Connection { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             assert!(matches!(source.cause(), ConnectionError::Network { .. }));
         }
@@ -1068,14 +1057,10 @@ async fn sync_node_out_of_schema() {
     let unknown = element("inconnu").with_text("1");
     bench.sim.replace_config(
         Datastore::Running,
-        data(vec![
-            conf("routeur", &[("eth0", 1500)]).with_child(unknown),
-        ]),
+        data(vec![conf("routeur", &[("eth0", 1500)]).with_child(unknown)]),
     );
     match bench.syncing("alice").await.map_err(|e| *e) {
-        Err(DeviceError::Data {
-            device, source, ..
-        }) => {
+        Err(DeviceError::Data { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             let path = present(source.path(), "chemin de l'élément hors schéma");
             let latest = present(path.last_step(), "dernière étape");
@@ -1159,10 +1144,7 @@ async fn sync_first_connection_load_models() {
     let bench = Bench::new(config_a()).await;
     let folder = Folder::new();
     let directory = folder.path().join("cache");
-    let mut cache = ok(
-        CacheSchemas::new(directory.clone()),
-        "cache de modèles",
-    );
+    let mut cache = ok(CacheSchemas::new(directory.clone()), "cache de modèles");
     let id = bench.id();
 
     let mut session = bench.session().await;
@@ -1248,7 +1230,8 @@ async fn sync_config_read_empty_copy_filled() {
     assert!(!present(bench.copy(), "copie A").is_empty());
 
     // the device's truth takes precedence: the copy is emptied, the log keeps the old one
-    bench.sim
+    bench
+        .sim
         .replace_config(Datastore::Running, data(Vec::new()));
     let prior = bench.state();
     let report = ok(bench.syncing("alice").await, "seconde synchronisation");
