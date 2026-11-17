@@ -413,7 +413,7 @@ impl RaftLog {
                     k.value(),
                     RaftLogEntry {
                         index: k.value(),
-                        term: term,
+                        term,
                         load: bytes[8..].to_vec(),
                     },
                 );
@@ -445,7 +445,7 @@ impl RaftLog {
                             .map_err(|_| corrupted("vote invalide"))?,
                     );
                     state.vote = Some(PersistentVote {
-                        term: term,
+                        term,
                         candidate: if b[8] == 1 {
                             Some(candidate_short)
                         } else {

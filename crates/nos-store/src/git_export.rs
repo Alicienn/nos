@@ -445,7 +445,7 @@ impl DisposeFiles {
     /// # use nos_store::audit::MaskingRules;
     /// # fn exemple(a: &ConfigTree) -> Result<(), nos_store::errors::GitError> {
     /// let d = DisposeFiles::prepare(a, &MaskingRules::by_default())?;
-    /// for path in d.files.keys() { println!("{chemin}"); }
+    /// for path in d.files.keys() { println!("{path}"); }
     /// # Ok(()) }
     /// ```
     pub fn prepare(tree: &ConfigTree, masking: &MaskingRules) -> Result<DisposeFiles, GitError> {

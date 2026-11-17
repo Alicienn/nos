@@ -1170,7 +1170,7 @@ fn apply_xml_filter(xml: &str, filter: &str) -> Result<String, NorthError> {
             ns,
             attrs,
             text: String::new(),
-            children: children,
+            children,
             ..NodeXml::default()
         }]
     };
@@ -1347,10 +1347,10 @@ fn filter_xpath_xml(
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 let mut node = NodeXml {
-                    name: name,
+                    name,
                     ns,
                     attrs,
-                    children: children,
+                    children,
                     text,
                     ..NodeXml::default()
                 };
@@ -1733,7 +1733,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
         "subtree" => {
             let subtree = NodeXml {
                 name: "__subtree".to_owned(),
-                children: children,
+                children,
                 ..NodeXml::default()
             };
             Ok(Some(Filter::Subject(serialize_node_bound(

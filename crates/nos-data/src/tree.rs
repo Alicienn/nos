@@ -594,7 +594,7 @@ impl DataTree {
     ///
     /// ```no_run
     /// # fn exemple(a: &nos_data::tree::DataTree) {
-    /// for (path, view) in a.browse() { println!("{chemin} {}", view.name()); }
+    /// for (path, view) in a.browse() { println!("{path} {}", view.name()); }
     /// # }
     /// ```
     pub fn browse(&self) -> TreeTraversal<'_> {

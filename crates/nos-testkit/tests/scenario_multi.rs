@@ -521,7 +521,7 @@ async fn k01_kit_profile_valid() {
         "verdict_faux",
         "profils/sain",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: echoue}\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n",
     );
     let report = play_text(
         &scenario_text("verdict_faux", TARGET_DEVICE, &step),
@@ -600,7 +600,7 @@ async fn k02_kit_profile_invalid() {
         "echec_attendu",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: echoue}\n      niveau_atteint: communautaire\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n      niveau_atteint: communautaire\n",
     );
     let report = play_text(
         &scenario_text("echec_attendu", TARGET_DEVICE, &step),
@@ -615,7 +615,7 @@ async fn k02_kit_profile_invalid() {
         "attente_fausse",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: reussi, KIT-02: reussi}\n",
+        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: succeeded}\n",
     );
     let report = play_text(
         &scenario_text("attente_fausse", TARGET_DEVICE, &step),

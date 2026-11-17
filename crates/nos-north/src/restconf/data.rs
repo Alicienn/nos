@@ -1859,7 +1859,7 @@ pub fn error_response(
             ("Content-Type".into(), format.type_media().into()),
             ("Cache-Control".into(), "no-cache".into()),
         ],
-        body: body,
+        body,
     };
     if status == 401 {
         rep.in_headers

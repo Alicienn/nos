@@ -124,10 +124,10 @@ pub enum VersionYang {
 /// revision or "implemented" state gives a different fingerprint.
 ///
 /// ```
-/// use nos_yang::contexte::EmpreinteSchema;
-/// let e = EmpreinteSchema::depuis_octets([0xAB; 32]);
+/// use nos_yang::context::SchemaFingerprint;
+/// let e = SchemaFingerprint::from_bytes([0xAB; 32]);
 /// assert_eq!(e.to_string(), "ab".repeat(32));
-/// assert_eq!(e.octets(), [0xAB; 32]);
+/// assert_eq!(e.bytes(), [0xAB; 32]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SchemaFingerprint([u8; 32]);

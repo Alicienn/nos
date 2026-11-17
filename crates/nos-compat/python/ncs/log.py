@@ -1,11 +1,10 @@
-"""Journalisation compatible, reliee au journal du serveur par le pont (appel `Journal`).
+"""Compatible logging, linked to the server log by the bridge (call `Journal`).
 
-Reproduit les noms publics de `ncs.log` pour la compatibilite avec les paquets NSO
-(BRIEF-JUR-4) ; tout le texte est ecrit par le projet.
+Reproduces the public names of `ncs.log` for compatibility with NSO packages
+(BRIEF-JUR-4); all text is written by the project.
 
-Contrat de WP602 ; corps ecrits par WP615. Les noms marques `squelette` levent
-`NotImplementedError` avec un message se terminant par `non pris en charge par NOS`.
-"""
+Contract of WP602; bodies written by WP615. Names marked `squelette` raise
+`NotImplementedError` with a message ending in `non pris en charge par NOS`."""
 
 import datetime as _datetime
 import sys as _sys
@@ -16,14 +15,13 @@ __all__ = ["Log", "init_logging", "reopen_logs", "set_log_level"]
 
 
 class Log(object):
-    """Enveloppe un objet de journal et accepte plusieurs arguments, assembles en un message.
+    """Wraps a log object and accepts several arguments, joined into one message.
 
-    L'objet enveloppe offre au moins `debug`, `info`, `warning`, `error` ou `critical`. Avec
-    `add_timestamp=True`, une date precede le message. `fatal` appelle `critical` ; `exception`
-    journalise le message de l'exception en cours.
+    The wrapped object provides at least `debug`, `info`, `warning`, `error` or `critical`. With
+    `add_timestamp=True`, a date precedes the message. `fatal` calls `critical`; `exception`
+    logs the message of the current exception.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02, NSO-PYAPI-LOG-01. Voir fiche `ncs.log`, classe `Log`.
-    """
+    Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02, NSO-PYAPI-LOG-01. See entry `ncs.log`, class `Log`."""
 
     def __init__(self, logobject, add_timestamp=False):
         self._logobject = logobject
@@ -44,52 +42,45 @@ class Log(object):
                 fallback(message)
 
     def debug(self, *args):
-        """Journalise au niveau debug.
+        """Logs at debug level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.debug`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02. See entry `ncs.log`, method `Log.debug`."""
         self._emit("debug", args)
 
     def info(self, *args):
-        """Journalise au niveau info.
+        """Logs at info level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.info`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02. See entry `ncs.log`, method `Log.info`."""
         self._emit("info", args)
 
     def warning(self, *args):
-        """Journalise au niveau avertissement.
+        """Logs at warning level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.warning`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02. See entry `ncs.log`, method `Log.warning`."""
         self._emit("warning", args)
 
     def error(self, *args):
-        """Journalise au niveau erreur.
+        """Logs at error level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.error`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02. See entry `ncs.log`, method `Log.error`."""
         self._emit("error", args)
 
     def critical(self, *args):
-        """Journalise au niveau critique.
+        """Logs at critical level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-02. Voir fiche `ncs.log`, methode `Log.critical`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-02. See entry `ncs.log`, method `Log.critical`."""
         self._emit("critical", args)
 
     def fatal(self, *args):
-        """Synonyme de `critical`.
+        """Synonym of `critical`.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-03. Voir fiche `ncs.log`, methode `Log.fatal`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-03. See entry `ncs.log`, method `Log.fatal`."""
         self.critical(*args)
 
     def exception(self, *args):
-        """Journalise un message avec l'exception en cours.
+        """Logs a message with the current exception.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-LOG-03. Voir fiche `ncs.log`, methode `Log.exception`.
-        """
+        Status: J6 (WP615). Exigence : NSO-PYAPI-LOG-03. See entry `ncs.log`, method `Log.exception`."""
         message = "".join(str(arg) for arg in args)
         exception = _sys.exc_info()[1]
         if exception is not None:
@@ -102,64 +93,56 @@ class Log(object):
 
 
 def init_logging(vmid, log_file, log_level):
-    """Initialiser la journalisation d'une VM.
+    """Initialize logging for a VM.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `init_logging`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `init_logging`."""
     raise _pont.unsupported("ncs.log.init_logging")
 
 
 def set_log_level(vmid, log_level):
-    """Regler le niveau de journalisation d'une VM.
+    """Set the logging level of a VM.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `set_log_level`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `set_log_level`."""
     raise _pont.unsupported("ncs.log.set_log_level")
 
 
 def reopen_logs():
-    """Rouvrir les fichiers de journal.
+    """Reopen the log files.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `reopen_logs`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `reopen_logs`."""
     raise _pont.unsupported("ncs.log.reopen_logs")
 
 
 def log_file():
-    """Acces au fichier de journal.
+    """Access to the log file.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_file`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `log_file`."""
     raise _pont.unsupported("ncs.log.log_file")
 
 
 def log_format():
-    """Acces au format de journal.
+    """Access to the log format.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_format`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `log_format`."""
     raise _pont.unsupported("ncs.log.log_format")
 
 
 def log_datefmt():
-    """Acces au format de date du journal.
+    """Access to the log date format.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_datefmt`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `log_datefmt`."""
     raise _pont.unsupported("ncs.log.log_datefmt")
 
 
 def log_handler():
-    """Acces au gestionnaire de journal.
+    """Access to the log handler.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_handler`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `log_handler`."""
     raise _pont.unsupported("ncs.log.log_handler")
 
 
 def mk_log_formatter():
-    """Fabriquer le formateur de journal.
+    """Build the log formatter.
 
-    Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `mk_log_formatter`.
-    """
+    Status: stub. Exigence : NSO-PYAPI-LOG-04. See entry `ncs.log`, function `mk_log_formatter`."""
     raise _pont.unsupported("ncs.log.mk_log_formatter")

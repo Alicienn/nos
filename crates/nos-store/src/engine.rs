@@ -407,7 +407,7 @@ fn validate_key(key: &str) -> Result<(), StorageError> {
 ///     timestamp: Timestamp(1_700_000_000_000),
 ///     changes: Vec::new(),
 /// })?;
-/// println!("commit {numero}");
+/// println!("commit {number_value}");
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone)]

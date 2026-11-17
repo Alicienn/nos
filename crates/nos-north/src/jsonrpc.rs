@@ -2532,7 +2532,7 @@ async fn execute(
                 cookie: cookie.clone(),
                 qh,
                 start: pos,
-                end: end,
+                end,
             });
             Ok(json!({"results":out,"truncated":truncated && end == rows.len()}))
         }

@@ -383,7 +383,7 @@ fn load_valid_files() {
         Action::GetConfig { source: Datastore::Running, filter: Some(SourceXml::File(f)) }
             if f == "../fichiers/filtre_interfaces.xml"
     ));
-    match &step("capture_config").action {
+    match &step("capturer_config").action {
         Action::Capture { content, to } => {
             assert_eq!(to, "avant/config/sim.xml");
             assert_eq!(
@@ -678,7 +678,7 @@ const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
     get-config:
       source: running
     expected:
-      egal_xml: attendu_e1_mtu_9000.xml
+      equal_xml: attendu_e1_mtu_9000.xml
   - name: patienter
     wait:
       secondes: 0
@@ -749,7 +749,7 @@ async fn execute_failure_then_not_executed() {
     get-config:
       source: running
     expected:
-      egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
+      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
   - name: modifier
     target: sim
     edit-config:
@@ -1017,7 +1017,7 @@ async fn capture_log() {
   - name: capturer_echanges
     target: sim
     capturer:
-      journal: {}
+      log: {}
       to: nous/echanges/sim1.yaml
 "#;
     let tmp = Temp::new("capture-journal");
@@ -1109,7 +1109,7 @@ async fn capture_reused() {
     get-config:
       source: running
     expected:
-      egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
+      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
 "#;
     let tmp = Temp::new("capture-reutilisee");
     let text = yaml("capture_reused", "", targets, steps);
@@ -1159,7 +1159,7 @@ async fn variables() {
     get-config:
       source: running
     expected:
-      egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>depuis_variables</description></interface></interfaces>'
+      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>depuis_variables</description></interface></interfaces>'
   - name: patienter
     wait:
       secondes: "${NOS_SECONDES}"
@@ -1506,7 +1506,7 @@ async fn secret_not_disclosed() {
     get-config:
       source: running
     expected:
-      egal_xml: '<note xmlns="urn:nos:test:note">${NOS_TEST_MOT_DE_PASSE}</note>'
+      equal_xml: '<note xmlns="urn:nos:test:note">${NOS_TEST_MOT_DE_PASSE}</note>'
   - name: fermer
     target: sim
     close-session: {}
@@ -1603,7 +1603,7 @@ async fn released_resources() {
     get-config:
       source: running
     expected:
-      egal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
+      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>'
   - name: fermer
     target: sim
     close-session: {}
@@ -1820,12 +1820,15 @@ fn report_yaml() {
     let text = report.to_yaml();
     let value: yaml_serde::Value = ok(yaml_serde::from_str(&text), "YAML du rapport");
     assert_eq!(
-        value.get("nom").and_then(|v| v.as_str()),
+        value.get("name").and_then(|v| v.as_str()),
         Some("rapport_demo")
     );
-    assert_eq!(value.get("reussi").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        value.get("succeeded").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     let steps = some(
-        value.get("etapes").and_then(|v| v.as_sequence()),
+        value.get("steps").and_then(|v| v.as_sequence()),
         "liste des étapes",
     );
     assert_eq!(steps.len(), 3);
@@ -1836,22 +1839,31 @@ fn report_yaml() {
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
-    assert_eq!(field(0, "nom").as_deref(), Some("ouvrir"));
-    assert_eq!(field(0, "statut").as_deref(), Some("reussie"));
-    assert_eq!(steps[0].get("duree_ms").and_then(|v| v.as_u64()), Some(12));
+    assert_eq!(field(0, "name").as_deref(), Some("ouvrir"));
+    assert_eq!(field(0, "status").as_deref(), Some("reussie"));
+    assert_eq!(
+        steps[0].get("duration_ms").and_then(|v| v.as_u64()),
+        Some(12)
+    );
     assert!(steps[0].get("message").is_none());
 
-    assert_eq!(field(1, "nom").as_deref(), Some("lire"));
-    assert_eq!(field(1, "statut").as_deref(), Some("echouee"));
-    assert_eq!(steps[1].get("duree_ms").and_then(|v| v.as_u64()), Some(7));
+    assert_eq!(field(1, "name").as_deref(), Some("lire"));
+    assert_eq!(field(1, "status").as_deref(), Some("echouee"));
+    assert_eq!(
+        steps[1].get("duration_ms").and_then(|v| v.as_u64()),
+        Some(7)
+    );
     assert_eq!(
         field(1, "message").as_deref(),
         Some("attendu egal_xml non satisfait")
     );
 
-    assert_eq!(field(2, "nom").as_deref(), Some("fermer"));
-    assert_eq!(field(2, "statut").as_deref(), Some("non_executee"));
-    assert_eq!(steps[2].get("duree_ms").and_then(|v| v.as_u64()), Some(0));
+    assert_eq!(field(2, "name").as_deref(), Some("fermer"));
+    assert_eq!(field(2, "status").as_deref(), Some("non_executee"));
+    assert_eq!(
+        steps[2].get("duration_ms").and_then(|v| v.as_u64()),
+        Some(0)
+    );
     assert!(steps[2].get("message").is_none());
 }
 

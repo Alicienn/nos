@@ -772,7 +772,7 @@ impl SetRequest {
     /// ```no_run
     /// # fn f(request: &nos_testkit::sim_gnmi::SetRequest) {
     /// for line in request.describe().lines() {
-    ///     println!("{ligne}");
+    ///     println!("{line}");
     /// }
     /// # }
     /// ```
@@ -2319,7 +2319,7 @@ fn expand_json(
                     let mut next = actual.clone();
                     next.push(ControlItem {
                         name: name.clone(),
-                        keys: keys,
+                        keys,
                     });
                     pending.push((child, index + 1, next));
                 }
@@ -4171,7 +4171,7 @@ impl GnmiSimulator {
             lock_set: Arc::new(Mutex::new(())),
             log: Arc::new(std::sync::Mutex::new(Vec::new())),
             counters: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            events: events,
+            events,
             number_value: Arc::new(std::sync::Mutex::new(0)),
             outages: Arc::new(std::sync::Mutex::new(ActiveFailures {
                 exhausted_all: vec![false; initial_failures.len()],
@@ -4236,7 +4236,7 @@ impl GnmiSimulator {
         Ok(GnmiSimulatorHandle {
             name: config.name.clone(),
             address,
-            state: state,
+            state,
             fingerprint,
             stopping: Some(stop),
             task: Some(task),

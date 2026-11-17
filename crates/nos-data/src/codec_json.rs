@@ -998,7 +998,7 @@ pub fn decode_json_detailed(
                 let path =
                     DataPath::root().join(Step::simple(Some(sibling.module()), sibling.name()));
                 if !meta_views.insert(sibling.id()) {
-                    return Err(DataError::DuplicatedItem { path: path });
+                    return Err(DataError::DuplicatedItem { path });
                 }
                 match sibling.kind() {
                     NodeKind::Leaf => {
@@ -1096,7 +1096,7 @@ pub fn decode_json_detailed(
         let path = DataPath::root().join(Step::simple(Some(node.module()), node.name()));
         let value_key = format!("{}:{}", node.module(), node.name());
         let Some(root_value) = data.get(&value_key) else {
-            return Err(DataError::UnknownPath { path: path });
+            return Err(DataError::UnknownPath { path });
         };
         if node.kind() == NodeKind::Leaf && marked {
             if let Some(value) = tree.obtain(&path).and_then(|v| v.value()).cloned() {
@@ -1785,8 +1785,8 @@ fn decode_operation_nodes(
                 }
                 out.push(NodeOperation::List {
                     node: n.id(),
-                    keys: keys,
-                    children: children,
+                    keys,
+                    children,
                 });
             }
             Ok(out)

@@ -117,7 +117,7 @@ use crate::value::{DataValue, equal_for_node};
 /// match &c.kind {
 ///     ChangeKind::Created { content, .. } => println!("créé : {}", content.size()),
 ///     ChangeKind::Deleted { .. } => println!("supprimé"),
-///     ChangeKind::ModifiedValue { prior, after } => println!("{avant:?} -> {apres:?}"),
+///     ChangeKind::ModifiedValue { prior, after } => println!("{prior:?} -> {after:?}"),
 ///     ChangeKind::Moved { .. } => println!("déplacé"),
 /// }
 /// # }

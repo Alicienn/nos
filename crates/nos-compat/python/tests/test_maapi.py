@@ -1,9 +1,8 @@
-"""Tests verrouilles de `ncs.maapi` et du client du pont (WP613T).
+"""Locked tests of `ncs.maapi` and of the bridge client (WP613T).
 
-Chaque test parle a un vrai serveur gRPC de test (fixture `faux_serveur`, socket Unix) et verifie
-les appels RECUS par lui : ordre, contenu, identifiant de transaction. Ils sont rouges tant que
-WP613 n'a pas ecrit les corps (`NotImplementedError`). Donnees et exemples inventes par le projet.
-"""
+Each test talks to a real test gRPC server (fixture `faux_serveur`, Unix socket) and checks
+the calls RECEIVED by it: order, content, transaction identifier. They are red as long as
+WP613 has not written the bodies (`NotImplementedError`). Data and examples invented by the project."""
 
 import re
 import threading
@@ -21,11 +20,11 @@ TRACE_W3C = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
 
 
 class _Failure(Exception):
-    """Exception de test, jamais levee par `ncs`."""
+    """Test exception, never raised by `ncs`."""
 
 
 def _resume(faux, monkeypatch):
-    """Repose l'environnement du pont (le jeton lu est retire de l'environnement) et repart a zero."""
+    """Resets the bridge environment (the token read is removed from the environment) and starts again from zero."""
     monkeypatch.setenv("NOS_PONT_ADRESSE", faux.address)
     monkeypatch.setenv("NOS_PONT_JETON", faux.jeton)
     monkeypatch.setenv("NOS_VM_NOM", faux.vm)
@@ -33,7 +32,7 @@ def _resume(faux, monkeypatch):
 
 
 def _parameters(fields):
-    """Le message `ParametresCommit` d'un `Appliquer`, avec les valeurs par defaut si absent."""
+    """The message `ParametresCommit` of a `Appliquer`, with the default values if absent."""
     default_value = {"dry_run": False, "format_dry_run": "", "sans_validation": False,
               "comment": "", "label": "", "no_networking": False}
     res = dict(default_value)

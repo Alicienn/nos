@@ -29,7 +29,7 @@
 //! # fn exemple(schema: &nos_yang::context::YangContext) {
 //! let context = CliContext::new();
 //! let command = parse_line("show configuration", &context, schema, None);
-//! println!("{commande:?}");
+//! println!("{command:?}");
 //! # }
 //! ```
 
@@ -84,6 +84,12 @@ impl CliContext {
             mode: ModeCli::Operational,
             position: None,
         }
+    }
+}
+
+impl Default for CliContext {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -704,7 +710,7 @@ fn parse_internal(
                                 show: target_show,
                                 node,
                                 module,
-                                key: key,
+                                key,
                                 previous_keys: vals,
                                 deletion,
                                 pos: val.start,
@@ -1354,7 +1360,7 @@ pub fn complete_now(
             name
         };
         proposals.push(Proposal {
-            text: text,
+            text,
             help: description_help(node.description()),
             kind: ProposalKind::Node,
         });
@@ -1593,7 +1599,7 @@ fn lex(s: &str) -> Result<Vec<Token>, AnalysisError> {
         }
         out.push(Token {
             text: v,
-            start: start,
+            start,
             raw_len: i.saturating_sub(start),
             cite,
         });
@@ -1936,10 +1942,7 @@ fn resolve_prefix<'a>(word: &str, options: &'a [&'a str]) -> Option<&'a str> {
     if word.is_empty() {
         return None;
     }
-    let mut candidates = options
-        .iter()
-        .copied()
-        .filter(|word| word.starts_with(word));
+    let mut candidates = options.iter().copied().filter(|opt| opt.starts_with(word));
     let first = candidates.next()?;
     if first == word {
         return Some(first);

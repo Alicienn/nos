@@ -88,6 +88,7 @@ struct TestCallback {
 
 impl TestCallback {
     /// Callback ready to register, with its call counter.
+    #[allow(clippy::new_ret_no_self)]
     fn new(brand: &'static str) -> (Arc<dyn ServiceCallback>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let callback: Arc<dyn ServiceCallback> = Arc::new(TestCallback {

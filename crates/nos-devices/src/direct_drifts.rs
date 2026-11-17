@@ -443,7 +443,7 @@ impl Default for DetectorSettings {
 /// let mut d = DirectDriftDetector::new(DetectorSettings::by_default(), expected_value, resync);
 /// d.start(eq, ChangeSource::YangPushOnChange)?;
 /// for event in d.process(n)? {
-///     println!("{evenement:?}");
+///     println!("{event:?}");
 /// }
 /// # Ok(()) }
 /// ```

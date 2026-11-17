@@ -2890,7 +2890,7 @@ pub fn decoder_message_gnmi(
             let prefix = from_path(m.prefix.unwrap_or_default())?;
             MessageGnmi::ReadRequest(ReadRequest {
                 path_prefix: GnmiPrefix {
-                    target: target,
+                    target,
                     path: prefix,
                 },
                 paths: m
@@ -4552,7 +4552,7 @@ impl ClientGnmi {
                                 ));
                             }
                         },
-                        path: path,
+                        path,
                     })
                 })
                 .collect::<Result<_, ConnectionError>>()

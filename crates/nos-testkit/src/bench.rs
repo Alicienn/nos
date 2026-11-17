@@ -1372,7 +1372,7 @@ fn rpc_edit_config(mtu: u64) -> String {
     format!(
         "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">\
 <edit-config><target><running/></target><config>\
-<interfaces xmlns=\"{NS_SYNTHETIC}\"><interface><nom>if-000001</nom><mtu>{mtu}</mtu></interface></interfaces>\
+<interfaces xmlns=\"{NS_SYNTHETIC}\"><interface><name>if-000001</name><mtu>{mtu}</mtu></interface></interfaces>\
 </config></edit-config></rpc>"
     )
 }

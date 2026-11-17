@@ -367,6 +367,7 @@ impl FrameDecoder {
     /// }
     /// # Ok(()) }
     /// ```
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<Vec<u8>>, ConnectionError> {
         self.verify_state()?;
         let outcome = match self.mode {

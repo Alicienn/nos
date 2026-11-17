@@ -61,23 +61,23 @@
 //! (short blocking calls): the caller provides a multi-threaded tokio runtime.
 //!
 //! ```no_run
-//! use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-//! use nos_store::moteur::{Horodatage, Magasin};
+//! use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+//! use nos_store::engine::{Store, Timestamp};
 //!
 //! # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
-//! let magasin = Magasin::en_memoire()?;
-//! let inventaire = Inventaire::sur(&magasin);
-//! let r1 = Equipement::nouveau(
+//! let store = Store::in_memory()?;
+//! let inventory = Inventory::on(&store);
+//! let r1 = Device::new(
 //!     "r1",
 //!     "192.0.2.10",
 //!     "nokia-sros",
-//!     SourceIdentifiants::Environnement {
-//!         utilisateur: "NOS_R1_UTILISATEUR".to_owned(),
-//!         mot_de_passe: "NOS_R1_MOT_DE_PASSE".to_owned(),
+//!     CredentialsSource::Environment {
+//!         user: "NOS_R1_UTILISATEUR".to_owned(),
+//!         password: "NOS_R1_MOT_DE_PASSE".to_owned(),
 //!     },
 //!     "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
 //! )?;
-//! inventaire.ajouter(r1, &["nokia-sros".to_owned()], "alice", Horodatage(1_700_000_000_000))?;
+//! inventory.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1_700_000_000_000))?;
 //! assert_eq!(inventaire.lister()?.len(), 1);
 //! # Ok(()) }
 //! ```
@@ -711,7 +711,7 @@ impl<'m> Inventory<'m> {
     /// # use nos_store::engine::Timestamp;
     /// # fn exemple(inv: Inventory<'_>, r1: Device) -> Result<(), nos_devices::errors::DeviceError> {
     /// let number_value = inv.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1))?;
-    /// println!("commit {numero}");
+    /// println!("commit {number_value}");
     /// # Ok(()) }
     /// ```
     pub fn add(

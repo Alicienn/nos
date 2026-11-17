@@ -895,7 +895,7 @@ async fn tracked_span_transaction() {
         Some("r1")
     );
     assert_eq!(
-        root.fields.get("fingerprint_plan"),
+        root.fields.get("empreinte_plan"),
         Some(&plan.fingerprint.to_string())
     );
 }

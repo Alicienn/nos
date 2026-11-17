@@ -353,7 +353,7 @@ impl YangContext {
     /// ```no_run
     /// # fn exemple(ctx: &nos_yang::context::YangContext) {
     /// let names: Vec<String> = ctx.service_points().into_iter().map(|(p, _)| p).collect();
-    /// println!("{noms:?}");
+    /// println!("{names:?}");
     /// # }
     /// ```
     pub fn service_points(&self) -> Vec<(String, NodeSchema<'_>)> {

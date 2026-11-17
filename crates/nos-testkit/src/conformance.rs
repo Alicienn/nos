@@ -1762,7 +1762,7 @@ impl DeviceProbe for GnmiProbe {
                 .collect::<Result<Vec<_>, _>>()?;
             let response = client
                 .read(&crate::sim_gnmi::GetRequest {
-                    paths: paths,
+                    paths,
                     data_type: crate::sim_gnmi::ControlDataType::All,
                     encoding: crate::sim_gnmi::ControlEncoding::JsonIetf,
                     ..Default::default()
@@ -2120,7 +2120,7 @@ fn hostname_profile_configuration(
         reason: e.to_string(),
     })?;
     let Some(parameters) = yaml
-        .pointer("/strategie_ecriture/commit_confirme")
+        .pointer("/write_strategy/confirmed_commit")
         .and_then(Value::as_object)
     else {
         return Ok(None);
@@ -4630,7 +4630,7 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
         description: b.description,
         origin: b.origin,
         namespaces: b.namespaces,
-        apply: apply,
+        apply,
         expected: expected_all,
         return_to_empty: ret,
         invalid: inv,
