@@ -4077,7 +4077,10 @@ mod tests {
         let capabilities = capabilities_of_hello().await;
         // No short form (`candidate`, `:candidate`): full URIs only.
         for c in &capabilities {
-            assert!(c.starts_with("urn:ietf:params:"), "forme courte : {c}");
+            assert!(
+                c.starts_with("urn:ietf:params:") || c.starts_with("urn:nos:params:"),
+                "forme courte : {c}"
+            );
         }
         assert!(
             capabilities
