@@ -52,6 +52,7 @@ from nos_rest.mapping import (
     _plan_order,
     build_request,
     diff_to_requests,
+    lift_leaf_changes,
     load_mapping,
     parse_container_response,
     parse_list_response,
@@ -403,6 +404,7 @@ class RestAdapter(Adapter):
             adapter_version=ADAPTER_VERSION,
             protocol_version=1,
             atomic_commit=False,
+            needs_full_config=True,  # a change of one leaf is sent as the whole wanted entry
             rollback=RollbackStrategy.INVERSE_COMMANDS,  # the default of a mapping, until a device says otherwise
             settings_schema_json=json.dumps(SETTINGS_SCHEMA, sort_keys=True),
         )
@@ -524,6 +526,7 @@ class RestAdapter(Adapter):
         if not changes:
             return Plan(token=token, nothing_to_do=True)
         mapping = dev.mapping
+        changes = lift_leaf_changes(mapping, changes, desired_config)
         ordered = sorted(changes, key=_plan_order)
         requests = diff_to_requests(mapping, changes, dev.base_url)
         undo: list[_Undo | None] = []
