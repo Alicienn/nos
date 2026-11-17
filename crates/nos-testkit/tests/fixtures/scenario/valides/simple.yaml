@@ -1,6 +1,6 @@
 version: 1
 name: lecture_simple
-description: Writes then rereads an interface on an internal simulator
+description: Écrit puis relit une interface sur un simulateur interne
 exigences: [BRIEF-TEST-4, RFC6241-8.1-MUST-5]
 banc: false
 variables:

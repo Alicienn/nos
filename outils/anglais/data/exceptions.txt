@@ -829,3 +829,10 @@ tests/bout-en-bout/**:été  # renamed with the Rust reader in the follow-up pub
 # --- WP930 (generated measurement output, not translated) ---
 **/*.log:*  # generated measurement output
 bench/resultats/**:*  # generated measurement output
+# fixture texts compared by Rust tests (kept)
+crates/nos-testkit/tests/fixtures/**:interne  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:puis  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:relit  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:un  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:une  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:écrit  # renamed with the Rust reader in the follow-up public-rename package
