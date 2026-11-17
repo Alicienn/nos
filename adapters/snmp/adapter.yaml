@@ -1,0 +1,53 @@
+name: snmp
+version: 0.1.0
+protocol: nos.adapter.v1
+runtime:
+  type: process
+  executable: bin/nos-snmp-adapter
+yang_dir: yang
+settings_schema:
+  version:
+    type: string
+    required: true
+  timeout_s:
+    type: number
+    required: false
+  retries:
+    type: integer
+    required: false
+  max_repetitions:
+    type: integer
+    required: false
+  max_varbinds_per_pdu:
+    type: integer
+    required: false
+  max_walk_varbinds:
+    type: integer
+    required: false
+  models:
+    type: array
+    required: false
+  change_indicator_oid:
+    type: string
+    required: false
+  row_creation:
+    type: string
+    required: false
+  allow_weak_crypto:
+    type: boolean
+    required: false
+  context_name:
+    type: string
+    required: false
+  trap_listen:
+    type: string
+    required: false
+  trap_sources:
+    type: array
+    required: false
+  trap_kinds:
+    type: array
+    required: false
+  config_change_traps:
+    type: boolean
+    required: false

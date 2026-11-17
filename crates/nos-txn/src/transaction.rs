@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument;
 
-async fn join_everything<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+pub(crate) async fn join_everything<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
     let mut in_progress: Vec<Option<Pin<Box<F>>>> =
         futures.into_iter().map(|f| Some(Box::pin(f))).collect();
     let mut outputs: Vec<Option<F::Output>> = (0..in_progress.len()).map(|_| None).collect();
@@ -460,6 +460,8 @@ pub struct TransactionContext<'a, C: Connector> {
     /// `AuditLog::validate_commit_audited`: an audit failure also refuses the commit. Without a
     /// log, the historical calls keep their current behavior.
     pub audit: Option<&'a nos_store::audit::AuditLog>,
+    /// Optional registry of external participants (devices managed through an adapter, J11).
+    pub participants: Option<Arc<dyn crate::participant::ParticipantRegistry>>,
 }
 
 impl<'a, C: Connector> TransactionContext<'a, C> {
@@ -493,7 +495,17 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
             settings: TransactionSettings::default(),
             rules: None,
             audit: None,
+            participants: None,
         }
+    }
+
+    /// Installs a registry of external participants for non-NETCONF devices (J11).
+    pub fn with_participants(
+        mut self,
+        participants: Arc<dyn crate::participant::ParticipantRegistry>,
+    ) -> Self {
+        self.participants = Some(participants);
+        self
     }
 
     /// Installs a rule registry and its evaluation context for applications.
@@ -1128,6 +1140,7 @@ pub struct Transaction {
     _modifications: BTreeMap<DeviceId, ModificationTarget>,
     _returns: BTreeMap<DeviceId, ReturnTarget>,
     annexes: BTreeMap<String, Option<Vec<u8>>>,
+    allow_best_effort: bool,
 }
 
 impl Transaction {
@@ -1144,7 +1157,23 @@ impl Transaction {
             _modifications: BTreeMap::new(),
             _returns: BTreeMap::new(),
             annexes: BTreeMap::new(),
+            allow_best_effort: false,
         }
+    }
+
+    /// Allows (or forbids, the default) external participants whose guarantee is
+    /// [`Guarantee::BestEffort`](crate::participant::Guarantee::BestEffort): they cannot be
+    /// undone and always commit last.
+    ///
+    /// ```
+    /// use nos_txn::transaction::Transaction;
+    ///
+    /// let t = Transaction::new_value().avec_allow_best_effort(true);
+    /// let _ = t.id();
+    /// ```
+    pub fn avec_allow_best_effort(mut self, allow: bool) -> Transaction {
+        self.allow_best_effort = allow;
+        self
     }
 
     /// Transaction identifier (the same in the markers, the message
@@ -1306,6 +1335,13 @@ impl Transaction {
                 .obtain(id)
                 .map_err(|e| TxnError::Device(Box::new(e)))?
                 .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
+            let participant = ctx
+                .participants
+                .as_ref()
+                .and_then(|registry| registry.participant_for(id));
+            if participant.is_none() && ctx.participants.is_some() {
+                crate::participant::require_ssh_host_key(&eq)?;
+            }
             let schema = ctx.provider.schema(&eq)?;
             let settings = ctx.provider.settings(&eq)?;
             let copy = ctx
@@ -1351,6 +1387,21 @@ impl Transaction {
                         report,
                     });
                 }
+            }
+            if let Some(participant) = &participant {
+                results.push(crate::participant::plan_external(
+                    &crate::participant::ExternalRequest {
+                        participant,
+                        device: id,
+                        transaction: self.id,
+                        allow_best_effort: self.allow_best_effort,
+                        copy: &copy,
+                        desired: &desired,
+                        settings: &settings,
+                        timeout: ctx.settings.prepare_timeout,
+                    },
+                )?);
+                continue;
             }
             let mut plan = match prepare_plan(
                 id,
@@ -1669,6 +1720,7 @@ impl Transaction {
             });
         }
         let mut lines: Vec<DeviceLine> = Vec::new();
+        let mut external_lines: Vec<crate::participant::ExternalLine> = Vec::new();
         let mut ids = BTreeSet::new();
         for pe in plan.devices.iter().filter(|e| !e.plan.is_empty()) {
             let id = &pe.sequence.device;
@@ -1717,6 +1769,35 @@ impl Transaction {
                     present: Some(copy.version),
                     branches,
                 });
+            }
+            if crate::participant::is_external_plan(pe) {
+                let participant = ctx
+                    .participants
+                    .as_ref()
+                    .and_then(|registry| registry.participant_for(id))
+                    .ok_or_else(|| crate::participant::missing_participant(id))?;
+                let guarantee = participant.guarantee();
+                if guarantee == crate::participant::Guarantee::BestEffort && !self.allow_best_effort
+                {
+                    return Err(crate::errors::ExternalTxnError::BestEffortRefused {
+                        device: id.clone(),
+                        guarantee: guarantee.report_label(),
+                    }
+                    .into_txn_error());
+                }
+                if plan.confirmed.is_some() {
+                    return Err(TxnError::UnsupportedConfirmation {
+                        devices: vec![id.clone()],
+                    });
+                }
+                ids.insert(id.clone());
+                external_lines.push(crate::participant::ExternalLine {
+                    plan: pe.clone(),
+                    participant,
+                    copy,
+                    schema,
+                });
+                continue;
             }
             let target = if let Some(key) = ctx.master_key {
                 Inventory::ssh_target_with(&eq, key).map_err(|e| TxnError::Device(Box::new(e)))?
@@ -1802,8 +1883,37 @@ impl Transaction {
                 });
             }
         }
+        for line in &external_lines {
+            let device = &line.plan.plan.device;
+            let current = ctx
+                .store
+                .read_config(device, &line.schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::ExpiredPlan {
+                    device: device.clone(),
+                    base: line.plan.plan.version_base,
+                    present: None,
+                })?;
+            if current.version != line.plan.plan.version_base {
+                return Err(TxnError::TransactionConflict {
+                    device: device.clone(),
+                    base: line.plan.plan.version_base,
+                    present: Some(current.version),
+                    branches: Vec::new(),
+                });
+            }
+            if let Some(t) = open_transactions.iter().find(|t| t.device == *device) {
+                return Err(TxnError::UnfinishedTransaction {
+                    device: device.clone(),
+                    transaction: t.id,
+                    commit: t.commit,
+                });
+            }
+        }
+        crate::participant::check_externals_in_sync(&external_lines, ctx.settings.prepare_timeout)
+            .await?;
         let mut markers_set = Vec::new();
-        for (pe, _, _, _, _, _) in &lines {
+        for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
             let msg = start_target_message(
                 plan.id,
                 &pe.plan.device,
@@ -1834,7 +1944,12 @@ impl Transaction {
         }
         let mut guard_interruption = TransactionInterruptionGuard {
             id: plan.id,
-            devices: lines.iter().map(|l| l.0.plan.device.clone()).collect(),
+            devices: plan
+                .devices
+                .iter()
+                .filter(|p| !p.plan.is_empty())
+                .map(|p| p.plan.device.clone())
+                .collect(),
             active: true,
         };
         let waiting_confirmation = if let Some(timeout) = plan.confirmed {
@@ -1867,6 +1982,7 @@ impl Transaction {
         } else {
             None
         };
+        let book = crate::participant::ExternalBook::new_value(plan.id);
         let mut prepared_list: Vec<DevicePrepare<C::Session>> = Vec::new();
         let mut abandon_failures = BTreeSet::new();
         let sync_control = Arc::new(
@@ -1875,7 +1991,7 @@ impl Transaction {
                 ctx.settings.parallelism,
             ),
         );
-        let tasks = join_everything(
+        let netconf_tasks = join_everything(
             lines
                 .iter()
                 .map(|(pe, eq, target, copy, schema, settings)| {
@@ -1904,8 +2020,15 @@ impl Transaction {
                   }
                 })
                 .collect(),
-        )
-        .await;
+        );
+        let (tasks, external_outcomes) = tokio::join!(
+            netconf_tasks,
+            crate::participant::prepare_externals(
+                &book,
+                &external_lines,
+                ctx.settings.prepare_timeout
+            )
+        );
         let mut cause: Option<TxnError> = None;
         for ((pe, eq, target, copy, schema, settings), outcome) in lines.iter().zip(tasks) {
             match outcome {
@@ -1962,6 +2085,13 @@ impl Transaction {
                         }
                     }
                 }
+            }
+        }
+        for outcome in external_outcomes {
+            if let Err(error) = outcome
+                && cause.is_none()
+            {
+                cause = Some(error.into_txn_error());
             }
         }
         if cause.is_none() {
@@ -2085,7 +2215,23 @@ impl Transaction {
                     .find_map(|(_, outcome)| outcome.err());
             }
         }
+        if cause.is_none()
+            && !external_lines.is_empty()
+            && let Err(error) = crate::participant::commit_externals(
+                &book,
+                &external_lines,
+                ctx.settings.decision_timeout,
+            )
+            .await
+        {
+            cause = Some(error.into_txn_error());
+        }
         if let Some(cause) = cause {
+            for device in
+                crate::participant::rollback_externals(&book, ctx.settings.prepare_timeout).await
+            {
+                abandon_failures.insert(device);
+            }
             for (pe, eq, target, copy, schema, settings, ready) in prepared_list {
                 let params = DeviceParameters {
                     device: &eq,
@@ -2183,7 +2329,14 @@ impl Transaction {
             });
             sent.insert(pe.plan.device.clone(), ready.sent.clone());
         }
-        for (key, bytes) in &plan.annexes {
+        let (external_changes, external_annexes) =
+            crate::participant::external_changes(&book, &external_lines)?;
+        changes.extend(external_changes);
+        let mut annexes = plan.annexes.clone();
+        for (key, bytes) in external_annexes {
+            annexes.entry(key).or_insert(Some(bytes));
+        }
+        for (key, bytes) in &annexes {
             changes.push(DeviceChange::Annex {
                 key: key.clone(),
                 bytes: bytes.clone(),
@@ -2238,6 +2391,7 @@ impl Transaction {
                     }
                 };
                 if !cause.copy_certainly_unchanged() {
+                    book.release();
                     for (_, _, _, _, _, _, ready) in prepared_list {
                         let _ = ready.session.close().await;
                     }
@@ -2257,6 +2411,10 @@ impl Transaction {
                     return Err(cause);
                 }
                 let mut failed_items = BTreeSet::new();
+                failed_items.extend(
+                    crate::participant::rollback_externals(&book, ctx.settings.prepare_timeout)
+                        .await,
+                );
                 for (pe, eq, target, mut copy, schema, settings, ready) in prepared_list {
                     let reading_invalid = read_current_copy_or_keep(
                         ctx.store.read_config(&pe.plan.device, &schema),
@@ -2321,6 +2479,7 @@ impl Transaction {
             }
             let _ = ready.session.close().await;
         }
+        book.release();
         let outcome = TransactionResult::WasApplied { version };
         span_root.in_scope(|| drop(_guard));
         guard_interruption.active = false;
@@ -2752,6 +2911,45 @@ pub async fn resume_transactions<C: Connector>(
                     continue;
                 }
             };
+            // A device managed by an adapter has no NETCONF session: read it through its participant
+            // and never guess (J11 contract, section 8.2.3).
+            if let Some(participant) = ctx
+                .participants
+                .as_ref()
+                .and_then(|registry| registry.participant_for(&t.device))
+            {
+                let mut keys = std::collections::BTreeSet::new();
+                keys.insert(t.device.clone());
+                let _guard = match ctx
+                    .locks
+                    .acquire(&keys, id, ctx.settings.lock_timeout)
+                    .await
+                {
+                    Ok(g) => g,
+                    Err(_) => {
+                        results.push((t.device, IssueResumption::ToResolve));
+                        continue;
+                    }
+                };
+                if external_device_is_unchanged(ctx.store, &*participant, &t.device, &schema).await
+                {
+                    let no = ctx
+                        .store
+                        .validate_commit(NewCommit {
+                            author: author.to_owned(),
+                            message: closure_device_message(id, &t.device, &reason),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
+                        })
+                        .map_err(TxnError::Storage)?;
+                    closures.push(no);
+                    results.push((t.device, IssueResumption::AlreadyCopied));
+                } else {
+                    // Differs, unreadable or no reference: the marker stays open (`sync-from` or acknowledgement).
+                    results.push((t.device, IssueResumption::ToResolve));
+                }
+                continue;
+            }
             let settings = match ctx.provider.settings(&eq) {
                 Ok(r) => r,
                 Err(_) => {
@@ -2876,6 +3074,36 @@ pub async fn resume_transactions<C: Connector>(
         });
     }
     Ok(report)
+}
+
+/// Reads an adapter device back through its participant and tells whether it still equals the
+/// stored state. Fingerprint first (compared with the `adapter/fingerprint/<device>` annex), the
+/// whole configuration (compared with the stored copy) when the adapter has no fingerprint.
+/// Any error, missing reference or difference answers `false`: the device is never written and
+/// never guessed to be fine.
+async fn external_device_is_unchanged(
+    store: &Store,
+    participant: &dyn crate::participant::ExternalParticipant,
+    device: &DeviceId,
+    schema: &Arc<YangContext>,
+) -> bool {
+    match participant.read_fingerprint().await {
+        Ok(Some(live)) => {
+            let key = format!("adapter/fingerprint/{device}");
+            matches!(store.read_annex(&key), Ok(Some(stored)) if stored == live.as_bytes())
+        }
+        Ok(None) => {
+            let Ok(Some(live)) = participant.read_config(schema).await else {
+                return false;
+            };
+            let Ok(Some(copy)) = store.read_config(device, schema) else {
+                return false;
+            };
+            nos_devices::drifts::compare(&copy.tree, &live, nos_data::defaults::DefaultMode::Reduce)
+                .is_ok_and(|difference| difference.is_empty())
+        }
+        Err(_) => false,
+    }
 }
 
 fn token_resumption(
@@ -3709,5 +3937,171 @@ mod tests {
             Transaction::new_value().schedule(&ctx, &OptionsTransaction::new_items("alice", "")),
             Err(TxnError::EmptyTransaction)
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests_external_resumption {
+    use super::*;
+    use crate::errors::ExternalTxnError;
+    use crate::participant::{
+        CommitExternal, ExternalParticipant, Guarantee, ParticipantFuture, PreparedExternal,
+    };
+    use nos_data::diff::Difference;
+    use nos_data::tree::DataTree;
+    use nos_store::engine::DeviceChange;
+    use nos_yang::context::ContextBuilder;
+
+    /// Participant that only answers the two read calls; every write call is refused.
+    struct ReadOnly {
+        device: DeviceId,
+        fingerprint: Result<Option<String>, ExternalTxnError>,
+        config: Option<DataTree>,
+    }
+
+    fn refused(device: &DeviceId) -> ExternalTxnError {
+        ExternalTxnError::ExternalOutOfSync {
+            device: device.clone(),
+            reason: "write call".into(),
+        }
+    }
+
+    impl ExternalParticipant for ReadOnly {
+        fn device(&self) -> &DeviceId {
+            &self.device
+        }
+        fn guarantee(&self) -> Guarantee {
+            Guarantee::TwoPhase
+        }
+        fn check_in_sync(&self) -> ParticipantFuture<'_, Result<bool, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _desired: &'a DataTree,
+            _diff: &'a Difference,
+            _dry_run: bool,
+        ) -> ParticipantFuture<'a, Result<PreparedExternal, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn commit<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<CommitExternal, ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn abort<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn revert<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _committed: &'a CommitExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            Box::pin(async { Err(refused(&self.device)) })
+        }
+        fn read_config<'a>(
+            &'a self,
+            _schema: &'a Arc<YangContext>,
+        ) -> ParticipantFuture<'a, Result<Option<DataTree>, ExternalTxnError>> {
+            Box::pin(async { Ok(self.config.clone()) })
+        }
+        fn read_fingerprint(
+            &self,
+        ) -> ParticipantFuture<'_, Result<Option<String>, ExternalTxnError>> {
+            Box::pin(async { self.fingerprint.clone() })
+        }
+    }
+
+    fn store_with_annex(device: &DeviceId, annex: &str) -> Store {
+        let store = Store::in_memory().unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(DeviceChange::Annex {
+            key: format!("adapter/fingerprint/{device}"),
+            bytes: Some(annex.as_bytes().to_vec()),
+        })
+        .unwrap();
+        tx.validate("alice".to_owned(), "annex".to_owned(), Timestamp(1))
+            .unwrap();
+        store
+    }
+
+    fn participant(
+        device: &DeviceId,
+        fingerprint: Result<Option<String>, ExternalTxnError>,
+    ) -> ReadOnly {
+        ReadOnly {
+            device: device.clone(),
+            fingerprint,
+            config: None,
+        }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_is_resolved_only_when_its_fingerprint_equals_the_stored_one() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        let store = store_with_annex(&device, "abc");
+        let same = participant(&device, Ok(Some("abc".into())));
+        assert!(external_device_is_unchanged(&store, &same, &device, &schema).await);
+        let other = participant(&device, Ok(Some("abd".into())));
+        assert!(!external_device_is_unchanged(&store, &other, &device, &schema).await);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_is_never_guessed_without_reference_or_on_error() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        // No stored annex: a fingerprint alone proves nothing.
+        let empty = Store::in_memory().unwrap();
+        let fingerprint = participant(&device, Ok(Some("abc".into())));
+        assert!(!external_device_is_unchanged(&empty, &fingerprint, &device, &schema).await);
+        // Read failure.
+        let store = store_with_annex(&device, "abc");
+        let failing = participant(&device, Err(refused(&device)));
+        assert!(!external_device_is_unchanged(&store, &failing, &device, &schema).await);
+        // No fingerprint and no readable configuration.
+        let blind = participant(&device, Ok(None));
+        assert!(!external_device_is_unchanged(&store, &blind, &device, &schema).await);
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[tokio::test]
+    async fn external_device_without_fingerprint_is_compared_with_the_stored_copy() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("ext").unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(DeviceChange::Record {
+            device: device.clone(),
+            record: Some(b"record".to_vec()),
+        })
+        .unwrap();
+        tx.add(DeviceChange::Config {
+            device: device.clone(),
+            base: None,
+            difference: nos_data::diff::diff(
+                &DataTree::new(Arc::clone(&schema)),
+                &DataTree::new(Arc::clone(&schema)),
+            )
+            .unwrap(),
+        })
+        .unwrap();
+        tx.validate("alice".to_owned(), "copy".to_owned(), Timestamp(1))
+            .unwrap();
+        let live = ReadOnly {
+            device: device.clone(),
+            fingerprint: Ok(None),
+            config: Some(DataTree::new(Arc::clone(&schema))),
+        };
+        assert!(external_device_is_unchanged(&store, &live, &device, &schema).await);
     }
 }

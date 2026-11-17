@@ -1,0 +1,41 @@
+NOS-TEST-TYPES-MIB DEFINITIONS ::= BEGIN
+
+-- Invented module of textual conventions for the NOS SNMP converter tests.
+-- It describes a project-authored synthetic model.
+
+IMPORTS
+    MODULE-IDENTITY, Integer32, experimental
+        FROM SNMPv2-SMI
+    TEXTUAL-CONVENTION
+        FROM SNMPv2-TC;
+
+nosTestTypes MODULE-IDENTITY
+    LAST-UPDATED "202611170000Z"
+    ORGANIZATION "NOS project (test)"
+    CONTACT-INFO "none"
+    DESCRIPTION  "Invented textual conventions for tests."
+    ::= { experimental 99997 }
+
+NosTestName ::= TEXTUAL-CONVENTION
+    DISPLAY-HINT "32a"
+    STATUS       current
+    DESCRIPTION  "A short name."
+    SYNTAX       OCTET STRING (SIZE (1..32))
+
+NosTestState ::= TEXTUAL-CONVENTION
+    STATUS       current
+    DESCRIPTION  "State of a port."
+    SYNTAX       INTEGER { idle(1), busy(2), failed(3) }
+
+NosTestFlags ::= TEXTUAL-CONVENTION
+    STATUS       current
+    DESCRIPTION  "Option flags."
+    SYNTAX       BITS { red(0), green(1), blue(2) }
+
+NosTestPercent ::= TEXTUAL-CONVENTION
+    DISPLAY-HINT "d-2"
+    STATUS       current
+    DESCRIPTION  "A percentage with two decimals."
+    SYNTAX       Integer32 (0..10000)
+
+END

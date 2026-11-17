@@ -1,0 +1,11 @@
+name: example-system
+version: 0.1.0
+protocol: nos.adapter.v1
+runtime:
+  type: process
+  executable: bin/nos-example-adapter
+yang_dir: yang
+settings_schema:
+  initial_hostname:
+    type: string
+    required: false

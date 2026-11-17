@@ -2,12 +2,12 @@ module example-cfs-vlan {
   yang-version 1.1;
   namespace "urn:example:cfs-vlan";
   prefix cfs;
-  import tailf-ncs { prefix ncs; }
+  import nos-services-stub { prefix nss; }
   description "Invented customer-facing service model (top node).";
 
   list vlan-cfs {
     key "name";
-    ncs:servicepoint "vlan-cfs-p1";
+    nss:servicepoint "vlan-cfs-p1";
     leaf name { type string; }
     leaf vlan-id { type uint32; }
     list endpoint {

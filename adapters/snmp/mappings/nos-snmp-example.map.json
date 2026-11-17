@@ -1,0 +1,113 @@
+{
+  "format": 1,
+  "mib": "NOS-SNMP-EXAMPLE-MIB",
+  "yang_module": "nos-snmp-example",
+  "nodes": [
+    {
+      "path": "/nos-snmp-example:example-objects",
+      "kind": "scalars",
+      "oid": "1.3.6.1.3.99999.1",
+      "columns": [
+        {
+          "leaf": "example-host-name",
+          "oid": "1.3.6.1.3.99999.1.1",
+          "smi_type": "DisplayString",
+          "access": "read-write",
+          "sensitive": false
+        },
+        {
+          "leaf": "example-location",
+          "oid": "1.3.6.1.3.99999.1.2",
+          "smi_type": "DisplayString",
+          "access": "read-write",
+          "sensitive": false
+        }
+      ]
+    },
+    {
+      "path": "/nos-snmp-example:example-objects/example-if-entry",
+      "kind": "table",
+      "oid": "1.3.6.1.3.99999.1.3.1",
+      "index": [
+        "example-if-index"
+      ],
+      "rowstatus": "1.3.6.1.3.99999.1.3.1.5",
+      "columns": [
+        {
+          "leaf": "example-if-index",
+          "oid": "1.3.6.1.3.99999.1.3.1.1",
+          "smi_type": "Integer32",
+          "access": "not-accessible",
+          "sensitive": false
+        },
+        {
+          "leaf": "example-if-name",
+          "oid": "1.3.6.1.3.99999.1.3.1.2",
+          "smi_type": "DisplayString",
+          "access": "read-create",
+          "sensitive": false
+        },
+        {
+          "leaf": "example-if-mtu",
+          "oid": "1.3.6.1.3.99999.1.3.1.3",
+          "smi_type": "Integer32",
+          "access": "read-create",
+          "sensitive": false
+        },
+        {
+          "leaf": "example-if-admin",
+          "oid": "1.3.6.1.3.99999.1.3.1.4",
+          "smi_type": "INTEGER",
+          "access": "read-create",
+          "sensitive": false,
+          "enum": {
+            "up": 1,
+            "down": 2
+          }
+        },
+        {
+          "leaf": "example-if-row-status",
+          "oid": "1.3.6.1.3.99999.1.3.1.5",
+          "smi_type": "RowStatus",
+          "access": "read-create",
+          "sensitive": false,
+          "enum": {
+            "active": 1,
+            "notInService": 2,
+            "notReady": 3,
+            "createAndGo": 4,
+            "createAndWait": 5,
+            "destroy": 6
+          }
+        },
+        {
+          "leaf": "example-if-secret",
+          "oid": "1.3.6.1.3.99999.1.3.1.6",
+          "smi_type": "OCTET STRING",
+          "access": "read-create",
+          "sensitive": true
+        },
+        {
+          "leaf": "example-if-in-octets",
+          "oid": "1.3.6.1.3.99999.1.3.1.7",
+          "smi_type": "Counter64",
+          "access": "read-only",
+          "sensitive": false,
+          "state": true
+        }
+      ]
+    }
+  ],
+  "notifications": [
+    {
+      "name": "example-link-change",
+      "oid": "1.3.6.1.3.99999.2.1",
+      "kind": "event",
+      "severity": "indeterminate",
+      "payload": [
+        "1.3.6.1.3.99999.1.3.1.2",
+        "1.3.6.1.3.99999.1.3.1.4"
+      ]
+    }
+  ]
+}
