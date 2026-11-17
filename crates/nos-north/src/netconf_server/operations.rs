@@ -54,6 +54,7 @@ use nos_data::xpath::{Expression, Prefixes, XPathContext};
 use nos_txn::plan::ModificationTarget;
 use quick_xml::{Reader, events::Event};
 
+use super::lsa;
 use super::session::{FutureRpc, InfoSession, RpcProcessing};
 use crate::errors::{ErrorLabel, ErrorType, NorthError};
 use crate::tls::{Datastore, ListenersContext, NorthCommitOptions, NorthboundModification};
@@ -1816,7 +1817,7 @@ fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store
 /// use nos_north::netconf_server::operations::capabilities_announced;
 ///
 /// let c = capabilities_announced("42");
-/// assert_eq!(c.len(), 12);
+/// assert_eq!(c.len(), 13);
 /// assert!(c.iter().all(|u| !u.contains(":url") && !u.contains(":startup")));
 /// ```
 pub fn capabilities_announced(content_id: &str) -> Vec<String> {
@@ -1836,6 +1837,7 @@ pub fn capabilities_announced(content_id: &str) -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect();
+    capabilities.push(lsa::CAPABILITY.to_owned());
     capabilities.push(format!(
         "urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-04&content-id={content_id}"
     ));
@@ -1941,6 +1943,9 @@ impl OperationsNetconf {
                 continue;
             }
             schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>", escape(&m.name), escape(&rev), escape(&m.namespace)));
+        }
+        if seen.insert((lsa::MODULE.to_owned(), lsa::REVISION.to_owned())) {
+            schemas.push_str(&format!("<schema><identifier>{}</identifier><version>{}</version><format>yang</format><namespace>{}</namespace><location>NETCONF</location></schema>", lsa::MODULE, lsa::REVISION, lsa::NAMESPACE));
         }
         schemas
     }
@@ -2578,19 +2583,54 @@ impl OperationsNetconf {
                         vec![],
                     ));
                 }
-                let yang = core.source_module(identifier, version.as_deref()).await?;
+                let served_here = identifier == lsa::MODULE
+                    && version.as_deref().is_none_or(|v| v == lsa::REVISION);
+                let yang = if served_here {
+                    lsa::YANG.to_owned()
+                } else {
+                    core.source_module(identifier, version.as_deref()).await?
+                };
                 Ok(format!(
                     "<data xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">{}</data>",
                     escape(&yang)
                 ))
             }
-            OperationNetconf::Yang { .. } => Err(protocole(
+            OperationNetconf::Yang { xml } => self.execute_yang(identity, xml).await,
+        }
+    }
+
+    /// RPC defined by a YANG module: only the `nos-lsa` module is served here.
+    async fn execute_yang(
+        &self,
+        identity: &crate::tls::Identity,
+        xml: &XmlText,
+    ) -> Result<String, NorthError> {
+        let (name, attrs, children, _) = read_xml(xml.0.as_bytes())?;
+        let in_module = attrs.iter().any(|(key, value)| {
+            (key == "xmlns" || key.starts_with("xmlns:")) && value.as_ref() == lsa::NAMESPACE
+        });
+        let fields: Vec<(String, String)> = children
+            .iter()
+            .map(|child| (child.name.clone(), child.text.clone()))
+            .collect();
+        let parsed = if in_module {
+            lsa::parse(&name, &fields)?
+        } else {
+            None
+        };
+        let Some(rpc) = parsed else {
+            return Err(protocole(
                 ErrorLabel::OperationNotSupported,
                 "RPC YANG non prise en charge",
                 None,
                 vec![],
-            )),
-        }
+            ));
+        };
+        let core = &self.context.core;
+        let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        core.authorize(identity, rpc.access(), &target)
+            .map_err(|_| access_denial())?;
+        lsa::execute(core.as_ref(), identity, rpc).await
     }
 
     fn monitoring_response(&self, filter: &str) -> String {
