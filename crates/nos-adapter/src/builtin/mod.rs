@@ -21,8 +21,11 @@ use crate::package::BuiltinKind;
 ///
 /// let _ = create(BuiltinKind::Cli);
 /// ```
-pub fn create(_kind: BuiltinKind) -> Result<Arc<dyn AdapterBackend>, AdapterError> {
-    Err(AdapterError::NotSupported {
-        operation: "WP1126: builtin::create".to_owned(),
-    })
+pub fn create(kind: BuiltinKind) -> Result<Arc<dyn AdapterBackend>, AdapterError> {
+    match kind {
+        BuiltinKind::Restconf => restconf::create(),
+        BuiltinKind::Cli | BuiltinKind::Tl1 => Err(AdapterError::NotSupported {
+            operation: "WP1126: builtin::create".to_owned(),
+        }),
+    }
 }

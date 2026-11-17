@@ -327,6 +327,15 @@ pub struct YangModuleInfo {
     pub features: Vec<String>,
 }
 
+/// Result of a schema-less RESTCONF read: the JSON body as sent by the server and its `ETag`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestconfRawRead {
+    /// Response body, checked to be valid JSON (not decoded against any YANG schema).
+    pub body: String,
+    /// Value of the `ETag` header, if present.
+    pub etag: Option<String>,
+}
+
 /// RESTCONF SSE event (RFC 8040 section 6 / RFC 8650).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestconfEvent {
@@ -1310,6 +1319,24 @@ impl RestconfClient {
         Ok(root)
     }
 
+    /// Sets the RESTCONF root path explicitly (for example `/restconf`), instead of discovering it.
+    ///
+    /// The root must be an absolute path without query, fragment, space or `..` segment.
+    pub fn set_root(&mut self, root: &str) -> Result<(), RestconfError> {
+        let trimmed = root.trim_end_matches('/');
+        if trimmed.is_empty()
+            || !trimmed.starts_with('/')
+            || trimmed.starts_with("//")
+            || trimmed.chars().any(|c| c.is_control() || c == ' ')
+            || trimmed.contains(['?', '#'])
+            || trimmed.split('/').any(|segment| segment == "..")
+        {
+            return Err(invalid_input("invalid RESTCONF root"));
+        }
+        self.root_path = Some(trimmed.to_owned());
+        Ok(())
+    }
+
     fn root_from_host_meta(&self, document: &str) -> Result<String, RestconfError> {
         let href = document
             .split('<')
@@ -1393,6 +1420,45 @@ impl RestconfClient {
             Scope::All,
         )
         .await
+    }
+
+    /// Reads data at `path` without any YANG schema (`content=config` unless the query says
+    /// otherwise) and returns the JSON body as received, with the `ETag`.
+    ///
+    /// `path` is a RESTCONF data resource identifier relative to `{+restconf}/data/`; an empty
+    /// path reads the whole datastore. The body must be valid JSON and respects the configured
+    /// size limit.
+    pub async fn get_raw(
+        &self,
+        path: &str,
+        query: RestconfQuery,
+    ) -> Result<RestconfRawRead, RestconfError> {
+        let content = match query.content.unwrap_or(RestconfContentQuery::Config) {
+            RestconfContentQuery::All => "all",
+            RestconfContentQuery::Config => "config",
+            RestconfContentQuery::NonConfig => "nonconfig",
+        };
+        let mut params: Vec<(&str, String)> = vec![("content", content.to_owned())];
+        if let Some(depth) = query.depth {
+            params.push(("depth", depth.to_string()));
+        }
+        if let Some(fields) = &query.fields {
+            params.push(("fields", fields.clone()));
+        }
+        let target = self.data_target(path, &params)?;
+        let call = Self::data_call("get", Method::GET, target, path);
+        let reply = self.send(&call).await?;
+        if reply.body.is_empty() {
+            return Err(invalid_input("the response has no body"));
+        }
+        serde_json::from_slice::<Value>(&reply.body)
+            .map_err(|_| invalid_input("the response is not valid JSON"))?;
+        let body = String::from_utf8(reply.body)
+            .map_err(|_| invalid_input("the response is not valid UTF-8"))?;
+        Ok(RestconfRawRead {
+            body,
+            etag: reply.etag,
+        })
     }
 
     async fn read(
@@ -1559,7 +1625,9 @@ impl RestconfClient {
         Ok(last)
     }
 
-    async fn supports_yang_patch(&self) -> bool {
+    /// Tells whether the server announces `application/yang-patch+json` in `Accept-Patch`
+    /// (answer cached per client; `false` when the probe fails).
+    pub async fn supports_yang_patch(&self) -> bool {
         let cached = self.yang_patch.lock().ok().and_then(|guard| *guard);
         if let Some(known) = cached {
             return known;
