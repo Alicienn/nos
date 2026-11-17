@@ -2,7 +2,8 @@
 
 Usage : tests_en_attente.py [--racine <dossier>]
 
-Pour chaque WP de code `X` de agentwork/packages/ qui a un paquet `XT` : si agentwork/reports/<x>t.md existe et
+Pour chaque WP de code `X` de agentwork/packages/ qui a un paquet de tests (`XT`, ou un paquet `…T` de ses
+dépendances qui possède les fichiers de ses `locked_tests`) : si le rapport de ce paquet de tests existe et
 agentwork/reports/<x>.md n'existe pas, les `locked_tests` de `X` sont en attente. La liste (un chemin par ligne) est
 écrite dans outils/ci/tests_en_attente.txt (ignoré par git). Le dossier de travail par défaut est le dossier courant.
 """
@@ -46,13 +47,27 @@ def calculer(racine: str) -> List[str]:
         ids[ident.upper()] = os.path.join(paquets, f)
     attente: List[str] = []
     for ident in sorted(ids):
-        if ident.endswith("T") or (ident + "T") not in ids:
-            continue
-        x = ident.lower()
-        if not os.path.isfile(os.path.join(rapports, x + "t.md")) or os.path.isfile(os.path.join(rapports, x + ".md")):
+        if ident.endswith("T"):
             continue
         with open(ids[ident], encoding="utf-8") as f:
             meta, _ = specs.parse_frontmatter(f.read())
+        # Paquets de tests de X : `XT` s'il existe, sinon les paquets `…T` de ses dépendances qui écrivent les
+        # fichiers de ses `locked_tests` (J10 : WP1002T écrit les tests de WP1003).
+        verrous = {specs.normalize_rel(t) for t in meta.get("locked_tests", []) if t}
+        paquets_t = [ident + "T"] if (ident + "T") in ids else []
+        for dep in meta.get("depends", []) or []:
+            dep = str(dep).upper()
+            if dep.endswith("T") and dep in ids and dep not in paquets_t:
+                with open(ids[dep], encoding="utf-8") as g:
+                    meta_t, _ = specs.parse_frontmatter(g.read())
+                if verrous & {specs.normalize_rel(o) for o in meta_t.get("owns", []) if o}:
+                    paquets_t.append(dep)
+        if not paquets_t:
+            continue
+        x = ident.lower()
+        t_fait = any(os.path.isfile(os.path.join(rapports, p.lower() + ".md")) for p in paquets_t)
+        if not t_fait or os.path.isfile(os.path.join(rapports, x + ".md")):
+            continue
         for t in meta.get("locked_tests", []):
             t = specs.normalize_rel(t)
             if t and t not in attente:
