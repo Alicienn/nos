@@ -44,12 +44,9 @@ fn ok_or_panic<T, E: std::fmt::Display>(res: Result<T, E>, msg: &str) -> T {
 fn bench_ctx() -> Arc<YangContext> {
     let builder = ok_or_panic(
         ContextBuilder::new().add_module_text(YANG_BENCH, FormatSource::Yang),
-        "chargement du modèle YANG de banc",
+        "loading bench YANG model",
     );
-    let ctx = ok_or_panic(
-        builder.compile(),
-        "compilation du contexte YANG pour le banc",
-    );
+    let ctx = ok_or_panic(builder.compile(), "compiling YANG context for the bench");
     Arc::new(ctx)
 }
 
@@ -67,7 +64,7 @@ fn prepare_trees_50k(modify_1pc: bool) -> (DataTree, DataTree) {
         );
         ok_or_panic(
             a.define_leaf(&child_id, DataValue::Uint32(i)),
-            "définition de feuille dans l'arbre",
+            "leaf definition in the tree",
         );
     }
 
@@ -81,7 +78,7 @@ fn prepare_trees_50k(modify_1pc: bool) -> (DataTree, DataTree) {
             );
             ok_or_panic(
                 b.define_leaf(&child_value, DataValue::Uint32(i + 1_000_000)),
-                "modification de feuille",
+                "leaf change",
             );
         }
     }
@@ -97,11 +94,11 @@ fn prepare_user_trees_10k() -> (DataTree, DataTree) {
     for i in 0..10_000u32 {
         let cur_path = ok_or_panic(
             DataPath::parse(&format!("/b-diff:racine/regle[seq='{i}']")),
-            "chemin de règle valide",
+            "valid rule path",
         );
         ok_or_panic(
             a.place(&cur_path, Position::Last),
-            "placement en dernier dans la liste",
+            "placement last in the list",
         );
     }
 
@@ -111,12 +108,9 @@ fn prepare_user_trees_10k() -> (DataTree, DataTree) {
         let seq = 5000 + i * 100;
         let cur_path = ok_or_panic(
             DataPath::parse(&format!("/b-diff:racine/regle[seq='{seq}']")),
-            "chemin de déplacement valide",
+            "valid move path",
         );
-        ok_or_panic(
-            b.place(&cur_path, Position::First),
-            "déplacement en premier",
-        );
+        ok_or_panic(b.place(&cur_path, Position::First), "move first");
     }
 
     (a, b)
@@ -125,16 +119,16 @@ fn prepare_user_trees_10k() -> (DataTree, DataTree) {
 fn identical_items_50k(c: &mut Criterion) {
     let (a, b) = prepare_trees_50k(false);
     // Verification outside the measured loop.
-    let d = ok_or_panic(diff(&a, &b), "diff de configs identiques");
+    let d = ok_or_panic(diff(&a, &b), "diff of identical configs");
     assert!(
         d.is_empty(),
-        "deux arbres égaux doivent donner une différence vide"
+        "two equal trees must give an empty difference"
     );
     c.bench_function("identiques_50k", |bencher| {
         bencher.iter(|| {
             let d = ok_or_panic(
                 diff(black_box(&a), black_box(&b)),
-                "diff de configs identiques",
+                "diff of identical configs",
             );
             black_box(d);
         });
@@ -144,14 +138,14 @@ fn identical_items_50k(c: &mut Criterion) {
 fn modified_1pc_50k(c: &mut Criterion) {
     let (a, b) = prepare_trees_50k(true);
     // Verification outside the measured loop: 500 modified leaves, nothing else.
-    let d = ok_or_panic(diff(&a, &b), "diff de configs modifiées de 1%");
+    let d = ok_or_panic(diff(&a, &b), "diff of configs changed by 1%");
     assert_eq!(d.summary().modifies, 500);
     assert_eq!(d.changes().len(), 500);
     c.bench_function("modifie_1pc_50k", |bencher| {
         bencher.iter(|| {
             let d = ok_or_panic(
                 diff(black_box(&a), black_box(&b)),
-                "diff de configs modifiées de 1%",
+                "diff of configs changed by 1%",
             );
             black_box(d);
         });
@@ -160,16 +154,16 @@ fn modified_1pc_50k(c: &mut Criterion) {
 
 fn apply_50k(c: &mut Criterion) {
     let (a, b) = prepare_trees_50k(true);
-    let d = ok_or_panic(diff(&a, &b), "calcul du diff de 1%");
+    let d = ok_or_panic(diff(&a, &b), "computing diff of 1%");
     // Verification outside the measured loop: applying the difference to A yields B (I7).
     let mut verified = a.clone();
-    ok_or_panic(apply(&mut verified, &d), "appliquer doit rendre Ok");
-    assert_eq!(verified, b, "l'application du diff doit donner b");
+    ok_or_panic(apply(&mut verified, &d), "apply must return Ok");
+    assert_eq!(verified, b, "applying the diff must yield b");
     c.bench_function("appliquer_50k", |bencher| {
         bencher.iter_batched(
             || a.clone(),
             |mut tree| {
-                ok_or_panic(apply(&mut tree, black_box(&d)), "appliquer doit rendre Ok");
+                ok_or_panic(apply(&mut tree, black_box(&d)), "apply must return Ok");
                 black_box(tree);
             },
             BatchSize::SmallInput,
@@ -180,18 +174,15 @@ fn apply_50k(c: &mut Criterion) {
 fn order_user_10k(c: &mut Criterion) {
     let (a, b) = prepare_user_trees_10k();
     // Verification outside the measured loop: 10 moved entries (I10), and I7.
-    let d = ok_or_panic(diff(&a, &b), "diff sur liste utilisateur");
+    let d = ok_or_panic(diff(&a, &b), "diff on user list");
     assert_eq!(d.summary().moved, 10);
     assert_eq!(d.changes().len(), 10);
     let mut verified = a.clone();
-    ok_or_panic(apply(&mut verified, &d), "appliquer sur liste utilisateur");
+    ok_or_panic(apply(&mut verified, &d), "apply on user list");
     assert_eq!(verified, b);
     c.bench_function("ordre_utilisateur_10k", |bencher| {
         bencher.iter(|| {
-            let d = ok_or_panic(
-                diff(black_box(&a), black_box(&b)),
-                "diff sur liste utilisateur",
-            );
+            let d = ok_or_panic(diff(black_box(&a), black_box(&b)), "diff on user list");
             black_box(d);
         });
     });

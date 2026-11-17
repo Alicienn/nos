@@ -86,7 +86,7 @@ fn paths_text(paths: &[DataPath]) -> String {
 pub enum StorageError {
     /// File-system error (open, create, read).
     /// `path` is the path as the caller gave it.
-    #[error("erreur d'entrée-sortie sur {} : {message}", .path.display())]
+    #[error("I/O error on {}: {message}", .path.display())]
     Io {
         /// File concerned.
         path: PathBuf,
@@ -95,14 +95,14 @@ pub enum StorageError {
     },
 
     /// Error of the `redb` engine, translated to text (no type of `redb` leaves the contract).
-    #[error("erreur du moteur de stockage : {message}")]
+    #[error("storage engine error: {message}")]
     Engine {
         /// Engine message, in plain text.
         message: String,
     },
 
     /// Bytes read from disk do not respect the storage format.
-    #[error("stockage corrompu (table {table}, clé {key}) : {reason}")]
+    #[error("corrupted storage (table {table}, key {key}): {reason}")]
     Corrupted {
         /// Table name (`log`, `configs`, `records`, `meta`, `versions`).
         table: String,
@@ -115,7 +115,7 @@ pub enum StorageError {
 
     /// The file's format version is not the one this code knows how to read.
     #[error(
-        "format de stockage inconnu : version {found_entry} trouvée, version {expected_value} attendue"
+        "unknown storage format: found version {found_entry}, expected version {expected_value}"
     )]
     UnknownFormat {
         /// Version written in the file.
@@ -127,7 +127,7 @@ pub enum StorageError {
     /// Optimistic concurrency: the device's config is
     /// no longer at the version the commit relied on.
     #[error(
-        "équipement {device} : base obsolète (le commit s'appuie sur la version {}, la config est à la version {})",
+        "device {device}: stale base (the commit relies on version {}, the config is at version {})",
         version_text(.expected_value),
         version_text(.present)
     )]
@@ -141,14 +141,14 @@ pub enum StorageError {
     },
 
     /// A config change targets a device that has no inventory record.
-    #[error("équipement {device} : inconnu du stockage (aucune fiche d'inventaire)")]
+    #[error("device {device}: unknown to storage (no inventory record)")]
     UnknownDevice {
         /// Device concerned.
         device: DeviceId,
     },
 
     /// The requested commit number does not exist in the log.
-    #[error("le commit {number_value} n'existe pas dans le journal")]
+    #[error("commit {number_value} does not exist in the log")]
     UnknownCommit {
         /// Requested number.
         number_value: CommitNumber,
@@ -157,7 +157,7 @@ pub enum StorageError {
     /// The stored config was written with a different YANG model set than the one requested.
     /// The caller converts with `nos_data::validation::revalidate_in`.
     #[error(
-        "équipement {device} : schéma incompatible (config enregistrée avec l'empreinte {stored}, schéma demandé {requested})"
+        "device {device}: incompatible schema (config saved with fingerprint {stored}, requested schema {requested})"
     )]
     SchemaIncompatible {
         /// Device concerned.
@@ -170,14 +170,14 @@ pub enum StorageError {
 
     /// A schema needed to decode a log entry was not provided by the
     /// `SchemasProvider`.
-    #[error("schéma absent : aucun contexte YANG disponible pour l'empreinte {fingerprint}")]
+    #[error("schema missing: no YANG context available for fingerprint {fingerprint}")]
     SchemaAbsent {
         /// Requested fingerprint.
         fingerprint: SchemaFingerprint,
     },
 
     /// An identifier (device, commit author…) does not respect the contract rules.
-    #[error("identifiant invalide {value:?} : {reason}")]
+    #[error("invalid identifier {value:?}: {reason}")]
     InvalidIdentifier {
         /// Refused value, as received.
         value: String,
@@ -186,20 +186,20 @@ pub enum StorageError {
     },
 
     /// The disk is full, or a value to write exceeds the format's maximum size (`u32::MAX` bytes for a record body, a field or a record).
-    #[error("espace insuffisant : {message}")]
+    #[error("insufficient space: {message}")]
     InsufficientSpace {
         /// Explanation in plain text.
         message: String,
     },
 
     /// An operation of `nos-data` (applying a diff, decoding a tree) failed.
-    #[error("erreur sur les données : {0}")]
+    #[error("data error: {0}")]
     Data(#[from] DataError),
     /// (J2) A prepared rollback is no longer applicable: since preparation, a
     /// branch that the rollback's diff touches has changed in the device's
     /// config. Writes to other branches do **not** cause this conflict.
     #[error(
-        "équipement {device} : conflit de version (le retour a été préparé sur la version {expected_value}, la config est à la version {found_entry}) ; branches modifiées entre-temps : {}",
+        "device {device}: version conflict (the rollback was prepared on version {expected_value}, the config is at version {found_entry}); branches modified in the meantime: {}",
         paths_text(.branches)
     )]
     VersionConflict {
@@ -217,7 +217,7 @@ pub enum StorageError {
     /// (J2) A device named explicitly cannot be brought back to the target version (no
     /// config at that version, removed since, or no config today). A device selected by
     /// the scope `All` is never an error: it is listed under the ignored ones.
-    #[error("équipement {device} : retour impossible ({reason})")]
+    #[error("device {device}: rollback impossible ({reason})")]
     RollbackImpossible {
         /// Device concerned.
         device: DeviceId,
@@ -226,7 +226,7 @@ pub enum StorageError {
     },
 
     /// (J2) Time interval reversed: `since` is strictly after `until`.
-    #[error("intervalle de temps invalide : depuis {since} est après jusqu'à {until}")]
+    #[error("invalid time range: from {since} is after until {until}")]
     InstantInvalid {
         /// Requested lower bound.
         since: Timestamp,
@@ -237,7 +237,7 @@ pub enum StorageError {
     /// (J2) A data path does not resolve in the schema (unknown
     /// name, missing keys, list without predicate…), or, for a
     /// path's history, is not normalized (a step without module).
-    #[error("chemin invalide {path} : {reason}")]
+    #[error("invalid path {path}: {reason}")]
     InvalidPath {
         /// Path refused, as received.
         path: DataPath,
@@ -247,7 +247,7 @@ pub enum StorageError {
 
     /// (J2) The given text is not a branch fingerprint:
     /// exactly 64 hexadecimal digits are required.
-    #[error("empreinte de branche {text:?} invalide : {reason}")]
+    #[error("invalid branch fingerprint {text:?}: {reason}")]
     UnknownFingerprintFormat {
         /// Text refused, as received.
         text: String,
@@ -256,16 +256,16 @@ pub enum StorageError {
     },
 
     /// The local node is not the leader; the known address is provided if available.
-    #[error("écriture refusée : ce nœud n'est pas meneur (meneur connu : {known_leader:?})")]
+    #[error("write denied: this node is not the leader (known leader: {known_leader:?})")]
     LeaderStep {
         /// Address of the leader known locally, if available.
         known_leader: Option<String>,
     },
     /// The majority required for a Raft decision is not reachable before the deadline.
-    #[error("quorum Raft perdu : la majorité n'a pas répondu dans le délai prévu")]
+    #[error("Raft quorum lost: the majority did not answer within the expected time")]
     QuorumLost,
     /// The local term is older than the one announced by the peer.
-    #[error("mandat Raft obsolète : mandat local {local_term}, mandat du pair {paired_term}")]
+    #[error("stale Raft term: local term {local_term}, peer term {paired_term}")]
     ObsoleteTerm {
         /// Term kept locally.
         local_term: u64,
@@ -273,13 +273,13 @@ pub enum StorageError {
         paired_term: u64,
     },
     /// A received snapshot does not match the expected daily stream.
-    #[error("instantané Raft invalide : {reason}")]
+    #[error("invalid Raft snapshot: {reason}")]
     SnapshotInvalid {
         /// Check that failed.
         reason: String,
     },
     /// A peer was refused before its admission to the cluster.
-    #[error("pair {pair} refusé : {reason}")]
+    #[error("peer {pair} rejected: {reason}")]
     PairRefused {
         /// Address or name of the refused peer.
         pair: String,
@@ -287,7 +287,7 @@ pub enum StorageError {
         reason: String,
     },
     /// The peers share no supported protocol version.
-    #[error("versions de protocole incompatibles : locale {local}, distante {remote}")]
+    #[error("incompatible protocol versions: local {local}, remote {remote}")]
     ProtocolVersion {
         /// Maximum local version announced.
         local: u16,
@@ -295,29 +295,29 @@ pub enum StorageError {
         remote: u16,
     },
     /// A cluster creation was requested while a log already exists.
-    #[error("une grappe existe déjà dans le journal Raft local")]
+    #[error("a cluster already exists in the local Raft log")]
     ExistingCluster,
     /// A start was requested without a log nor a leader invitation.
-    #[error("aucune grappe Raft connue pour ce nœud")]
+    #[error("no known Raft cluster for this node")]
     UnknownCluster,
     /// The requested node identifier is not among the known members.
-    #[error("nœud Raft inconnu : {id}")]
+    #[error("unknown Raft node: {id}")]
     NodeUnknown {
         /// Identifier not among the known members.
         id: u64,
     },
     /// The membership operation does not respect quorum or state rules.
-    #[error("adhésion à la grappe refusée : {reason}")]
+    #[error("cluster membership refused: {reason}")]
     JoinRefused {
         /// Admission rule not satisfied.
         reason: String,
     },
     /// A write was refused during administered read-only mode.
-    #[error("écriture refusée : le magasin est en lecture seule")]
+    #[error("write denied: the store is read-only")]
     ReadOnly,
     /// The current auxiliary version does not match the expected version.
     #[error(
-        "conflit auxiliaire dans {space}/{key} : version attendue {expected_value:?}, trouvée {found_entry:?}"
+        "auxiliary conflict in {space}/{key}: expected version {expected_value:?}, found {found_entry:?}"
     )]
     WithConflict {
         /// Key space concerned.
@@ -330,19 +330,19 @@ pub enum StorageError {
         found_entry: Option<u64>,
     },
     /// The new schema does not allow the migration of all targeted configurations.
-    #[error("migration de schéma incompatible : {problems:?}")]
+    #[error("incompatible schema migration: {problems:?}")]
     MigrationIncompatible {
         /// Conversion problems that block startup.
         problems: Vec<MigrationProblem>,
     },
     /// A migration in progress was interrupted by a storage failure.
-    #[error("migration interrompue pendant l'application d'un lot")]
+    #[error("migration interrupted while applying a batch")]
     MigrationInterrupted,
     /// A second migration was started while another is active.
-    #[error("une migration est déjà en cours")]
+    #[error("a migration is already in progress")]
     MigrationInProgress,
     /// No persistent migration state was found.
-    #[error("aucune migration persistante n'est connue")]
+    #[error("no persistent migration is known")]
     MigrationUnknown,
 }
 
@@ -376,19 +376,19 @@ pub enum StorageError {
 #[derive(Error)]
 pub enum AuditError {
     /// The log cannot be opened.
-    #[error("ouverture du journal d'audit impossible")]
+    #[error("cannot open audit log")]
     Opening {
         /// Explanation in plain text.
         message: String,
     },
     /// Malformed data (head, identity, event, batch).
-    #[error("audit : format invalide")]
+    #[error("audit: invalid format")]
     InvalidFormat {
         /// Rule not respected.
         reason: String,
     },
     /// Write refused by the store (other than lack of space).
-    #[error("écriture de l'audit impossible")]
+    #[error("unable to write audit log")]
     Write {
         /// Explanation in plain text.
         message: String,
@@ -400,22 +400,22 @@ pub enum AuditError {
         message: String,
     },
     /// A store write is already open in this thread.
-    #[error("audit : écriture déjà ouverte dans ce fil")]
+    #[error("audit: write already open in this thread")]
     Locked,
     /// Read refused by the store.
-    #[error("lecture de l'audit impossible")]
+    #[error("cannot read audit")]
     Read {
         /// Explanation in plain text.
         message: String,
     },
     /// Inconsistent filter.
-    #[error("filtre d'audit invalide")]
+    #[error("invalid audit filter")]
     InvalidFilter {
         /// Rule not respected.
         reason: String,
     },
     /// The chain is broken; `index` is the first compromised entry.
-    #[error("chaîne d'audit altérée à l'entrée {index}")]
+    #[error("audit chain altered at entry {index}")]
     AlteredChain {
         /// First compromised entry.
         index: u64,
@@ -423,19 +423,19 @@ pub enum AuditError {
         reason: String,
     },
     /// The entry does not exist (or has been purged).
-    #[error("entrée d'audit {index} absente")]
+    #[error("audit entry {index} missing")]
     AbsentEntry {
         /// Requested index.
         index: u64,
     },
     /// Encoding impossible.
-    #[error("encodage de l'entrée d'audit impossible")]
+    #[error("cannot encode audit entry")]
     Encoding {
         /// Explanation in plain text.
         reason: String,
     },
     /// An encoded size limit is exceeded; the size is checked before allocation/writing.
-    #[error("limite d'audit dépassée pour {field} (maximum {maximum} octets)")]
+    #[error("audit limit exceeded for {field} (maximum {maximum} bytes)")]
     LimitExceeded {
         /// Data concerned, without including its content.
         field: String,
@@ -443,10 +443,10 @@ pub enum AuditError {
         maximum: usize,
     },
     /// An atomic commit must contain at least one audit event.
-    #[error("commit audité refusé : aucun événement d'audit")]
+    #[error("audited commit refused: no audit event")]
     EmptyBatch,
     /// The audited commit is refused by the store; nothing is written.
-    #[error("commit audité refusé")]
+    #[error("audited commit refused")]
     Storage(StorageError),
 }
 
@@ -498,7 +498,7 @@ impl std::fmt::Debug for AuditError {
 #[derive(Clone, PartialEq, Eq, Error)]
 pub enum GitError {
     /// The directory is not a usable Git repository.
-    #[error("dépôt Git invalide")]
+    #[error("invalid Git repository")]
     InvalidRepository {
         /// Repository directory.
         path: PathBuf,
@@ -506,37 +506,37 @@ pub enum GitError {
         reason: String,
     },
     /// The export branch does not exist in a non-empty repository.
-    #[error("branche Git absente")]
+    #[error("Git branch missing")]
     AbsentBranch {
         /// Branch name.
         branch: String,
     },
     /// Repository error (objects, references).
-    #[error("opération du dépôt Git impossible")]
+    #[error("Git repository operation failed")]
     Repository {
         /// Explanation in plain text.
         message: String,
     },
     /// The branch head is not the last commit written by the export.
-    #[error("conflit sur la branche d'export")]
+    #[error("conflict on export branch")]
     Conflict {
         /// Branch name.
         branch: String,
     },
     /// Writing an object or a reference is impossible.
-    #[error("écriture Git impossible")]
+    #[error("Git write failed")]
     Write {
         /// Explanation in plain text.
         message: String,
     },
     /// A sensitive value is not masked after masking; nothing is written.
-    #[error("secret détecté : export refusé")]
+    #[error("secret detected: export denied")]
     SecretDetected {
         /// Related file concerned (never the value).
         file: String,
     },
     /// Repository read impossible.
-    #[error("lecture Git impossible")]
+    #[error("Git read failed")]
     Read {
         /// Explanation in plain text.
         message: String,
@@ -550,7 +550,7 @@ pub enum GitError {
         reason: String,
     },
     /// XML encoding impossible.
-    #[error("encodage Git impossible")]
+    #[error("cannot encode Git data")]
     Encoding {
         /// Related file concerned.
         file: String,
@@ -558,22 +558,22 @@ pub enum GitError {
         reason: String,
     },
     /// A Git lock (`index.lock`, reference lock) is present; nothing is written.
-    #[error("dépôt Git verrouillé")]
+    #[error("Git repository locked")]
     Locked {
         /// Lock file found.
         path: PathBuf,
     },
     /// The export queue is stopped.
-    #[error("file d'export Git arrêtée")]
+    #[error("Git export queue stopped")]
     QueueStopped,
     /// The snapshot source (store) failed.
-    #[error("source des instantanés : {message}")]
+    #[error("snapshot source: {message}")]
     Source {
         /// Explanation in plain text.
         message: String,
     },
     /// A size or count limit was exceeded before allocation or decoding.
-    #[error("limite Git dépassée pour {field} (maximum {maximum})")]
+    #[error("Git limit exceeded for {field} (maximum {maximum})")]
     LimitExceeded {
         /// Data concerned, without including its content.
         field: String,

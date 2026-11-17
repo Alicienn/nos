@@ -870,7 +870,11 @@ defaults_mode: explicit
         let s = bench.launch(&["equipement", "r9", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::UnknownDevice);
         assert!(s.err.contains("r9"), "message : {}", s.err);
-        assert!(s.err.contains("inconnu"), "message : {}", s.err);
+        assert!(
+            s.err.contains("not in the inventory"),
+            "message : {}",
+            s.err
+        );
         assert!(s.out.is_empty());
         assert_eq!(bench.connections(), 0);
     }

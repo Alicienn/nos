@@ -38,7 +38,7 @@ pub fn proposer_profil(
     _options: &OptionsGeneration,
 ) -> Result<ProfilPropose, ConnectionError> {
     Err(ConnectionError::DeniedOperation {
-        reason: "génération de profil non implémentée".to_owned(),
+        reason: "profile generation not implemented".to_owned(),
     })
 }
 
@@ -52,6 +52,6 @@ pub async fn generer_depuis_session<S: DeviceSession>(
     _options: &OptionsGeneration,
 ) -> Result<ProfilPropose, ConnectionError> {
     Err(ConnectionError::DeniedOperation {
-        reason: "génération de profil depuis une session non implémentée".to_owned(),
+        reason: "profile generation from a session not implemented".to_owned(),
     })
 }

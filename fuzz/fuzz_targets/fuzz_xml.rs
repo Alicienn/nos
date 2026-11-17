@@ -62,7 +62,7 @@ fuzz_target!(|data: &[u8]| {
             .add_module_text(SCHEMA, FormatSource::Yang)
             .and_then(ContextBuilder::compile)
             .map(Arc::new)
-            .expect("schéma de fuzz_xml invalide")
+            .expect("invalid fuzz_xml schema")
     });
     let options_decodage = DecodingOptions {
         unknown_fields: if data.first().is_some_and(|byte| byte & 1 != 0) {

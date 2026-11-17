@@ -7,7 +7,7 @@ fn main() {
         .build_client(true)
         .compile_protos(&["proto/raft.proto"], &["proto"])
     {
-        eprintln!("échec de génération du protocole Raft : {error}");
+        eprintln!("Raft protocol generation failed: {error}");
         std::process::exit(1);
     }
 }

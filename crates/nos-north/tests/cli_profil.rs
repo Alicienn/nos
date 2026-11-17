@@ -591,7 +591,7 @@ async fn cprof_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
         .command("devices device sros1 generate-profile mon-profil")
         .await;
     assert!(
-        refused.contains("Erreur : accès refusé"),
+        refused.contains("Error: access denied"),
         "expected access denied message: {refused:?}"
     );
     assert!(bench.core.calls().is_empty(), "no call when denied");

@@ -104,13 +104,13 @@ impl fmt::Display for TemplateLimit {
     /// Name of the limit, in French.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            TemplateLimit::Size => "taille du template",
-            TemplateLimit::Depth => "profondeur d'imbrication",
-            TemplateLimit::Iterations => "nombre d'itérations",
-            TemplateLimit::Effects => "nombre d'effets",
-            TemplateLimit::Expansion => "expansion des macros",
-            TemplateLimit::Operations => "nombre d'opérations",
-            TemplateLimit::MemorySize => "taille de la mémoire de service",
+            TemplateLimit::Size => "template size",
+            TemplateLimit::Depth => "nesting depth",
+            TemplateLimit::Iterations => "number of iterations",
+            TemplateLimit::Effects => "number of effects",
+            TemplateLimit::Expansion => "macro expansion",
+            TemplateLimit::Operations => "number of operations",
+            TemplateLimit::MemorySize => "service memory size",
         };
         f.write_str(text)
     }
@@ -133,7 +133,7 @@ impl fmt::Display for TemplateLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TemplateError {
     /// The text is not well-formed XML (see proposal §3.2 for the position).
-    #[error("{position} : XML invalide : {reason}")]
+    #[error("{position}: invalid XML: {reason}")]
     XmlInvalid {
         /// Where.
         position: PositionTemplate,
@@ -143,14 +143,14 @@ pub enum TemplateError {
     /// The root is not `config-template` in the Tail-f config namespace, or the document
     /// has no root (position `1:1`).
     #[error(
-        "{position} : la racine doit être config-template dans l'espace de noms http://tail-f.com/ns/config/1.0"
+        "{position}: the root must be config-template in namespace http://tail-f.com/ns/config/1.0"
     )]
     InvalidRoot {
         /// Where.
         position: PositionTemplate,
     },
     /// Unknown processing instruction.
-    #[error("{position} : instruction inconnue « {name} »")]
+    #[error("{position}: unknown instruction '{name}'")]
     UnknownInstruction {
         /// Where (the `<?`).
         position: PositionTemplate,
@@ -158,7 +158,7 @@ pub enum TemplateError {
         name: String,
     },
     /// Open instruction (`if`, `foreach`, `for`, `macro`, `if-ned-id*`) without `end` / `endmacro`.
-    #[error("{position} : l'instruction « {instruction} » n'est pas fermée")]
+    #[error("{position}: instruction '{instruction}' is not closed")]
     InstructionNotClosed {
         /// Where: the **opening**.
         position: PositionTemplate,
@@ -166,7 +166,7 @@ pub enum TemplateError {
         instruction: String,
     },
     /// `elif`, `else`, `end` or `endmacro` without a matching opening, or `macro` outside the head.
-    #[error("{position} : instruction « {name} » inattendue")]
+    #[error("{position}: unexpected instruction '{name}'")]
     UnexpectedInstruction {
         /// Where (the `<?`).
         position: PositionTemplate,
@@ -174,7 +174,7 @@ pub enum TemplateError {
         name: String,
     },
     /// Instruction known but outside milestone J3: `if-ned-id*`, `cbtype` other than `create`.
-    #[error("{position} : « {name} » n'est pas pris en charge dans cette version")]
+    #[error("{position}: '{name}' is not supported in this version")]
     InstructionNotSupported {
         /// Where.
         position: PositionTemplate,
@@ -183,7 +183,7 @@ pub enum TemplateError {
     },
     /// Instruction argument or `{...}` value malformed: unclosed brace, empty expression, `=`
     /// missing, `for` clause absent, extra argument.
-    #[error("{position} : expression mal formée « {expression} » : {reason}")]
+    #[error("{position}: malformed expression '{expression}': {reason}")]
     MalformedExpression {
         /// Where (the opening brace, or the `<?` when the error is that of the instruction).
         position: PositionTemplate,
@@ -194,7 +194,7 @@ pub enum TemplateError {
     },
     /// Rejected attribute value (`tags`, `child-tags`, `inherit`, `insert`, `value`, `guard`,
     /// `servicepoint`, `cbtype`, `xmlns`) or unknown attribute.
-    #[error("{position} : attribut {name}=« {value} » invalide")]
+    #[error("{position}: invalid attribute {name}='{value}'")]
     InvalidAttribute {
         /// Where (the element's `<`).
         position: PositionTemplate,
@@ -204,7 +204,7 @@ pub enum TemplateError {
         value: String,
     },
     /// `expand` of a macro that does not exist (or not yet).
-    #[error("{position} : macro inconnue « {name} »")]
+    #[error("{position}: unknown macro '{name}'")]
     MacroUnknown {
         /// Where (the `<?` of the `expand`).
         position: PositionTemplate,
@@ -212,13 +212,13 @@ pub enum TemplateError {
         name: String,
     },
     /// Macro definition inside another definition.
-    #[error("{position} : une macro ne peut pas être définie dans une autre macro")]
+    #[error("{position}: a macro cannot be defined inside another macro")]
     MacroNested {
         /// Where (the inner `<?macro`).
         position: PositionTemplate,
     },
     /// `expand` without value for a parameter that has no default value.
-    #[error("{position} : la macro « {macro_name} » demande le paramètre « {parameter} »")]
+    #[error("{position}: macro '{macro_name}' requires parameter '{parameter}'")]
     MacroMissingParameter {
         /// Where (the `<?` of the `expand`).
         position: PositionTemplate,
@@ -229,7 +229,7 @@ pub enum TemplateError {
     },
     /// Config element whose namespace is known to **no** device (strict mode;
     /// raised by `Template::apply` before any effect, `NSO-TEMPLATE-NAMESPACE-02`).
-    #[error("{position} : espace de noms « {space} » inconnu de tous les équipements")]
+    #[error("{position}: namespace '{space}' unknown to all devices")]
     UnknownNamespace {
         /// Where (the element's `<`).
         position: PositionTemplate,
@@ -237,7 +237,7 @@ pub enum TemplateError {
         space: String,
     },
     /// Element absent from the device schema.
-    #[error("{position} : nœud « {path} » inconnu du schéma de l'équipement")]
+    #[error("{position}: node '{path}' unknown to the device schema")]
     NodeUnknown {
         /// Where (the element's `<`).
         position: PositionTemplate,
@@ -246,7 +246,7 @@ pub enum TemplateError {
     },
     /// Value rejected for its YANG type. The reason **never** copies the rejected value
     /// (it may be a sensitive config value): it states the expected type and the rule violated.
-    #[error("{position} : valeur refusée pour {path} : {reason}")]
+    #[error("{position}: value rejected for {path}: {reason}")]
     InvalidValue {
         /// Where (the leaf element).
         position: PositionTemplate,
@@ -264,7 +264,7 @@ pub enum TemplateError {
         error: Box<XPathError>,
     },
     /// Variable used without having been defined (neither by the context, nor by `set` / `for`, nor predefined).
-    #[error("{position} : variable « ${name} » absente")]
+    #[error("{position}: missing variable '${name}'")]
     AbsentVariable {
         /// Where (the expression).
         position: PositionTemplate,
@@ -272,7 +272,7 @@ pub enum TemplateError {
         name: String,
     },
     /// `switch-context` of a name never saved by `save-context`.
-    #[error("{position} : contexte « {name} » inconnu")]
+    #[error("{position}: unknown context '{name}'")]
     UnknownContext {
         /// Where (the `<?`).
         position: PositionTemplate,
@@ -281,7 +281,7 @@ pub enum TemplateError {
     },
     /// `set-root-node`, `set-context-node` or `copy-tree` whose expression does not yield exactly
     /// one node.
-    #[error("{position} : « {instruction} » demande exactement un nœud, {found_all} trouvé(s)")]
+    #[error("{position}: '{instruction}' requires exactly one node, {found_all} found")]
     NonUniqueSet {
         /// Where (the `<?`).
         position: PositionTemplate,
@@ -291,7 +291,7 @@ pub enum TemplateError {
         found_all: usize,
     },
     /// `tags="create"` on a node that already exists.
-    #[error("{position} : create sur un nœud existant : {path}")]
+    #[error("{position}: create on an existing node: {path}")]
     ExistingCreation {
         /// Where (the element).
         position: PositionTemplate,
@@ -299,7 +299,7 @@ pub enum TemplateError {
         path: DataPath,
     },
     /// A limit is exceeded (`TemplateLimits`, file size, macro expansion).
-    #[error("{position} : limite dépassée : {limit}")]
+    #[error("{position}: limit exceeded: {limit}")]
     LimitExceeded {
         /// Where.
         position: PositionTemplate,
@@ -308,7 +308,7 @@ pub enum TemplateError {
     },
     /// Error in a macro's text: `call` is the position of the `expand`, `source` the error
     /// found in the body (position in the file that defines the macro).
-    #[error("{call} : dans la macro appelée ici : {source}")]
+    #[error("{call}: in the macro called here: {source}")]
     InMacro {
         /// Position of the `expand`.
         call: PositionTemplate,
@@ -316,7 +316,7 @@ pub enum TemplateError {
         source: Box<TemplateError>,
     },
     /// `set` or `for` that affects a predefined variable (`DEVICE`, `TEMPLATE_NAME`).
-    #[error("{position} : la variable « {name} » est prédéfinie et ne se modifie pas")]
+    #[error("{position}: variable '{name}' is predefined and cannot be changed")]
     ReservedVariable {
         /// Where (the `<?`).
         position: PositionTemplate,
@@ -324,7 +324,7 @@ pub enum TemplateError {
         name: String,
     },
     /// Two definitions of the same macro in a template.
-    #[error("{position} : la macro « {name} » est déjà définie")]
+    #[error("{position}: macro '{name}' is already defined")]
     MacroAlreadyDefined {
         /// Where (the second `<?macro`).
         position: PositionTemplate,
@@ -333,7 +333,7 @@ pub enum TemplateError {
     },
     /// Device named by the template that is not provided by `SchemasProvider`
     /// (`Template::apply`; `CycleServices::compute` ranges it in `AbsentDeviceSchema`).
-    #[error("{position} : équipement « {device} » inconnu")]
+    #[error("{position}: unknown device '{device}'")]
     UnknownDevice {
         /// Where (the `device` element).
         position: PositionTemplate,
@@ -401,31 +401,31 @@ pub enum ServiceError {
     #[error("template : {0}")]
     Template(Box<TemplateError>),
     /// Service point absent from the registry (or empty name).
-    #[error("point de service « {point} » inconnu")]
+    #[error("unknown service point '{point}'")]
     UnknownServicePoint {
         /// The requested point (or, for an instance, the schema path without service point).
         point: String,
     },
     /// A second implementation for an already registered point, whatever its kind.
-    #[error("point de service « {point} » déjà enregistré")]
+    #[error("service point '{point}' already registered")]
     ServicePointAlreadyRecorded {
         /// The point.
         point: String,
     },
     /// Instance absent from memory (or from data for `Create` and `Modify`).
-    #[error("instance de service {instance} inconnue")]
+    #[error("unknown service instance {instance}")]
     InstanceUnknown {
         /// The instance.
         instance: IdInstance,
     },
     /// Instance already in memory (`record`, `Create`).
-    #[error("instance de service {instance} déjà existante")]
+    #[error("service instance {instance} already exists")]
     InstanceAlreadyExisting {
         /// The instance.
         instance: IdInstance,
     },
     /// Same instance named twice in one request (for example modified and deleted).
-    #[error("l'instance {instance} figure plusieurs fois dans la demande")]
+    #[error("instance {instance} appears several times in the request")]
     OperationsConflict {
         /// The instance.
         instance: IdInstance,
@@ -437,19 +437,19 @@ pub enum ServiceError {
     #[error("{0}")]
     Transaction(Box<TxnError>),
     /// Unreadable service memory bytes (truncation, unknown version, inconsistency).
-    #[error("mémoire de service corrompue : {reason}")]
+    #[error("service memory corrupted: {reason}")]
     CorruptedMemory {
         /// Explanation (states the version when it is the cause).
         reason: String,
     },
     /// Device without schema in `SchemasProvider` (or in the sandbox).
-    #[error("schéma de l'équipement « {device} » absent")]
+    #[error("schema of device '{device}' missing")]
     AbsentDeviceSchema {
         /// Device name.
         device: String,
     },
     /// A Rust service point callback failed.
-    #[error("le rappel du point de service « {point} » a échoué : {reason}")]
+    #[error("the callback of service point '{point}' failed: {reason}")]
     CallbackFailed {
         /// The point.
         point: String,
@@ -457,26 +457,26 @@ pub enum ServiceError {
         reason: String,
     },
     /// Preview format impossible with the given elements (`Native` without `PlanTransaction`).
-    #[error("format de prévisualisation « {format} » indisponible")]
+    #[error("preview format '{format}' unavailable")]
     UnavailableFormat {
         /// The requested format.
         format: PreviewFormat,
     },
     /// The service memory store refused to load or prepare the annex.
-    #[error("stockage de la mémoire de service : {reason}")]
+    #[error("service memory storage: {reason}")]
     MemoryStorage {
         /// Pourquoi.
         reason: String,
     },
     /// Limit exceeded (`Operations`, `MemorySize`).
-    #[error("limite dépassée : {limit}")]
+    #[error("limit exceeded: {limit}")]
     LimitExceeded {
         /// The limit.
         limit: TemplateLimit,
     },
     /// Device refused (invalid name for the inventory, empty profile, duplicate, schema different from
     /// that of the config) by the sandbox or by the transaction construction.
-    #[error("équipement « {device} » refusé : {reason}")]
+    #[error("device '{device}' denied: {reason}")]
     InvalidDevice {
         /// Device name.
         device: String,
@@ -485,7 +485,7 @@ pub enum ServiceError {
     },
     /// Freshness: under the locks, a device copy or a memory annex read by `compute`
     /// has changed since; nothing is written (code 5, as `TransactionConflict`).
-    #[error("conflit : {element} a changé depuis le calcul du plan")]
+    #[error("conflict: {element} changed since the plan was computed")]
     ServiceConflict {
         /// What changed: `device <name>` or `annex <clusteré>`.
         element: String,
