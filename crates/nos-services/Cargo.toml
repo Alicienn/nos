@@ -1,6 +1,6 @@
 [package]
 name = "nos-services"
-description = "Services : templates XML au format NSO, mémoire de service, cycle de vie, recalculation"
+description = "Services: NSO-format XML templates, service memory, life cycle, recomputation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

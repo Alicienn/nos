@@ -1,106 +1,106 @@
-// Pont entre le serveur NOS (Rust) et la machine virtuelle Python (contrat de WP601).
+// Bridge between the NOS server (Rust) and the Python virtual machine (contract of WP601).
 //
-// Le processus Python est le CLIENT gRPC ; le serveur écoute sur une socket Unix locale (une par VM,
-// répertoire en 0700). Aucun port réseau.
+// The Python process is the gRPC CLIENT; the server listens on a local Unix socket (one per VM,
+// directory with mode 0700). No network port.
 //
-// Sécurité : chaque appel (y compris Bonjour) porte la métadonnée gRPC "nos-jeton" : un jeton
-// aléatoire de 256 bits (64 caractères hexadécimaux), propre à CE lancement de VM. Le jeton n'est
-// jamais dans un message ci-dessous : il ne peut donc pas fuir par un journal de message.
+// Security: every call (including Bonjour) carries the gRPC metadata "nos-jeton": a random token
+// of 256 bits (64 hexadecimal characters), specific to THIS VM launch. The token is never in a
+// message below: it therefore cannot leak through a message log.
 //
-// Trace : la métadonnée est doublée par le champ Contexte.traceparent (contexte W3C), qui traverse
-// le pont dans les deux sens.
+// Trace: the metadata is doubled by the field Contexte.traceparent (W3C context), which crosses
+// the bridge in both directions.
 //
-// Tailles : un message fait au plus 16 Mio (réglable côté serveur). Les chemins font au plus 4 096
-// octets, une valeur au plus 1 Mio, un lot de clés au plus 1 000 entrées, les propriétés au plus
-// 1 024 couples. Le serveur borne chaque champ AVANT d'allouer.
+// Sizes: a message is at most 16 MiB (adjustable on the server side). Paths are at most 4,096
+// bytes, a value at most 1 MiB, a batch of keys at most 1,000 entries, properties at most
+// 1,024 pairs. The server bounds each field BEFORE allocating.
 //
-// Textes envoyés par la VM (donnée externe, jamais de confiance) : le serveur les assainit avant
-// tout usage (journal, état, erreur, sortie de commande) : les caractères de contrôle (catégories
-// Unicode Cc et Cf) sont remplacés par une espace, sauf le saut de ligne et la tabulation dans une trace, puis le texte est
-// tronqué à la longueur maximale ci-dessous, au caractère entier, avec « … » en fin quand il est
-// coupé. Longueurs maximales en octets UTF-8 :
-//   ErreurPont.classe 256 ; ErreurPont.message 1 024 ; ErreurPont.trace 8 192 ;
-//   Journal.composant 128 ; Journal.message : taille_max_ligne_journal (8 Kio) ;
-//   EnregistrerPointDemande.point 128 ; EnregistrerPointDemande.classe 256 ;
-//   EtatComposantDemande.paquet 128, .composant 128, .classe 256 ;
-//   BonjourDemande.vm 64, chaque nom de paquet 128 (au plus 256 paquets) ;
-//   Propriete.nom 256 ; DescriptionNoeud : chaque nom 256.
-// Un champ trop long en entrée (hors textes assainis ci-dessus) est une faute de protocole
-// (RESOURCE_EXHAUSTED) ; un texte assaini ne l'est jamais.
+// Texts sent by the VM (external data, never trusted): the server sanitizes them before any use
+// (log, state, error, command output): control characters (Unicode categories Cc and Cf) are
+// replaced by a space, except the line feed and the tab in a trace, then the text is truncated
+// to the maximum length below, at a whole character, with "..." at the end when it is cut.
+// Maximum lengths in UTF-8 bytes:
+//   ErreurPont.classe 256; ErreurPont.message 1,024; ErreurPont.trace 8,192;
+//   Journal.composant 128; Journal.message: taille_max_ligne_journal (8 KiB);
+//   EnregistrerPointDemande.point 128; EnregistrerPointDemande.classe 256;
+//   EtatComposantDemande.paquet 128, .composant 128, .classe 256;
+//   BonjourDemande.vm 64, each package name 128 (at most 256 packages);
+//   Propriete.nom 256; DescriptionNoeud: each name 256.
+// A field that is too long on input (outside the sanitized texts above) is a protocol fault
+// (RESOURCE_EXHAUSTED); a sanitized text never is.
 //
-// Identités : le jeton lie l'appelant à UNE VM. Contexte.vm, OuvertureFlux.vm, BonjourDemande.vm
-// doivent valoir cette VM, sinon PERMISSION_DENIED. Un second Bonjour ou un second flux Rappels
-// pour la même VM et le même lancement : ALREADY_EXISTS. Une transaction citée doit être celle d'un
-// create en cours DE CETTE VM, sinon FAILED_PRECONDITION. EnregistrerPoint d'un point absent des
-// paquets de la VM, ou déjà pris par une autre VM : PERMISSION_DENIED ou ALREADY_EXISTS. Limite
-// assumée : les VM tournent sous le même utilisateur que le serveur ; le pont protège des pannes
-// et des erreurs, pas d'un paquet hostile.
+// Identities: the token binds the caller to ONE VM. Contexte.vm, OuvertureFlux.vm, BonjourDemande.vm
+// must equal that VM, otherwise PERMISSION_DENIED. A second Bonjour or a second Rappels stream
+// for the same VM and the same launch: ALREADY_EXISTS. A cited transaction must be that of a
+// create in progress OF THIS VM, otherwise FAILED_PRECONDITION. EnregistrerPoint of a point absent
+// from the packages of the VM, or already taken by another VM: PERMISSION_DENIED or ALREADY_EXISTS.
+// Accepted limit: the VMs run under the same user as the server; the bridge protects against
+// failures and mistakes, not against a hostile package.
 //
-// Écritures « partagées » : EcrireDemande et CreerDemande n'ont PAS de champ « shared ». Le serveur
-// le déduit : toute écriture faite dans la transaction rattachée à un create en cours est une
-// écriture de service partagée (comptage de références de J3).
+// "Shared" writes: EcrireDemande and CreerDemande have NO "shared" field. The server deduces it:
+// every write made in the transaction attached to a create in progress is a shared service
+// write (reference counting of J3).
 //
-// Délais : un tableau « RPC -> délai » est dans la proposition de contrat (§ 6.4) ; un délai dépassé
-// tue la VM, qui est relancée.
+// Timeouts: a table "RPC -> timeout" is in the contract proposal (section 6.4); an exceeded timeout
+// kills the VM, which is restarted.
 //
-// Erreurs : une erreur métier est rendue DANS la réponse (champ "erreur") ; le statut gRPC ne sert
-// qu'aux fautes de protocole (jeton faux : UNAUTHENTICATED, message trop grand :
-// RESOURCE_EXHAUSTED, identifiant de transaction inconnu : FAILED_PRECONDITION, mauvaise identité :
-// PERMISSION_DENIED, doublon : ALREADY_EXISTS).
+// Errors: a business error is returned IN the reply (field "erreur"); the gRPC status is only
+// used for protocol faults (wrong token: UNAUTHENTICATED, message too large:
+// RESOURCE_EXHAUSTED, unknown transaction identifier: FAILED_PRECONDITION, wrong identity:
+// PERMISSION_DENIED, duplicate: ALREADY_EXISTS).
 
 syntax = "proto3";
 
 package nos.pont.v1;
 
 // ---------------------------------------------------------------------------------------------
-// Types communs
+// Common types
 // ---------------------------------------------------------------------------------------------
 
-// Identifie l'appelant et, pour une demande qui concerne une transaction, laquelle.
+// Identifies the caller and, for a request that concerns a transaction, which one.
 message Context {
-  // Nom de la VM (vm-name), tel que donné à Bonjour. DOIT être la VM liée au jeton de l'appel :
-  // sinon PERMISSION_DENIED.
+  // Name of the VM (vm-name), as given to Bonjour. MUST be the VM bound to the token of the call:
+  // otherwise PERMISSION_DENIED.
   string vm = 1;
-  // Identifiant de transaction ; 0 quand l'appel ne concerne aucune transaction. Une valeur non nulle
-  // doit être celle d'un create EN COURS de la VM de l'appel (sinon FAILED_PRECONDITION).
+  // Transaction identifier; 0 when the call concerns no transaction. A non-zero value
+  // must be that of a create IN PROGRESS of the VM of the call (otherwise FAILED_PRECONDITION).
   uint64 transaction = 2;
-  // Contexte de trace W3C ("00-<trace>-<span>-<drapeaux>") ; vide : le serveur en crée un.
+  // W3C trace context ("00-<trace>-<span>-<flags>"); empty: the server creates one.
   string traceparent = 3;
 }
 
-// Une propriété opaque (couple de chaînes d'une proplist).
+// An opaque property (pair of strings of a proplist).
 message Propriete {
   string name = 1;
   string value = 2;
 }
 
-// Une clé de liste : une valeur par clé du schéma, dans l'ordre.
+// A list key: one value per key of the schema, in order.
 message Key {
   repeated string values = 1;
 }
 
 enum CodeErreur {
   CODE_ERREUR_UNKNOWN = 0;
-  // Chemin ou valeur refusés (type, schéma).
+  // Path or value refused (type, schema).
   CODE_ERREUR_DATA = 1;
-  // Conflit de transaction (NSO : exception de conflit ; nom à observer, étiquette interop).
+  // Transaction conflict (NSO: conflict exception; name to observe, interop label).
   CODE_ERREUR_CONFLICT = 2;
-  // Délai dépassé.
+  // Timeout exceeded.
   CODE_ERREUR_TIMEOUT = 3;
-  // Opération non prise en charge en J6 (transaction hors rappel, Appliquer, Abandonner).
+  // Operation not supported in J6 (transaction outside a callback, Appliquer, Abandonner).
   CODE_ERREUR_NOT_SUPPORTED = 4;
-  // Erreur interne du serveur ; le message ne contient jamais de secret.
+  // Internal server error; the message never contains a secret.
   CODE_ERREUR_INTERNAL = 5;
-  // Exception levée par le code Python (réponse à une demande du serveur).
+  // Exception raised by the Python code (reply to a request of the server).
   CODE_ERREUR_EXCEPTION = 6;
-  // Version du protocole refusée (réponse de Bonjour ; la VM est ensuite arrêtée).
+  // Protocol version refused (reply of Bonjour; the VM is then stopped).
   CODE_ERREUR_PROTOCOL_VERSION = 7;
-  // Identité refusée (VM différente de celle du jeton, point non permis).
+  // Identity refused (VM different from that of the token, point not allowed).
   CODE_ERREUR_IDENTITY = 8;
 }
 
-// Erreur métier. Pour une exception Python : classe, message et trace de Python (assainis et
-// bornés par le serveur : voir l'en-tête).
+// Business error. For a Python exception: class, message and trace of Python (sanitized and
+// bounded by the server: see the header).
 message ErreurPont {
   CodeErreur code = 1;
   string class_name = 2;
@@ -109,41 +109,41 @@ message ErreurPont {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bonjour, enregistrement, état
+// Bonjour, registration, state
 // ---------------------------------------------------------------------------------------------
 
 message BonjourDemande {
-  // Doit valoir 1. Une autre valeur est refusée : BonjourReponse.erreur.code vaut
-  // CODE_ERREUR_VERSION_PROTOCOLE et la VM est arrêtée.
+  // Must be 1. Any other value is refused: BonjourReponse.erreur.code is
+  // CODE_ERREUR_VERSION_PROTOCOLE and the VM is stopped.
   uint32 version_protocole = 1;
-  // Doit être la VM liée au jeton.
+  // Must be the VM bound to the token.
   string vm = 2;
-  // Paquets qui tournent dans cette VM.
+  // Packages that run in this VM.
   repeated string packages = 3;
 }
 
-// Modèle de rappel (callpoint-model).
+// Callback model (callpoint-model).
 enum CallbackModel {
   CALLBACK_MODEL_THREADING = 0;
   CALLBACK_MODEL_MULTIPROCESSING = 1;
 }
 
-// Un composant Python que la VM doit démarrer (Application.setup()), dans l'ordre où il faut le faire.
+// A Python component that the VM must start (Application.setup()), in the order in which it must be done.
 message ComposantADemarrer {
   string package = 1;
   string component = 2;
-  // Classe Python, en notation pointée (module.Classe).
+  // Python class, in dotted notation (module.Class).
   string class_name = 3;
-  // Phase de démarrage (start-phase) ; vide : phase par défaut. Le serveur envoie les composants
-  // triés par phase puis par ordre de paquet puis de fichier ; la VM les démarre dans cet ordre.
+  // Startup phase (start-phase); empty: default phase. The server sends the components
+  // sorted by phase then by package order then by file; the VM starts them in that order.
   string startup_phase = 4;
 }
 
 message BonjourReponse {
   uint32 version_protocole = 1;
-  // Version de NSO émulée, exposée à Python (__nos_compat__).
+  // Emulated NSO version, exposed to Python (__nos_compat__).
   string emulated_ncs_version = 2;
-  // Limites que la VM doit respecter (millisecondes pour les délais).
+  // Limits that the VM must respect (milliseconds for the timeouts).
   uint32 delai_nouvelle_session_ms = 3;
   uint32 delai_requete_ms = 4;
   uint32 delai_action_ms = 5;
@@ -151,25 +151,25 @@ message BonjourReponse {
   uint32 max_simultaneous_callbacks = 7;
   uint32 max_message_size = 8;
   uint32 max_log_line_size = 9;
-  // Composants à démarrer, dans l'ordre (WP615, livrable 1). Vide : rien à démarrer.
+  // Components to start, in order (WP615, deliverable 1). Empty: nothing to start.
   repeated ComposantADemarrer components = 10;
-  // Modèle demandé par le paquet, et modèle fourni par l'opérateurlement appliqué (J6 : toujours THREADING).
+  // Model requested by the package, and model actually applied (J6: always THREADING).
   CallbackModel modele_rappel_demande = 11;
   CallbackModel modele_rappel_effectif = 12;
-  // Temps accordé à la VM pour ouvrir le flux Rappels après Bonjour (passage Bonjour -> prête).
+  // Time granted to the VM to open the Rappels stream after Bonjour (Bonjour -> ready transition).
   uint32 delai_ouverture_flux_ms = 13;
-  // Période, en millisecondes, à laquelle la VM vérifie que son processus parent est toujours le
-  // serveur (os.getppid()) : changement de parent ou fermeture du flux Rappels : la VM sort.
+  // Period, in milliseconds, at which the VM checks that its parent process is still the
+  // server (os.getppid()): change of parent or closing of the Rappels stream: the VM exits.
   uint32 periode_surveillance_parent_ms = 14;
   ErreurPont error = 15;
 }
 
 message EnregistrerPointDemande {
   Context context = 1;
-  // Point de service (servicepoint du YANG). Doit appartenir aux paquets de la VM ; un point déjà
-  // pris par une autre VM est refusé.
+  // Service point (servicepoint of the YANG). Must belong to the packages of the VM; a point already
+  // taken by another VM is refused.
   string point = 2;
-  // Classe Python qui le sert.
+  // Python class that serves it.
   string class_name = 3;
   bool pre_modification = 4;
   bool post_modification = 5;
@@ -192,7 +192,7 @@ message EtatComposantDemande {
   string component = 3;
   string class_name = 4;
   ComponentStatus status = 5;
-  // Exception de setup(), quand le statut est EN_ECHEC.
+  // Exception of setup(), when the status is EN_ECHEC.
   ErreurPont last_error = 6;
 }
 
@@ -201,11 +201,11 @@ message EtatComposantReponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Flux Rappels : demandes du serveur, réponses de la VM
+// Rappels stream: requests of the server, replies of the VM
 // ---------------------------------------------------------------------------------------------
 
-// Premier message de la VM sur le flux : lie le flux à la VM annoncée par Bonjour. vm doit être la
-// VM liée au jeton (sinon PERMISSION_DENIED) ; un second flux pour le même lancement :
+// First message of the VM on the stream: binds the stream to the VM announced by Bonjour. vm must be the
+// VM bound to the token (otherwise PERMISSION_DENIED); a second stream for the same launch:
 // ALREADY_EXISTS.
 message OuvertureFlux {
   string vm = 1;
@@ -228,10 +228,10 @@ enum Phase {
 message DemandeCreate {
   Context context = 1;
   string point = 2;
-  // Chemin de clés de l'instance.
+  // Key path of the instance.
   string service_path = 3;
   repeated Propriete properties = 4;
-  // Délai accordé, en millisecondes.
+  // Timeout granted, in milliseconds.
   uint32 timeout_ms = 5;
 }
 
@@ -246,12 +246,12 @@ message DemandeModification {
   uint32 timeout_ms = 7;
 }
 
-// Demande d'arrêt : la VM appelle teardown() puis sort, dans le délai donné.
+// Stop request: the VM calls teardown() then exits, within the given timeout.
 message DemandeArret {
   uint32 timeout_ms = 1;
 }
 
-// Message du serveur vers la VM. id_demande est unique par VM et par lancement.
+// Message from the server to the VM. id_demande is unique per VM and per launch.
 message MessageServeur {
   uint64 id_demande = 1;
   oneof body {
@@ -262,12 +262,12 @@ message MessageServeur {
 }
 
 message SuccesRappel {
-  // Propriétés à garder (create) ; vides pour pre/post modification.
+  // Properties to keep (create); empty for pre/post modification.
   repeated Propriete properties = 1;
 }
 
-// Réponse de la VM. id_demande doit être celui d'une demande en cours ; une réponse à une demande
-// inconnue ou déjà close est une faute de protocole.
+// Reply of the VM. id_demande must be that of a request in progress; a reply to a request
+// that is unknown or already closed is a protocol fault.
 message ReponseRappel {
   uint64 id_demande = 1;
   oneof outcome {
@@ -276,7 +276,7 @@ message ReponseRappel {
   }
 }
 
-// Message de la VM vers le serveur.
+// Message from the VM to the server.
 message MessageVm {
   oneof body {
     OuvertureFlux opening = 1;
@@ -285,13 +285,13 @@ message MessageVm {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sessions et transactions
+// Sessions and transactions
 // ---------------------------------------------------------------------------------------------
 
 message OuvrirSessionDemande {
   Context context = 1;
   string user = 2;
-  // Nom du contexte d'utilisateur (ncs.maapi : context).
+  // Name of the user context (ncs.maapi: context).
   string nom_contexte = 3;
   repeated string groups = 4;
 }
@@ -327,16 +327,16 @@ message OuvrirTransactionDemande {
   Context context = 1;
   uint64 session = 2;
   oneof target {
-    // Transaction ouverte sur une base. NON SUPPORTE en J6 hors rappel (réponse CODE_ERREUR_NON_SUPPORTE).
+    // Transaction opened on a datastore. NOT SUPPORTED in J6 outside a callback (reply CODE_ERREUR_NON_SUPPORTE).
     BaseDonnees base = 3;
-    // Rattachement à la transaction du service qui a déclenché le rappel (ncs.maapi.attach).
+    // Attachment to the transaction of the service that triggered the callback (ncs.maapi.attach).
     uint64 rattachee_a = 4;
   }
   ModeTransaction mode = 5;
 }
 
 message OuvrirTransactionReponse {
-  // Identifiant à citer dans Contexte.transaction des appels suivants.
+  // Identifier to cite in Contexte.transaction of the following calls.
   uint64 transaction = 1;
   ErreurPont error = 15;
 }
@@ -350,7 +350,7 @@ message FermerTransactionReponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Données
+// Data
 // ---------------------------------------------------------------------------------------------
 
 message LireDemande {
@@ -360,7 +360,7 @@ message LireDemande {
 
 message LireReponse {
   bool present = 1;
-  // Valeur canonique YANG, en texte.
+  // Canonical YANG value, as text.
   string value = 2;
   ErreurPont error = 15;
 }
@@ -406,15 +406,15 @@ message ExisteReponse {
 message ListerClesDemande {
   Context context = 1;
   string path = 2;
-  // Reprise : dernière clé du lot précédent (exclue) ; absente : début de la liste.
+  // Resumption: last key of the previous batch (excluded); absent: start of the list.
   Key since = 3;
-  // Taille du lot demandée (plafonnée à 1 000 par le serveur).
+  // Requested batch size (capped at 1,000 by the server).
   uint32 batch_size = 4;
 }
 
 message ListerClesReponse {
   repeated Key keys = 1;
-  // true : il reste des clés ; la reprise est dans "reprise".
+  // true: keys remain; the resumption is in "reprise".
   bool sequence = 2;
   Key resumption = 3;
   ErreurPont error = 15;
@@ -432,7 +432,7 @@ message NodeDescription {
   string name = 1;
   string namespace = 2;
   NodeKind kind = 3;
-  // Type YANG de la feuille ; vide pour les autres nœuds.
+  // YANG type of the leaf; empty for the other nodes.
   string type_yang = 4;
   repeated string keys = 5;
   repeated string children = 6;
@@ -453,9 +453,9 @@ message SchemaReponse {
 message AppliquerTemplateDemande {
   Context context = 1;
   string name = 2;
-  // Variables : valeur déjà mise en forme en littéral XPath par le client.
+  // Variables: value already formatted as an XPath literal by the client.
   repeated Propriete variables = 3;
-  // Chemin du nœud de contexte ; vide : le nœud du service.
+  // Path of the context node; empty: the node of the service.
   string context_path = 4;
   uint32 flags = 5;
 }
@@ -473,19 +473,19 @@ message ValiderReponse {
   ErreurPont error = 15;
 }
 
-// Paramètres de commit (ncs.maapi.CommitParams), réduits à ce que J6 comprend.
+// Commit parameters (ncs.maapi.CommitParams), reduced to what J6 understands.
 message ParametresCommit {
   bool dry_run = 1;
-  // Format du dry-run : "", "native", "xml", "cli".
+  // Dry-run format: "", "native", "xml", "cli".
   string format_dry_run = 2;
   bool sans_validation = 3;
   string comment = 4;
-  // Étiquette du commit (ncs.maapi.CommitParams.label), reprise dans le message de commit comme
-  // l'étiquette des portes de J4. 128 octets au plus, assainie comme un texte de la VM.
+  // Label of the commit (ncs.maapi.CommitParams.label), reused in the commit message like
+  // the label of the J4 doors. At most 128 bytes, sanitized like a text from the VM.
   string label = 5;
-  // Comme le --no-networking de NSO : la transaction est appliquée au magasin SANS être poussée vers
-  // les équipements. Si le serveur ne sait pas le faire (J1 à J3), il REFUSE avec CODE_ERREUR_NON_SUPPORTE
-  // et un message clair : il ne pousse jamais quand même.
+  // Like the --no-networking of NSO: the transaction is applied to the store WITHOUT being pushed to
+  // the devices. If the server cannot do it (J1 to J3), it REFUSES with CODE_ERREUR_NON_SUPPORTE
+  // and a clear message: it never pushes anyway.
   bool no_networking = 6;
 }
 
@@ -495,7 +495,7 @@ message AppliquerDemande {
 }
 
 message AppliquerReponse {
-  // Résultat du dry-run, quand il est demandé.
+  // Result of the dry-run, when requested.
   string outcome = 1;
   ErreurPont error = 15;
 }
@@ -509,7 +509,7 @@ message AbandonnerReponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Journal
+// Log
 // ---------------------------------------------------------------------------------------------
 
 enum Level {
@@ -523,8 +523,8 @@ enum Level {
 message JournalDemande {
   Context context = 1;
   Level level = 2;
-  // Nom du composant ou du paquet qui journalise (128 octets au plus, assaini) ; la ligne est
-  // assainie et tronquée à la taille maximale.
+  // Name of the component or package that logs (at most 128 bytes, sanitized); the line is
+  // sanitized and truncated to the maximum size.
   string component = 3;
   string message = 4;
 }
@@ -532,13 +532,13 @@ message JournalDemande {
 message JournalReponse {}
 
 // ---------------------------------------------------------------------------------------------
-// Service : 20 RPC (le flux Rappels et 19 appels unaires)
+// Service: 20 RPCs (the Rappels stream and 19 unary calls)
 // ---------------------------------------------------------------------------------------------
 
 service Server {
-  // La VM s'annonce.
+  // The VM announces itself.
   rpc Hello(BonjourDemande) returns (BonjourReponse);
-  // Flux bidirectionnel : demandes du serveur, réponses de la VM. Le premier message de la VM est
+  // Bidirectional stream: requests of the server, replies of the VM. The first message of the VM is
   // OuvertureFlux.
   rpc Callbacks(stream MessageVm) returns (stream MessageServeur);
   rpc RecordPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);

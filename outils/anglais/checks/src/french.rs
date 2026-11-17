@@ -13,6 +13,7 @@ pub fn run(
     exceptions: Option<&Path>,
     scopes: &str,
     excludes: &[String],
+    includes: &[String],
     output_path: Option<&Path>,
     format: &str,
 ) -> Result<i32, String> {
@@ -61,6 +62,9 @@ pub fn run(
                 .to_string_lossy()
                 .replace('\\', "/");
             if excludes.iter().any(|p| extract::path_matches(p, &rel)) {
+                continue;
+            }
+            if !includes.is_empty() && !includes.iter().any(|p| extract::path_matches(p, &rel)) {
                 continue;
             }
             files.push((entry.path().to_path_buf(), rel));
@@ -253,7 +257,7 @@ fn report(
     }
     if exceptions
         .iter()
-        .any(|(pattern, w)| w == &key && (pattern == "*" || extract::path_matches(pattern, path)))
+        .any(|(pattern, w)| (w == &key || w == "*") && (pattern == "*" || extract::path_matches(pattern, path)))
     {
         return;
     }

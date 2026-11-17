@@ -2,3 +2,1024 @@
 # Format : <glob_chemin>:<mot>  # raison
 *:exigence  # mot-clé de traçabilité conservé par le contrat (lignes `exigence:` et `exigence-na:` des commentaires)
 *:ex  # préfixe de module et de chemin XPath d'exemple (`ex:interface`) : abréviation d'« example », pas un mot français
+
+# --- WP930 (deferred public names: CLI words, scenario keys, env variables, data values read by the Rust code or by scripts) ---
+# Reason for every line of this section: renamed with the Rust reader in the follow-up public-rename package.
+# scope banc/**
+banc/**:absente  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:actif  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:actives  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:adresse  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:ajout  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:ajouter  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:ancien  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:applique  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:arret  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:arreter  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:atomique  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:attendre  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:attendu  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:attendus  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:aucune  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:banc  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:bas  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:binaire  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:branche  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:brute  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:canari  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:capacites  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:capacité  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:celui  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:champs  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:chemin  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:cible  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:cle  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:commande  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:commun  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:comportement  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:conformes  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:conteneur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:contenu  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:continuer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:controle  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:corps  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:correspondance  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:dangereux  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:debut  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:delai  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:demandé  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:demarrer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:depot  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:dernier  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:des  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:différer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:doit  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:dossier  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:echec  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:ecrire  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:empreinte  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:enfant  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:environnement  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:erreurs  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:et  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:etape  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:etiquette  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:exemple  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:fichier  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:fichiers  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:fin  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:generer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:graine  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:groupe  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:haut  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:hors  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:hote  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:inconnue  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:interdits  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:introuvable  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:invalide  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:jalon  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:lancer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:lecture  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:ligne  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:lignes  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:limite  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:lister  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:manquante  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:marqueur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:modele  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:modeles  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:modifier  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:morceaux  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:motif  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:muet  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:noeud  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:noeuds  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:nouveau  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:numero  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:nœud  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:obligatoires  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:paire  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:pannes  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:paquet  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:paquets  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:par  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:pile  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:pret  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:profils  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:publier  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:rechargement  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:recharger  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:recu  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:refusé  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:registre  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:relance  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:rendu  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:reseau  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:resultat  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:retirer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:réseau  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:sante  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:serveur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:servir  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:signaler  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:sortie  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:statut  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:strategie  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:suivant  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:systeme  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:temoin  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:texte  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:trouvé  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:trouvée  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:tuer  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:un  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:utilisateur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:utilisateurs  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:valeur  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:vues  # renamed with the Rust reader in the follow-up public-rename package
+banc/**:étiquette  # renamed with the Rust reader in the follow-up public-rename package
+# scope bench/**
+bench/**:ajouter  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:appliquer  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:après  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:authentification  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:binaire  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:comportements  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:demarrer  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:depart  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:dix  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:donnees  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:du  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:démarrage  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:ecoute  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:ecrivains  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:empreintes  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:equipements  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:feuilles  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:fiches  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:graine  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:graines  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:gros  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:inconnu  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:inconnue  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:initiale  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:jalon  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:lecteurs  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:ligne  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:lignes  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:locale  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:mediane  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:memoire  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:mesure  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:mesures  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:mémoire  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:nombre  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:nouvelle  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:objectifs  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:octets  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:oui  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:parametres  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:petit  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:petite  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:processeur  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:profil  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:profils  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:rapport  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:resultats  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:serveur  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:seuil  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:système  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:texte  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:toutes  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:une  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:unite  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:utilisateur  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:valeurs  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:verrouiller  # renamed with the Rust reader in the follow-up public-rename package
+bench/**:vide  # renamed with the Rust reader in the follow-up public-rename package
+# scope crates/nos-connect/tests/fixtures/**
+crates/nos-connect/tests/fixtures/**:autre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:boite  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:communautaire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:exemple  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:inconnu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-connect/tests/fixtures/**:valide  # renamed with the Rust reader in the follow-up public-rename package
+# scope crates/nos-data/tests/fixtures/**
+crates/nos-data/tests/fixtures/**:accepter  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:acces  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:actif  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:adresse  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:autre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:bombe  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:boucle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:cible  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:coeur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:commentaire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:compteurs  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:cout  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:desordonne  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:donnees  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:drapeaux  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:effet  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:entrees  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:etiquettes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:etranger  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:genre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:groupes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:inconnu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:lien  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:periode  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:poids  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:rapide  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:refuser  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:regle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:reseau  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:sans  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:serveurs  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:seuil  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:sous  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:surveillance  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:tronc  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:vitesse  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-data/tests/fixtures/**:voisin  # renamed with the Rust reader in the follow-up public-rename package
+# scope crates/nos-services/tests/fixtures/**
+crates/nos-services/tests/fixtures/**:acces  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:ancienne  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:bord  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:boucle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:classe  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:contextes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:debit  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:depart  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:derniere  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:deux  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:etiquette  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:exemple  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:existante  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:haut  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:lent  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:lien  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:liens  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:modele  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:modeles  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:moyen  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:nouvelle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:numero  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:oui  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:paire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:premier  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:premiere  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:prioritaire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:rang  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:rapide  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:regle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:suivante  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:un  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:valeur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:vers  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-services/tests/fixtures/**:voisin  # renamed with the Rust reader in the follow-up public-rename package
+# scope crates/nos-testkit/tests/fixtures/**
+crates/nos-testkit/tests/fixtures/**:accepte  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:appeler  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:attendu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:autre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:avant  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:banc  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:banniere  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:capacite  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:capacites  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:capturer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:chaque  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:chemins  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:cibles  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:communautaire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:comparer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:concurrence  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:configurer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:connecter  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:connexion  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:controles  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:copie  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:corps  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:creer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:echanges  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:effet  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:envoye  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:essai  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:essais  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:exemple  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:exigences  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:fantome  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:fermer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:fichier  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:fichiers  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:filtre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:garder  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:horloge  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:hote  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:identique  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:inconnu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:inconnue  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:inexistant  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:initiale  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:la  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lecture  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:les  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lien  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lignes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lire  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lister  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:lue  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:methode  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:modifier  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:ordonnees  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:ouvrir  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:parallele  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:parametres  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:patienter  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:perime  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:pour  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:profil  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:profils  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:programme  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:recu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:regles  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:rejouer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:remplacer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:reprendre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:resultat  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:retenir  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:sans  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:secondes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:sur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:utiliser  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:valeur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:valeurs  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:valider  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:varie  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:vide  # renamed with the Rust reader in the follow-up public-rename package
+# scope crates/nos-yang/tests/fixtures/**
+crates/nos-yang/tests/fixtures/**:acces  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:actif  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:adresse  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:ajoute  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:alerte  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:ancien  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:après  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:biblio  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:bloc  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:boite  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:boucle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:boîte  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cas  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cassee  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:chiffrement  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cible  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:commun  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:compte  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:compteur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:contenu  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cout  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:cuivre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:debit  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:decalage  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:delai  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:deux  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:deuxième  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:disponible  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:drapeaux  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:en  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:est  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:et  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:etiquette  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:etiquettes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:exemple  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:externe  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:fantome  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:feuille  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:fixée  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:genre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:groupe  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:groupes  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:ia  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:identité  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:imbrique  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:imbriquee  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:immuable  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:inconnue  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:interne  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:inventé  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:journaliser  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:la  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:lien  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:marque  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:modèle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:niveau  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:paires  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:pas  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:petit  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:poids  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:pourcentage  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:premier  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:première  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:principale  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:propre  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:raison  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:redemarrer  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:refuser  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:regle  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:reinitialiser  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:repere  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:reseau  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:réseau  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:révision  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:sans  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:securite  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:serveurs  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:seuil  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:statut  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:supprime  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:surveillance  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:texte  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:toujours  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:tronc  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:un  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:une  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:valeur  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:vient  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:vitesse  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:voisin  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-yang/tests/fixtures/**:énoncé  # renamed with the Rust reader in the follow-up public-rename package
+# scope demo/**
+demo/**:actives  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:adresse  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:ajouter  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:alarmes  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:arreter  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:authentification  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:banc  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:branche  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:canari  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:certificat  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:chargé  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:chemin  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:cible  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:cle  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:cles  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:communautaire  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:conteneur  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:couches  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:demarrer  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:depot  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:dossier  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:déjà  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:empreinte  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:fichier  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:fin  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:hote  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:identifiant  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:limites  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:listes  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:metriques  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:mot  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:nettoyer  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:niveau  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:passe  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:passerelle  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:portes  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:pret  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:profil  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:profils  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:registre  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:regles  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:reseau  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:routage  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:routeur  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:sain  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:serveur  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:servir  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:sondage  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:strategie  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:synchronisé  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:temporaire  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:texte  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:utilisateur  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:utilisateurs  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:utilisé  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:vagues  # renamed with the Rust reader in the follow-up public-rename package
+demo/**:équipement  # renamed with the Rust reader in the follow-up public-rename package
+# scope deploiement/**
+deploiement/**:adresse  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:certificat  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:cle  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:conteneur  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:deploiement  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:dossier  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:définir  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:essai  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:exporter  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:hote  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:metriques  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:nettoyer  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:noeud  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:paquets  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:portes  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:projet  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:sain  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:serveur  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:servir  # renamed with the Rust reader in the follow-up public-rename package
+deploiement/**:temporaire  # renamed with the Rust reader in the follow-up public-rename package
+# scope profils/**
+profils/**:catalogue  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:communautaire  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:profil  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:registre  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:voisin  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:à-définir-par-la-révision-du-dépôt  # renamed with the Rust reader in the follow-up public-rename package
+profils/**:à-définir-par-le-loader-de-modèles  # renamed with the Rust reader in the follow-up public-rename package
+# scope tests/bout-en-bout/**
+tests/bout-en-bout/**:acc  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:accepte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:actif  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:activé  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ajout  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ajouter  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ajouté  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:annule  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:annuler  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:annulée  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:applique  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:appliquer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:appliqué  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:appliquée  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:apres  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:arret  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:asynchrone  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:atteint  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:attendre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:attendu  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:attente  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:aucun  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:aucune  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:autre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:avant  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:avec  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:avertissement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:banc  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:bande  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:bis  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:blocs  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:bloqueur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:boucle  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:capacites  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:capturer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:changement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:changements  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:chargement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:chargés  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:chemin  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:chiffrés  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:cible  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:cibles  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:classe  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:clôture  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:commun  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:communautaire  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:comparaison  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:comparer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:comportements  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:composant  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:composants  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:compteur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:concurrente  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:configurer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:confirme  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:confirmer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:confirmée  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:conflit  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:connecter  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:constaté  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:conteneur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:controle  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:copie  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:corps  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:coupure  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:creer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:création  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:declencheur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:demarrer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:depart  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:depot  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:deux  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:deverrouiller  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:donnees  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:dossier  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:délai  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:dépassé  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:développement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ecarts  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:echanges  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:echec  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ecrire  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:effet  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:egal  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:empreinte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:en  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:enregistrés  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:envoyé  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:equipement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:equipements  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:erreur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:est  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:et  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:etape  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:etat  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:exigences  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:expirée  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:faux  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fermer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:feuilles  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fichier  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fichiers  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:filtre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fin  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:flotte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fonction  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:fonctions  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:futur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:generer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:graine  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:grappe  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:gros  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:guillemet  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:guillemets  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:historique  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:hors  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:hote  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:hôte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:identifiants  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:identique  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ignorer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:inchange  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:inconnu  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:installer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:inventaire  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:jamais  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:jeton  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:jour  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:jusqu  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:la  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:lancer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:lancée  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:lecture  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:les  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:libre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:lignes  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:lister  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:manquante  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:marge  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:marques  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:membre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:membres  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:memoire  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:meneur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:mesure  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:mesurer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:methode  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:metriques  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:mise  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:modele  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:modifie  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:modifier  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:modifié  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:modèles  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:muet  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:natif  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:nb  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:nettoyage  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:nettoyer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:nom  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:noms  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:objectifs  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ordre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:origine  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:outil  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ouvrir  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:panne  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:pannes  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:paquets  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:parallele  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:parametres  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:partage  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:petit  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:plantage  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:plus  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:pointeurs  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:portes  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:preexistant  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:prefixe  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:première  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:preparer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:prete  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:profil  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:profils  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:programme  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:propre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:protocole  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:provisoire  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:racine  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:ramené  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:rechargement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:recharger  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:recu  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:refus  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:refusé  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:registre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:regles  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:rejeu  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:relance  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:relances  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:reponse  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:reprendre  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:requis  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:resultat  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:resultats  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:resynchroniser  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:retenir  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:retirer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:retour  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:rien  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:sans  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:secondes  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:selecteur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:serveur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:seul  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:seule  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:simulateur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:sortie  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:statique  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:statut  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:suiveur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:suivi  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:supporte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:suppression  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:supprimer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:sur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:synchronisation  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:synchroniser  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:synchronisé  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:syntaxe  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:systeme  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:taille  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:texte  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:trois  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:tuer  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:un  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:une  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:valeur  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:valeurs  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:validee  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:valider  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:variante  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:verif  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:verrou  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:verrouiller  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:vers  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:vide  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:voulue  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:à  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:écart  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:échec  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:écriture  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:élément  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:équipement  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:étapes  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:état  # renamed with the Rust reader in the follow-up public-rename package
+tests/bout-en-bout/**:été  # renamed with the Rust reader in the follow-up public-rename package
+
+# --- WP930 (generated measurement output, not translated) ---
+**/*.log:*  # generated measurement output
+bench/resultats/**:*  # generated measurement output
+# fixture texts compared by Rust tests (kept)
+crates/nos-testkit/tests/fixtures/**:interne  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:puis  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:relit  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:un  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:une  # renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/tests/fixtures/**:écrit  # renamed with the Rust reader in the follow-up public-rename package
+# --- WP930 (crate text outside the data folders: Python package and tests, proto identifiers, Cargo.toml) ---
+crates/nos-compat/proto/**:abandonner  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:appliquer  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:bonjour  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:classe  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:composant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:contexte  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:erreur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:nom  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:paquet  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:pont  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:propriete  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:rappels  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/proto/**:reprise  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:absente  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:adresse  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:affectation  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:appel  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:appels  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:appliquer  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:arret  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:arreter  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:arrives  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:attend  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:attendu  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:attribut  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:aucun  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:aucune  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:autre  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:avant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:avertissement  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:bonjour  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:brut  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:casse  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:celle  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:chaine  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:champ  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:champs  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:charger  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:chemin  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:chemins  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:classe  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:cles  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:commentaire  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:composants  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:compter  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:conflit  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:conteneur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:contexte  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:couples  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:cours  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:dans  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:deja  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:delai  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:demande  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:demandes  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:depuis  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:deux  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:differente  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:doit  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:donnee  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:donnees  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:du  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:démarrer  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:dériver  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:désigner  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:echec  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ecrire  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ecrit  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ecriture  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:en  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:enfants  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:entier  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:equipement  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:erreur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:erreurs  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:essai  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:est  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:etre  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:evenement  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:exige  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:existe  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:fait  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:faux  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:feuille  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:fichier  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:fil  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:fin  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:flux  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:fois  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:forme  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:formes  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:garde  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:genre  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:hors  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:identifiant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:identite  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:inconnu  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:inconnue  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:inexistant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:interdite  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:interne  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:invalide  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:jeton  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:la  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:le  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:lecture  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:les  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ligne  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:lignes  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:limites  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:liste  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:litteral  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:lot  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:mal  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:meme  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:modele  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ne  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:negatif  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:noeud  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:nom  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:nombre  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:noms  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:noter  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:nouvelle  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:objet  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:octets  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:oper  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:operationnelle  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ou  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:oui  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ouverture  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:ouvrir  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:panne  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:par  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:pas  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:persistant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:peut  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:pont  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:pour  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:premier  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:pres  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:prete  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:pris  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:processus  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:propriete  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:protocole  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:racine  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:rappel  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:rappels  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:recu  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:refus  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:refusee  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:relatif  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:rendues  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:reponse  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:requis  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:restant  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:reste  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:rien  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:sain  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:sans  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:secondes  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:serveur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:servir  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:seul  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:seuls  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:simule  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:sortie  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:sous  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:suite  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:supporte  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:sur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:temoin  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:tentative  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:texte  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:trop  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:un  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:une  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:valeur  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:vide  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:vrai  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:vu  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:à  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-compat/python/**:être  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-store/proto/**:donnees  # Python test and bridge identifiers, runtime messages checked by tests, and generated protobuf code; renamed with the Rust reader in the follow-up public-rename package
+crates/nos-testkit/Cargo.toml:generer  # renamed with the Rust reader in the follow-up public-rename package

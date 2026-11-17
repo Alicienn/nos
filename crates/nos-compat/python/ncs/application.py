@@ -76,10 +76,10 @@ def _service_callback(kind):
 
 def _safe_class_name(name):
     if not isinstance(name, str) or len(name) > _MAX_NAME:
-        raise ValueError("nom de classe de composant invalide ou trop long")
+        raise ValueError("invalid or too long component class name")
     parts = name.split(".")
     if len(parts) < 2 or any(not p.isidentifier() for p in parts):
-        raise ValueError("nom de classe de composant invalide")
+        raise ValueError("invalid component class name")
     return parts
 
 
@@ -111,7 +111,7 @@ def _start_vm():
     _pont.read_token()
     hello = client.call("Hello", _problem.BonjourDemande(version_protocole=1, vm=vm))
     if hello.modele_rappel_demande == _problem.CALLBACK_MODEL_MULTIPROCESSING:
-        _log("callpoint-model multiprocessing exécuté en fils d'exécution", "warning", "ncs.application")
+        _log("callpoint-model multiprocessing run in a thread", "warning", "ncs.application")
     if len(hello.components) > _MAX_COMPONENTS:
         raise ValueError("Bonjour : trop de composants à démarrer")
 
@@ -126,7 +126,7 @@ def _start_vm():
             class_name = getattr(module, parts[-1])
             instance = class_name()
             if not isinstance(instance, Application):
-                raise TypeError("la classe annoncée ne dérive pas de Application")
+                raise TypeError("the announced class does not derive from Application")
             instance._vm_component = description.component
             instance.log = _log_mod.Log(_JournalApplication(description.component))
             try:
@@ -175,7 +175,7 @@ def _start_vm():
             with services_lock:
                 service = services.get(point)
             if service is None:
-                raise KeyError("aucun service enregistré pour le point %s" % point)
+                raise KeyError("no service registered for point %s" % point)
             context = request.context
             _pont.set_traceparent(context.traceparent or None)
             transaction = Transaction(service._maapi_owner, th=context.transaction)
@@ -189,7 +189,7 @@ def _start_vm():
                 node = get_node(transaction, request.service_path, shared=True)
                 callback = getattr(service, "_ncs_create", None)
                 if callback is None:
-                    raise NotImplementedError("cb_create absent pour %s" % point)
+                    raise NotImplementedError("cb_create missing for %s" % point)
                 result = callback(context, root, node, properties)
             else:
                 is_pre = request.phase == _problem.PHASE_PRE_MODIFICATION

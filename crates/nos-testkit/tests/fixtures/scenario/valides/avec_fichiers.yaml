@@ -1,6 +1,6 @@
 version: 1
 name: avec_fichiers
-description: Fichiers de configuration, de schéma, de filtre et de résultat attendu ; réutilisation d'une capture
+description: Configuration, schema, filter and expected-result files; reuse of a capture
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

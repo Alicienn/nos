@@ -367,7 +367,10 @@ pub fn path_matches(pattern: &str, value: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix("/**") {
         value == prefix || value.starts_with(&format!("{prefix}/"))
     } else if let Some(suffix) = pattern.strip_prefix("**/") {
-        value.ends_with(suffix) || value.split('/').any(|part| part == suffix)
+        simple_match(suffix, value)
+            || value
+                .match_indices('/')
+                .any(|(i, _)| simple_match(suffix, &value[i + 1..]))
     } else {
         simple_match(pattern, value)
     }

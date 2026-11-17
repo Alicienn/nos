@@ -5,10 +5,10 @@ module demo-routeur {
 
   organization "NOS demo";
   description
-    "Petit modele NETCONF de demonstration : interfaces et routes statiques.";
+    "Small demonstration NETCONF model: interfaces and static routes.";
 
   revision 2026-11-16 {
-    description "Modele local de la demonstration orchestrateur.";
+    description "Local model of the orchestrator demonstration.";
   }
 
   container interfaces {
@@ -22,7 +22,7 @@ module demo-routeur {
       }
       leaf adresse {
         type string;
-        description "Adresse IPv4/prefixe en notation CIDR.";
+        description "IPv4 address/prefix in CIDR notation.";
       }
     }
   }

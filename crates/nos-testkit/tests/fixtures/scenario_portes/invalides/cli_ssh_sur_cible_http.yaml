@@ -1,6 +1,6 @@
 version: 1
 name: cli_ssh_sur_cible_http
-description: Étape cli_ssh sur une cible de type http
+description: cli_ssh step on an http target
 exigences: [BRIEF-TEST-4]
 cibles:
   nos:

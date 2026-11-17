@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_erreur_grpc
-description: "Étape gnmi : codes gRPC d'erreur attendus (lecture seule, path absent, encodage absent)"
+description: "gnmi step: expected gRPC error codes (read-only, path absent, encoding absent)"
 exigences: [BRIEF-TEST-4, gNMI-spec-2.5-MUST-1]
 cibles:
   eq:

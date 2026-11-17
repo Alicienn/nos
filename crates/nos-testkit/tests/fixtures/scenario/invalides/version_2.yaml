@@ -1,6 +1,6 @@
 version: 2
 name: version_2
-description: Version de format inconnue (défaut structurel)
+description: Unknown format version (structural defect)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:

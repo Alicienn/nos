@@ -1,6 +1,6 @@
 [package]
 name = "nos-compat"
-description = "Compatibilité NSO : paquets NSO, modèles compatibles, pont vers l'API Python"
+description = "NSO compatibility: NSO packages, compatible models, bridge to the Python API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

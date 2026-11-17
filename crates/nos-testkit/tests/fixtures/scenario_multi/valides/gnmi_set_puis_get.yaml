@@ -1,6 +1,6 @@
 version: 1
 name: gnmi_set_puis_get
-description: "Étape gnmi set suivie de get : l'effet persiste ; supprimer passe avant mettre_a_jour"
+description: "gnmi set step followed by get: the effect persists; delete goes before update"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.4-MUST-1]
 cibles:
   eq:
