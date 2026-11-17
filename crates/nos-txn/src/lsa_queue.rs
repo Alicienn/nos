@@ -1658,6 +1658,11 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
     true
 }
 
+/// Annex that holds the change accepted for a lower node's device by an element.
+fn accepted_key(id: IdElement, device: &DeviceId) -> String {
+    format!("lsa-top/accepted/{:020}/{device}", id.0)
+}
+
 /// Writes the accepted changes into the top store and removes the durable queue record in the
 /// last commit, so that an element is never both recorded as done and still queued.
 fn write_top_store(
@@ -1691,13 +1696,25 @@ fn write_top_store(
     }
     let last = groups.len() - 1;
     for (index, group) in groups.into_iter().enumerate() {
-        let changes = group
-            .into_iter()
-            .map(|(device, bytes)| DeviceChange::Record {
-                device,
-                record: Some(bytes),
-            })
-            .collect();
+        let mut changes = Vec::new();
+        for (device, bytes) in group {
+            // The accepted change is kept as an annex of its own. It is never written as the
+            // inventory record of the device: that record has its own format (read back by the
+            // inventory), and replacing it with the payload corrupted the whole inventory.
+            changes.push(DeviceChange::Annex {
+                key: accepted_key(id, &device),
+                bytes: Some(bytes),
+            });
+            // The commit still names the device, so that the history of the device shows it. A
+            // registered device gets its own record back unchanged. A device the store does not
+            // know gets a removal, which the store accepts, writes to the journal and otherwise
+            // ignores: nothing is invented in the inventory.
+            let record = inner
+                .store
+                .read_record(&device)
+                .map_err(|_| storage_error())?;
+            changes.push(DeviceChange::Record { device, record });
+        }
         let operations = if index == last {
             vec![delete()]
         } else {
@@ -1863,8 +1880,9 @@ async fn run_scheduler(inner: Arc<Inner>, client: Arc<dyn LowerQueueClient>, sto
 /// - The internal lock is never held across a call to a lower node. Alarm callbacks run under
 ///   that lock and must not call back into the queue.
 /// - `Dispatch::Bypass` has no meaning between two stages and behaves like `Dispatch::Asynchronous`.
-/// - The accepted changes are written to the top store as the opaque inventory record of the
-///   lower node's device (`DeviceChange::Record`), carrying `encoded_diff` unchanged.
+/// - The accepted changes are written to the top store as the annex `lsa-top/accepted/<element>/<device>`,
+///   carrying `encoded_diff` unchanged; the same commit names the lower node's device (its inventory
+///   record rewritten as it is) and never replaces that record.
 ///
 /// ```no_run
 /// use std::sync::Arc;

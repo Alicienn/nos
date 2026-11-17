@@ -28,6 +28,7 @@ use nos_connect::profile::DeviceProfile;
 use nos_data::path::DataPath;
 use nos_devices::inventory::Device;
 use nos_devices::lsa::LowerNodeId;
+use nos_north::commands::Engine;
 use nos_north::errors::{ErrorLabel, NorthError};
 use nos_north::tls::{
     Core, Datastore, DeviceRequest, Identity, Listener, Method, NorthDeviceRecord,
@@ -359,10 +360,6 @@ fn label_of(error: &NorthError) -> Option<ErrorLabel> {
 #[tokio::test(flavor = "multi_thread")]
 async fn ltr_commit_queued_with_the_same_label_returns_the_same_item_on_a_top_node() -> Res {
     let bench = Bench::new().await?;
-    // The elements stay active: the top store holds the accepted changes of a finished element as
-    // an opaque inventory record of the lower node's device (a choice of WP1015), which this test,
-    // where the lower node is a real inventory device, could not read past.
-    bench.fake.lock().hold = true;
     let alice = identity(&format!("alice-{}", random_suffix()));
     let bob = identity(&format!("bob-{}", random_suffix()));
     let label = format!("label-{}", random_suffix());
@@ -475,5 +472,24 @@ async fn ltr_a_lower_node_that_refuses_the_rollback_is_named_in_the_answer() -> 
         message.contains(bench.node.as_str()),
         "the failing lower node is named: {message}"
     );
+    Ok(())
+}
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test(flavor = "multi_thread")]
+async fn ltr_a_finished_element_leaves_the_inventory_readable() -> Res {
+    let bench = Bench::new().await?;
+    let alice = identity(&format!("alice-{}", random_suffix()));
+    let item = bench.queue(&alice, None).await?;
+    let status = bench.wait_end(&alice, item).await?;
+    assert_eq!(status.state, QueueItemState::Completed, "{status:?}");
+    // The accepted change is recorded without touching the inventory record of the lower node.
+    let devices = bench.server.list_devices().await?;
+    assert!(
+        devices.iter().any(|device| device.id == bench.node),
+        "the lower node is still in the inventory: {devices:?}"
+    );
+    // The candidate of the device reads from the kept copy, which the record must not have broken.
+    bench.set_location(&alice, "after").await?;
     Ok(())
 }
