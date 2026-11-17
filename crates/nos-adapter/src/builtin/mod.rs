@@ -23,8 +23,9 @@ use crate::package::BuiltinKind;
 /// ```
 pub fn create(kind: BuiltinKind) -> Result<Arc<dyn AdapterBackend>, AdapterError> {
     match kind {
+        BuiltinKind::Cli => cli::create(),
         BuiltinKind::Restconf => restconf::create(),
-        BuiltinKind::Cli | BuiltinKind::Tl1 => Err(AdapterError::NotSupported {
+        BuiltinKind::Tl1 => Err(AdapterError::NotSupported {
             operation: "WP1126: builtin::create".to_owned(),
         }),
     }
