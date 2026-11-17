@@ -450,6 +450,40 @@ def test_create_request_uses_the_body_template_with_values():
 
 
 # exigence: NSO-DEVICE-ARBRE-11
+def test_a_list_entry_change_may_carry_the_rfc7951_one_element_array():
+    mapping = _mapping()
+    entry = {"id": "a1", "name": "N", "quantity": 5}
+    wrapped = Change(f"{ITEM}[id=a1]", ChangeOp.CREATE, json.dumps([entry]), 0)
+    planned = mapping_mod.diff_to_requests(mapping, [wrapped], BASE)
+    assert [(r.method, r.url) for r in planned] == [("POST", f"{BASE}/items")]
+    assert json.loads(planned[0].body) == {"id": "a1", "label": "N", "qty": 5}
+    two = Change(f"{ITEM}[id=a1]", ChangeOp.CREATE, json.dumps([entry, entry]), 0)
+    with pytest.raises(ValidationFailed):
+        mapping_mod.diff_to_requests(mapping, [two], BASE)
+
+
+# exigence: NSO-DEVICE-ARBRE-11
+def test_leaf_changes_become_one_replace_of_the_wanted_entry():
+    mapping = _mapping()
+    desired = {"nos-rest-example:inventory": {"item": [{"id": "a", "name": "N", "quantity": 9}]}}
+    leaves = [
+        Change(f"{ITEM}[id=a]/quantity", ChangeOp.REPLACE, "9", 0),
+        Change(f"{ITEM}[id=a]/name", ChangeOp.REPLACE, json.dumps("N"), 1),
+    ]
+    lifted = mapping_mod.lift_leaf_changes(mapping, leaves, desired)
+    assert [(c.path, c.op) for c in lifted] == [(f"{ITEM}[id=a]", ChangeOp.REPLACE)]
+    planned = mapping_mod.diff_to_requests(mapping, lifted, BASE)
+    assert [(r.method, r.url) for r in planned] == [("PUT", f"{BASE}/items/a")]
+    assert json.loads(planned[0].body) == {"label": "N", "qty": 9}
+    # A leaf under an entry that the diff creates is absorbed by the creation.
+    created = Change(f"{ITEM}[id=a]", ChangeOp.CREATE, json.dumps([desired["nos-rest-example:inventory"]["item"][0]]), 0)
+    assert mapping_mod.lift_leaf_changes(mapping, [created, leaves[0]], desired) == [created]
+    # Without the wanted configuration the leaf change is refused, not guessed.
+    with pytest.raises(ValidationFailed):
+        mapping_mod.lift_leaf_changes(mapping, leaves, None)
+
+
+# exigence: NSO-DEVICE-ARBRE-11
 def test_update_uses_patch_or_put_as_declared():
     value = {"name": "New", "quantity": 9}
     patch = _mapping()
