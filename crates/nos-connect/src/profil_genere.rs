@@ -103,10 +103,71 @@ fn xml_attr_escape(text: &str) -> String {
     out
 }
 
-/// Namespaces of the device's own modules: capabilities carrying `module=` that are not
-/// standard (`urn:ietf:`), without their query part, sorted, without duplicates.
-fn vendor_namespaces(capabilities: &Capabilities) -> Vec<String> {
-    let mut list: Vec<String> = capabilities
+/// A module the device announces: its name (parameter `module=`) and its namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnnouncedModule {
+    name: String,
+    namespace: String,
+}
+
+/// Recognition rule of a family of models, by namespace prefix and module-name prefix.
+///
+/// Only names and namespaces are written here: no text of any manufacturer.
+struct FamilyRule {
+    /// Brand written in the profile.
+    brand: &'static str,
+    /// A module belongs to the family when its namespace starts with this prefix...
+    namespace_prefix: &'static str,
+    /// ... or when its name starts with this prefix.
+    module_prefix: &'static str,
+    /// Module that carries the configuration of the whole device, when the family has one: the
+    /// recognition and the departure modules then reduce to it.
+    configuration_module: Option<&'static str>,
+    /// Root container of the configuration of `configuration_module`, used for the read filter.
+    configuration_root: Option<&'static str>,
+    /// Family (`family:`) usually used with these models, only suggested in a warning.
+    probable_family: Option<&'static str>,
+}
+
+/// Native models of a manufacturer: preferred over everything else.
+const NATIVE_RULES: &[FamilyRule] = &[FamilyRule {
+    brand: "nokia",
+    namespace_prefix: "urn:nokia.com:sros:ns:yang:sr:",
+    module_prefix: "nokia-",
+    configuration_module: Some("nokia-conf"),
+    configuration_root: Some("configure"),
+    probable_family: Some("sros"),
+}];
+
+/// Neutral models: used only when the device announces no native or unknown-manufacturer model.
+const NEUTRAL_RULES: &[FamilyRule] = &[FamilyRule {
+    brand: "openconfig",
+    namespace_prefix: "http://openconfig.net/yang/",
+    module_prefix: "openconfig-",
+    configuration_module: None,
+    configuration_root: None,
+    probable_family: None,
+}];
+
+impl FamilyRule {
+    fn matches(&self, module: &AnnouncedModule) -> bool {
+        module.namespace.starts_with(self.namespace_prefix)
+            || module.name.starts_with(self.module_prefix)
+    }
+}
+
+fn query_module(uri: &str) -> Option<String> {
+    let (_, query) = uri.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("module="))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// Modules announced by the device that are not standard (`urn:ietf:`), sorted, without duplicates.
+fn announced_modules(capabilities: &Capabilities) -> Vec<AnnouncedModule> {
+    let mut list: Vec<AnnouncedModule> = capabilities
         .announced_modules
         .iter()
         .filter(|uri| !uri.starts_with("urn:ietf:"))
@@ -115,14 +176,113 @@ fn vendor_namespaces(capabilities: &Capabilities) -> Vec<String> {
             if base.is_empty() {
                 None
             } else {
-                Some(base.to_owned())
+                Some(AnnouncedModule {
+                    name: query_module(uri).unwrap_or_default(),
+                    namespace: base.to_owned(),
+                })
             }
         })
         .collect();
+    list.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+    list.dedup();
+    list
+}
+
+/// What the capabilities say about the device.
+struct Detected {
+    /// Known family that matched, if any.
+    rule: Option<&'static FamilyRule>,
+    /// Namespaces to recognize (sorted, without duplicates, at most `MAX_RECOGNITION`).
+    namespaces: Vec<String>,
+    /// All the namespaces of the retained modules (used to pick the departure schemas).
+    all_namespaces: Vec<String>,
+    /// Names of the departure modules imposed by the family (empty: all the retained ones).
+    departure_modules: Vec<String>,
+    /// Warnings about the choice.
+    warnings: Vec<String>,
+}
+
+fn distinct_namespaces(modules: &[&AnnouncedModule]) -> Vec<String> {
+    let mut list: Vec<String> = modules.iter().map(|m| m.namespace.clone()).collect();
     list.sort();
     list.dedup();
-    list.truncate(MAX_RECOGNITION);
     list
+}
+
+/// Picks the family of models to recognize: a native family first, then the models of an unknown
+/// manufacturer, then a neutral family (OpenConfig).
+fn detect(modules: &[AnnouncedModule], schemas: &[RemoteSchema]) -> Option<Detected> {
+    for rule in NATIVE_RULES {
+        let own: Vec<&AnnouncedModule> = modules.iter().filter(|m| rule.matches(m)).collect();
+        if own.is_empty() {
+            continue;
+        }
+        let all_namespaces = distinct_namespaces(&own);
+        let mut namespaces = all_namespaces.clone();
+        let mut departure_modules = Vec::new();
+        if let Some(configuration) = rule.configuration_module {
+            let carriers: Vec<&AnnouncedModule> = own
+                .iter()
+                .copied()
+                .filter(|m| m.name == configuration)
+                .collect();
+            let has_schema = schemas
+                .iter()
+                .any(|s| s.is_yang() && s.identifier == configuration);
+            if !carriers.is_empty() && has_schema {
+                namespaces = distinct_namespaces(&carriers);
+                departure_modules.push(configuration.to_owned());
+            }
+        }
+        namespaces.truncate(MAX_RECOGNITION);
+        return Some(Detected {
+            rule: Some(rule),
+            namespaces,
+            all_namespaces,
+            departure_modules,
+            warnings: Vec::new(),
+        });
+    }
+    let neutral: Vec<&AnnouncedModule> = modules
+        .iter()
+        .filter(|m| NEUTRAL_RULES.iter().any(|r| r.matches(m)))
+        .collect();
+    let others: Vec<&AnnouncedModule> = modules
+        .iter()
+        .filter(|m| !NEUTRAL_RULES.iter().any(|r| r.matches(m)))
+        .collect();
+    if !others.is_empty() {
+        let all_namespaces = distinct_namespaces(&others);
+        let mut namespaces = all_namespaces.clone();
+        namespaces.truncate(MAX_RECOGNITION);
+        let mut warnings = Vec::new();
+        if !neutral.is_empty() {
+            warnings.push(
+                "OpenConfig modules are also announced: they are ignored, the profile follows the models of the device's own manufacturer"
+                    .to_owned(),
+            );
+        }
+        return Some(Detected {
+            rule: None,
+            namespaces,
+            all_namespaces,
+            departure_modules: Vec::new(),
+            warnings,
+        });
+    }
+    let rule = NEUTRAL_RULES
+        .iter()
+        .find(|r| neutral.iter().any(|m| r.matches(m)))?;
+    let all_namespaces = distinct_namespaces(&neutral);
+    let mut namespaces = all_namespaces.clone();
+    namespaces.truncate(MAX_RECOGNITION);
+    Some(Detected {
+        rule: Some(rule),
+        namespaces,
+        all_namespaces,
+        departure_modules: Vec::new(),
+        warnings: Vec::new(),
+    })
 }
 
 /// Deduces a brand from a namespace URI (`urn:nokia.com:...` gives `nokia`).
@@ -173,17 +333,23 @@ pub fn proposer_profil(
             capability: "ietf-netconf-monitoring".to_owned(),
         });
     }
-    let namespaces = vendor_namespaces(capacites);
-    let Some(first_namespace) = namespaces.first() else {
+    let modules = announced_modules(capacites);
+    let Some(detected) = detect(&modules, schemas) else {
         return Err(invalid_profile(
             &options.name,
             "recognition",
             "the device announces no vendor module capability: a profile recognizing anything would be ambiguous",
         ));
     };
+    let namespaces = &detected.namespaces;
+    let first_namespace = namespaces.first().cloned().unwrap_or_default();
     let mut departure: Vec<&str> = schemas
         .iter()
-        .filter(|s| s.is_yang() && namespaces.contains(&s.namespace))
+        .filter(|s| s.is_yang() && detected.all_namespaces.contains(&s.namespace))
+        .filter(|s| {
+            detected.departure_modules.is_empty()
+                || detected.departure_modules.contains(&s.identifier)
+        })
         .map(|s| s.identifier.as_str())
         .collect();
     departure.sort_unstable();
@@ -196,18 +362,21 @@ pub fn proposer_profil(
         ));
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings = detected.warnings.clone();
     let brand = match &options.brand {
         Some(b) => b.clone(),
-        None => match deduce_brand(first_namespace) {
-            Some(b) => b,
-            None => {
-                warnings.push(
-                    "brand (marque) could not be deduced from the capabilities: replace `inconnue`"
-                        .to_owned(),
-                );
-                UNKNOWN_BRAND.to_owned()
-            }
+        None => match detected.rule {
+            Some(rule) => rule.brand.to_owned(),
+            None => match deduce_brand(&first_namespace) {
+                Some(b) => b,
+                None => {
+                    warnings.push(
+                        "brand (marque) could not be deduced from the capabilities: replace `inconnue`"
+                            .to_owned(),
+                    );
+                    UNKNOWN_BRAND.to_owned()
+                }
+            },
         },
     };
     let model = match &options.model {
@@ -220,14 +389,32 @@ pub fn proposer_profil(
     let family = match &options.family {
         Some(f) => f.clone(),
         None => {
-            warnings.push("family is not known: replace `a-completer` (to complete)".to_owned());
+            warnings.push(match detected.rule.and_then(|r| r.probable_family) {
+                Some(f) => format!(
+                    "family is not known: replace `a-completer` (to complete; `{f}` is the usual family for these models)"
+                ),
+                None => "family is not known: replace `a-completer` (to complete)".to_owned(),
+            });
             TO_COMPLETE.to_owned()
         }
     };
-    warnings.push(
-        "read_filters (filtre de lecture) is a placeholder: complete it with the subtrees to read"
-            .to_owned(),
-    );
+    // Read filter: the root container of the configuration module when the family knows it,
+    // a placeholder otherwise.
+    let known_root = detected.rule.and_then(|r| {
+        let module = r.configuration_module?;
+        let root = r.configuration_root?;
+        let namespace = modules.iter().find(|m| m.name == module)?.namespace.clone();
+        Some((root, namespace))
+    });
+    match &known_root {
+        Some((root, _)) => warnings.push(format!(
+            "read_filters (filtre de lecture) reads the whole `{root}` tree: check it and narrow it down if needed"
+        )),
+        None => warnings.push(
+            "read_filters (filtre de lecture) is a placeholder: complete it with the subtrees to read"
+                .to_owned(),
+        ),
+    }
 
     let mut yaml = String::new();
     yaml.push_str("# Generated by NOS from the capabilities announced by a device.\n");
@@ -239,7 +426,7 @@ pub fn proposer_profil(
     yaml.push_str(&format!("family: {}\n", yaml_quote(&family)));
     yaml.push_str("support_level: communautaire\n");
     yaml.push_str("recognition:\n");
-    for n in &namespaces {
+    for n in namespaces {
         yaml.push_str(&format!("  - {}\n", yaml_quote(&format!("{n}*"))));
     }
     yaml.push_str("modules:\n  source: get-schema\n  departure:\n");
@@ -259,10 +446,13 @@ pub fn proposer_profil(
     } else {
         yaml.push_str("write_strategy:\n  type: running-direct\n");
     }
-    let filter = format!(
-        "<{TO_COMPLETE} xmlns=\"{}\"/>",
-        xml_attr_escape(first_namespace)
-    );
+    let filter = match &known_root {
+        Some((root, namespace)) => format!("<{root} xmlns=\"{}\"/>", xml_attr_escape(namespace)),
+        None => format!(
+            "<{TO_COMPLETE} xmlns=\"{}\"/>",
+            xml_attr_escape(&first_namespace)
+        ),
+    };
     yaml.push_str(&format!(
         "read_filters:\n  - '{}'\n",
         filter.replace('\'', "''")
