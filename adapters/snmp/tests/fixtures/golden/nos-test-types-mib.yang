@@ -1,0 +1,59 @@
+module nos-test-types-mib {
+  yang-version 1.1;
+  namespace "urn:nos:snmp:nos-test-types-mib";
+  prefix nostesttypes;
+
+  import nos-snmp-map {
+    prefix snmpmap;
+  }
+
+  description
+    "Invented textual conventions for tests.";
+
+  revision 2026-11-17 {
+    description
+      "Converted from NOS-TEST-TYPES-MIB.";
+  }
+
+  typedef nos-test-flags {
+    type bits {
+      bit red {
+        position 0;
+      }
+      bit green {
+        position 1;
+      }
+      bit blue {
+        position 2;
+      }
+    }
+  }
+
+  typedef nos-test-name {
+    snmpmap:display-hint "32a";
+    type string {
+      length "1..32";
+    }
+  }
+
+  typedef nos-test-percent {
+    snmpmap:display-hint "d-2";
+    type int32 {
+      range "0..10000";
+    }
+  }
+
+  typedef nos-test-state {
+    type enumeration {
+      enum idle {
+        value 1;
+      }
+      enum busy {
+        value 2;
+      }
+      enum failed {
+        value 3;
+      }
+    }
+  }
+}
