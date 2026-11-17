@@ -561,7 +561,7 @@ impl PluginCli for PluginTest {
         if self.trigger(Panic::Read) {
             panic!("panne volontaire du plugin de test (lecture)");
         }
-        let output = session.send_line("show configuration")?;
+        let output = session.send_line("afficher configuration")?;
         if self.other_schema {
             let mut a = DataTree::new(ctx_other());
             let c = DataPath::parse("/t-autre:autre/x")?;
@@ -846,8 +846,8 @@ fn l01_reading_config_conformant() {
     assert!(lu == expected, "arbre lu différent de l'arbre attendu");
     assert_eq!(lu.size(), expected.size());
     // The display command left as is, and only it.
-    assert_eq!(bench.lines(), vec!["show configuration"]);
-    assert_eq!(texts(bench.session.log()), vec!["show configuration"]);
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
+    assert_eq!(texts(bench.session.log()), vec!["afficher configuration"]);
 }
 
 // exigence: BRIEF-PROD-4
@@ -871,7 +871,7 @@ fn l02_rejection_tree_out_of_schema() {
         // Nothing was written: the effect of a refused read is `Unchanged`.
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
-    assert_eq!(bench.lines(), vec!["show configuration"]);
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
 }
 
 // exigence: BRIEF-PROD-4
@@ -886,7 +886,7 @@ fn l03_management_pagination_cli() {
             "contact noc".to_owned(),
         ];
     });
-    let output = bench.session.send_line("show configuration").expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(
         !output.contains(PAGE),
         "l'invite de pagination est visible : {output:?}"
@@ -897,8 +897,8 @@ fn l03_management_pagination_cli() {
     assert!(p1 < p2 && p2 < p3, "pages dans le désordre : {output:?}");
     assert_eq!(lock(&bench.state).page_responses, 2);
     // Passing a page is not a plan line: the log keeps only the real command.
-    assert_eq!(texts(bench.session.log()), vec!["show configuration"]);
-    assert_eq!(bench.lines(), vec!["show configuration"]);
+    assert_eq!(texts(bench.session.log()), vec!["afficher configuration"]);
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
 
     // Same thing through the plugin: the tree read contains the three leaves.
     let mut bench = Bench::purpose(&plugin);
@@ -928,7 +928,7 @@ fn l04_output_cleaned_without_echo_nor_ansi() {
                 .to_vec(),
         );
     });
-    let output = bench.session.send_line("show configuration").expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(!output.contains('\x1b'), "{output:?}");
     assert!(!output.contains('\r'), "{output:?}");
     assert!(
@@ -956,10 +956,10 @@ fn l05_prompt_anchored_end_of_line() {
     });
     // The device stays silent on the command: the prepared blocks are the only ones read.
     bench.set(|e| e.silent.push("afficher".to_owned()));
-    let output = bench.session.send_line("show configuration").expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(output.contains("suite"), "{output:?}");
     assert!(
-        output.contains("end"),
+        output.contains("fin"),
         "la lecture s'est arrêtée trop tôt : {output:?}"
     );
     assert!(lock(&bench.state).output.is_empty());
@@ -972,7 +972,7 @@ fn l06_output_too_large_refused() {
     rules.max_output_size = 1024;
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
     bench.set(|e| e.bulk = Some(8192));
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(
         matches!(&r, Err(ConnectionError::PluginCliError { .. })),
         "{:?}",
@@ -983,7 +983,7 @@ fn l06_output_too_large_refused() {
     rules.max_output_size = 1024;
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
     bench.set(|e| e.bulk = Some(200));
-    let output = bench.session.send_line("show configuration").expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(output.len() >= 200 && output.len() <= 1024);
 }
 
@@ -995,7 +995,7 @@ fn l07_pagination_without_end_bounded() {
     rules.pages_max = 5;
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
     bench.set(|e| e.infinite = true);
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(r.is_err(), "une pagination sans fin a été acceptée");
     let responses = lock(&bench.state).page_responses;
     assert!(
@@ -1012,7 +1012,7 @@ fn n01_clean_output_examples() {
     assert_eq!(clean_output(b"a\x00b\x07c\x08d"), "abcd");
     let s = clean_output(b"ok\xff\xfe fin");
     assert!(s.contains('\u{FFFD}'), "{s:?}");
-    assert!(s.starts_with("ok") && s.ends_with("end"));
+    assert!(s.starts_with("ok") && s.ends_with("fin"));
     assert_eq!(clean_output(b""), "");
 }
 
@@ -1227,7 +1227,7 @@ fn p01_line_out_of_plan_denied() {
     for l in plan.lines() {
         bench.session.send_line(l).expected();
     }
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(
         matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
@@ -1480,7 +1480,7 @@ fn a01_cancel_before_send_denied() {
     assert!(!bench.session.cancellation().is_cancelled());
     bench.session.cancellation().cancel();
     assert!(bench.session.cancellation().is_cancelled());
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(
         matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
@@ -1944,7 +1944,7 @@ fn r10_session_unusable_after_error() {
     assert!(!bench.session.is_usable());
 
     let prior = bench.lines();
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(r.is_err(), "une session en erreur a encore servi");
     // A second cycle on the same session is not sent either.
     let r = launch(&plugin, &mut bench, &diff_standard());
@@ -2287,7 +2287,7 @@ fn s03_session_timeout_management() {
     rules.command_timeout = Duration::from_millis(150);
     let mut bench = Bench::new(rules, &[("hostname", "r1")]);
     bench.set(|e| e.silent.push("afficher".to_owned()));
-    let r = bench.session.send_line("show configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(
         matches!(&r, Err(ConnectionError::TimeoutExceeded { operation, duration })
             if operation == "cli" && *duration <= Duration::from_millis(150)),
@@ -2331,7 +2331,7 @@ fn s11_resynchronization_after_incoherent_output() {
     bench.session.resynchronize().expected();
     // The empty line was sent, and what preceded it is discarded: the next command does not
     // see the rest.
-    let output = bench.session.send_line("show configuration").expected();
+    let output = bench.session.send_line("afficher configuration").expected();
     assert!(!output.contains("reste d'une commande"), "{output:?}");
     assert!(output.contains("hostname r1"), "{output:?}");
     assert_eq!(bench.lines().first().map(String::as_str), Some(""));
