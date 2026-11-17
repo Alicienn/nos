@@ -335,11 +335,24 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         ),
         None => None,
     };
-    let base = std::sync::Arc::new(Server::open_with_registry(
+    // The J7 sections are validated before anything is opened: a wrong value stops the start.
+    let settings_j7 = nos_server::operations_j7::SettingsJ7::from_configuration(&j4.j7)?;
+    for warning in &settings_j7.warnings {
+        tracing::warn!("{warning}");
+    }
+    let base = std::sync::Arc::new(Server::open_with_j7(
         &j4.base,
         j4.admit_community_profiles,
         &j4.profile_support_levels,
+        &settings_j7,
     )?);
+    let git_export = match settings_j7.git.as_ref() {
+        Some(git) => Some(nos_server::operations_j7::start_git_export(
+            std::sync::Arc::clone(&base),
+            git,
+        )?),
+        None => None,
+    };
     // LSA: a top node mounts its lower nodes and runs the two-stage queue; a lower node only serves
     // `nos-lsa` (already part of its core). Without the `lsa:` section nothing is built.
     let lsa_top = match j4.lsa.as_ref() {
@@ -563,6 +576,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         let _ = task.await;
     }
     core.mark_stop();
+    if let Some(export) = git_export
+        && let Err(error) = export.stop().await
+    {
+        tracing::warn!(error = %error, "Git export did not stop cleanly");
+    }
     if let Some(task) = metrics {
         observability::stop_metrics();
         let _ = task.await;
