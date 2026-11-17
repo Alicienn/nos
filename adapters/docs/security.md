@@ -87,8 +87,9 @@ accident, and you should know the risk:
   `allow_telnet: true`. The user name, the password and all commands cross the network in clear
   text. Use it only on an isolated management network.
 - **TL1 over plain TCP** (built-in `tl1` adapter, `transport: tcp`) sends the login command, with
-  the **password in clear text**. There is no opt-in flag for it: selecting `tcp` is the opt-in.
-  Prefer `transport: ssh` (the default).
+  the **password in clear text**. `allow_cleartext: true` accepts it on purpose and
+  `allow_cleartext: false` refuses it. For now a profile without the key is still accepted, with a
+  warning in the log each time the device connects. Prefer `transport: ssh` (the default).
 - **SNMP v1 and v2c** send the community string in clear text over UDP. Use SNMPv3 with
   authentication and privacy when the device allows it. Weak algorithms (MD5, SHA-1, DES) need the
   explicit setting `allow_weak_crypto: true`.
@@ -110,7 +111,9 @@ accident, and you should know the risk:
 
 - A process adapter is not sandboxed (section 1).
 - A password sent by TL1 over TCP or by Telnet travels in clear text.
-- A sensitive leaf that the adapter never reads back cannot be committed on an adapter device:
+- A sensitive leaf that the adapter never reads back is ignored by the read-back after a commit,
+  as long as the model marks it (type `crypt-hash`, or `nacm:default-deny-all`); it is then not kept
+  in the store. An unmarked leaf that is never read back cannot be committed on an adapter device:
   after the commit NOS reads the configuration back and compares it with what it wrote. This
   limit protects secrets from appearing in the store, but it means a write-only secret needs a
   different design (see [writing-an-adapter.md](writing-an-adapter.md), section 14).

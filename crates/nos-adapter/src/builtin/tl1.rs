@@ -8,9 +8,15 @@
 //! - `yang_dir`: the directory holding the `.yang` modules of the model.
 //!
 //! Other settings: `transport` (`ssh`, the default, or `tcp`), `tid` (target identifier written in
-//! every command, empty by default), `command_timeout_ms`, `keepalive_ms` (idle traffic period, off
-//! by default) and `actions` (`{"/module:name": {verb, aid, params, inputs, output}}`). Any other
-//! key is refused. Secrets: the user name of the credentials and the secret named by
+//! every command, empty by default), `allow_cleartext` (plain TCP sends the password in clear text:
+//! `false` refuses it; when the key is absent TCP is accepted with a warning), `command_timeout_ms`,
+//! `keepalive_ms` (idle traffic period, off by default), `reconnect_initial_ms` and
+//! `reconnect_max_ms` (waiting time before the first reconnection attempt, 1 s by default, doubled
+//! after each failed attempt up to the maximum, 60 s by default) and `actions`
+//! (`{"/module:name": {verb, aid, params, inputs, output}}`). Any other key is refused.
+//!
+//! The session is reopened by itself after a loss while a keepalive is set or a `Notifications`
+//! stream is open, so that the alarms resume without any call. Secrets: the user name of the credentials and the secret named by
 //! `login.password_param` of the mapping. Nothing secret is written to a log, an error, a plan
 //! display or a `Debug` output.
 //!
@@ -77,13 +83,19 @@ const MAX_KEEPALIVE_MS: u64 = 3_600_000;
 const INCOMING_QUEUE: usize = 256;
 const NOTIFICATION_QUEUE: usize = 1_024;
 const DEFAULT_KEEPALIVE_VERB: &str = "RTRV-HDR";
-const SETTING_KEYS: [&str; 7] = [
+const MAX_RECONNECT_MS: u64 = 3_600_000;
+const DEFAULT_RECONNECT_INITIAL: Duration = Duration::from_secs(1);
+const DEFAULT_RECONNECT_MAX: Duration = Duration::from_secs(60);
+const SETTING_KEYS: [&str; 10] = [
     "mapping_file",
     "yang_dir",
     "transport",
+    "allow_cleartext",
     "tid",
     "command_timeout_ms",
     "keepalive_ms",
+    "reconnect_initial_ms",
+    "reconnect_max_ms",
     "actions",
 ];
 
@@ -318,6 +330,10 @@ struct Settings {
     tid: String,
     command_timeout: Duration,
     keepalive: Option<Duration>,
+    reconnect_initial: Duration,
+    reconnect_max: Duration,
+    /// `allow_cleartext` was not written in the profile (plain TCP is then accepted with a warning).
+    cleartext_implicit: bool,
     actions: BTreeMap<String, ActionSpec>,
 }
 
@@ -499,6 +515,20 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
         Some(Value::String(text)) if text == "tcp" => Wire::Tcp,
         Some(_) => return Err(validation(device, "transport must be `ssh` or `tcp`")),
     };
+    // Plain TCP sends the password in clear text. `allow_cleartext: false` refuses it. A profile
+    // that does not say anything keeps working (older profiles and locked tests use `tcp` without
+    // the key): it is accepted, with a warning when the device connects.
+    let allow_cleartext = match map.get("allow_cleartext") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(flag)) => Some(*flag),
+        Some(_) => return Err(validation(device, "allow_cleartext must be true or false")),
+    };
+    if wire == Wire::Tcp && allow_cleartext == Some(false) {
+        return Err(validation(
+            device,
+            "plain TCP sends the password in clear text: set `allow_cleartext: true` to accept it, or use `transport: ssh`",
+        ));
+    }
     let tid = match map.get("tid") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
@@ -519,6 +549,11 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
         MIN_KEEPALIVE_MS,
         MAX_KEEPALIVE_MS,
     )?;
+    let reconnect_initial = duration_ms(device, &map, "reconnect_initial_ms", 1, MAX_RECONNECT_MS)?
+        .unwrap_or(DEFAULT_RECONNECT_INITIAL);
+    let reconnect_max = duration_ms(device, &map, "reconnect_max_ms", 1, MAX_RECONNECT_MS)?
+        .unwrap_or(DEFAULT_RECONNECT_MAX)
+        .max(reconnect_initial);
     let actions = match map.get("actions") {
         None | Some(Value::Null) => BTreeMap::new(),
         Some(value) => parse_actions(device, value)?,
@@ -530,6 +565,9 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
         tid,
         command_timeout,
         keepalive,
+        reconnect_initial,
+        reconnect_max,
+        cleartext_implicit: allow_cleartext.is_none(),
         actions,
     })
 }
@@ -543,9 +581,12 @@ fn settings_schema() -> String {
             "mapping_file": { "type": "string" },
             "yang_dir": { "type": "string" },
             "transport": { "type": "string", "enum": ["ssh", "tcp"] },
+            "allow_cleartext": { "type": "boolean" },
             "tid": { "type": "string" },
             "command_timeout_ms": { "type": "integer", "minimum": 1 },
             "keepalive_ms": { "type": "integer", "minimum": MIN_KEEPALIVE_MS },
+            "reconnect_initial_ms": { "type": "integer", "minimum": 1 },
+            "reconnect_max_ms": { "type": "integer", "minimum": 1 },
             "actions": { "type": "object" }
         }
     })
@@ -1899,7 +1940,41 @@ struct Device {
     secrets: Vec<String>,
     slot: tokio::sync::Mutex<Option<Session>>,
     book: Mutex<Book>,
+    /// The task that keeps the session alive and reopens it (see [`Device::start_watch`]).
     keepalive: Mutex<Option<JoinHandle<()>>>,
+    /// Idle traffic period; `None` when the profile has no keepalive.
+    keepalive_period: Option<Duration>,
+    reconnect_initial: Duration,
+    reconnect_max: Duration,
+}
+
+/// Waiting time before reconnection attempt number `failures` (0 is the first): it doubles each
+/// time, from `initial` and never above `max`.
+fn reconnect_delay(failures: u32, initial: Duration, max: Duration) -> Duration {
+    let factor = 1u32.checked_shl(failures).unwrap_or(u32::MAX);
+    initial.checked_mul(factor).unwrap_or(max).min(max)
+}
+
+/// Body of the task of a device: every `period` (or every `initial` without a keepalive) it checks
+/// the session, and after a loss it reopens it, waiting longer after each failed attempt.
+async fn watch(weak: Weak<Device>, keepalive: Option<Duration>, initial: Duration, max: Duration) {
+    let mut failures: u32 = 0;
+    loop {
+        let wait = if failures == 0 {
+            keepalive.unwrap_or(initial)
+        } else {
+            reconnect_delay(failures - 1, initial, max)
+        };
+        tokio::time::sleep(wait).await;
+        let Some(device) = weak.upgrade() else {
+            break;
+        };
+        if device.watch_once(keepalive.is_some()).await {
+            failures = 0;
+        } else {
+            failures = failures.saturating_add(1);
+        }
+    }
 }
 
 impl Drop for Device {
@@ -2122,22 +2197,53 @@ impl Device {
         complete
     }
 
-    /// Sends a command while the session is idle, so that a dead session is noticed.
-    async fn keepalive_once(&self) {
-        let Ok(mut guard) = self.slot.try_lock() else {
-            return;
-        };
-        let Some(session) = guard.as_ref() else {
-            return;
-        };
-        if session.is_closed() {
-            *guard = None;
+    /// Starts the task that keeps the session alive (when the profile has a keepalive) and opens
+    /// it again after a loss, so that autonomous messages keep coming without any call. It runs
+    /// once per device.
+    fn start_watch(self: &Arc<Self>) {
+        let mut handle = lock(&self.keepalive);
+        if handle.as_ref().is_some_and(|task| !task.is_finished()) {
             return;
         }
-        let command = Command::plain(&self.mapping.keepalive_verb, "");
-        match session.exec(&command, false).await {
-            Ok(_) | Err(ExecError::Denied { .. }) => {}
-            Err(_) => *guard = None,
+        *handle = Some(tokio::spawn(watch(
+            Arc::downgrade(self),
+            self.keepalive_period,
+            self.reconnect_initial,
+            self.reconnect_max,
+        )));
+    }
+
+    /// One round of the task of the device. Sends a command while the session is idle (with a
+    /// keepalive), so that a dead session is noticed, then opens a new session if there is none.
+    /// `true` when the session is usable (or in use by a caller), `false` when the reconnection
+    /// failed.
+    async fn watch_once(&self, keepalive: bool) -> bool {
+        let Ok(mut guard) = self.slot.try_lock() else {
+            return true;
+        };
+        if guard.as_ref().is_some_and(Session::is_closed) {
+            *guard = None;
+        }
+        if let Some(session) = guard.as_ref() {
+            if !keepalive {
+                return true;
+            }
+            let command = Command::plain(&self.mapping.keepalive_verb, "");
+            match session.exec(&command, false).await {
+                Ok(_) | Err(ExecError::Denied { .. }) => return true,
+                Err(_) => *guard = None,
+            }
+        }
+        match self.open_session().await {
+            Ok(session) => {
+                *guard = Some(session);
+                tracing::info!(device = %self.name, "TL1 session reopened");
+                true
+            }
+            Err(_) => {
+                tracing::warn!(device = %self.name, "TL1 reconnection failed, will retry");
+                false
+            }
         }
     }
 
@@ -2592,23 +2698,22 @@ impl Tl1Backend {
             slot: tokio::sync::Mutex::new(None),
             book: Mutex::new(Book::default()),
             keepalive: Mutex::new(None),
+            keepalive_period: settings.keepalive,
+            reconnect_initial: settings.reconnect_initial,
+            reconnect_max: settings.reconnect_max,
         });
+        if settings.cleartext_implicit && settings.wire == Wire::Tcp {
+            tracing::warn!(
+                device = %name,
+                "TL1 over plain TCP sends the password in clear text; set `allow_cleartext: true` to accept it explicitly, or use `transport: ssh`"
+            );
+        }
         {
             let mut guard = device.slot.lock().await;
             *guard = Some(device.open_session().await?);
         }
-        if let Some(period) = settings.keepalive {
-            let weak: Weak<Device> = Arc::downgrade(&device);
-            let handle = tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(period).await;
-                    let Some(device) = weak.upgrade() else {
-                        break;
-                    };
-                    device.keepalive_once().await;
-                }
-            });
-            *lock(&device.keepalive) = Some(handle);
+        if settings.keepalive.is_some() {
+            device.start_watch();
         }
         tracing::debug!(device = %name, adapter = %device.mapping.name, "TL1 device connected");
         Ok(device)
@@ -2970,6 +3075,8 @@ impl Tl1Backend {
         let counter = Arc::new(AtomicU64::new(0));
         for device in targets {
             device.sink.subscribe(sender.clone(), Arc::clone(&counter));
+            // The messages only come over an open session: keep it open while someone listens.
+            device.start_watch();
         }
         Ok(Box::pin(ReceiverStream::new(receiver)))
     }
