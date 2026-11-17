@@ -1,373 +1,373 @@
-//! Tests verrouillés du journal d'audit J7 (contrat WP701 §2).
+//! Locked tests of the J7 audit log (contract WP701 §2).
 
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nos_store::audit::{
-    ConfigAudit, EvenementAudit, FiltreAudit, GenreEvenement, IdentiteActeur, JournalAudit,
-    PorteEntree, Resultat, cle_annexe_entree,
+    ConfigAudit, AuditEvent, AuditFilter, EventKind, ActorIdentity, AuditLog,
+    EntryListener, Outcome, annex_entry_key,
 };
-use nos_store::erreurs::ErreurAudit;
-use nos_store::moteur::{
-    ChangementEquipement, Horodatage, IdEquipement, Magasin, NouveauCommit, OptionsMagasin,
+use nos_store::errors::AuditError;
+use nos_store::engine::{
+    DeviceChange, Timestamp, DeviceId, Store, NewCommit, StoreOptions,
 };
 
 // exigence: BRIEF-SIG-3
-fn magasin() -> Arc<Magasin> {
-    Arc::new(Magasin::en_memoire().unwrap_or_else(|e| panic!("magasin mémoire : {e:?}")))
+fn store() -> Arc<Store> {
+    Arc::new(Store::in_memory().unwrap_or_else(|e| panic!("magasin mémoire : {e:?}")))
 }
 
 // exigence: BRIEF-SIG-3
-fn acteur(nom: &str) -> IdentiteActeur {
-    IdentiteActeur::nouvelle(nom, PorteEntree::Restconf)
-        .unwrap_or_else(|e| panic!("identité {nom} : {e:?}"))
+fn actor(name: &str) -> ActorIdentity {
+    ActorIdentity::new_value(name, EntryListener::Restconf)
+        .unwrap_or_else(|e| panic!("identité {name} : {e:?}"))
 }
 
 // exigence: BRIEF-SIG-3
-fn journal(m: &Arc<Magasin>) -> JournalAudit {
-    JournalAudit::ouvrir(Arc::clone(m), ConfigAudit::default())
+fn log(m: &Arc<Store>) -> AuditLog {
+    AuditLog::open(Arc::clone(m), ConfigAudit::default())
         .unwrap_or_else(|e| panic!("journal audit : {e:?}"))
 }
 
 // exigence: BRIEF-SIG-3
-fn evenement(nom: &str, temps: u64, genre: GenreEvenement) -> EvenementAudit {
-    EvenementAudit::nouveau(Horodatage(temps), acteur(nom), genre)
+fn event(name: &str, time: u64, kind: EventKind) -> AuditEvent {
+    AuditEvent::new(Timestamp(time), actor(name), kind)
 }
 
 // exigence: BRIEF-SIG-4
-fn commit_vide(auteur: &str, temps: u64) -> NouveauCommit {
-    NouveauCommit {
-        auteur: auteur.to_owned(),
+fn commit_empty(author: &str, time: u64) -> NewCommit {
+    NewCommit {
+        author: author.to_owned(),
         message: "commit de test".to_owned(),
-        horodatage: Horodatage(temps),
-        changements: Vec::new(),
+        timestamp: Timestamp(time),
+        changes: Vec::new(),
     }
 }
 
 // exigence: NSO-OPS-AUDIT-06
 #[test]
 fn audit_redacts_unfiltered_ned_trace() {
-    let m = magasin();
-    let j = journal(&m);
+    let m = store();
+    let j = log(&m);
     let secret = "valeur-test-ned-72d4";
-    let mut e = evenement("operateur", 10, GenreEvenement::Action);
+    let mut e = event("operateur", 10, EventKind::Action);
     e.details = vec![format!("réponse équipement password {secret}\nétat normal")];
 
-    let preuve = j.enregistrer(&e);
-    assert!(preuve.is_ok(), "l'événement doit être accepté");
-    let entrees = j.lister(&FiltreAudit::page(10));
-    assert!(entrees.is_ok(), "la consultation doit réussir");
-    let rendu = format!("{:?}", entrees);
+    let proof = j.record(&e);
+    assert!(proof.is_ok(), "l'événement doit être accepté");
+    let entries = j.list_entries(&AuditFilter::page(10));
+    assert!(entries.is_ok(), "la consultation doit réussir");
+    let rendered = format!("{:?}", entries);
     assert!(
-        !rendu.contains(secret),
+        !rendered.contains(secret),
         "la trace brute ne doit pas être rendue"
     );
-    let lignes = entrees.unwrap_or_default();
-    assert_eq!(lignes.len(), 1);
+    let lines = entries.unwrap_or_default();
+    assert_eq!(lines.len(), 1);
     assert!(
-        !lignes[0].evenement.details[0].contains(secret),
+        !lines[0].event.details[0].contains(secret),
         "la trace stockée doit être masquée"
     );
-    assert!(lignes[0].evenement.details[0].contains("password ***"));
+    assert!(lines[0].event.details[0].contains("password ***"));
 }
 
 // exigence: BRIEF-SIG-4
 #[test]
-fn test_audit_ecriture_complete() {
-    let m = magasin();
-    let j = journal(&m);
-    let mut e = evenement("alice", 1_801_234_567_890, GenreEvenement::Commit);
+fn test_audit_write_complete() {
+    let m = store();
+    let j = log(&m);
+    let mut e = event("alice", 1_801_234_567_890, EventKind::Commit);
     e.transaction = Some("txn-test-01".to_owned());
     e.trace = Some("0123456789abcdef0123456789abcdef".to_owned());
-    e.acteur = e
-        .acteur
-        .avec_adresse(Some(
+    e.actor = e
+        .actor
+        .with_address(Some(
             "192.0.2.17"
                 .parse::<IpAddr>()
                 .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         ))
-        .avec_session("session-test-7")
+        .with_session("session-test-7")
         .unwrap_or_else(|err| panic!("session : {err:?}"));
-    e.chemins.push(nos_store::audit::CheminTouche {
-        equipement: Some(
-            IdEquipement::nouveau("edge-7").unwrap_or_else(|err| panic!("id : {err:?}")),
+    e.paths.push(nos_store::audit::TouchPath {
+        device: Some(
+            DeviceId::new("edge-7").unwrap_or_else(|err| panic!("id : {err:?}")),
         ),
-        chemin: "/lab:systeme/nom".to_owned(),
-        operation: nos_store::audit::OperationChemin::Modifier,
-        valeur: Some("routeur-test".to_owned()),
+        path: "/lab:systeme/nom".to_owned(),
+        operation: nos_store::audit::OperationPath::Modify,
+        value: Some("routeur-test".to_owned()),
     });
 
-    let ajoute = j.enregistrer(&e);
-    assert!(ajoute.is_ok(), "l'écriture complète doit réussir");
-    let trouve = j.lister(&FiltreAudit::page(10));
-    assert!(trouve.is_ok(), "la relecture doit réussir");
-    let lignes = trouve.unwrap_or_default();
-    assert_eq!(lignes.len(), 1);
-    let lu = &lignes[0].evenement;
-    assert_eq!(lu.horodatage, e.horodatage);
-    assert_eq!(lu.acteur.utilisateur, "alice");
-    assert_eq!(lu.acteur.porte, PorteEntree::Restconf);
-    assert_eq!(lu.acteur.adresse_source, e.acteur.adresse_source);
-    assert_eq!(lu.acteur.session.as_deref(), Some("session-test-7"));
+    let added = j.record(&e);
+    assert!(added.is_ok(), "l'écriture complète doit réussir");
+    let found = j.list_entries(&AuditFilter::page(10));
+    assert!(found.is_ok(), "la relecture doit réussir");
+    let lines = found.unwrap_or_default();
+    assert_eq!(lines.len(), 1);
+    let lu = &lines[0].event;
+    assert_eq!(lu.timestamp, e.timestamp);
+    assert_eq!(lu.actor.user, "alice");
+    assert_eq!(lu.actor.listener, EntryListener::Restconf);
+    assert_eq!(lu.actor.source_address, e.actor.source_address);
+    assert_eq!(lu.actor.session.as_deref(), Some("session-test-7"));
     assert_eq!(lu.transaction.as_deref(), Some("txn-test-01"));
     assert_eq!(lu.trace.as_deref(), e.trace.as_deref());
-    assert_eq!(lu.chemins[0].chemin, "/lab:systeme/nom");
-    assert_eq!(lu.resultat, Resultat::Succes);
+    assert_eq!(lu.paths[0].path, "/lab:systeme/nom");
+    assert_eq!(lu.outcome, Outcome::Success);
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn test_audit_evenements_sessions() {
-    let m = magasin();
-    let j = journal(&m);
-    let mut echec = evenement("inconnu", 3, GenreEvenement::EchecAuthentification);
-    echec.resultat = Resultat::Echec {
+fn test_audit_events_sessions() {
+    let m = store();
+    let j = log(&m);
+    let mut failure = event("inconnu", 3, EventKind::AuthenticationFailure);
+    failure.outcome = Outcome::Failure {
         cause: "identifiants invalides".to_owned(),
     };
-    let lot = [
-        evenement("alice", 1, GenreEvenement::Connexion),
-        evenement("alice", 2, GenreEvenement::Deconnexion),
-        echec,
+    let batch = [
+        event("alice", 1, EventKind::Connection),
+        event("alice", 2, EventKind::Disconnection),
+        failure,
     ];
-    let resultat = j.enregistrer_lot(&lot);
+    let outcome = j.record_batch(&batch);
     assert!(
-        resultat.is_ok(),
+        outcome.is_ok(),
         "les événements de session doivent être écrits"
     );
-    let liste = j.lister(&FiltreAudit::page(10)).unwrap_or_default();
+    let list = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert_eq!(
-        liste.iter().map(|x| x.evenement.genre).collect::<Vec<_>>(),
+        list.iter().map(|x| x.event.kind).collect::<Vec<_>>(),
         vec![
-            GenreEvenement::Connexion,
-            GenreEvenement::Deconnexion,
-            GenreEvenement::EchecAuthentification
+            EventKind::Connection,
+            EventKind::Disconnection,
+            EventKind::AuthenticationFailure
         ]
     );
     assert!(matches!(
-        liste[2].evenement.resultat,
-        Resultat::Echec { .. }
+        list[2].event.outcome,
+        Outcome::Failure { .. }
     ));
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn test_audit_filtres_multiples() {
-    let m = magasin();
-    let j = journal(&m);
+fn test_audit_filters_multiple() {
+    let m = store();
+    let j = log(&m);
     for (u, t, g, p) in [
-        ("alice", 10, "/lab:interfaces/if", PorteEntree::Restconf),
-        ("bob", 20, "/lab:systeme/nom", PorteEntree::Cli),
-        ("alice", 30, "/lab:interfaces/if", PorteEntree::Restconf),
+        ("alice", 10, "/lab:interfaces/if", EntryListener::Restconf),
+        ("bob", 20, "/lab:systeme/nom", EntryListener::Cli),
+        ("alice", 30, "/lab:interfaces/if", EntryListener::Restconf),
     ] {
-        let mut e = evenement(u, t, GenreEvenement::Commit);
-        e.acteur.porte = p;
-        e.chemins.push(nos_store::audit::CheminTouche {
-            equipement: Some(
-                IdEquipement::nouveau("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")),
+        let mut e = event(u, t, EventKind::Commit);
+        e.actor.listener = p;
+        e.paths.push(nos_store::audit::TouchPath {
+            device: Some(
+                DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")),
             ),
-            chemin: g.to_owned(),
-            operation: nos_store::audit::OperationChemin::Modifier,
-            valeur: None,
+            path: g.to_owned(),
+            operation: nos_store::audit::OperationPath::Modify,
+            value: None,
         });
-        assert!(j.enregistrer(&e).is_ok(), "chaque entrée doit être ajoutée");
+        assert!(j.record(&e).is_ok(), "chaque entrée doit être ajoutée");
     }
-    let mut filtre = FiltreAudit::page(1);
-    filtre.depuis = Some(Horodatage(10));
-    filtre.jusqu_a = Some(Horodatage(30));
-    filtre.utilisateur = Some("alice".to_owned());
-    filtre.equipement =
-        Some(IdEquipement::nouveau("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")));
-    filtre.prefixe_chemin = Some("/lab:interfaces".to_owned());
-    filtre.porte = Some(PorteEntree::Restconf);
-    let resultats = j.lister(&filtre);
-    assert!(resultats.is_ok(), "le filtre combiné doit être accepté");
-    let page = resultats.unwrap_or_default();
+    let mut filter = AuditFilter::page(1);
+    filter.since = Some(Timestamp(10));
+    filter.until = Some(Timestamp(30));
+    filter.user = Some("alice".to_owned());
+    filter.device =
+        Some(DeviceId::new("edge-1").unwrap_or_else(|err| panic!("id : {err:?}")));
+    filter.path_prefix = Some("/lab:interfaces".to_owned());
+    filter.listener = Some(EntryListener::Restconf);
+    let results = j.list_entries(&filter);
+    assert!(results.is_ok(), "le filtre combiné doit être accepté");
+    let page = results.unwrap_or_default();
     assert_eq!(page.len(), 1, "la page respecte sa limite");
-    assert_eq!(page[0].evenement.horodatage, Horodatage(10));
+    assert_eq!(page[0].event.timestamp, Timestamp(10));
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn test_audit_correlation_historique() {
-    let m = magasin();
-    let j = journal(&m);
-    let mut e = evenement("alice", 77, GenreEvenement::Commit);
+fn test_audit_correlation_history() {
+    let m = store();
+    let j = log(&m);
+    let mut e = event("alice", 77, EventKind::Commit);
     e.transaction = Some("txn-historique-77".to_owned());
-    let r = j.valider_commit_audite(commit_vide("alice", 77), &[e]);
+    let r = j.validate_commit_audited(commit_empty("alice", 77), &[e]);
     assert!(r.is_ok(), "commit et audit doivent être atomiques");
-    let (numero, _) = r.unwrap_or_else(|err| panic!("commit audité : {err:?}"));
-    let lignes = j.lister(&FiltreAudit::page(10)).unwrap_or_default();
-    assert_eq!(lignes.len(), 1);
-    assert_eq!(lignes[0].evenement.commit, Some(numero));
+    let (number_value, _) = r.unwrap_or_else(|err| panic!("commit audité : {err:?}"));
+    let lines = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].event.commit, Some(number_value));
     assert_eq!(
-        lignes[0].evenement.transaction.as_deref(),
+        lines[0].event.transaction.as_deref(),
         Some("txn-historique-77")
     );
 }
 
 // exigence: BRIEF-SEC-5
 #[test]
-fn test_audit_masquage_secrets() {
-    let m = magasin();
-    let j = journal(&m);
+fn test_audit_masking_secrets() {
+    let m = store();
+    let j = log(&m);
     let secret = "cle-privee-test-9081";
-    let mut e = evenement("alice", 1, GenreEvenement::Commit);
-    e.chemins.push(nos_store::audit::CheminTouche {
-        equipement: None,
-        chemin: "/lab:systeme/password".to_owned(),
-        operation: nos_store::audit::OperationChemin::Modifier,
-        valeur: Some(secret.to_owned()),
+    let mut e = event("alice", 1, EventKind::Commit);
+    e.paths.push(nos_store::audit::TouchPath {
+        device: None,
+        path: "/lab:systeme/password".to_owned(),
+        operation: nos_store::audit::OperationPath::Modify,
+        value: Some(secret.to_owned()),
     });
     e.details.push(format!("token {secret}"));
     assert!(
-        j.enregistrer(&e).is_ok(),
+        j.record(&e).is_ok(),
         "l'entrée doit être enregistrée après masquage"
     );
-    let texte = format!("{:?}", j.lister(&FiltreAudit::page(10)));
+    let text = format!("{:?}", j.list_entries(&AuditFilter::page(10)));
     assert!(
-        !texte.contains(secret),
+        !text.contains(secret),
         "aucune valeur sensible en clair ne doit sortir"
     );
-    let lu = j.lister(&FiltreAudit::page(10)).unwrap_or_default();
-    assert_eq!(lu[0].evenement.chemins[0].valeur.as_deref(), Some("***"));
-    assert!(lu[0].evenement.details[0].ends_with("***"));
+    let lu = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
+    assert_eq!(lu[0].event.paths[0].value.as_deref(), Some("***"));
+    assert!(lu[0].event.details[0].ends_with("***"));
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn test_audit_chaine_integrite_valide() {
-    let m = magasin();
-    let j = journal(&m);
+fn test_audit_chain_integrity_valid() {
+    let m = store();
+    let j = log(&m);
     for n in 0..1_000 {
         assert!(
-            j.enregistrer(&evenement("robot", n, GenreEvenement::Action))
+            j.record(&event("robot", n, EventKind::Action))
                 .is_ok()
         );
     }
-    let preuve = j.verifier_chaine(None);
-    assert!(preuve.is_ok(), "la chaîne sans altération doit être valide");
-    assert_eq!(preuve.map(|p| p.nombre).unwrap_or_default(), 1_000);
+    let proof = j.verify_chain(None);
+    assert!(proof.is_ok(), "la chaîne sans altération doit être valide");
+    assert_eq!(proof.map(|p| p.count).unwrap_or_default(), 1_000);
 }
 
 // exigence: BRIEF-SIG-3
 // exigence: BRIEF-TEST-3
 #[test]
-fn test_audit_chaine_tampering_detecte() {
-    let m = magasin();
-    let j = journal(&m);
+fn test_audit_chain_tampering_detected() {
+    let m = store();
+    let j = log(&m);
     assert!(
-        j.enregistrer(&evenement("robot", 1, GenreEvenement::Action))
+        j.record(&event("robot", 1, EventKind::Action))
             .is_ok()
     );
-    let cle = cle_annexe_entree(1);
-    let mut octets = m
-        .lire_annexe(&cle)
+    let key = annex_entry_key(1);
+    let mut bytes = m
+        .read_annex(&key)
         .unwrap_or_else(|e| panic!("lecture annexe : {e:?}"))
         .unwrap_or_default();
-    assert!(!octets.is_empty(), "l'entrée encodée doit exister");
-    octets[0] ^= 0x01;
+    assert!(!bytes.is_empty(), "l'entrée encodée doit exister");
+    bytes[0] ^= 0x01;
     let mut tx = m
-        .ecriture()
+        .writing()
         .unwrap_or_else(|e| panic!("écriture annexe : {e:?}"));
     assert!(
-        tx.ajouter(ChangementEquipement::Annexe {
-            cle,
-            octets: Some(octets)
+        tx.add(DeviceChange::Annex {
+            key,
+            bytes: Some(bytes)
         })
         .is_ok()
     );
     assert!(
-        tx.valider(
+        tx.validate(
             "auditeur".to_owned(),
             "altération de test".to_owned(),
-            Horodatage(2)
+            Timestamp(2)
         )
         .is_ok()
     );
-    let erreur = j.verifier_chaine(None);
+    let error = j.verify_chain(None);
     assert!(
-        matches!(erreur, Err(ErreurAudit::ChaineAlteree { index: 1, .. })),
+        matches!(error, Err(AuditError::AlteredChain { index: 1, .. })),
         "la première entrée altérée doit être signalée"
     );
 }
 
 // exigence: BRIEF-SIG-4
 #[test]
-fn test_audit_atomicite_avec_commit() {
-    let m = magasin();
-    let j = journal(&m);
-    let evt = [evenement("alice", 1, GenreEvenement::Commit)];
-    let echec_commit = NouveauCommit {
-        auteur: String::new(),
-        ..commit_vide("alice", 1)
+fn test_audit_atomicity_with_commit() {
+    let m = store();
+    let j = log(&m);
+    let event_item = [event("alice", 1, EventKind::Commit)];
+    let commit_failure = NewCommit {
+        author: String::new(),
+        ..commit_empty("alice", 1)
     };
-    let resultat = j.valider_commit_audite(echec_commit, &evt);
+    let outcome = j.validate_commit_audited(commit_failure, &event_item);
     assert!(
-        matches!(resultat, Err(ErreurAudit::Stockage(_))),
+        matches!(outcome, Err(AuditError::Storage(_))),
         "un commit refusé doit être propagé"
     );
     assert!(
-        j.lister(&FiltreAudit::page(10))
+        j.list_entries(&AuditFilter::page(10))
             .unwrap_or_default()
             .is_empty(),
         "aucun audit de succès ne doit survivre au commit refusé"
     );
-    let limite = ConfigAudit {
-        quota_octets: Some(1),
+    let limit = ConfigAudit {
+        quota_bytes: Some(1),
         ..ConfigAudit::default()
     };
-    let j_plein = JournalAudit::ouvrir(Arc::clone(&m), limite)
+    let j_full = AuditLog::open(Arc::clone(&m), limit)
         .unwrap_or_else(|e| panic!("journal quota : {e:?}"));
-    let resultat = j_plein.valider_commit_audite(commit_vide("alice", 2), &evt);
+    let outcome = j_full.validate_commit_audited(commit_empty("alice", 2), &event_item);
     assert!(
-        matches!(resultat, Err(ErreurAudit::DisquePlein { .. })),
+        matches!(outcome, Err(AuditError::FullDisk { .. })),
         "un audit refusé doit annuler le commit"
     );
     assert!(
-        m.dernier_commit().unwrap_or(None).is_none(),
+        m.last_commit().unwrap_or(None).is_none(),
         "le commit refusé ne doit pas être écrit"
     );
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn test_audit_panne_disque_plein() {
-    let m = magasin();
+fn test_audit_failure_disk_full() {
+    let m = store();
     assert!(
-        journal(&m)
-            .enregistrer(&evenement("alice", 0, GenreEvenement::Action))
+        log(&m)
+            .record(&event("alice", 0, EventKind::Action))
             .is_ok(),
         "une entrée initiale doit être présente avant la saturation"
     );
     let config = ConfigAudit {
-        quota_octets: Some(1),
+        quota_bytes: Some(1),
         ..ConfigAudit::default()
     };
-    let j = JournalAudit::ouvrir(Arc::clone(&m), config)
+    let j = AuditLog::open(Arc::clone(&m), config)
         .unwrap_or_else(|e| panic!("journal quota : {e:?}"));
-    let resultat = j.enregistrer(&evenement("alice", 1, GenreEvenement::Action));
+    let outcome = j.record(&event("alice", 1, EventKind::Action));
     assert!(
-        matches!(resultat, Err(ErreurAudit::DisquePlein { .. })),
+        matches!(outcome, Err(AuditError::FullDisk { .. })),
         "le quota doit refuser l'écriture"
     );
-    let lignes = j
-        .lister(&FiltreAudit::page(10))
+    let lines = j
+        .list_entries(&AuditFilter::page(10))
         .unwrap_or_else(|e| panic!("lecture après refus par quota : {e:?}"));
-    assert_eq!(lignes.len(), 1, "l'entrée initiale doit rester seule");
+    assert_eq!(lines.len(), 1, "l'entrée initiale doit rester seule");
     assert_eq!(
-        lignes[0].evenement,
-        evenement("alice", 0, GenreEvenement::Action),
+        lines[0].event,
+        event("alice", 0, EventKind::Action),
         "l'entrée initiale d'alice numéro 0 doit rester intacte"
     );
     assert!(
-        j.verifier_chaine(None).is_ok(),
+        j.verify_chain(None).is_ok(),
         "la chaîne antérieure reste intègre"
     );
-    let reprise = journal(&m);
+    let resumption = log(&m);
     assert!(
-        reprise
-            .enregistrer(&evenement("alice", 2, GenreEvenement::Action))
+        resumption
+            .record(&event("alice", 2, EventKind::Action))
             .is_ok(),
         "le magasin reste utilisable après quota simulé"
     );
@@ -375,70 +375,70 @@ fn test_audit_panne_disque_plein() {
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn test_audit_panne_arret_brutal() {
-    let dossier =
+fn test_audit_failure_abrupt_stop() {
+    let folder =
         std::env::temp_dir().join(format!("nos-store-audit-reprise-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dossier);
+    let _ = std::fs::remove_dir_all(&folder);
     assert!(
-        std::fs::create_dir_all(&dossier).is_ok(),
+        std::fs::create_dir_all(&folder).is_ok(),
         "le dossier de test doit être créé"
     );
-    let chemin = dossier.join("audit.redb");
+    let path = folder.join("audit.redb");
     let m = Arc::new(
-        Magasin::ouvrir(&chemin, OptionsMagasin::default())
+        Store::open(&path, StoreOptions::default())
             .unwrap_or_else(|e| panic!("ouverture : {e:?}")),
     );
-    let j = journal(&m);
+    let j = log(&m);
     assert!(
-        j.enregistrer(&evenement("alice", 1, GenreEvenement::Commit))
+        j.record(&event("alice", 1, EventKind::Commit))
             .is_ok()
     );
     drop(j);
     drop(m);
     let m2 = Arc::new(
-        Magasin::ouvrir(&chemin, OptionsMagasin::default())
+        Store::open(&path, StoreOptions::default())
             .unwrap_or_else(|e| panic!("réouverture : {e:?}")),
     );
-    let j2 = journal(&m2);
-    let preuve = j2.verifier_chaine(None);
+    let j2 = log(&m2);
+    let proof = j2.verify_chain(None);
     assert!(
-        preuve.is_ok(),
+        proof.is_ok(),
         "après réouverture la chaîne doit être complète ou sans la dernière entrée"
     );
-    assert!(matches!(preuve.map(|p| p.nombre), Ok(1) | Ok(0)));
+    assert!(matches!(proof.map(|p| p.count), Ok(1) | Ok(0)));
     drop(j2);
     drop(m2);
     assert!(
-        std::fs::remove_dir_all(&dossier).is_ok(),
+        std::fs::remove_dir_all(&folder).is_ok(),
         "nettoyage du dossier de test"
     );
 }
 
 // exigence: BRIEF-PERF-8
 #[test]
-fn test_audit_politique_retention() {
-    let m = magasin();
-    let j = journal(&m);
+fn test_audit_policy_retention() {
+    let m = store();
+    let j = log(&m);
     for n in 0..5 {
         assert!(
-            j.enregistrer(&evenement("alice", n * 100, GenreEvenement::Action))
+            j.record(&event("alice", n * 100, EventKind::Action))
                 .is_ok()
         );
     }
-    let purges = j.purger_avant(Horodatage(250), &acteur("admin"));
+    let purges = j.purge_before(Timestamp(250), &actor("admin"));
     assert_eq!(
         purges.unwrap_or_default(),
         3,
         "les entrées antérieures à l'instant sont purgées"
     );
-    let restantes = j.lister(&FiltreAudit::page(10)).unwrap_or_default();
+    let remaining_items = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert!(
-        restantes
+        remaining_items
             .iter()
-            .all(|e| e.evenement.horodatage.0 >= 250 || e.evenement.genre == GenreEvenement::Purge)
+            .all(|e| e.event.timestamp.0 >= 250 || e.event.kind == EventKind::Purge)
     );
     assert!(
-        j.verifier_chaine(None).is_ok(),
+        j.verify_chain(None).is_ok(),
         "la chaîne reste vérifiable depuis son ancre"
     );
 }
@@ -446,127 +446,127 @@ fn test_audit_politique_retention() {
 // exigence: BRIEF-PERF-8
 #[test]
 fn test_audit_performance_volume() {
-    let m = magasin();
-    let j = journal(&m);
-    for lot in 0..10 {
-        let evenements = (0..10_000)
-            .map(|i| evenement("robot", lot * 10_000 + i, GenreEvenement::Action))
+    let m = store();
+    let j = log(&m);
+    for batch in 0..10 {
+        let events = (0..10_000)
+            .map(|i| event("robot", batch * 10_000 + i, EventKind::Action))
             .collect::<Vec<_>>();
         assert!(
-            j.enregistrer_lot(&evenements).is_ok(),
+            j.record_batch(&events).is_ok(),
             "chaque lot de 10 000 entrées doit réussir"
         );
     }
-    let mut filtre = FiltreAudit::page(100);
-    filtre.utilisateur = Some("robot".to_owned());
-    let debut = Instant::now();
-    let page = j.lister(&filtre);
-    let duree = debut.elapsed();
+    let mut filter = AuditFilter::page(100);
+    filter.user = Some("robot".to_owned());
+    let start = Instant::now();
+    let page = j.list_entries(&filter);
+    let duration = start.elapsed();
     assert!(page.is_ok(), "la page filtrée doit être obtenue");
     assert_eq!(page.map(|p| p.len()).unwrap_or_default(), 100);
     assert!(
-        duree < Duration::from_millis(200),
-        "une page de 100 sur 100 000 doit rester sous 200 ms; durée={duree:?}"
+        duration < Duration::from_millis(200),
+        "une page de 100 sur 100 000 doit rester sous 200 ms; durée={duration:?}"
     );
 }
 
 // exigence: BRIEF-SIG-3
 #[test]
-fn test_audit_concurrence_ecritures() {
-    let m = magasin();
-    let j = Arc::new(journal(&m));
-    let fils = (0..16)
+fn test_audit_concurrency_writes() {
+    let m = store();
+    let j = Arc::new(log(&m));
+    let son = (0..16)
         .map(|n| {
             let j = Arc::clone(&j);
             std::thread::spawn(move || {
                 (0..8)
-                    .map(|i| j.enregistrer(&evenement("robot", n * 8 + i, GenreEvenement::Action)))
+                    .map(|i| j.record(&event("robot", n * 8 + i, EventKind::Action)))
                     .collect::<Vec<_>>()
             })
         })
         .collect::<Vec<_>>();
-    let resultats = fils.into_iter().map(|f| f.join()).collect::<Vec<_>>();
-    assert_eq!(resultats.len(), 16);
+    let results = son.into_iter().map(|f| f.join()).collect::<Vec<_>>();
+    assert_eq!(results.len(), 16);
     assert!(
-        resultats
+        results
             .iter()
             .all(|r| r.as_ref().is_ok_and(|x| x.iter().all(Result::is_ok))),
         "toutes les écritures concurrentes doivent réussir"
     );
-    let chaine = j.verifier_chaine(None);
+    let chain = j.verify_chain(None);
     assert!(
-        chaine.is_ok(),
+        chain.is_ok(),
         "les écritures concurrentes doivent former une chaîne unique"
     );
-    assert_eq!(chaine.map(|p| p.nombre).unwrap_or_default(), 128);
-    let liste = j.lister(&FiltreAudit::page(128)).unwrap_or_default();
-    assert_eq!(liste.len(), 128);
+    assert_eq!(chain.map(|p| p.count).unwrap_or_default(), 128);
+    let list = j.list_entries(&AuditFilter::page(128)).unwrap_or_default();
+    assert_eq!(list.len(), 128);
     assert!(
-        liste.windows(2).all(|w| w[0].index < w[1].index),
+        list.windows(2).all(|w| w[0].index < w[1].index),
         "l'ordre d'index doit être total et croissant"
     );
 }
 
 // exigence: BRIEF-PERF-8
 #[test]
-fn test_audit_pages_et_utilisateurs_bornes() {
-    let m = magasin();
-    let j = journal(&m);
-    for (nom, temps) in [("zoe", 10), ("alice", 20), ("zoe", 30)] {
+fn test_audit_pages_and_users_bounded() {
+    let m = store();
+    let j = log(&m);
+    for (name, time) in [("zoe", 10), ("alice", 20), ("zoe", 30)] {
         assert!(
-            j.enregistrer(&evenement(nom, temps, GenreEvenement::Action))
+            j.record(&event(name, time, EventKind::Action))
                 .is_ok(),
             "chaque entrée doit être écrite"
         );
     }
 
-    let erreur_zero = j.lister(&FiltreAudit::page(0));
+    let zero_error = j.list_entries(&AuditFilter::page(0));
     assert!(
-        matches!(erreur_zero, Err(ErreurAudit::FiltreInvalide { .. })),
+        matches!(zero_error, Err(AuditError::InvalidFilter { .. })),
         "une page de taille zéro doit être refusée typiquement"
     );
 
-    let premiere = j
-        .lister(&FiltreAudit::page(1))
-        .unwrap_or_else(|erreur| panic!("première page : {erreur:?}"));
-    assert_eq!(premiere.len(), 1);
-    assert_eq!(premiere[0].evenement.acteur.utilisateur, "zoe");
+    let first_one = j
+        .list_entries(&AuditFilter::page(1))
+        .unwrap_or_else(|error| panic!("première page : {error:?}"));
+    assert_eq!(first_one.len(), 1);
+    assert_eq!(first_one[0].event.actor.user, "zoe");
 
-    let mut suivante = FiltreAudit::page(1);
-    suivante.apres_index = Some(premiere[0].index);
-    let seconde = j
-        .lister(&suivante)
-        .unwrap_or_else(|erreur| panic!("page après curseur : {erreur:?}"));
-    assert_eq!(seconde.len(), 1);
-    assert_eq!(seconde[0].evenement.acteur.utilisateur, "alice");
-    assert!(seconde[0].index > premiere[0].index);
+    let mut following = AuditFilter::page(1);
+    following.after_index = Some(first_one[0].index);
+    let second = j
+        .list_entries(&following)
+        .unwrap_or_else(|error| panic!("page après curseur : {error:?}"));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].event.actor.user, "alice");
+    assert!(second[0].index > first_one[0].index);
 
     let page_max = j
-        .lister(&FiltreAudit::page(1_000))
-        .unwrap_or_else(|erreur| panic!("page maximale : {erreur:?}"));
+        .list_entries(&AuditFilter::page(1_000))
+        .unwrap_or_else(|error| panic!("page maximale : {error:?}"));
     assert_eq!(page_max.len(), 3);
     assert!(page_max.windows(2).all(|w| w[0].index < w[1].index));
 
-    let erreur_trop_grand = j.lister(&FiltreAudit::page(1_001));
+    let too_large_error = j.list_entries(&AuditFilter::page(1_001));
     assert!(
-        matches!(erreur_trop_grand, Err(ErreurAudit::FiltreInvalide { .. })),
+        matches!(too_large_error, Err(AuditError::InvalidFilter { .. })),
         "une page au-dessus de 1 000 doit être refusée typiquement"
     );
 
-    // Correction de l'orchestrateur (2026-11-15) : signature du contrat WP701 (3e passe), paginée par curseur.
-    let utilisateurs = j
-        .utilisateurs(None, 1_000)
-        .unwrap_or_else(|erreur| panic!("utilisateurs : {erreur:?}"));
+    // Orchestrator correction (2026-11-15): signature of contract WP701 (3rd pass), paginated by cursor.
+    let users = j
+        .users(None, 1_000)
+        .unwrap_or_else(|error| panic!("utilisateurs : {error:?}"));
     assert_eq!(
-        utilisateurs.into_iter().collect::<Vec<_>>(),
+        users.into_iter().collect::<Vec<_>>(),
         vec!["alice".to_owned(), "zoe".to_owned()],
         "les utilisateurs doivent être distincts et ordonnés de façon déterministe"
     );
-    let suite = j
-        .utilisateurs(Some("alice"), 1_000)
-        .unwrap_or_else(|erreur| panic!("utilisateurs après alice : {erreur:?}"));
+    let sequence = j
+        .users(Some("alice"), 1_000)
+        .unwrap_or_else(|error| panic!("utilisateurs après alice : {error:?}"));
     assert_eq!(
-        suite,
+        sequence,
         vec!["zoe".to_owned()],
         "le curseur reprend strictement après l'utilisateur donné"
     );

@@ -1,12 +1,12 @@
-//! Stockage transactionnel (redb), historique, empreintes, audit, export Git, réplication Raft.
+//! Transactional storage (redb), history, fingerprints, audit, Git export, Raft replication.
 
 pub mod audit;
-pub mod empreintes;
-pub mod erreurs;
+pub mod fingerprints;
+pub mod errors;
 pub mod format;
 pub mod git_export;
-pub mod historique;
+pub mod history_log;
 pub mod migration;
-pub mod moteur;
+pub mod engine;
 pub mod replication;
-pub mod retour;
+pub mod returned;

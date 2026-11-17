@@ -1,15 +1,15 @@
-//! Tests d'acceptation de l'interface des plugins CLI (WP516T, contrat WP501 §2.5 et §3.1).
+//! Acceptance tests of the CLI plugin interface (WP516T, WP501 contract §2.5 and §3.1).
 //!
-//! Tout est inventé pour ces tests : le modèle YANG `t-routeur`, le faux équipement (un terminal en
-//! mémoire avec invite `routeur#`, pagination `--More--`, mode « direct » et mode « candidat »), les
-//! commandes (`definir`, `annuler`, `retirer`, `configurer`, `valider`, `abandonner`, `terminer`) et le
-//! plugin de test (`PluginTest`). Aucune syntaxe d'un constructeur.
+//! Everything is invented for these tests: the YANG model `t-router`, the fake
+//! device (an in-memory terminal with prompt `router#`, paging `--More--`, "direct"
+//! mode and "candidate" mode), the commands (`define`, `cancel`, `remove`, `configure`, `validate`,
+//! `abandon`, `terminate`) and the test plugin (`PluginTest`). No vendor syntax.
 //!
-//! Le faux équipement ne ment pas : il garde les octets reçus, les lignes reçues, l'état de sa
-//! configuration et les délais que le cœur lui demande. Les tests comparent ce qui est **réellement
-//! parti** (équipement, journal de la session, observateur) à ce que le plan annonçait.
+//! The fake device does not lie: it keeps the bytes received, the lines received, the state of its
+//! configuration and the delays the core asks of it. The tests compare what was **actually sent**
+//! (device, session log, observer) with what the plan announced.
 //!
-//! Ces tests sont ROUGES tant que WP516 n'est pas codé (`unimplemented!("WP516")`).
+//! These tests are RED as long as WP516 is not coded (`unimplemented!("WP516")`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
@@ -17,31 +17,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use nos_connect::erreurs::{EffetEcriture, ErreurConnexion};
+use nos_connect::errors::{WriteEffect, ConnectionError};
 use nos_connect::plugin_cli::{
-    AnnulationCli, CapacitesPluginCli, CapacitesRetourArriere, DELAI_COMMANDE_PLAFOND, ModuleYang,
-    ObservateurCli, PlanCli, PluginCli, RegistrePluginsCli, ReglesSessionCli, SessionCli,
-    SessionCliSupervisee, TransportCli, appliquer_avec_retour, construire_plan_cli,
-    lire_config_isole, masquer_ligne, nettoyer_sortie,
+    CliCancellation, CliPluginCapabilities, RollbackCapabilities, COMMAND_TIMEOUT_CAP, ModuleYang,
+    CliObserver, PlanCli, PluginCli, CliPluginRegistry, CliSessionRules, SessionCli,
+    SupervisedCliSession, TransportCli, apply_with_return, build_cli_plan,
+    read_isolated_config, mask_line, clean_output,
 };
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::diff::{Difference, GenreChangement, diff};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::diff::{Difference, ChangeKind, diff};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 // ---------------------------------------------------------------------------------------------
-// Outils
+// Tools
 // ---------------------------------------------------------------------------------------------
 
-const INVITE: &str = "routeur#";
+const PROMPT: &str = "routeur#";
 const PAGE: &str = "--More--";
-const NOM: &str = "routeur-test";
+const NAME: &str = "routeur-test";
 
 const CMD_A: &str = "definir contact noc";
 const CMD_B: &str = "definir description lien-nord";
 const CMD_C: &str = "definir emplacement salle-2";
 
-const FEUILLES: [&str; 6] = [
+const LEAVES: [&str; 6] = [
     "hostname",
     "description",
     "contact",
@@ -50,7 +50,7 @@ const FEUILLES: [&str; 6] = [
     "jeton-snmp",
 ];
 
-const T_ROUTEUR: &str = r#"
+const T_ROUTER: &str = r#"
 module t-routeur {
   yang-version 1.1; namespace "urn:nos:test:routeur"; prefix tr;
   container routeur {
@@ -64,21 +64,21 @@ module t-routeur {
 }
 "#;
 
-const T_AUTRE: &str = r#"
+const T_OTHER: &str = r#"
 module t-autre {
   yang-version 1.1; namespace "urn:nos:test:autre"; prefix ta;
   container autre { leaf x { type string; } }
 }
 "#;
 
-/// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
-/// droit à `unwrap`).
-trait Attendu<T> {
-    fn attendu(self) -> T;
+/// Extraction that makes the test fail with a clear message (helpers outside `#[test]` are not
+/// allowed `unwrap`).
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -86,8 +86,8 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-impl<T> Attendu<T> for Option<T> {
-    fn attendu(self) -> T {
+impl<T> Expected<T> for Option<T> {
+    fn expected(self) -> T {
         match self {
             Some(v) => v,
             None => panic!("valeur attendue, obtenu None"),
@@ -95,46 +95,46 @@ impl<T> Attendu<T> for Option<T> {
     }
 }
 
-fn verrou<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn compiler(texte: &str) -> Arc<ContexteYang> {
-    let c = ConstructeurContexte::nouveau()
-        .ajouter_module_texte(texte, FormatSource::Yang)
-        .attendu()
-        .compiler()
-        .attendu();
+fn compile(text: &str) -> Arc<YangContext> {
+    let c = ContextBuilder::new()
+        .add_module_text(text, FormatSource::Yang)
+        .expected()
+        .compile()
+        .expected();
     Arc::new(c)
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    CTX.get_or_init(|| compiler(T_ROUTEUR)).clone()
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
+    CTX.get_or_init(|| compile(T_ROUTER)).clone()
 }
 
-fn ctx_autre() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    CTX.get_or_init(|| compiler(T_AUTRE)).clone()
+fn ctx_other() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
+    CTX.get_or_init(|| compile(T_OTHER)).clone()
 }
 
-fn chemin_feuille(nom: &str) -> CheminDonnees {
-    CheminDonnees::analyser(&format!("/t-routeur:routeur/{nom}")).attendu()
+fn leaf_path(name: &str) -> DataPath {
+    DataPath::parse(&format!("/t-routeur:routeur/{name}")).expected()
 }
 
-fn arbre(feuilles: &[(&str, &str)]) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    for (k, v) in feuilles {
-        a.definir_texte(&chemin_feuille(k), v).attendu();
+fn tree(leaves: &[(&str, &str)]) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    for (k, v) in leaves {
+        a.define_text(&leaf_path(k), v).expected();
     }
     a
 }
 
-fn difference(avant: &[(&str, &str)], apres: &[(&str, &str)]) -> Difference {
-    diff(&arbre(avant), &arbre(apres)).attendu()
+fn difference(prior: &[(&str, &str)], after: &[(&str, &str)]) -> Difference {
+    diff(&tree(prior), &tree(after)).expected()
 }
 
-/// Trois créations de feuilles : le plugin trie ses lignes, donc l'ordre attendu est A, B, C.
+/// Three leaf creations: the plugin sorts its lines, so the expected order is A, B, C.
 fn diff_standard() -> Difference {
     difference(
         &[("hostname", "r1")],
@@ -147,21 +147,21 @@ fn diff_standard() -> Difference {
     )
 }
 
-fn diff_avec(feuille: &str, valeur: &str) -> Difference {
+fn diff_with(leaf: &str, value: &str) -> Difference {
     difference(
         &[("hostname", "r1")],
-        &[("hostname", "r1"), (feuille, valeur)],
+        &[("hostname", "r1"), (leaf, value)],
     )
 }
 
-fn cfg(paires: &[(&str, &str)]) -> BTreeMap<String, String> {
-    paires
+fn cfg(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect()
 }
 
-fn textes(v: &[String]) -> Vec<&str> {
+fn texts(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
@@ -169,476 +169,476 @@ fn vec_s(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// Rend `(ligne, reponse, numero)` d'un refus de commande, nu ou enveloppé dans un retour arrière.
-fn refus(e: &ErreurConnexion) -> Option<(String, String, usize)> {
+/// Returns `(line, response, number_value)` of a command refusal, bare or wrapped in a rollback.
+fn denial(e: &ConnectionError) -> Option<(String, String, usize)> {
     match e {
-        ErreurConnexion::CommandeCliRefusee {
-            ligne,
-            reponse,
-            numero,
+        ConnectionError::CliCommandRefused {
+            line,
+            response,
+            number_value,
             ..
-        } => Some((ligne.clone(), reponse.clone(), *numero)),
-        ErreurConnexion::ApplicationCliAnnulee { cause, .. } => refus(cause),
+        } => Some((line.clone(), response.clone(), *number_value)),
+        ConnectionError::CliApplicationCancelled { cause, .. } => denial(cause),
         _ => None,
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Faux équipement
+// Fake device
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Etat {
-    /// Tout ce que le cœur a écrit, tel quel.
-    octets: Vec<Vec<u8>>,
-    /// Lignes reçues (fin de ligne retirée), hors réponses de pagination.
-    lignes: Vec<String>,
-    /// Octets à rendre aux prochaines lectures.
-    sortie: VecDeque<Vec<u8>>,
-    /// Pages restantes d'une commande paginée.
+struct State {
+    /// Everything the core wrote, as is.
+    bytes: Vec<Vec<u8>>,
+    /// Lines received (end of line removed), excluding paging replies.
+    lines: Vec<String>,
+    /// Bytes to return to the next reads.
+    output: VecDeque<Vec<u8>>,
+    /// Remaining pages of a paged command.
     pages: VecDeque<Vec<u8>>,
-    en_page: bool,
-    reponses_page: usize,
-    infinie: bool,
-    affichage_pages: Vec<String>,
+    in_page: bool,
+    page_responses: usize,
+    infinite: bool,
+    display_pages: Vec<String>,
     config: BTreeMap<String, String>,
-    candidat: Option<BTreeMap<String, String>>,
-    /// Préfixes de lignes refusés par l'équipement.
-    refuse: Vec<String>,
-    texte_refus: Option<String>,
-    /// Préfixes de lignes sans réponse (une seule fois).
-    muet: Vec<String>,
-    /// Préfixes de lignes qui coupent la liaison.
-    coupe: Vec<String>,
-    coupe_active: bool,
-    /// Délais que le cœur a demandés à `lire`.
-    delais: Vec<Duration>,
-    /// Réponse de taille imposée à `afficher configuration`.
-    gros: Option<usize>,
-    /// Réponse brute à toute ligne.
-    brut: Option<Vec<u8>>,
+    candidate: Option<BTreeMap<String, String>>,
+    /// Line prefixes refused by the device.
+    refused: Vec<String>,
+    denial_text: Option<String>,
+    /// Line prefixes with no reply (once only).
+    silent: Vec<String>,
+    /// Line prefixes that cut the link.
+    cut: Vec<String>,
+    cut_active: bool,
+    /// Delays that the core asked of `read`.
+    timeouts: Vec<Duration>,
+    /// Reply of imposed size returned to `display configuration`.
+    bulk: Option<usize>,
+    /// Raw reply to any line.
+    raw: Option<Vec<u8>>,
 }
 
-struct Equipement {
-    etat: Arc<Mutex<Etat>>,
+struct Device {
+    state: Arc<Mutex<State>>,
 }
 
-fn repondre(e: &mut Etat, ligne: &str) {
-    let echo = format!("{ligne}\r\n");
-    if e.coupe.iter().any(|p| ligne.starts_with(p.as_str())) {
-        e.coupe_active = true;
+fn respond(e: &mut State, line: &str) {
+    let echo = format!("{line}\r\n");
+    if e.cut.iter().any(|p| line.starts_with(p.as_str())) {
+        e.cut_active = true;
         return;
     }
-    if let Some(i) = e.muet.iter().position(|p| ligne.starts_with(p.as_str())) {
-        e.muet.remove(i);
+    if let Some(i) = e.silent.iter().position(|p| line.starts_with(p.as_str())) {
+        e.silent.remove(i);
         return;
     }
-    if e.refuse.iter().any(|p| ligne.starts_with(p.as_str())) {
-        let texte = e
-            .texte_refus
+    if e.refused.iter().any(|p| line.starts_with(p.as_str())) {
+        let text = e
+            .denial_text
             .clone()
             .unwrap_or_else(|| "% erreur de syntaxe".to_owned());
-        e.sortie
-            .push_back(format!("{echo}{texte} : {ligne}\r\n{INVITE}").into_bytes());
+        e.output
+            .push_back(format!("{echo}{text} : {line}\r\n{PROMPT}").into_bytes());
         return;
     }
-    if ligne.is_empty() {
-        e.sortie.push_back(format!("\r\n{INVITE}").into_bytes());
+    if line.is_empty() {
+        e.output.push_back(format!("\r\n{PROMPT}").into_bytes());
         return;
     }
-    if let Some(brut) = &e.brut {
-        e.sortie.push_back(brut.clone());
+    if let Some(raw) = &e.raw {
+        e.output.push_back(raw.clone());
         return;
     }
-    if e.infinie {
-        e.en_page = true;
-        e.sortie
+    if e.infinite {
+        e.in_page = true;
+        e.output
             .push_back(format!("{echo}page\r\n{PAGE}").into_bytes());
         return;
     }
-    let mut mots = ligne.splitn(3, ' ');
-    let m0 = mots.next().unwrap_or("");
-    let m1 = mots.next().unwrap_or("");
-    let m2 = mots.next().unwrap_or("");
+    let mut words = line.splitn(3, ' ');
+    let m0 = words.next().unwrap_or("");
+    let m1 = words.next().unwrap_or("");
+    let m2 = words.next().unwrap_or("");
     match m0 {
         "configurer" => {
             if m1 == "candidat" {
-                e.candidat = Some(e.config.clone());
+                e.candidate = Some(e.config.clone());
             }
         }
         "definir" => {
-            let cible = e.candidat.as_mut().unwrap_or(&mut e.config);
-            cible.insert(m1.to_owned(), m2.to_owned());
+            let target = e.candidate.as_mut().unwrap_or(&mut e.config);
+            target.insert(m1.to_owned(), m2.to_owned());
         }
         "annuler" | "retirer" => {
-            let cible = e.candidat.as_mut().unwrap_or(&mut e.config);
-            cible.remove(m1);
+            let target = e.candidate.as_mut().unwrap_or(&mut e.config);
+            target.remove(m1);
         }
         "valider" => {
-            if let Some(c) = &e.candidat {
+            if let Some(c) = &e.candidate {
                 e.config = c.clone();
             }
         }
-        "abandonner" | "terminer" => e.candidat = None,
+        "abandonner" | "terminer" => e.candidate = None,
         "afficher" if m1 == "configuration" => {
-            if !e.affichage_pages.is_empty() {
-                let pages = e.affichage_pages.clone();
-                e.sortie
+            if !e.display_pages.is_empty() {
+                let pages = e.display_pages.clone();
+                e.output
                     .push_back(format!("{echo}{}\r\n{PAGE}", pages[0]).into_bytes());
-                e.en_page = true;
+                e.in_page = true;
                 for (i, p) in pages.iter().enumerate().skip(1) {
-                    let fin = if i + 1 < pages.len() { PAGE } else { INVITE };
-                    e.pages.push_back(format!("{p}\r\n{fin}").into_bytes());
+                    let end = if i + 1 < pages.len() { PAGE } else { PROMPT };
+                    e.pages.push_back(format!("{p}\r\n{end}").into_bytes());
                 }
                 return;
             }
-            if let Some(n) = e.gros {
-                e.sortie
-                    .push_back(format!("{echo}{}\r\n{INVITE}", "a".repeat(n)).into_bytes());
+            if let Some(n) = e.bulk {
+                e.output
+                    .push_back(format!("{echo}{}\r\n{PROMPT}", "a".repeat(n)).into_bytes());
                 return;
             }
-            let mut texte = echo.clone();
+            let mut text = echo.clone();
             for (k, v) in &e.config {
-                texte.push_str(&format!("{k} {v}\r\n"));
+                text.push_str(&format!("{k} {v}\r\n"));
             }
-            texte.push_str(INVITE);
-            e.sortie.push_back(texte.into_bytes());
+            text.push_str(PROMPT);
+            e.output.push_back(text.into_bytes());
             return;
         }
         _ => {}
     }
-    e.sortie.push_back(format!("{echo}{INVITE}").into_bytes());
+    e.output.push_back(format!("{echo}{PROMPT}").into_bytes());
 }
 
-impl TransportCli for Equipement {
-    fn ecrire(&mut self, octets: &[u8]) -> Result<(), ErreurConnexion> {
-        let mut e = verrou(&self.etat);
-        if e.coupe_active {
-            return Err(ErreurConnexion::SessionFermee);
+impl TransportCli for Device {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ConnectionError> {
+        let mut e = lock(&self.state);
+        if e.cut_active {
+            return Err(ConnectionError::ClosedSession);
         }
-        e.octets.push(octets.to_vec());
-        let texte = String::from_utf8_lossy(octets).into_owned();
-        let ligne = texte.trim_end_matches(['\r', '\n']).to_owned();
-        if e.en_page && ligne.trim().is_empty() {
-            e.reponses_page += 1;
+        e.bytes.push(bytes.to_vec());
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let line = text.trim_end_matches(['\r', '\n']).to_owned();
+        if e.in_page && line.trim().is_empty() {
+            e.page_responses += 1;
             if let Some(page) = e.pages.pop_front() {
-                e.en_page = page.ends_with(PAGE.as_bytes());
-                e.sortie.push_back(page);
-            } else if e.infinie && e.reponses_page < 100 {
-                e.sortie.push_back(format!("page\r\n{PAGE}").into_bytes());
+                e.in_page = page.ends_with(PAGE.as_bytes());
+                e.output.push_back(page);
+            } else if e.infinite && e.page_responses < 100 {
+                e.output.push_back(format!("page\r\n{PAGE}").into_bytes());
             } else {
-                e.en_page = false;
-                e.sortie.push_back(INVITE.as_bytes().to_vec());
+                e.in_page = false;
+                e.output.push_back(PROMPT.as_bytes().to_vec());
             }
             return Ok(());
         }
-        e.lignes.push(ligne.clone());
-        repondre(&mut e, &ligne);
+        e.lines.push(line.clone());
+        respond(&mut e, &line);
         Ok(())
     }
 
-    fn lire(&mut self, delai: Duration) -> Result<Vec<u8>, ErreurConnexion> {
-        let mut e = verrou(&self.etat);
-        e.delais.push(delai);
-        if e.coupe_active {
-            return Err(ErreurConnexion::SessionFermee);
+    fn read(&mut self, timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
+        let mut e = lock(&self.state);
+        e.timeouts.push(timeout);
+        if e.cut_active {
+            return Err(ConnectionError::ClosedSession);
         }
-        match e.sortie.pop_front() {
-            Some(octets) => Ok(octets),
-            None => Err(ErreurConnexion::DelaiDepasse {
+        match e.output.pop_front() {
+            Some(bytes) => Ok(bytes),
+            None => Err(ConnectionError::TimeoutExceeded {
                 operation: "cli".to_owned(),
-                duree: delai,
+                duration: timeout,
             }),
         }
     }
 }
 
 #[derive(Default)]
-struct Espion {
-    envoyees: Mutex<Vec<String>>,
-    recues: Mutex<Vec<usize>>,
+struct Spy {
+    sent_items: Mutex<Vec<String>>,
+    received_items: Mutex<Vec<usize>>,
 }
 
-impl ObservateurCli for Espion {
-    fn envoyee(&self, ligne: &str) {
-        verrou(&self.envoyees).push(ligne.to_owned());
+impl CliObserver for Spy {
+    fn was_sent(&self, line: &str) {
+        lock(&self.sent_items).push(line.to_owned());
     }
-    fn recue(&self, taille: usize) {
-        verrou(&self.recues).push(taille);
+    fn received_entry(&self, size: usize) {
+        lock(&self.received_items).push(size);
     }
 }
 
-struct Banc {
-    session: SessionCliSupervisee,
-    etat: Arc<Mutex<Etat>>,
-    espion: Arc<Espion>,
+struct Bench {
+    session: SupervisedCliSession,
+    state: Arc<Mutex<State>>,
+    spy: Arc<Spy>,
 }
 
-impl Banc {
-    fn nouveau(regles: ReglesSessionCli, config: &[(&str, &str)]) -> Banc {
-        let etat = Arc::new(Mutex::new(Etat::default()));
+impl Bench {
+    fn new(rules: CliSessionRules, config: &[(&str, &str)]) -> Bench {
+        let state = Arc::new(Mutex::new(State::default()));
         {
-            let mut e = verrou(&etat);
+            let mut e = lock(&state);
             for (k, v) in config {
                 e.config.insert((*k).to_owned(), (*v).to_owned());
             }
         }
-        let espion = Arc::new(Espion::default());
-        let session = SessionCliSupervisee::nouvelle(
-            Box::new(Equipement {
-                etat: Arc::clone(&etat),
+        let spy = Arc::new(Spy::default());
+        let session = SupervisedCliSession::new_value(
+            Box::new(Device {
+                state: Arc::clone(&state),
             }),
-            regles,
+            rules,
         )
-        .avec_observateur(Arc::clone(&espion) as Arc<dyn ObservateurCli>);
-        Banc {
+        .with_observer(Arc::clone(&spy) as Arc<dyn CliObserver>);
+        Bench {
             session,
-            etat,
-            espion,
+            state,
+            spy,
         }
     }
 
-    /// Session réglée comme le cœur le ferait pour ce plugin ; l'équipement a `hostname r1`.
-    fn pour(plugin: &PluginTest) -> Banc {
-        Banc::nouveau(regles_pour(plugin), &[("hostname", "r1")])
+    /// Session set up as the core would do it for this plugin; the device has `hostname r1`.
+    fn purpose(plugin: &PluginTest) -> Bench {
+        Bench::new(rules_for(plugin), &[("hostname", "r1")])
     }
 
-    fn simple() -> Banc {
-        Banc::nouveau(ReglesSessionCli::par_defaut(INVITE), &[("hostname", "r1")])
+    fn simple() -> Bench {
+        Bench::new(CliSessionRules::by_default(PROMPT), &[("hostname", "r1")])
     }
 
-    fn lignes(&self) -> Vec<String> {
-        verrou(&self.etat).lignes.clone()
+    fn lines(&self) -> Vec<String> {
+        lock(&self.state).lines.clone()
     }
 
     fn config(&self) -> BTreeMap<String, String> {
-        verrou(&self.etat).config.clone()
+        lock(&self.state).config.clone()
     }
 
-    fn nb_octets(&self) -> usize {
-        verrou(&self.etat).octets.len()
+    fn bytes_count(&self) -> usize {
+        lock(&self.state).bytes.len()
     }
 
-    fn regler<F: FnOnce(&mut Etat)>(&self, f: F) {
-        f(&mut verrou(&self.etat));
+    fn set<F: FnOnce(&mut State)>(&self, f: F) {
+        f(&mut lock(&self.state));
     }
 }
 
-fn regles_pour(plugin: &PluginTest) -> ReglesSessionCli {
-    ReglesSessionCli::par_defaut(INVITE).avec_capacites(&plugin.capacites())
+fn rules_for(plugin: &PluginTest) -> CliSessionRules {
+    CliSessionRules::by_default(PROMPT).with_capabilities(&plugin.capabilities())
 }
 
 // ---------------------------------------------------------------------------------------------
-// Plugin de test
+// Test plugin
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ModeValider {
+enum ValidateMode {
     Ok,
-    Echoue,
+    Failed,
     Expire,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Panique {
-    Aucune,
-    Lecture,
-    Calcul,
-    Appliquer,
-    Inverses,
+enum Panic {
+    NoneEntry,
+    Read,
+    Calculation,
+    Apply,
+    Inverse,
 }
 
 struct PluginTest {
-    nom: String,
-    retour: CapacitesRetourArriere,
+    name: String,
+    returned: RollbackCapabilities,
     modules: Vec<ModuleYang>,
-    entrer: Vec<String>,
-    valider: Vec<String>,
-    sortir: Vec<String>,
-    motifs: Vec<String>,
-    mode_valider: ModeValider,
-    abandon_en_erreur: bool,
-    inverses_en_erreur: bool,
-    autre_schema: bool,
-    forcer: Option<Vec<String>>,
-    annuler_apres: Option<(AnnulationCli, usize)>,
-    pause_apres_premiere: Option<Duration>,
-    panique: Mutex<Panique>,
+    enter: Vec<String>,
+    validate: Vec<String>,
+    exit: Vec<String>,
+    patterns: Vec<String>,
+    mode_validate: ValidateMode,
+    abandon_on_error: bool,
+    inverse_errors: bool,
+    other_schema: bool,
+    force: Option<Vec<String>>,
+    cancel_after: Option<(CliCancellation, usize)>,
+    pause_after_first: Option<Duration>,
+    panic: Mutex<Panic>,
     // observations
-    appliquees: Mutex<Vec<Vec<String>>>,
+    applied_all: Mutex<Vec<Vec<String>>>,
     abandons: AtomicUsize,
-    appels_appliquer: AtomicUsize,
+    calls_apply: AtomicUsize,
 }
 
 impl PluginTest {
-    fn base(retour: CapacitesRetourArriere) -> PluginTest {
+    fn base(returned: RollbackCapabilities) -> PluginTest {
         PluginTest {
-            nom: NOM.to_owned(),
-            retour,
+            name: NAME.to_owned(),
+            returned,
             modules: vec![ModuleYang {
-                nom: "t-routeur".to_owned(),
+                name: "t-routeur".to_owned(),
                 revision: None,
-                texte: T_ROUTEUR.to_owned(),
+                text: T_ROUTER.to_owned(),
             }],
-            entrer: vec_s(&["configurer direct"]),
-            valider: Vec::new(),
-            sortir: vec_s(&["terminer"]),
-            motifs: Vec::new(),
-            mode_valider: ModeValider::Ok,
-            abandon_en_erreur: false,
-            inverses_en_erreur: false,
-            autre_schema: false,
-            forcer: None,
-            annuler_apres: None,
-            pause_apres_premiere: None,
-            panique: Mutex::new(Panique::Aucune),
-            appliquees: Mutex::new(Vec::new()),
+            enter: vec_s(&["configurer direct"]),
+            validate: Vec::new(),
+            exit: vec_s(&["terminer"]),
+            patterns: Vec::new(),
+            mode_validate: ValidateMode::Ok,
+            abandon_on_error: false,
+            inverse_errors: false,
+            other_schema: false,
+            force: None,
+            cancel_after: None,
+            pause_after_first: None,
+            panic: Mutex::new(Panic::NoneEntry),
+            applied_all: Mutex::new(Vec::new()),
             abandons: AtomicUsize::new(0),
-            appels_appliquer: AtomicUsize::new(0),
+            calls_apply: AtomicUsize::new(0),
         }
     }
 
-    fn inverses() -> PluginTest {
-        PluginTest::base(CapacitesRetourArriere::CommandesInverses)
+    fn inverse_items() -> PluginTest {
+        PluginTest::base(RollbackCapabilities::InverseCommands)
     }
 
-    fn sans_retour() -> PluginTest {
-        PluginTest::base(CapacitesRetourArriere::Aucun)
+    fn without_return() -> PluginTest {
+        PluginTest::base(RollbackCapabilities::NoneValue)
     }
 
-    fn natif() -> PluginTest {
-        let mut p = PluginTest::base(CapacitesRetourArriere::CommitNatif);
-        p.entrer = vec_s(&["configurer candidat"]);
-        p.valider = vec_s(&["valider"]);
+    fn native() -> PluginTest {
+        let mut p = PluginTest::base(RollbackCapabilities::NativeCommit);
+        p.enter = vec_s(&["configurer candidat"]);
+        p.validate = vec_s(&["valider"]);
         p
     }
 
-    fn armer(&self, p: Panique) {
-        *verrou(&self.panique) = p;
+    fn arm(&self, p: Panic) {
+        *lock(&self.panic) = p;
     }
 
-    /// Vrai (une seule fois) si la panique `p` est armée.
-    fn declencher(&self, p: Panique) -> bool {
-        let mut g = verrou(&self.panique);
+    /// True (once only) if the panic `p` is armed.
+    fn trigger(&self, p: Panic) -> bool {
+        let mut g = lock(&self.panic);
         if *g == p {
-            *g = Panique::Aucune;
+            *g = Panic::NoneEntry;
             true
         } else {
             false
         }
     }
 
-    fn erreur(&self, message: &str) -> ErreurConnexion {
-        ErreurConnexion::ErreurPluginCli {
-            plugin: self.nom.clone(),
+    fn error(&self, message: &str) -> ConnectionError {
+        ConnectionError::PluginCliError {
+            plugin: self.name.clone(),
             message: message.to_owned(),
         }
     }
 
-    fn appliquees(&self) -> Vec<Vec<String>> {
-        verrou(&self.appliquees).clone()
+    fn applied_all(&self) -> Vec<Vec<String>> {
+        lock(&self.applied_all).clone()
     }
 }
 
-fn inverse(ligne: &str) -> String {
-    match ligne.split_whitespace().nth(1) {
+fn inverse(line: &str) -> String {
+    match line.split_whitespace().nth(1) {
         Some(k) => format!("annuler {k}"),
         None => "annuler".to_owned(),
     }
 }
 
 impl PluginCli for PluginTest {
-    fn nom(&self) -> &str {
-        &self.nom
+    fn name(&self) -> &str {
+        &self.name
     }
 
     fn modules_yang(&self) -> &[ModuleYang] {
         &self.modules
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
         session: &mut dyn SessionCli,
-        contexte: &Arc<ContexteYang>,
-    ) -> Result<ArbreDonnees, ErreurConnexion> {
-        if self.declencher(Panique::Lecture) {
+        context: &Arc<YangContext>,
+    ) -> Result<DataTree, ConnectionError> {
+        if self.trigger(Panic::Read) {
             panic!("panne volontaire du plugin de test (lecture)");
         }
-        let sortie = session.envoyer_ligne("afficher configuration")?;
-        if self.autre_schema {
-            let mut a = ArbreDonnees::nouveau(ctx_autre());
-            let c = CheminDonnees::analyser("/t-autre:autre/x")?;
-            a.definir_texte(&c, "valeur")?;
+        let output = session.send_line("afficher configuration")?;
+        if self.other_schema {
+            let mut a = DataTree::new(ctx_other());
+            let c = DataPath::parse("/t-autre:autre/x")?;
+            a.define_text(&c, "valeur")?;
             return Ok(a);
         }
-        let mut a = ArbreDonnees::nouveau(Arc::clone(contexte));
-        for ligne in sortie.lines() {
-            if let Some((k, v)) = ligne.split_once(' ')
-                && FEUILLES.contains(&k)
+        let mut a = DataTree::new(Arc::clone(context));
+        for line in output.lines() {
+            if let Some((k, v)) = line.split_once(' ')
+                && LEAVES.contains(&k)
             {
-                a.definir_texte(&chemin_feuille(k), v)?;
+                a.define_text(&leaf_path(k), v)?;
             }
         }
         Ok(a)
     }
 
-    fn calculer_commandes(&self, diff: &Difference) -> Result<Vec<String>, ErreurConnexion> {
-        if self.declencher(Panique::Calcul) {
+    fn compute_commands(&self, diff: &Difference) -> Result<Vec<String>, ConnectionError> {
+        if self.trigger(Panic::Calculation) {
             panic!("panne volontaire du plugin de test (calcul)");
         }
-        if let Some(f) = &self.forcer {
+        if let Some(f) = &self.force {
             return Ok(f.clone());
         }
-        let mut lignes = Vec::new();
-        for c in diff.changements() {
-            let nom = c
-                .chemin
-                .derniere_etape()
-                .map(|e| e.nom.clone())
+        let mut lines = Vec::new();
+        for c in diff.changes() {
+            let name = c
+                .path
+                .last_step()
+                .map(|e| e.name.clone())
                 .unwrap_or_default();
-            let ligne = match &c.genre {
-                GenreChangement::Cree { contenu, .. } => match contenu.vue().valeur() {
-                    Some(v) => format!("definir {nom} {}", v.canonique()),
-                    None => return Err(self.erreur("création sans valeur")),
+            let line = match &c.kind {
+                ChangeKind::Created { content, .. } => match content.view().value() {
+                    Some(v) => format!("definir {name} {}", v.canonical_form()),
+                    None => return Err(self.error("création sans valeur")),
                 },
-                GenreChangement::ValeurModifiee { apres, .. } => {
-                    format!("definir {nom} {}", apres.canonique())
+                ChangeKind::ModifiedValue { after, .. } => {
+                    format!("definir {name} {}", after.canonical_form())
                 }
-                GenreChangement::Supprime { .. } => format!("retirer {nom}"),
-                GenreChangement::Deplace { .. } => return Err(self.erreur("déplacement")),
+                ChangeKind::Deleted { .. } => format!("retirer {name}"),
+                ChangeKind::Moved { .. } => return Err(self.error("déplacement")),
             };
-            lignes.push(ligne);
+            lines.push(line);
         }
-        lignes.sort();
-        Ok(lignes)
+        lines.sort();
+        Ok(lines)
     }
 
-    fn appliquer(
+    fn apply(
         &self,
         session: &mut dyn SessionCli,
-        commandes: &[String],
-    ) -> Result<(), ErreurConnexion> {
-        self.appels_appliquer.fetch_add(1, Ordering::SeqCst);
-        for (i, ligne) in commandes.iter().enumerate() {
-            let reponse = session.envoyer_ligne(ligne)?;
-            if reponse.contains('%') {
-                return Err(ErreurConnexion::CommandeCliRefusee {
-                    plugin: self.nom.clone(),
-                    numero: i + 1,
-                    ligne: ligne.clone(),
-                    reponse,
+        commands: &[String],
+    ) -> Result<(), ConnectionError> {
+        self.calls_apply.fetch_add(1, Ordering::SeqCst);
+        for (i, line) in commands.iter().enumerate() {
+            let response = session.send_line(line)?;
+            if response.contains('%') {
+                return Err(ConnectionError::CliCommandRefused {
+                    plugin: self.name.clone(),
+                    number_value: i + 1,
+                    line: line.clone(),
+                    response,
                 });
             }
-            if let Some((annulation, apres)) = &self.annuler_apres
-                && i + 1 == *apres
+            if let Some((cancellation, after)) = &self.cancel_after
+                && i + 1 == *after
             {
-                annulation.annuler();
+                cancellation.cancel();
             }
             if i == 0 {
-                if let Some(pause) = self.pause_apres_premiere {
+                if let Some(pause) = self.pause_after_first {
                     std::thread::sleep(pause);
                 }
-                if self.declencher(Panique::Appliquer) {
+                if self.trigger(Panic::Apply) {
                     panic!("panne volontaire du plugin de test (appliquer)");
                 }
             }
@@ -646,154 +646,154 @@ impl PluginCli for PluginTest {
         Ok(())
     }
 
-    fn capacites(&self) -> CapacitesPluginCli {
-        CapacitesPluginCli {
-            retour_arriere: self.retour,
-            invite_pagination: Some(PAGE.to_owned()),
-            delai_commande: Duration::from_secs(5),
-            entrer_config: self.entrer.clone(),
-            valider: self.valider.clone(),
-            sortir_config: self.sortir.clone(),
-            motifs_secrets: self.motifs.clone(),
+    fn capabilities(&self) -> CliPluginCapabilities {
+        CliPluginCapabilities {
+            rollback: self.returned,
+            prompt_pagination: Some(PAGE.to_owned()),
+            command_timeout: Duration::from_secs(5),
+            enter_config: self.enter.clone(),
+            validate: self.validate.clone(),
+            exit_config: self.exit.clone(),
+            secret_patterns: self.patterns.clone(),
         }
     }
 
-    // Piège : ces trois méthodes répondent même si la capacité déclarée ne les prévoit pas. Un
-    // cœur qui les appelle à tort laisse des lignes `annuler` ou `abandonner` dans le journal.
-    fn commandes_inverses(
+    // Trap: these three methods answer even if the declared capability does not provide for them. A
+    // core that calls them wrongly leaves `cancel` or `abandon` lines in the log.
+    fn inverse_commands(
         &self,
         _diff: &Difference,
-        appliquees: &[String],
-    ) -> Result<Vec<String>, ErreurConnexion> {
-        verrou(&self.appliquees).push(appliquees.to_vec());
-        if self.declencher(Panique::Inverses) {
+        applied_all: &[String],
+    ) -> Result<Vec<String>, ConnectionError> {
+        lock(&self.applied_all).push(applied_all.to_vec());
+        if self.trigger(Panic::Inverse) {
             panic!("panne volontaire du plugin de test (inverses)");
         }
-        if self.inverses_en_erreur {
-            return Err(self.erreur("pas d'inverse"));
+        if self.inverse_errors {
+            return Err(self.error("pas d'inverse"));
         }
-        Ok(appliquees.iter().rev().map(|l| inverse(l)).collect())
+        Ok(applied_all.iter().rev().map(|l| inverse(l)).collect())
     }
 
-    fn valider_natif(&self, _session: &mut dyn SessionCli) -> Result<(), ErreurConnexion> {
-        match self.mode_valider {
-            ModeValider::Ok => Ok(()),
-            ModeValider::Echoue => Err(self.erreur("validation refusée")),
-            ModeValider::Expire => Err(ErreurConnexion::DelaiDepasse {
+    fn validate_native(&self, _session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
+        match self.mode_validate {
+            ValidateMode::Ok => Ok(()),
+            ValidateMode::Failed => Err(self.error("validation refusée")),
+            ValidateMode::Expire => Err(ConnectionError::TimeoutExceeded {
                 operation: "cli".to_owned(),
-                duree: Duration::from_secs(5),
+                duration: Duration::from_secs(5),
             }),
         }
     }
 
-    fn abandonner_natif(&self, session: &mut dyn SessionCli) -> Result<(), ErreurConnexion> {
+    fn abandon_native(&self, session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
         self.abandons.fetch_add(1, Ordering::SeqCst);
-        if self.abandon_en_erreur {
-            return Err(self.erreur("abandon impossible"));
+        if self.abandon_on_error {
+            return Err(self.error("abandon impossible"));
         }
-        session.envoyer_ligne("abandonner")?;
+        session.send_line("abandonner")?;
         Ok(())
     }
 }
 
-fn lancer(
+fn launch(
     plugin: &PluginTest,
-    banc: &mut Banc,
+    bench: &mut Bench,
     d: &Difference,
-) -> Result<nos_connect::plugin_cli::RapportApplicationCli, ErreurConnexion> {
-    appliquer_avec_retour(plugin, &mut banc.session, d, "sw1")
+) -> Result<nos_connect::plugin_cli::CliApplicationReport, ConnectionError> {
+    apply_with_return(plugin, &mut bench.session, d, "sw1")
 }
 
 // =============================================================================================
-// Enregistrement et cycle de vie
+// Registration and lifecycle
 // =============================================================================================
 
 // exigence: BRIEF-PROD-2
 #[test]
-fn e01_registre_initialement_vide() {
-    let registre = RegistrePluginsCli::nouveau();
-    assert!(registre.noms().is_empty());
-    // Aucun plugin préenregistré : toute recherche échoue, y compris sur des noms plausibles.
-    for nom in ["ios", "cisco-ios", NOM, "exemple-cli"] {
-        let r = registre.obtenir(nom);
+fn e01_registry_initially_empty() {
+    let registry = CliPluginRegistry::new();
+    assert!(registry.names().is_empty());
+    // No plugin pre-registered: any lookup fails, including on plausible names.
+    for name in ["ios", "cisco-ios", NAME, "exemple-cli"] {
+        let r = registry.obtain(name);
         assert!(
-            matches!(&r, Err(ErreurConnexion::PluginCliInconnu { plugin }) if plugin == nom),
-            "{nom} : plugin inattendu dans un registre neuf"
+            matches!(&r, Err(ConnectionError::UnknownCliPlugin { plugin }) if plugin == name),
+            "{name} : plugin inattendu dans un registre neuf"
         );
     }
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn e02_enregistrement_plugin_succes() {
-    let mut registre = RegistrePluginsCli::nouveau();
-    registre
-        .enregistrer(Arc::new(PluginTest::inverses()))
-        .attendu();
-    let mut autre = PluginTest::natif();
-    autre.nom = "autre-plugin_2".to_owned();
-    registre.enregistrer(Arc::new(autre)).attendu();
+fn e02_registration_plugin_success() {
+    let mut registry = CliPluginRegistry::new();
+    registry
+        .record(Arc::new(PluginTest::inverse_items()))
+        .expected();
+    let mut other = PluginTest::native();
+    other.name = "autre-plugin_2".to_owned();
+    registry.record(Arc::new(other)).expected();
 
-    assert_eq!(registre.noms(), vec!["autre-plugin_2", NOM]);
-    let p = registre.obtenir(NOM).attendu();
-    assert_eq!(p.nom(), NOM);
+    assert_eq!(registry.names(), vec!["autre-plugin_2", NAME]);
+    let p = registry.obtain(NAME).expected();
+    assert_eq!(p.name(), NAME);
     assert_eq!(
-        p.capacites().retour_arriere,
-        CapacitesRetourArriere::CommandesInverses
+        p.capabilities().rollback,
+        RollbackCapabilities::InverseCommands
     );
-    let q = registre.obtenir("autre-plugin_2").attendu();
+    let q = registry.obtain("autre-plugin_2").expected();
     assert_eq!(
-        q.capacites().retour_arriere,
-        CapacitesRetourArriere::CommitNatif
+        q.capabilities().rollback,
+        RollbackCapabilities::NativeCommit
     );
     assert_eq!(q.modules_yang().len(), 1);
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn e03_rejet_plugin_inconnu() {
-    let mut registre = RegistrePluginsCli::nouveau();
-    registre
-        .enregistrer(Arc::new(PluginTest::inverses()))
-        .attendu();
-    let r = registre.obtenir("absent");
+fn e03_rejection_unknown_plugin() {
+    let mut registry = CliPluginRegistry::new();
+    registry
+        .record(Arc::new(PluginTest::inverse_items()))
+        .expected();
+    let r = registry.obtain("absent");
     assert!(
-        matches!(&r, Err(ErreurConnexion::PluginCliInconnu { plugin }) if plugin == "absent"),
+        matches!(&r, Err(ConnectionError::UnknownCliPlugin { plugin }) if plugin == "absent"),
         "{:?}",
         r.err()
     );
-    // La casse compte : le nom enregistré est en minuscules.
-    let r = registre.obtenir("ROUTEUR-TEST");
-    assert!(matches!(r, Err(ErreurConnexion::PluginCliInconnu { .. })));
-    // Une erreur de recherche ne change rien au registre.
-    assert_eq!(registre.noms(), vec![NOM]);
+    // Case matters: the registered name is in lowercase.
+    let r = registry.obtain("ROUTEUR-TEST");
+    assert!(matches!(r, Err(ConnectionError::UnknownCliPlugin { .. })));
+    // A lookup error changes nothing in the registry.
+    assert_eq!(registry.names(), vec![NAME]);
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn e04_rejet_doublon_plugin() {
-    let mut registre = RegistrePluginsCli::nouveau();
-    registre
-        .enregistrer(Arc::new(PluginTest::inverses()))
-        .attendu();
-    let r = registre.enregistrer(Arc::new(PluginTest::sans_retour()));
+fn e04_rejection_duplicate_plugin() {
+    let mut registry = CliPluginRegistry::new();
+    registry
+        .record(Arc::new(PluginTest::inverse_items()))
+        .expected();
+    let r = registry.record(Arc::new(PluginTest::without_return()));
     assert!(
-        matches!(&r, Err(ErreurConnexion::PluginCliDoublon { plugin }) if plugin == NOM),
+        matches!(&r, Err(ConnectionError::DuplicateCliPlugin { plugin }) if plugin == NAME),
         "{r:?}"
     );
-    // L'ancien reste en place : ses capacités sont celles du premier enregistrement.
-    let p = registre.obtenir(NOM).attendu();
+    // The old one stays in place: its capabilities are those of the first registration.
+    let p = registry.obtain(NAME).expected();
     assert_eq!(
-        p.capacites().retour_arriere,
-        CapacitesRetourArriere::CommandesInverses
+        p.capabilities().rollback,
+        RollbackCapabilities::InverseCommands
     );
-    assert_eq!(registre.noms(), vec![NOM]);
+    assert_eq!(registry.names(), vec![NAME]);
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-PROD-4
 #[test]
-fn e05_rejet_nom_plugin_non_identifiant() {
-    let mauvais = [
+fn e05_rejection_plugin_name_not_identifier() {
+    let bad = [
         String::new(),
         "Majuscule".to_owned(),
         "avec espace".to_owned(),
@@ -803,268 +803,268 @@ fn e05_rejet_nom_plugin_non_identifiant() {
         "é".to_owned(),
         "x".repeat(65),
     ];
-    let mut registre = RegistrePluginsCli::nouveau();
-    for nom in &mauvais {
-        let mut p = PluginTest::inverses();
-        p.nom = nom.clone();
-        let r = registre.enregistrer(Arc::new(p));
+    let mut registry = CliPluginRegistry::new();
+    for name in &bad {
+        let mut p = PluginTest::inverse_items();
+        p.name = name.clone();
+        let r = registry.record(Arc::new(p));
         assert!(
-            matches!(&r, Err(ErreurConnexion::ErreurPluginCli { .. })),
-            "nom {nom:?} accepté : {r:?}"
+            matches!(&r, Err(ConnectionError::PluginCliError { .. })),
+            "nom {name:?} accepté : {r:?}"
         );
     }
-    assert!(registre.noms().is_empty());
-    // Les bornes permises passent : 1 caractère, 64 caractères, chiffres, tiret et soulignement.
-    for nom in ["a", "0", "x-1_b", &"y".repeat(64)] {
-        let mut p = PluginTest::inverses();
-        p.nom = nom.to_owned();
-        let r = registre.enregistrer(Arc::new(p));
-        assert!(r.is_ok(), "nom {nom:?} refusé : {r:?}");
+    assert!(registry.names().is_empty());
+    // The allowed bounds pass: 1 character, 64 characters, digits, hyphen and underscore.
+    for name in ["a", "0", "x-1_b", &"y".repeat(64)] {
+        let mut p = PluginTest::inverse_items();
+        p.name = name.to_owned();
+        let r = registry.record(Arc::new(p));
+        assert!(r.is_ok(), "nom {name:?} refusé : {r:?}");
     }
-    assert_eq!(registre.noms().len(), 4);
+    assert_eq!(registry.names().len(), 4);
 }
 
 // =============================================================================================
-// Lecture et analyse
+// Reading and parsing
 // =============================================================================================
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn l01_lecture_config_conforme() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::nouveau(
-        regles_pour(&plugin),
+fn l01_reading_config_conformant() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::new(
+        rules_for(&plugin),
         &[
             ("hostname", "r1"),
             ("description", "lien-nord"),
             ("contact", "noc"),
         ],
     );
-    let lu = lire_config_isole(&plugin, &mut banc.session, &ctx()).attendu();
-    let attendu = arbre(&[
+    let lu = read_isolated_config(&plugin, &mut bench.session, &ctx()).expected();
+    let expected = tree(&[
         ("hostname", "r1"),
         ("description", "lien-nord"),
         ("contact", "noc"),
     ]);
-    assert!(lu == attendu, "arbre lu différent de l'arbre attendu");
-    assert_eq!(lu.taille(), attendu.taille());
-    // La commande d'affichage est partie telle quelle, et seulement elle.
-    assert_eq!(banc.lignes(), vec!["afficher configuration"]);
+    assert!(lu == expected, "arbre lu différent de l'arbre attendu");
+    assert_eq!(lu.size(), expected.size());
+    // The display command left as is, and only it.
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
     assert_eq!(
-        textes(banc.session.journal()),
+        texts(bench.session.log()),
         vec!["afficher configuration"]
     );
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn l02_rejet_arbre_hors_schema() {
-    let mut plugin = PluginTest::inverses();
-    plugin.autre_schema = true;
-    let mut banc = Banc::pour(&plugin);
-    let r = lire_config_isole(&plugin, &mut banc.session, &ctx());
+fn l02_rejection_tree_out_of_schema() {
+    let mut plugin = PluginTest::inverse_items();
+    plugin.other_schema = true;
+    let mut bench = Bench::purpose(&plugin);
+    let r = read_isolated_config(&plugin, &mut bench.session, &ctx());
     assert!(r.is_err(), "un arbre d'un autre schéma a été accepté");
     if let Err(e) = r {
         assert!(
             matches!(
                 e.cause(),
-                ErreurConnexion::Donnees(_)
-                    | ErreurConnexion::Schema(_)
-                    | ErreurConnexion::ErreurPluginCli { .. }
+                ConnectionError::Data(_)
+                    | ConnectionError::Schema(_)
+                    | ConnectionError::PluginCliError { .. }
             ),
             "{e:?}"
         );
-        // Rien n'a été écrit : l'effet d'une lecture refusée est `Inchange`.
-        assert_eq!(e.effet_ecriture(), EffetEcriture::Inchange);
+        // Nothing was written: the effect of a refused read is `Unchanged`.
+        assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
-    assert_eq!(banc.lignes(), vec!["afficher configuration"]);
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn l03_gestion_pagination_cli() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| {
-        e.affichage_pages = vec![
+fn l03_management_pagination_cli() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| {
+        e.display_pages = vec![
             "hostname r1".to_owned(),
             "description lien-nord".to_owned(),
             "contact noc".to_owned(),
         ];
     });
-    let sortie = banc
+    let output = bench
         .session
-        .envoyer_ligne("afficher configuration")
-        .attendu();
+        .send_line("afficher configuration")
+        .expected();
     assert!(
-        !sortie.contains(PAGE),
-        "l'invite de pagination est visible : {sortie:?}"
+        !output.contains(PAGE),
+        "l'invite de pagination est visible : {output:?}"
     );
-    let p1 = sortie.find("hostname r1").attendu();
-    let p2 = sortie.find("description lien-nord").attendu();
-    let p3 = sortie.find("contact noc").attendu();
-    assert!(p1 < p2 && p2 < p3, "pages dans le désordre : {sortie:?}");
-    assert_eq!(verrou(&banc.etat).reponses_page, 2);
-    // Passer une page n'est pas une ligne de plan : le journal ne garde que la vraie commande.
+    let p1 = output.find("hostname r1").expected();
+    let p2 = output.find("description lien-nord").expected();
+    let p3 = output.find("contact noc").expected();
+    assert!(p1 < p2 && p2 < p3, "pages dans le désordre : {output:?}");
+    assert_eq!(lock(&bench.state).page_responses, 2);
+    // Passing a page is not a plan line: the log keeps only the real command.
     assert_eq!(
-        textes(banc.session.journal()),
+        texts(bench.session.log()),
         vec!["afficher configuration"]
     );
-    assert_eq!(banc.lignes(), vec!["afficher configuration"]);
+    assert_eq!(bench.lines(), vec!["afficher configuration"]);
 
-    // Même chose à travers le plugin : l'arbre lu contient les trois feuilles.
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| {
-        e.affichage_pages = vec![
+    // Same thing through the plugin: the tree read contains the three leaves.
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| {
+        e.display_pages = vec![
             "hostname r1".to_owned(),
             "description lien-nord".to_owned(),
             "contact noc".to_owned(),
         ];
     });
-    let lu = lire_config_isole(&plugin, &mut banc.session, &ctx()).attendu();
-    let attendu = arbre(&[
+    let lu = read_isolated_config(&plugin, &mut bench.session, &ctx()).expected();
+    let expected = tree(&[
         ("hostname", "r1"),
         ("description", "lien-nord"),
         ("contact", "noc"),
     ]);
-    assert!(lu == attendu);
+    assert!(lu == expected);
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-7
 #[test]
-fn l04_sortie_nettoyee_sans_echo_ni_ansi() {
-    let mut banc = Banc::simple();
-    banc.regler(|e| {
-        e.brut = Some(
+fn l04_output_cleaned_without_echo_nor_ansi() {
+    let mut bench = Bench::simple();
+    bench.set(|e| {
+        e.raw = Some(
             b"afficher configuration\r\n\x1b[1mhostname r1\x1b[0m\r\n\x07description\tlien\x00-nord\r\nrouteur#"
                 .to_vec(),
         );
     });
-    let sortie = banc
+    let output = bench
         .session
-        .envoyer_ligne("afficher configuration")
-        .attendu();
-    assert!(!sortie.contains('\x1b'), "{sortie:?}");
-    assert!(!sortie.contains('\r'), "{sortie:?}");
+        .send_line("afficher configuration")
+        .expected();
+    assert!(!output.contains('\x1b'), "{output:?}");
+    assert!(!output.contains('\r'), "{output:?}");
     assert!(
-        !sortie.contains('\x07') && !sortie.contains('\0'),
-        "{sortie:?}"
+        !output.contains('\x07') && !output.contains('\0'),
+        "{output:?}"
     );
-    // L'écho de la commande est retiré : la première ligne rendue est la première ligne utile.
-    assert_eq!(sortie.lines().next(), Some("hostname r1"));
-    // La tabulation et le saut de ligne sont gardés.
-    assert!(sortie.contains("description\tlien-nord"), "{sortie:?}");
+    // The echo of the command is removed: the first line returned is the first useful line.
+    assert_eq!(output.lines().next(), Some("hostname r1"));
+    // Tab and line feed are kept.
+    assert!(output.contains("description\tlien-nord"), "{output:?}");
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn l05_invite_ancree_fin_de_ligne() {
-    let mut banc = Banc::simple();
-    // Un premier bloc dont une ligne finit par l'invite sans être la dernière : la réponse n'est
-    // pas finie. Le second bloc apporte la suite et la vraie invite.
-    banc.regler(|e| {
-        e.sortie.push_back(
-            format!("afficher configuration\r\nligne qui finit par {INVITE}\r\nsuite\r\n")
+fn l05_prompt_anchored_end_of_line() {
+    let mut bench = Bench::simple();
+    // A first block one of whose lines ends with the prompt without being the last: the reply
+    // is not finished. The second block brings the rest and the real prompt.
+    bench.set(|e| {
+        e.output.push_back(
+            format!("afficher configuration\r\nligne qui finit par {PROMPT}\r\nsuite\r\n")
                 .into_bytes(),
         );
-        e.sortie.push_back(format!("fin\r\n{INVITE}").into_bytes());
+        e.output.push_back(format!("fin\r\n{PROMPT}").into_bytes());
     });
-    // L'équipement reste muet sur la commande : les blocs préparés sont les seuls lus.
-    banc.regler(|e| e.muet.push("afficher".to_owned()));
-    let sortie = banc
+    // The device stays silent on the command: the prepared blocks are the only ones read.
+    bench.set(|e| e.silent.push("afficher".to_owned()));
+    let output = bench
         .session
-        .envoyer_ligne("afficher configuration")
-        .attendu();
-    assert!(sortie.contains("suite"), "{sortie:?}");
+        .send_line("afficher configuration")
+        .expected();
+    assert!(output.contains("suite"), "{output:?}");
     assert!(
-        sortie.contains("fin"),
-        "la lecture s'est arrêtée trop tôt : {sortie:?}"
+        output.contains("fin"),
+        "la lecture s'est arrêtée trop tôt : {output:?}"
     );
-    assert!(verrou(&banc.etat).sortie.is_empty());
+    assert!(lock(&bench.state).output.is_empty());
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn l06_sortie_trop_grande_refusee() {
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.taille_sortie_max = 1024;
-    let mut banc = Banc::nouveau(regles, &[("hostname", "r1")]);
-    banc.regler(|e| e.gros = Some(8192));
-    let r = banc.session.envoyer_ligne("afficher configuration");
+fn l06_output_too_large_refused() {
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.max_output_size = 1024;
+    let mut bench = Bench::new(rules, &[("hostname", "r1")]);
+    bench.set(|e| e.bulk = Some(8192));
+    let r = bench.session.send_line("afficher configuration");
     assert!(
-        matches!(&r, Err(ErreurConnexion::ErreurPluginCli { .. })),
+        matches!(&r, Err(ConnectionError::PluginCliError { .. })),
         "{:?}",
         r.map(|s| s.len())
     );
-    // Une sortie qui tient dans la limite passe.
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.taille_sortie_max = 1024;
-    let mut banc = Banc::nouveau(regles, &[("hostname", "r1")]);
-    banc.regler(|e| e.gros = Some(200));
-    let sortie = banc
+    // An output that fits within the limit passes.
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.max_output_size = 1024;
+    let mut bench = Bench::new(rules, &[("hostname", "r1")]);
+    bench.set(|e| e.bulk = Some(200));
+    let output = bench
         .session
-        .envoyer_ligne("afficher configuration")
-        .attendu();
-    assert!(sortie.len() >= 200 && sortie.len() <= 1024);
+        .send_line("afficher configuration")
+        .expected();
+    assert!(output.len() >= 200 && output.len() <= 1024);
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn l07_pagination_sans_fin_bornee() {
-    let plugin = PluginTest::inverses();
-    let mut regles = regles_pour(&plugin);
-    regles.pages_max = 5;
-    let mut banc = Banc::nouveau(regles, &[("hostname", "r1")]);
-    banc.regler(|e| e.infinie = true);
-    let r = banc.session.envoyer_ligne("afficher configuration");
+fn l07_pagination_without_end_bounded() {
+    let plugin = PluginTest::inverse_items();
+    let mut rules = rules_for(&plugin);
+    rules.pages_max = 5;
+    let mut bench = Bench::new(rules, &[("hostname", "r1")]);
+    bench.set(|e| e.infinite = true);
+    let r = bench.session.send_line("afficher configuration");
     assert!(r.is_err(), "une pagination sans fin a été acceptée");
-    let reponses = verrou(&banc.etat).reponses_page;
+    let responses = lock(&bench.state).page_responses;
     assert!(
-        reponses <= 6,
-        "{reponses} pages demandées pour une limite de 5"
+        responses <= 6,
+        "{responses} pages demandées pour une limite de 5"
     );
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn n01_nettoyer_sortie_exemples() {
-    assert_eq!(nettoyer_sortie(b"\x1b[31mok\x1b[0m\r\n"), "ok\n");
-    assert_eq!(nettoyer_sortie(b"a\tb\nc"), "a\tb\nc");
-    assert_eq!(nettoyer_sortie(b"a\x00b\x07c\x08d"), "abcd");
-    let s = nettoyer_sortie(b"ok\xff\xfe fin");
+fn n01_clean_output_examples() {
+    assert_eq!(clean_output(b"\x1b[31mok\x1b[0m\r\n"), "ok\n");
+    assert_eq!(clean_output(b"a\tb\nc"), "a\tb\nc");
+    assert_eq!(clean_output(b"a\x00b\x07c\x08d"), "abcd");
+    let s = clean_output(b"ok\xff\xfe fin");
     assert!(s.contains('\u{FFFD}'), "{s:?}");
     assert!(s.starts_with("ok") && s.ends_with("fin"));
-    assert_eq!(nettoyer_sortie(b""), "");
+    assert_eq!(clean_output(b""), "");
 }
 
 // =============================================================================================
-// Écriture et cohérence du plan
+// Writing and plan consistency
 // =============================================================================================
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn w01_plan_egal_commandes_envoyees() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
+fn w01_plan_equal_sent_commands() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
     let d = diff_standard();
-    let attendu = vec!["configurer direct", CMD_A, CMD_B, CMD_C, "terminer"];
+    let expected = vec!["configurer direct", CMD_A, CMD_B, CMD_C, "terminer"];
 
-    let plan = construire_plan_cli(&plugin, &d, &regles_pour(&plugin)).attendu();
-    assert_eq!(plan.lignes(), attendu);
+    let plan = build_cli_plan(&plugin, &d, &rules_for(&plugin)).expected();
+    assert_eq!(plan.lines(), expected);
 
-    let rapport = lancer(&plugin, &mut banc, &d).attendu();
-    assert_eq!(rapport.plan, plan);
-    assert_eq!(rapport.parties, 5);
-    assert_eq!(plugin.appels_appliquer.load(Ordering::SeqCst), 1);
+    let report = launch(&plugin, &mut bench, &d).expected();
+    assert_eq!(report.plan, plan);
+    assert_eq!(report.parts, 5);
+    assert_eq!(plugin.calls_apply.load(Ordering::SeqCst), 1);
 
-    // Ce qui est parti, dans trois miroirs : l'équipement, le journal de la session, l'observateur.
-    assert_eq!(banc.lignes(), attendu);
-    assert_eq!(textes(banc.session.journal()), attendu);
-    assert_eq!(textes(&verrou(&banc.espion.envoyees)), attendu);
-    assert!(!verrou(&banc.espion.recues).is_empty());
-    // L'équipement a la configuration voulue.
+    // What was sent, in three mirrors: the device, the session log, the observer.
+    assert_eq!(bench.lines(), expected);
+    assert_eq!(texts(bench.session.log()), expected);
+    assert_eq!(texts(&lock(&bench.spy.sent_items)), expected);
+    assert!(!lock(&bench.spy.received_items).is_empty());
+    // The device has the wanted configuration.
     assert_eq!(
-        banc.config(),
+        bench.config(),
         cfg(&[
             ("hostname", "r1"),
             ("contact", "noc"),
@@ -1076,51 +1076,51 @@ fn w01_plan_egal_commandes_envoyees() {
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn w02_difference_vide_aucune_commande() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    let vide = difference(&[("hostname", "r1")], &[("hostname", "r1")]);
-    assert!(vide.est_vide());
+fn w02_empty_diff_no_command() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    let empty = difference(&[("hostname", "r1")], &[("hostname", "r1")]);
+    assert!(empty.is_empty());
 
-    let plan = construire_plan_cli(&plugin, &vide, &regles_pour(&plugin)).attendu();
-    assert!(plan.commandes.is_empty());
-    // Le préambule seul n'est pas envoyé : le plan affiché est vide.
-    assert!(plan.lignes().is_empty());
+    let plan = build_cli_plan(&plugin, &empty, &rules_for(&plugin)).expected();
+    assert!(plan.commands.is_empty());
+    // The preamble alone is not sent: the displayed plan is empty.
+    assert!(plan.lines().is_empty());
 
-    let rapport = lancer(&plugin, &mut banc, &vide).attendu();
-    assert_eq!(rapport.parties, 0);
-    assert!(rapport.plan.lignes().is_empty());
-    assert_eq!(banc.nb_octets(), 0);
-    assert!(banc.session.journal().is_empty());
-    assert!(verrou(&banc.espion.envoyees).is_empty());
-    assert!(banc.session.est_utilisable());
-    assert_eq!(plugin.appels_appliquer.load(Ordering::SeqCst), 0);
+    let report = launch(&plugin, &mut bench, &empty).expected();
+    assert_eq!(report.parts, 0);
+    assert!(report.plan.lines().is_empty());
+    assert_eq!(bench.bytes_count(), 0);
+    assert!(bench.session.log().is_empty());
+    assert!(lock(&bench.spy.sent_items).is_empty());
+    assert!(bench.session.is_usable());
+    assert_eq!(plugin.calls_apply.load(Ordering::SeqCst), 0);
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-SIG-1
 #[test]
-fn w03_erreur_execution_commande() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
+fn w03_command_execution_error() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { plugin, .. } if plugin == NOM),
+        matches!(&err, ConnectionError::CliApplicationCancelled { plugin, .. } if plugin == NAME),
         "{err:?}"
     );
-    let (ligne, reponse, numero) = refus(&err).attendu();
-    assert_eq!(ligne, CMD_B);
-    assert!(reponse.contains("erreur de syntaxe"), "{reponse:?}");
-    assert!(numero == 2 || numero == 3, "numéro {numero}");
+    let (line, response, number_value) = denial(&err).expected();
+    assert_eq!(line, CMD_B);
+    assert!(response.contains("erreur de syntaxe"), "{response:?}");
+    assert!(number_value == 2 || number_value == 3, "numéro {number_value}");
     assert!(err.to_string().contains(CMD_B), "{err}");
 
-    // Arrêt immédiat : la commande C n'est jamais partie. Les inverses des lignes parties (B puis
-    // A) sont envoyées, puis la sortie.
-    let lignes = banc.lignes();
-    assert!(!lignes.iter().any(|l| l == CMD_C), "{lignes:?}");
+    // Immediate stop: command C is never sent. The inverses of the lines sent (B then
+    // A) are sent, then the output.
+    let lines = bench.lines();
+    assert!(!lines.iter().any(|l| l == CMD_C), "{lines:?}");
     assert_eq!(
-        lignes,
+        lines,
         vec![
             "configurer direct",
             CMD_A,
@@ -1130,35 +1130,35 @@ fn w03_erreur_execution_commande() {
             "terminer"
         ]
     );
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A, CMD_B])]);
-    assert_eq!(banc.config(), cfg(&[("hostname", "r1")]));
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A, CMD_B])]);
+    assert_eq!(bench.config(), cfg(&[("hostname", "r1")]));
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn w04_plan_affiche_preambule_et_validation() {
-    let plugin = PluginTest::natif();
+fn w04_plan_displayed_preamble_and_validation() {
+    let plugin = PluginTest::native();
     let d = difference(
         &[("hostname", "r1"), ("description", "ancien")],
         &[("hostname", "r2"), ("contact", "noc")],
     );
-    let plan = construire_plan_cli(&plugin, &d, &regles_pour(&plugin)).attendu();
+    let plan = build_cli_plan(&plugin, &d, &rules_for(&plugin)).expected();
     assert_eq!(
         plan,
         PlanCli {
-            entrer: vec_s(&["configurer candidat"]),
-            commandes: vec_s(&[
+            enter: vec_s(&["configurer candidat"]),
+            commands: vec_s(&[
                 "definir contact noc",
                 "definir hostname r2",
                 "retirer description"
             ]),
-            valider: vec_s(&["valider"]),
-            sortir: vec_s(&["terminer"]),
+            validate: vec_s(&["valider"]),
+            exit: vec_s(&["terminer"]),
         }
     );
     assert_eq!(
-        plan.lignes(),
+        plan.lines(),
         vec![
             "configurer candidat",
             "definir contact noc",
@@ -1172,19 +1172,19 @@ fn w04_plan_affiche_preambule_et_validation() {
 
 // exigence: BRIEF-SIG-1, BRIEF-PROD-4
 #[test]
-fn w05_succes_natif_envoie_la_validation() {
-    let plugin = PluginTest::natif();
-    let mut banc = Banc::pour(&plugin);
+fn w05_native_success_sends_validation() {
+    let plugin = PluginTest::native();
+    let mut bench = Bench::purpose(&plugin);
     let d = diff_standard();
-    let plan = construire_plan_cli(&plugin, &d, &regles_pour(&plugin)).attendu();
-    let rapport = lancer(&plugin, &mut banc, &d).attendu();
-    assert_eq!(rapport.plan, plan);
-    // Le plan affiché est exactement ce qui est parti, validation comprise.
-    assert_eq!(textes(banc.session.journal()), plan.lignes());
-    assert_eq!(banc.lignes(), plan.lignes());
-    assert_eq!(rapport.parties, plan.lignes().len());
+    let plan = build_cli_plan(&plugin, &d, &rules_for(&plugin)).expected();
+    let report = launch(&plugin, &mut bench, &d).expected();
+    assert_eq!(report.plan, plan);
+    // The displayed plan is exactly what was sent, commit included.
+    assert_eq!(texts(bench.session.log()), plan.lines());
+    assert_eq!(bench.lines(), plan.lines());
+    assert_eq!(report.parts, plan.lines().len());
     assert_eq!(
-        banc.config(),
+        bench.config(),
         cfg(&[
             ("hostname", "r1"),
             ("contact", "noc"),
@@ -1193,476 +1193,476 @@ fn w05_succes_natif_envoie_la_validation() {
         ])
     );
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 0);
-    assert!(plugin.appliquees().is_empty());
+    assert!(plugin.applied_all().is_empty());
 }
 
 // exigence: BRIEF-SIG-1, BRIEF-TEST-7
 #[test]
-fn p01_ligne_hors_plan_refusee() {
+fn p01_line_out_of_plan_denied() {
     let plan = PlanCli {
-        entrer: vec_s(&["configurer direct"]),
-        commandes: vec_s(&[CMD_A, CMD_B]),
-        valider: Vec::new(),
-        sortir: vec_s(&["terminer"]),
+        enter: vec_s(&["configurer direct"]),
+        commands: vec_s(&[CMD_A, CMD_B]),
+        validate: Vec::new(),
+        exit: vec_s(&["terminer"]),
     };
-    // Une ligne qui n'est pas dans le plan.
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan.clone()).attendu();
-    let r = banc.session.envoyer_ligne("definir autre z");
+    // A line that is not in the plan.
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan.clone()).expected();
+    let r = bench.session.send_line("definir autre z");
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.nb_octets(), 0);
-    assert!(banc.session.journal().is_empty());
+    assert_eq!(bench.bytes_count(), 0);
+    assert!(bench.session.log().is_empty());
 
-    // Une ligne du plan, mais pas la suivante.
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan.clone()).attendu();
-    let r = banc.session.envoyer_ligne(CMD_A);
+    // A line of the plan, but not the next one.
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan.clone()).expected();
+    let r = bench.session.send_line(CMD_A);
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.nb_octets(), 0);
+    assert_eq!(bench.bytes_count(), 0);
 
-    // La même ligne deux fois.
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan.clone()).attendu();
-    banc.session.envoyer_ligne("configurer direct").attendu();
-    let r = banc.session.envoyer_ligne("configurer direct");
+    // The same line twice.
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan.clone()).expected();
+    bench.session.send_line("configurer direct").expected();
+    let r = bench.session.send_line("configurer direct");
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.lignes(), vec!["configurer direct"]);
+    assert_eq!(bench.lines(), vec!["configurer direct"]);
 
-    // Plan épuisé : plus rien ne part.
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan.clone()).attendu();
-    for l in plan.lignes() {
-        banc.session.envoyer_ligne(l).attendu();
+    // Plan exhausted: nothing more is sent.
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan.clone()).expected();
+    for l in plan.lines() {
+        bench.session.send_line(l).expected();
     }
-    let r = banc.session.envoyer_ligne("afficher configuration");
+    let r = bench.session.send_line("afficher configuration");
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.lignes(), plan.lignes());
+    assert_eq!(bench.lines(), plan.lines());
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn p02_plan_impose_deux_fois_refuse() {
+fn p02_plan_imposed_twice_refused() {
     let plan = PlanCli {
-        entrer: Vec::new(),
-        commandes: vec_s(&[CMD_A]),
-        valider: Vec::new(),
-        sortir: Vec::new(),
+        enter: Vec::new(),
+        commands: vec_s(&[CMD_A]),
+        validate: Vec::new(),
+        exit: Vec::new(),
     };
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan.clone()).attendu();
-    assert_eq!(banc.session.plan_impose(), Some(&plan));
-    let autre = PlanCli {
-        commandes: vec_s(&[CMD_B]),
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan.clone()).expected();
+    assert_eq!(bench.session.plan_imposed(), Some(&plan));
+    let other = PlanCli {
+        commands: vec_s(&[CMD_B]),
         ..plan.clone()
     };
-    let r = banc.session.imposer_plan(autre);
+    let r = bench.session.impose_plan(other);
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    // Le premier plan reste le seul en vigueur.
-    assert_eq!(banc.session.plan_impose(), Some(&plan));
-    let r = banc.session.envoyer_ligne(CMD_B);
+    // The first plan remains the only one in force.
+    assert_eq!(bench.session.plan_imposed(), Some(&plan));
+    let r = bench.session.send_line(CMD_B);
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.nb_octets(), 0);
+    assert_eq!(bench.bytes_count(), 0);
 }
 
 // exigence: BRIEF-SEC-1, BRIEF-TEST-7
 #[test]
-fn c01_caracteres_de_controle_refuses() {
-    let mauvais = [
+fn c01_control_characters_refused() {
+    let bad = [
         "\n", "\r", "\0", "\x1b", "\x07", "\x08", "\x0b", "\x0c", "\x7f", "\r\n", "\x1b[2J",
         "\x01", "\x1f",
     ];
-    for m in mauvais {
-        for forme in 0..3 {
-            let ligne = match forme {
+    for m in bad {
+        for form in 0..3 {
+            let line = match form {
                 0 => format!("definir contact a{m}b"),
                 1 => format!("definir contact noc{m}"),
                 _ => format!("{m}definir contact noc"),
             };
-            // Sans plan.
-            let mut banc = Banc::simple();
-            let r = banc.session.envoyer_ligne(&ligne);
+            // Without a plan.
+            let mut bench = Bench::simple();
+            let r = bench.session.send_line(&line);
             assert!(
-                matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
-                "{ligne:?} acceptée sans plan : {r:?}"
+                matches!(r, Err(ConnectionError::DeniedOperation { .. })),
+                "{line:?} acceptée sans plan : {r:?}"
             );
-            assert_eq!(banc.nb_octets(), 0, "{ligne:?} est partie");
-            assert!(banc.session.journal().is_empty());
+            assert_eq!(bench.bytes_count(), 0, "{line:?} est partie");
+            assert!(bench.session.log().is_empty());
 
-            // Avec un plan qui contient exactement cette ligne : le plan ne l'autorise pas.
-            let mut banc = Banc::simple();
+            // With a plan that contains exactly this line: the plan does not authorize it.
+            let mut bench = Bench::simple();
             let plan = PlanCli {
-                entrer: Vec::new(),
-                commandes: vec![ligne.clone()],
-                valider: Vec::new(),
-                sortir: Vec::new(),
+                enter: Vec::new(),
+                commands: vec![line.clone()],
+                validate: Vec::new(),
+                exit: Vec::new(),
             };
-            let _ = banc.session.imposer_plan(plan);
-            let r = banc.session.envoyer_ligne(&ligne);
+            let _ = bench.session.impose_plan(plan);
+            let r = bench.session.send_line(&line);
             assert!(
-                matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
-                "{ligne:?} acceptée par un plan : {r:?}"
+                matches!(r, Err(ConnectionError::DeniedOperation { .. })),
+                "{line:?} acceptée par un plan : {r:?}"
             );
-            assert_eq!(banc.nb_octets(), 0, "{ligne:?} est partie");
+            assert_eq!(bench.bytes_count(), 0, "{line:?} est partie");
         }
     }
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn c02_tabulation_acceptee() {
-    let mut banc = Banc::simple();
-    let ligne = "definir\tcontact noc";
-    let r = banc.session.envoyer_ligne(ligne);
+fn c02_tab_accepted() {
+    let mut bench = Bench::simple();
+    let line = "definir\tcontact noc";
+    let r = bench.session.send_line(line);
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(banc.lignes(), vec![ligne]);
-    assert_eq!(textes(banc.session.journal()), vec![ligne]);
+    assert_eq!(bench.lines(), vec![line]);
+    assert_eq!(texts(bench.session.log()), vec![line]);
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn c03_ligne_trop_longue_en_octets() {
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.ligne_max = 64;
-    let juste = format!(
+fn c03_line_too_long_in_bytes() {
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.line_max = 64;
+    let just = format!(
         "definir contact {}",
         "a".repeat(64 - "definir contact ".len())
     );
-    assert_eq!(juste.len(), 64);
-    let trop = format!("{juste}a");
-    // Multi-octets : 33 caractères de 2 octets font 66 octets.
+    assert_eq!(just.len(), 64);
+    let too_much = format!("{just}a");
+    // Multi-byte: 33 characters of 2 bytes make 66 bytes.
     let multi = "é".repeat(33);
     assert!(multi.chars().count() < 64 && multi.len() > 64);
 
-    let mut banc = Banc::nouveau(regles.clone(), &[]);
-    assert!(banc.session.envoyer_ligne(&juste).is_ok());
-    assert_eq!(banc.lignes(), vec![juste.clone()]);
+    let mut bench = Bench::new(rules.clone(), &[]);
+    assert!(bench.session.send_line(&just).is_ok());
+    assert_eq!(bench.lines(), vec![just.clone()]);
 
-    for ligne in [&trop, &multi] {
-        let mut banc = Banc::nouveau(regles.clone(), &[]);
-        let r = banc.session.envoyer_ligne(ligne);
+    for line in [&too_much, &multi] {
+        let mut bench = Bench::new(rules.clone(), &[]);
+        let r = bench.session.send_line(line);
         assert!(
-            matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+            matches!(r, Err(ConnectionError::DeniedOperation { .. })),
             "{r:?}"
         );
-        assert_eq!(banc.nb_octets(), 0);
+        assert_eq!(bench.bytes_count(), 0);
     }
-    // La limite par défaut est celle du contrat : 1 024 octets.
-    let mut banc = Banc::simple();
-    assert!(banc.session.envoyer_ligne(&"b".repeat(1024)).is_ok());
-    let mut banc = Banc::simple();
-    let r = banc.session.envoyer_ligne(&"b".repeat(1025));
+    // The default limit is that of the contract: 1,024 bytes.
+    let mut bench = Bench::simple();
+    assert!(bench.session.send_line(&"b".repeat(1024)).is_ok());
+    let mut bench = Bench::simple();
+    let r = bench.session.send_line(&"b".repeat(1025));
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
 }
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn c04_plan_trop_long_refuse() {
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.lignes_max_par_plan = 5;
-    // 1 + 3 + 1 = 5 lignes : accepté. Avec 6 : refusé.
-    let cinq = PlanCli {
-        entrer: vec_s(&["configurer direct"]),
-        commandes: vec_s(&[CMD_A, CMD_B, CMD_C]),
-        valider: Vec::new(),
-        sortir: vec_s(&["terminer"]),
+fn c04_plan_too_long_refused() {
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.max_lines_per_plan = 5;
+    // 1 + 3 + 1 = 5 lines: accepted. With 6: refused.
+    let five = PlanCli {
+        enter: vec_s(&["configurer direct"]),
+        commands: vec_s(&[CMD_A, CMD_B, CMD_C]),
+        validate: Vec::new(),
+        exit: vec_s(&["terminer"]),
     };
     let six = PlanCli {
-        valider: vec_s(&["valider"]),
-        ..cinq.clone()
+        validate: vec_s(&["valider"]),
+        ..five.clone()
     };
-    let mut banc = Banc::nouveau(regles.clone(), &[]);
-    assert!(banc.session.imposer_plan(cinq).is_ok());
-    let mut banc = Banc::nouveau(regles.clone(), &[]);
-    let r = banc.session.imposer_plan(six);
+    let mut bench = Bench::new(rules.clone(), &[]);
+    assert!(bench.session.impose_plan(five).is_ok());
+    let mut bench = Bench::new(rules.clone(), &[]);
+    let r = bench.session.impose_plan(six);
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.nb_octets(), 0);
+    assert_eq!(bench.bytes_count(), 0);
 
-    // Des lignes de retour arrière hors limite sont refusées aussi.
-    let mut banc = Banc::nouveau(regles, &[]);
-    let r = banc
+    // Rollback lines beyond the limit are refused too.
+    let mut bench = Bench::new(rules, &[]);
+    let r = bench
         .session
-        .autoriser_retour_arriere(vec_s(&["a", "b", "c", "d", "e", "f"]));
+        .authorize_rollback(vec_s(&["a", "b", "c", "d", "e", "f"]));
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-SIG-1
 #[test]
-fn c05_construire_plan_borne_le_nombre_de_lignes() {
-    let mut plugin = PluginTest::inverses();
-    plugin.forcer = Some((0..8).map(|i| format!("definir contact c{i}")).collect());
-    let mut regles = regles_pour(&plugin);
-    regles.lignes_max_par_plan = 5;
-    let r = construire_plan_cli(&plugin, &diff_standard(), &regles);
+fn c05_build_plan_bounds_line_count() {
+    let mut plugin = PluginTest::inverse_items();
+    plugin.force = Some((0..8).map(|i| format!("definir contact c{i}")).collect());
+    let mut rules = rules_for(&plugin);
+    rules.max_lines_per_plan = 5;
+    let r = build_cli_plan(&plugin, &diff_standard(), &rules);
     assert!(
-        matches!(&r, Err(ErreurConnexion::ErreurPluginCli { .. })),
+        matches!(&r, Err(ConnectionError::PluginCliError { .. })),
         "{r:?}"
     );
 
-    // Avec la limite du contrat, les mêmes 8 commandes (+ préambule et sortie) passent.
-    let plan = construire_plan_cli(&plugin, &diff_standard(), &regles_pour(&plugin)).attendu();
-    assert_eq!(plan.lignes().len(), 10);
+    // With the contract's limit, the same 8 commands (+ preamble and output) pass.
+    let plan = build_cli_plan(&plugin, &diff_standard(), &rules_for(&plugin)).expected();
+    assert_eq!(plan.lines().len(), 10);
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-SEC-1
 #[test]
-fn c06_plan_avec_caractere_de_controle_refuse_avant_envoi() {
-    for mauvaise in [
+fn c06_plan_with_control_character_refused_before_send() {
+    for bad_value in [
         "definir contact a\nb",
         "definir contact a\x1bb",
         "definir contact a\0b",
     ] {
-        let mut plugin = PluginTest::inverses();
-        plugin.forcer = Some(vec_s(&[CMD_A, mauvaise]));
-        let mut banc = Banc::pour(&plugin);
-        let r = construire_plan_cli(&plugin, &diff_standard(), &regles_pour(&plugin));
+        let mut plugin = PluginTest::inverse_items();
+        plugin.force = Some(vec_s(&[CMD_A, bad_value]));
+        let mut bench = Bench::purpose(&plugin);
+        let r = build_cli_plan(&plugin, &diff_standard(), &rules_for(&plugin));
         assert!(
-            matches!(&r, Err(ErreurConnexion::ErreurPluginCli { .. })),
-            "{mauvaise:?} : {r:?}"
+            matches!(&r, Err(ConnectionError::PluginCliError { .. })),
+            "{bad_value:?} : {r:?}"
         );
-        // Dans le cycle complet : rien ne part, même pas le préambule ni la première commande.
-        let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+        // In the complete cycle: nothing is sent, not even the preamble or the first command.
+        let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
         assert!(
-            matches!(&err, ErreurConnexion::ErreurPluginCli { .. }),
+            matches!(&err, ConnectionError::PluginCliError { .. }),
             "{err:?}"
         );
-        assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
-        assert_eq!(banc.nb_octets(), 0);
-        assert!(banc.session.journal().is_empty());
-        assert_eq!(plugin.appels_appliquer.load(Ordering::SeqCst), 0);
+        assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
+        assert_eq!(bench.bytes_count(), 0);
+        assert!(bench.session.log().is_empty());
+        assert_eq!(plugin.calls_apply.load(Ordering::SeqCst), 0);
     }
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn j01_journal_exactement_les_lignes_parties() {
+fn j01_log_exactly_lines_parts() {
     let plan = PlanCli {
-        entrer: vec_s(&["configurer direct"]),
-        commandes: vec_s(&[CMD_A, CMD_B]),
-        valider: Vec::new(),
-        sortir: vec_s(&["terminer"]),
+        enter: vec_s(&["configurer direct"]),
+        commands: vec_s(&[CMD_A, CMD_B]),
+        validate: Vec::new(),
+        exit: vec_s(&["terminer"]),
     };
-    let mut banc = Banc::simple();
-    banc.session.imposer_plan(plan).attendu();
-    banc.session.envoyer_ligne("configurer direct").attendu();
-    banc.session.envoyer_ligne(CMD_A).attendu();
-    // Refus : ni le journal, ni l'équipement, ni l'observateur ne voient cette ligne.
-    let r = banc.session.envoyer_ligne("definir autre z");
+    let mut bench = Bench::simple();
+    bench.session.impose_plan(plan).expected();
+    bench.session.send_line("configurer direct").expected();
+    bench.session.send_line(CMD_A).expected();
+    // Refusal: neither the log, nor the device, nor the observer sees this line.
+    let r = bench.session.send_line("definir autre z");
     assert!(r.is_err());
-    let r = banc.session.envoyer_ligne("def\nini");
+    let r = bench.session.send_line("def\nini");
     assert!(r.is_err());
-    let attendu = vec!["configurer direct", CMD_A];
-    assert_eq!(textes(banc.session.journal()), attendu);
-    assert_eq!(banc.lignes(), attendu);
-    assert_eq!(textes(&verrou(&banc.espion.envoyees)), attendu);
+    let expected = vec!["configurer direct", CMD_A];
+    assert_eq!(texts(bench.session.log()), expected);
+    assert_eq!(bench.lines(), expected);
+    assert_eq!(texts(&lock(&bench.spy.sent_items)), expected);
 }
 
 // =============================================================================================
-// Annulation, échéance, plafonds
+// Cancellation, deadline, caps
 // =============================================================================================
 
 // exigence: BRIEF-TEST-6, BRIEF-TEST-7
 #[test]
-fn a01_annulation_avant_envoi_refuse() {
-    let mut banc = Banc::simple();
-    assert!(!banc.session.annulation().est_annulee());
-    banc.session.annulation().annuler();
-    assert!(banc.session.annulation().est_annulee());
-    let r = banc.session.envoyer_ligne("afficher configuration");
+fn a01_cancel_before_send_denied() {
+    let mut bench = Bench::simple();
+    assert!(!bench.session.cancellation().is_cancelled());
+    bench.session.cancellation().cancel();
+    assert!(bench.session.cancellation().is_cancelled());
+    let r = bench.session.send_line("afficher configuration");
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.nb_octets(), 0);
+    assert_eq!(bench.bytes_count(), 0);
 
-    // Dans le cycle complet : rien ne part, et l'effet est `Inchange`.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.session.annulation().annuler();
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
-    assert_eq!(banc.nb_octets(), 0);
-    assert!(banc.session.journal().is_empty());
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
+    // In the full cycle: nothing is sent, and the effect is `Unchanged`.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.session.cancellation().cancel();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    assert_eq!(bench.bytes_count(), 0);
+    assert!(bench.session.log().is_empty());
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
 }
 
 // exigence: BRIEF-TEST-6, BRIEF-PROD-4
 #[test]
-fn a02_annulation_en_cours_retour_arriere_complet() {
-    let mut plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    // Le plugin lève l'annulation juste après sa première commande.
-    plugin.annuler_apres = Some((banc.session.annulation().clone(), 1));
+fn a02_cancel_in_progress_rollback_complete() {
+    let mut plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    // The plugin lifts the cancellation right after its first command.
+    plugin.cancel_after = Some((bench.session.cancellation().clone(), 1));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
-    // La deuxième commande n'est jamais partie ; le retour arrière et la sortie échappent à
-    // l'annulation.
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
+    // The second command was never sent; the rollback and the output escape
+    // the cancellation.
     assert_eq!(
-        banc.lignes(),
+        bench.lines(),
         vec!["configurer direct", CMD_A, "annuler contact", "terminer"]
     );
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A])]);
-    assert_eq!(banc.config(), cfg(&[("hostname", "r1")]));
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A])]);
+    assert_eq!(bench.config(), cfg(&[("hostname", "r1")]));
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn a03_echeance_ecriture_refusee() {
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.echeance_ecriture = Duration::from_millis(400);
-    let mut banc = Banc::nouveau(regles, &[]);
+fn a03_write_deadline_denied() {
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.write_deadline = Duration::from_millis(400);
+    let mut bench = Bench::new(rules, &[]);
     let plan = PlanCli {
-        entrer: Vec::new(),
-        commandes: vec_s(&[CMD_A, CMD_B]),
-        valider: Vec::new(),
-        sortir: Vec::new(),
+        enter: Vec::new(),
+        commands: vec_s(&[CMD_A, CMD_B]),
+        validate: Vec::new(),
+        exit: Vec::new(),
     };
-    banc.session.imposer_plan(plan).attendu();
-    banc.session.envoyer_ligne(CMD_A).attendu();
+    bench.session.impose_plan(plan).expected();
+    bench.session.send_line(CMD_A).expected();
     std::thread::sleep(Duration::from_millis(900));
-    let r = banc.session.envoyer_ligne(CMD_B);
+    let r = bench.session.send_line(CMD_B);
     assert!(
-        matches!(r, Err(ErreurConnexion::OperationRefusee { .. })),
+        matches!(r, Err(ConnectionError::DeniedOperation { .. })),
         "{r:?}"
     );
-    assert_eq!(banc.lignes(), vec![CMD_A]);
+    assert_eq!(bench.lines(), vec![CMD_A]);
 }
 
 // exigence: BRIEF-TEST-6, BRIEF-PROD-4
 #[test]
-fn a04_echeance_ecriture_depassee_le_retour_arriere_part_quand_meme() {
-    let mut plugin = PluginTest::inverses();
-    plugin.pause_apres_premiere = Some(Duration::from_millis(900));
-    let mut regles = regles_pour(&plugin);
-    regles.echeance_ecriture = Duration::from_millis(400);
-    let mut banc = Banc::nouveau(regles, &[("hostname", "r1")]);
+fn a04_write_deadline_exceeded_rollback_proceeds_anyway() {
+    let mut plugin = PluginTest::inverse_items();
+    plugin.pause_after_first = Some(Duration::from_millis(900));
+    let mut rules = rules_for(&plugin);
+    rules.write_deadline = Duration::from_millis(400);
+    let mut bench = Bench::new(rules, &[("hostname", "r1")]);
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    // La deuxième commande est refusée par l'échéance ; la défaite de la première part malgré
-    // l'échéance passée (elle a la sienne).
+    // The second command is refused by the deadline; the failure of the first is sent despite
+    // the expired deadline (it has its own).
     assert_eq!(
-        banc.lignes(),
+        bench.lines(),
         vec!["configurer direct", CMD_A, "annuler contact", "terminer"]
     );
-    assert_eq!(banc.config(), cfg(&[("hostname", "r1")]));
+    assert_eq!(bench.config(), cfg(&[("hostname", "r1")]));
 }
 
 // exigence: BRIEF-TEST-6, BRIEF-TEST-7
 #[test]
-fn d01_delai_attente_borne_par_le_coeur() {
-    // Un plugin qui demande un jour ne dépasse pas le plafond du cœur.
-    let mut caps = PluginTest::inverses().capacites();
-    caps.delai_commande = Duration::from_secs(86_400);
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.delai_commande = Duration::from_secs(1000);
-    let regles = regles.avec_capacites(&caps);
-    assert_eq!(regles.delai_commande, DELAI_COMMANDE_PLAFOND);
+fn d01_wait_timeout_bounded_by_core() {
+    // A plugin that asks for one day does not exceed the core's cap.
+    let mut caps = PluginTest::inverse_items().capabilities();
+    caps.command_timeout = Duration::from_secs(86_400);
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.command_timeout = Duration::from_secs(1000);
+    let rules = rules.with_capabilities(&caps);
+    assert_eq!(rules.command_timeout, COMMAND_TIMEOUT_CAP);
 
-    let mut banc = Banc::nouveau(regles, &[]);
-    let r = banc
+    let mut bench = Bench::new(rules, &[]);
+    let r = bench
         .session
-        .attendre_invite("x#", Duration::from_secs(86_400));
+        .wait_prompt("x#", Duration::from_secs(86_400));
     assert!(
-        matches!(&r, Err(ErreurConnexion::DelaiDepasse { .. })),
+        matches!(&r, Err(ConnectionError::TimeoutExceeded { .. })),
         "{r:?}"
     );
     {
-        let e = verrou(&banc.etat);
-        assert!(!e.delais.is_empty());
+        let e = lock(&bench.state);
+        assert!(!e.timeouts.is_empty());
         assert!(
-            e.delais.iter().all(|d| *d <= DELAI_COMMANDE_PLAFOND),
+            e.timeouts.iter().all(|d| *d <= COMMAND_TIMEOUT_CAP),
             "{:?}",
-            e.delais
+            e.timeouts
         );
     }
 
-    // Une demande plus courte du plugin est respectée.
-    let mut banc = Banc::nouveau(ReglesSessionCli::par_defaut(INVITE), &[]);
-    let r = banc
+    // A shorter request from the plugin is respected.
+    let mut bench = Bench::new(CliSessionRules::by_default(PROMPT), &[]);
+    let r = bench
         .session
-        .attendre_invite("x#", Duration::from_millis(50));
+        .wait_prompt("x#", Duration::from_millis(50));
     assert!(
-        matches!(&r, Err(ErreurConnexion::DelaiDepasse { .. })),
+        matches!(&r, Err(ConnectionError::TimeoutExceeded { .. })),
         "{r:?}"
     );
     {
-        let e = verrou(&banc.etat);
-        assert!(!e.delais.is_empty());
+        let e = lock(&bench.state);
+        assert!(!e.timeouts.is_empty());
         assert!(
-            e.delais.iter().all(|d| *d <= Duration::from_millis(50)),
+            e.timeouts.iter().all(|d| *d <= Duration::from_millis(50)),
             "{:?}",
-            e.delais
+            e.timeouts
         );
     }
 
-    // Le cœur borne aussi la valeur par défaut : 30 s, jamais relevée par un plugin.
-    let mut caps = PluginTest::inverses().capacites();
-    caps.delai_commande = Duration::from_secs(3600);
-    let r = ReglesSessionCli::par_defaut(INVITE).avec_capacites(&caps);
-    assert_eq!(r.delai_commande, Duration::from_secs(30));
-    assert_eq!(r.ligne_max, 1024);
-    assert_eq!(r.lignes_max_par_plan, 10_000);
-    assert_eq!(r.echeance_ecriture, Duration::from_secs(600));
+    // The core also bounds the default: 30 s, never raised by a plugin.
+    let mut caps = PluginTest::inverse_items().capabilities();
+    caps.command_timeout = Duration::from_secs(3600);
+    let r = CliSessionRules::by_default(PROMPT).with_capabilities(&caps);
+    assert_eq!(r.command_timeout, Duration::from_secs(30));
+    assert_eq!(r.line_max, 1024);
+    assert_eq!(r.max_lines_per_plan, 10_000);
+    assert_eq!(r.write_deadline, Duration::from_secs(600));
 }
 
 // =============================================================================================
-// Stratégies de retour arrière
+// Rollback strategies
 // =============================================================================================
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn r01_rollback_commit_natif() {
-    let plugin = PluginTest::natif();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
+fn r01_rollback_native_commit() {
+    let plugin = PluginTest::native();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
-    let (ligne, _, _) = refus(&err).attendu();
-    assert_eq!(ligne, CMD_B);
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
+    let (line, _, _) = denial(&err).expected();
+    assert_eq!(line, CMD_B);
 
-    // Abandon natif, une fois ; ni validation, ni commande inverse ; la sortie vient après.
+    // Native abort, once; no validation, no inverse command; the output comes after.
     assert_eq!(
-        banc.lignes(),
+        bench.lines(),
         vec![
             "configurer candidat",
             CMD_A,
@@ -1672,29 +1672,29 @@ fn r01_rollback_commit_natif() {
         ]
     );
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 1);
-    assert!(plugin.appliquees().is_empty());
-    assert_eq!(banc.config(), cfg(&[("hostname", "r1")]));
-    assert!(!banc.session.est_utilisable());
+    assert!(plugin.applied_all().is_empty());
+    assert_eq!(bench.config(), cfg(&[("hostname", "r1")]));
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-6
 #[test]
-fn r02_rollback_commandes_inverses() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir emplacement".to_owned()));
+fn r02_rollback_inverse_commands() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir emplacement".to_owned()));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
 
-    // Les trois lignes parties (la dernière a été refusée : elle compte) ont chacune leur inverse,
-    // en ordre rétrograde, puis la sortie.
+    // The three lines sent (the last one was refused: it counts) each have their inverse,
+    // in reverse order, then the output.
     assert_eq!(
-        banc.lignes(),
+        bench.lines(),
         vec![
             "configurer direct",
             CMD_A,
@@ -1706,632 +1706,632 @@ fn r02_rollback_commandes_inverses() {
             "terminer"
         ]
     );
-    // Le plugin reçoit les seules lignes de commande parties : ni le préambule, ni la sortie.
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A, CMD_B, CMD_C])]);
+    // The plugin receives only the command lines sent: neither the preamble nor the output.
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A, CMD_B, CMD_C])]);
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 0);
-    assert_eq!(banc.config(), cfg(&[("hostname", "r1")]));
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(bench.config(), cfg(&[("hostname", "r1")]));
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-6
 #[test]
-fn r03_absence_rollback_etat_inconnu() {
-    let plugin = PluginTest::sans_retour();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
+fn r03_absence_rollback_unknown_state() {
+    let plugin = PluginTest::without_return();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { equipement, raison }
-            if equipement == "sw1" && !raison.is_empty()),
+        matches!(&err, ConnectionError::DeviceDesynchronized { device, reason }
+            if device == "sw1" && !reason.is_empty()),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
 
-    let lignes = banc.lignes();
-    // Pas de nouvel essai à l'aveugle : la ligne refusée n'est partie qu'une fois, la suivante pas
-    // du tout, et aucune ligne de défaite n'est inventée.
-    assert_eq!(lignes.iter().filter(|l| l.as_str() == CMD_B).count(), 1);
-    assert!(!lignes.iter().any(|l| l == CMD_C), "{lignes:?}");
+    let lines = bench.lines();
+    // No blind retry: the refused line was sent only once, the next one not at all, and no
+    // failure line is invented.
+    assert_eq!(lines.iter().filter(|l| l.as_str() == CMD_B).count(), 1);
+    assert!(!lines.iter().any(|l| l == CMD_C), "{lines:?}");
     assert!(
-        !lignes
+        !lines
             .iter()
             .any(|l| l.starts_with("annuler") || l.starts_with("abandonner")),
-        "{lignes:?}"
+        "{lines:?}"
     );
-    // Au plus la sortie du mode de configuration après l'échec.
-    let apres: Vec<&str> = lignes
+    // At most the exit from configuration mode after the failure.
+    let after: Vec<&str> = lines
         .iter()
         .skip_while(|l| l.as_str() != CMD_B)
         .skip(1)
         .map(String::as_str)
         .collect();
-    assert!(apres.is_empty() || apres == vec!["terminer"], "{apres:?}");
-    assert!(plugin.appliquees().is_empty());
+    assert!(after.is_empty() || after == vec!["terminer"], "{after:?}");
+    assert!(plugin.applied_all().is_empty());
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 0);
-    // L'équipement garde les lignes parties : le cœur ne prétend pas qu'il est revenu en arrière.
+    // The device keeps the lines sent: the core does not claim it has rolled back.
     assert_eq!(
-        banc.config().get("contact").map(String::as_str),
+        bench.config().get("contact").map(String::as_str),
         Some("noc")
     );
-    assert!(!banc.session.est_utilisable());
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn r04_natif_validation_echoue_abandon_natif() {
-    let mut plugin = PluginTest::natif();
-    plugin.mode_valider = ModeValider::Echoue;
-    let mut banc = Banc::pour(&plugin);
+fn r04_native_validation_failed_abandon_native() {
+    let mut plugin = PluginTest::native();
+    plugin.mode_validate = ValidateMode::Failed;
+    let mut bench = Bench::purpose(&plugin);
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 1);
-    let lignes = banc.lignes();
+    let lines = bench.lines();
     assert_eq!(
-        lignes.iter().filter(|l| l.as_str() == "abandonner").count(),
+        lines.iter().filter(|l| l.as_str() == "abandonner").count(),
         1
     );
-    assert_eq!(lignes.last().map(String::as_str), Some("terminer"));
-    assert!(plugin.appliquees().is_empty());
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(lines.last().map(String::as_str), Some("terminer"));
+    assert!(plugin.applied_all().is_empty());
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-6
 #[test]
-fn r05_natif_validation_expire_aucun_abandon_a_l_aveugle() {
-    let mut plugin = PluginTest::natif();
-    plugin.mode_valider = ModeValider::Expire;
-    let mut banc = Banc::pour(&plugin);
+fn r05_native_validation_expired_no_blind_abandon() {
+    let mut plugin = PluginTest::native();
+    plugin.mode_validate = ValidateMode::Expire;
+    let mut bench = Bench::purpose(&plugin);
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { equipement, .. } if equipement == "sw1"),
+        matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    // L'effet de la validation est inconnu : on n'abandonne pas à l'aveugle.
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    // The effect of the commit is unknown: we do not abort blindly.
     assert_eq!(plugin.abandons.load(Ordering::SeqCst), 0);
-    assert!(!banc.lignes().iter().any(|l| l == "abandonner"));
-    assert!(!banc.session.est_utilisable());
+    assert!(!bench.lines().iter().any(|l| l == "abandonner"));
+    assert!(!bench.session.is_usable());
 
-    // Un abandon natif qui échoue lui-même laisse aussi l'équipement dans un état inconnu.
-    let mut plugin = PluginTest::natif();
-    plugin.abandon_en_erreur = true;
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    // A native abort that itself fails also leaves the device in an unknown state.
+    let mut plugin = PluginTest::native();
+    plugin.abandon_on_error = true;
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
 }
 
 // exigence: BRIEF-PROD-4
 #[test]
-fn r06_inverses_seulement_des_lignes_parties() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir contact".to_owned()));
+fn r06_inverses_only_partial_lines() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir contact".to_owned()));
 
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ApplicationCliAnnulee { .. }),
+        matches!(&err, ConnectionError::CliApplicationCancelled { .. }),
         "{err:?}"
     );
-    // La première commande est refusée : elle seule est partie, donc elle seule est défaite.
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A])]);
+    // The first command is refused: only it was sent, so only it is undone.
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A])]);
     assert_eq!(
-        banc.lignes(),
+        bench.lines(),
         vec!["configurer direct", CMD_A, "annuler contact", "terminer"]
     );
-    assert!(!banc.lignes().iter().any(|l| l == CMD_B || l == CMD_C));
+    assert!(!bench.lines().iter().any(|l| l == CMD_B || l == CMD_C));
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-6
 #[test]
-fn r07_retour_arriere_rate_equipement_desynchronise() {
-    // Le plugin ne sait pas calculer les inverses.
-    let mut plugin = PluginTest::inverses();
-    plugin.inverses_en_erreur = true;
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+fn r07_rollback_fails_on_desynchronized_device() {
+    // The plugin cannot compute inverses.
+    let mut plugin = PluginTest::inverse_items();
+    plugin.inverse_errors = true;
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { equipement, .. } if equipement == "sw1"),
+        matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
 
-    // L'équipement refuse une ligne de défaite.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| {
-        e.refuse.push("definir description".to_owned());
-        e.refuse.push("annuler".to_owned());
+    // The device refuses a rollback line.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| {
+        e.refused.push("definir description".to_owned());
+        e.refused.push("annuler".to_owned());
     });
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn r08_coupure_pendant_l_ecriture() {
-    // Coupure de la liaison pendant une commande, plugin sans retour arrière.
-    let plugin = PluginTest::sans_retour();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.coupe.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+fn r08_outage_during_write() {
+    // Link cut during a command, plugin without rollback.
+    let plugin = PluginTest::without_return();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.cut.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
 
-    // Coupure, plugin à commandes inverses : la défaite ne peut pas partir, état inconnu.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.coupe.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    // Cut, plugin with inverse commands: the failure line cannot be sent, unknown state.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.cut.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
-    assert!(!banc.lignes().iter().any(|l| l == CMD_C));
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
+    assert!(!bench.lines().iter().any(|l| l == CMD_C));
 }
 
 // exigence: BRIEF-TEST-6, BRIEF-PROD-4
 #[test]
-fn r09_ligne_en_cours_au_delai_compte_comme_partie() {
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    // L'équipement ne répond pas à la deuxième commande.
-    banc.regler(|e| e.muet.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+fn r09_line_in_progress_at_timeout_counts_as_part() {
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    // The device does not answer the second command.
+    bench.set(|e| e.silent.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
         matches!(
             &err,
-            ErreurConnexion::ApplicationCliAnnulee { .. }
-                | ErreurConnexion::EquipementDesynchronise { .. }
+            ConnectionError::CliApplicationCancelled { .. }
+                | ConnectionError::DeviceDesynchronized { .. }
         ),
         "{err:?}"
     );
-    // La ligne muette est partie : le plugin doit en recevoir la défaite, comme de la première.
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A, CMD_B])]);
-    assert!(!banc.lignes().iter().any(|l| l == CMD_C));
-    assert!(!banc.session.est_utilisable());
+    // The silent line was sent: the plugin must receive its failure, as it did for the first.
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A, CMD_B])]);
+    assert!(!bench.lines().iter().any(|l| l == CMD_C));
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn r10_session_inutilisable_apres_erreur() {
-    let plugin = PluginTest::sans_retour();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+fn r10_session_unusable_after_error() {
+    let plugin = PluginTest::without_return();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert!(!banc.session.est_utilisable());
+    assert!(!bench.session.is_usable());
 
-    let avant = banc.lignes();
-    let r = banc.session.envoyer_ligne("afficher configuration");
+    let prior = bench.lines();
+    let r = bench.session.send_line("afficher configuration");
     assert!(r.is_err(), "une session en erreur a encore servi");
-    // Un second cycle sur la même session ne part pas non plus.
-    let r = lancer(&plugin, &mut banc, &diff_standard());
+    // A second cycle on the same session is not sent either.
+    let r = launch(&plugin, &mut bench, &diff_standard());
     assert!(r.is_err());
-    assert_eq!(banc.lignes(), avant);
-    // Une lecture non plus.
-    let r = lire_config_isole(&plugin, &mut banc.session, &ctx());
+    assert_eq!(bench.lines(), prior);
+    // Nor is a read.
+    let r = read_isolated_config(&plugin, &mut bench.session, &ctx());
     assert!(r.is_err());
-    assert_eq!(banc.lignes(), avant);
+    assert_eq!(bench.lines(), prior);
 }
 
 // exigence: BRIEF-PROD-4, BRIEF-TEST-6
 #[test]
-fn r11_retour_arriere_autorise_seulement_apres_echec() {
-    let mut banc = Banc::simple();
+fn r11_rollback_authorized_only_after_failure() {
+    let mut bench = Bench::simple();
     let plan = PlanCli {
-        entrer: Vec::new(),
-        commandes: vec_s(&[CMD_A]),
-        valider: Vec::new(),
-        sortir: Vec::new(),
+        enter: Vec::new(),
+        commands: vec_s(&[CMD_A]),
+        validate: Vec::new(),
+        exit: Vec::new(),
     };
-    banc.session.imposer_plan(plan).attendu();
-    // Sans échec préalable, une ligne de défaite ne part pas, que l'autorisation soit refusée tout de
-    // suite ou au moment de l'envoi.
-    let _ = banc
+    bench.session.impose_plan(plan).expected();
+    // Without a prior failure, a failure line is not sent, whether authorization is refused
+    // immediately or at send time.
+    let _ = bench
         .session
-        .autoriser_retour_arriere(vec_s(&["annuler contact"]));
-    let r = banc.session.envoyer_ligne("annuler contact");
+        .authorize_rollback(vec_s(&["annuler contact"]));
+    let r = bench.session.send_line("annuler contact");
     assert!(
         r.is_err(),
         "ligne de retour arrière envoyée sans échec : {r:?}"
     );
-    assert!(!banc.lignes().iter().any(|l| l == "annuler contact"));
-    // Une ligne de retour arrière à caractère de contrôle est refusée, échec ou non.
-    let r = banc
+    assert!(!bench.lines().iter().any(|l| l == "annuler contact"));
+    // A rollback line containing a control character is refused, failure or not.
+    let r = bench
         .session
-        .autoriser_retour_arriere(vec_s(&["annuler a\nb"]));
+        .authorize_rollback(vec_s(&["annuler a\nb"]));
     assert!(r.is_err());
 }
 
 // =============================================================================================
-// Confidentialité
+// Confidentiality
 // =============================================================================================
 
-/// Un `SessionCli` qui n'a que les deux méthodes du contrat : si le trait gagnait une méthode
-/// obligatoire (accès à un secret, à un socket), ce fichier ne compilerait plus.
-struct SessionSansSecret;
+/// A `SessionCli` that has only the two methods of the contract: if the trait gained a mandatory
+/// method (access to a secret, to a socket), this file would no longer compile.
+struct SessionWithoutSecret;
 
-impl SessionCli for SessionSansSecret {
-    fn envoyer_ligne(&mut self, ligne: &str) -> Result<String, ErreurConnexion> {
-        Ok(ligne.to_owned())
+impl SessionCli for SessionWithoutSecret {
+    fn send_line(&mut self, line: &str) -> Result<String, ConnectionError> {
+        Ok(line.to_owned())
     }
-    fn attendre_invite(
+    fn wait_prompt(
         &mut self,
-        invite: &str,
+        prompt: &str,
         _timeout: Duration,
-    ) -> Result<String, ErreurConnexion> {
-        Ok(invite.to_owned())
+    ) -> Result<String, ConnectionError> {
+        Ok(prompt.to_owned())
     }
 }
 
 // exigence: BRIEF-SEC-1
 #[test]
-fn s01_confidentialite_identifiants() {
-    // 1. Le trait ne demande que deux méthodes.
-    let mut factice = SessionSansSecret;
-    let s: &mut dyn SessionCli = &mut factice;
-    assert_eq!(s.envoyer_ligne("x").attendu(), "x");
+fn s01_confidentiality_credentials() {
+    // 1. The trait requires only two methods.
+    let mut dummy = SessionWithoutSecret;
+    let s: &mut dyn SessionCli = &mut dummy;
+    assert_eq!(s.send_line("x").expected(), "x");
 
-    // 2. Le cœur détient les identifiants : le plugin, lui, ne reçoit que des sorties d'équipement.
-    //    La session `Debug` ne montre que des compteurs, jamais les lignes ni un secret.
+    // 2. The core holds the credentials; the plugin receives only device outputs.
+    //    The session `Debug` shows only counters, never lines or a secret.
     let secret = "Tx9LigneSecrete";
-    let ligne = format!("definir password {secret}");
-    let mut banc = Banc::simple();
+    let line = format!("definir password {secret}");
+    let mut bench = Bench::simple();
     let plan = PlanCli {
-        entrer: Vec::new(),
-        commandes: vec![ligne.clone()],
-        valider: Vec::new(),
-        sortir: Vec::new(),
+        enter: Vec::new(),
+        commands: vec![line.clone()],
+        validate: Vec::new(),
+        exit: Vec::new(),
     };
-    banc.session.imposer_plan(plan).attendu();
-    banc.session.envoyer_ligne(&ligne).attendu();
-    let debug = format!("{:?}", banc.session);
+    bench.session.impose_plan(plan).expected();
+    bench.session.send_line(&line).expected();
+    let debug = format!("{:?}", bench.session);
     assert!(!debug.contains(secret), "{debug}");
     assert!(!debug.contains("password"), "{debug}");
-    // Mais le journal garde la ligne exacte (c'est la preuve de ce qui est parti) et l'observateur
-    // la reçoit aussi.
-    assert_eq!(textes(banc.session.journal()), vec![ligne.as_str()]);
-    assert_eq!(textes(&verrou(&banc.espion.envoyees)), vec![ligne.as_str()]);
-    assert_eq!(banc.lignes(), vec![ligne.clone()]);
+    // But the log keeps the exact line (it is the proof of what was sent) and the observer
+    // receives it too.
+    assert_eq!(texts(bench.session.log()), vec![line.as_str()]);
+    assert_eq!(texts(&lock(&bench.spy.sent_items)), vec![line.as_str()]);
+    assert_eq!(bench.lines(), vec![line.clone()]);
 
-    // 3. Un plugin qui rend une erreur à partir de ce qu'il a vu ne peut pas avoir vu de secret :
-    //    la session n'a pas de moyen d'en rendre un.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    let sortie = lire_config_isole(&plugin, &mut banc.session, &ctx()).attendu();
-    assert!(sortie == arbre(&[("hostname", "r1")]));
-    assert!(!format!("{:?}", banc.session).contains("hostname"));
+    // 3. A plugin that returns an error based on what it saw cannot have seen a secret:
+    //    the session has no means of returning one.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    let output = read_isolated_config(&plugin, &mut bench.session, &ctx()).expected();
+    assert!(output == tree(&[("hostname", "r1")]));
+    assert!(!format!("{:?}", bench.session).contains("hostname"));
 }
 
 // exigence: BRIEF-SEC-1
 #[test]
-fn s05_masquer_ligne_regles() {
+fn s05_mask_line_rules() {
     assert_eq!(
-        masquer_ligne("username admin password 7 0822455D0A16", &[]),
+        mask_line("username admin password 7 0822455D0A16", &[]),
         "username admin password ***"
     );
     assert_eq!(
-        masquer_ligne("enable use-vrf x", &["enable".to_owned()]),
+        mask_line("enable use-vrf x", &["enable".to_owned()]),
         "enable ***"
     );
-    // Sans tenir compte de la casse, pour les mots par défaut comme pour les motifs.
+    // Case-insensitive, for default words as for patterns.
     assert_eq!(
-        masquer_ligne("snmp COMMUNITY public RO", &[]),
+        mask_line("snmp COMMUNITY public RO", &[]),
         "snmp COMMUNITY ***"
     );
     assert_eq!(
-        masquer_ligne("ENABLE use-vrf x", &["enable".to_owned()]),
+        mask_line("ENABLE use-vrf x", &["enable".to_owned()]),
         "ENABLE ***"
     );
     assert_eq!(
-        masquer_ligne("enable secret 5 abc", &[]),
+        mask_line("enable secret 5 abc", &[]),
         "enable secret ***"
     );
-    assert_eq!(masquer_ligne("crypto key abc123", &[]), "crypto key ***");
-    assert_eq!(masquer_ligne("api token abcdef", &[]), "api token ***");
-    // Le premier mot-clé masque tout le reste, même un second mot-clé.
+    assert_eq!(mask_line("crypto key abc123", &[]), "crypto key ***");
+    assert_eq!(mask_line("api token abcdef", &[]), "api token ***");
+    // The first keyword masks everything else, even a second keyword.
     assert_eq!(
-        masquer_ligne("x password a secret b", &[]),
+        mask_line("x password a secret b", &[]),
         "x password ***"
     );
-    // Une ligne sans mot-clé reste intacte.
+    // A line without a keyword stays intact.
     assert_eq!(
-        masquer_ligne("definir description lien-nord", &[]),
+        mask_line("definir description lien-nord", &[]),
         "definir description lien-nord"
     );
-    assert_eq!(masquer_ligne("", &[]), "");
-    // Masquer une ligne déjà masquée ne la change pas.
-    assert_eq!(masquer_ligne("a password ***", &[]), "a password ***");
-    // Le secret ne reste nulle part.
-    assert!(!masquer_ligne("username admin password 7 0822455D0A16", &[]).contains("0822455D0A16"));
+    assert_eq!(mask_line("", &[]), "");
+    // Masking an already masked line does not change it.
+    assert_eq!(mask_line("a password ***", &[]), "a password ***");
+    // The secret remains nowhere.
+    assert!(!mask_line("username admin password 7 0822455D0A16", &[]).contains("0822455D0A16"));
 }
 
 // exigence: BRIEF-SEC-1, BRIEF-PROD-4
 #[test]
-fn s06_commande_refusee_masquee_et_bornee() {
+fn s06_command_refused_masked_and_bounded() {
     let secret = "Tx9Delta";
-    // Plugin avec retour arrière : le refus est la cause de `ApplicationCliAnnulee`.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir password".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_avec("password", secret))
+    // Plugin with rollback: the refusal is the cause of `CliApplicationCancelled`.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir password".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_with("password", secret))
         .err()
-        .attendu();
-    let (ligne, reponse, _) = refus(&err).attendu();
-    assert_eq!(ligne, "definir password ***");
-    assert!(!reponse.contains(secret), "{reponse:?}");
-    let tout = format!("{err} | {err:?}");
-    assert!(!tout.contains(secret), "{tout}");
-    // L'équipement, lui, a bien reçu la vraie ligne.
+        .expected();
+    let (line, response, _) = denial(&err).expected();
+    assert_eq!(line, "definir password ***");
+    assert!(!response.contains(secret), "{response:?}");
+    let everything = format!("{err} | {err:?}");
+    assert!(!everything.contains(secret), "{everything}");
+    // The device, however, did receive the real line.
     assert!(
-        banc.lignes()
+        bench.lines()
             .contains(&format!("definir password {secret}"))
     );
 
-    // Plugin sans retour arrière : l'erreur d'état inconnu ne contient pas non plus le secret.
-    let plugin = PluginTest::sans_retour();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir password".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_avec("password", secret))
+    // Plugin without rollback: the unknown-state error does not contain the secret either.
+    let plugin = PluginTest::without_return();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir password".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_with("password", secret))
         .err()
-        .attendu();
-    let tout = format!("{err} | {err:?}");
-    assert!(!tout.contains(secret), "{tout}");
+        .expected();
+    let everything = format!("{err} | {err:?}");
+    assert!(!everything.contains(secret), "{everything}");
 
-    // La réponse de l'équipement est bornée à 512 caractères.
-    let plugin = PluginTest::inverses();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| {
-        e.refuse.push("definir contact".to_owned());
-        e.texte_refus = Some("z".repeat(2000));
+    // The device's response is bounded to 512 characters.
+    let plugin = PluginTest::inverse_items();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| {
+        e.refused.push("definir contact".to_owned());
+        e.denial_text = Some("z".repeat(2000));
     });
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
-    let (_, reponse, _) = refus(&err).attendu();
-    assert!(!reponse.is_empty());
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
+    let (_, response, _) = denial(&err).expected();
+    assert!(!response.is_empty());
     assert!(
-        reponse.chars().count() <= 512,
+        response.chars().count() <= 512,
         "{} caractères",
-        reponse.chars().count()
+        response.chars().count()
     );
 }
 
 // exigence: BRIEF-SEC-1, BRIEF-TEST-7
 #[test]
-fn s07_plan_refuse_masque() {
-    let mut plugin = PluginTest::inverses();
-    plugin.forcer = Some(vec_s(&["definir password Tx9Alpha\nTx9Beta"]));
-    let r = construire_plan_cli(&plugin, &diff_standard(), &regles_pour(&plugin));
+fn s07_plan_refused_masked() {
+    let mut plugin = PluginTest::inverse_items();
+    plugin.force = Some(vec_s(&["definir password Tx9Alpha\nTx9Beta"]));
+    let r = build_cli_plan(&plugin, &diff_standard(), &rules_for(&plugin));
     assert!(
-        matches!(&r, Err(ErreurConnexion::ErreurPluginCli { .. })),
+        matches!(&r, Err(ConnectionError::PluginCliError { .. })),
         "{r:?}"
     );
-    let err = r.err().attendu();
-    let tout = format!("{err} | {err:?}");
-    assert!(!tout.contains("Tx9Alpha"), "{tout}");
-    assert!(!tout.contains("Tx9Beta"), "{tout}");
+    let err = r.err().expected();
+    let everything = format!("{err} | {err:?}");
+    assert!(!everything.contains("Tx9Alpha"), "{everything}");
+    assert!(!everything.contains("Tx9Beta"), "{everything}");
 
-    // Une ligne trop longue qui commence par un secret : même règle.
-    let mut plugin = PluginTest::inverses();
-    plugin.forcer = Some(vec![format!(
+    // A line that is too long and starts with a secret: same rule.
+    let mut plugin = PluginTest::inverse_items();
+    plugin.force = Some(vec![format!(
         "definir password Tx9Gamma{}",
         "q".repeat(2000)
     )]);
-    let r = construire_plan_cli(&plugin, &diff_standard(), &regles_pour(&plugin));
+    let r = build_cli_plan(&plugin, &diff_standard(), &rules_for(&plugin));
     assert!(r.is_err());
-    let err = r.err().attendu();
-    let tout = format!("{err} | {err:?}");
-    assert!(!tout.contains("Tx9Gamma"), "{tout}");
+    let err = r.err().expected();
+    let everything = format!("{err} | {err:?}");
+    assert!(!everything.contains("Tx9Gamma"), "{everything}");
 }
 
 // exigence: BRIEF-SEC-1
 #[test]
-fn s08_motifs_secrets_du_plugin_dans_les_erreurs() {
+fn s08_plugin_secret_patterns_in_errors() {
     let secret = "Tx9Zeta";
-    let mut plugin = PluginTest::inverses();
-    plugin.motifs = vec_s(&["jeton-snmp"]);
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir jeton-snmp".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_avec("jeton-snmp", secret))
+    let mut plugin = PluginTest::inverse_items();
+    plugin.patterns = vec_s(&["jeton-snmp"]);
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir jeton-snmp".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_with("jeton-snmp", secret))
         .err()
-        .attendu();
-    let (ligne, reponse, _) = refus(&err).attendu();
-    assert_eq!(ligne, "definir jeton-snmp ***");
-    assert!(!reponse.contains(secret), "{reponse:?}");
-    let tout = format!("{err} | {err:?}");
-    assert!(!tout.contains(secret), "{tout}");
-    // Pour l'affichage d'un plan, `masquer_ligne` avec les motifs du plugin cache la valeur.
-    let plan = construire_plan_cli(
+        .expected();
+    let (line, response, _) = denial(&err).expected();
+    assert_eq!(line, "definir jeton-snmp ***");
+    assert!(!response.contains(secret), "{response:?}");
+    let everything = format!("{err} | {err:?}");
+    assert!(!everything.contains(secret), "{everything}");
+    // For displaying a plan, `mask_line` with the plugin's patterns hides the value.
+    let plan = build_cli_plan(
         &plugin,
-        &diff_avec("jeton-snmp", secret),
-        &regles_pour(&plugin),
+        &diff_with("jeton-snmp", secret),
+        &rules_for(&plugin),
     )
-    .attendu();
-    let affiche: Vec<String> = plan
-        .lignes()
+    .expected();
+    let displayed: Vec<String> = plan
+        .lines()
         .iter()
-        .map(|l| masquer_ligne(l, &plugin.capacites().motifs_secrets))
+        .map(|l| mask_line(l, &plugin.capabilities().secret_patterns))
         .collect();
-    assert!(!affiche.join("\n").contains(secret));
+    assert!(!displayed.join("\n").contains(secret));
     assert!(
-        affiche.contains(&"definir jeton-snmp ***".to_owned()),
-        "{affiche:?}"
+        displayed.contains(&"definir jeton-snmp ***".to_owned()),
+        "{displayed:?}"
     );
 }
 
 // =============================================================================================
-// Isolation des pannes et délais de session
+// Fault isolation and session timeouts
 // =============================================================================================
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn s02_isolation_panique_plugin() {
-    let plugin = PluginTest::inverses();
-    plugin.armer(Panique::Lecture);
-    let mut banc = Banc::pour(&plugin);
-    let r = lire_config_isole(&plugin, &mut banc.session, &ctx());
+fn s02_isolation_panic_plugin() {
+    let plugin = PluginTest::inverse_items();
+    plugin.arm(Panic::Read);
+    let mut bench = Bench::purpose(&plugin);
+    let r = read_isolated_config(&plugin, &mut bench.session, &ctx());
     assert!(
-        matches!(&r, Err(ErreurConnexion::ErreurPluginCli { plugin, .. }) if plugin == NOM),
+        matches!(&r, Err(ConnectionError::PluginCliError { plugin, .. }) if plugin == NAME),
         "{:?}",
         r.err()
     );
-    // Après une panique, la session n'est plus employée.
-    assert!(!banc.session.est_utilisable());
+    // After a panic, the session is no longer used.
+    assert!(!bench.session.is_usable());
 
-    // Le processus et le plugin continuent : une autre session lit normalement.
-    let mut autre = Banc::pour(&plugin);
-    let lu = lire_config_isole(&plugin, &mut autre.session, &ctx()).attendu();
-    assert!(lu == arbre(&[("hostname", "r1")]));
-    assert!(autre.session.est_utilisable());
+    // The process and the plugin continue: another session reads normally.
+    let mut other = Bench::purpose(&plugin);
+    let lu = read_isolated_config(&plugin, &mut other.session, &ctx()).expected();
+    assert!(lu == tree(&[("hostname", "r1")]));
+    assert!(other.session.is_usable());
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-PROD-4
 #[test]
-fn s09_panique_dans_le_calcul_des_commandes() {
-    let plugin = PluginTest::inverses();
-    plugin.armer(Panique::Calcul);
-    let r = construire_plan_cli(&plugin, &diff_standard(), &regles_pour(&plugin));
+fn s09_panic_in_command_calculation() {
+    let plugin = PluginTest::inverse_items();
+    plugin.arm(Panic::Calculation);
+    let r = build_cli_plan(&plugin, &diff_standard(), &rules_for(&plugin));
     assert!(
-        matches!(&r, Err(ErreurConnexion::ErreurPluginCli { plugin, .. }) if plugin == NOM),
+        matches!(&r, Err(ConnectionError::PluginCliError { plugin, .. }) if plugin == NAME),
         "{r:?}"
     );
 
-    plugin.armer(Panique::Calcul);
-    let mut banc = Banc::pour(&plugin);
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    plugin.arm(Panic::Calculation);
+    let mut bench = Bench::purpose(&plugin);
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::ErreurPluginCli { .. }),
+        matches!(&err, ConnectionError::PluginCliError { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Inchange);
-    assert_eq!(banc.nb_octets(), 0);
+    assert_eq!(err.effect_writing(), WriteEffect::Unchanged);
+    assert_eq!(bench.bytes_count(), 0);
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-TEST-6
 #[test]
-fn s10_panique_pendant_l_ecriture_et_pendant_le_retour_arriere() {
-    // Panique de `appliquer` après la première commande : les lignes parties sont défaites.
-    let plugin = PluginTest::inverses();
-    plugin.armer(Panique::Appliquer);
-    let mut banc = Banc::pour(&plugin);
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+fn s10_panic_during_write_and_during_rollback() {
+    // Panic of `apply` after the first command: the lines sent are undone.
+    let plugin = PluginTest::inverse_items();
+    plugin.arm(Panic::Apply);
+    let mut bench = Bench::purpose(&plugin);
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
         matches!(
             &err,
-            ErreurConnexion::ApplicationCliAnnulee { .. }
-                | ErreurConnexion::EquipementDesynchronise { .. }
+            ConnectionError::CliApplicationCancelled { .. }
+                | ConnectionError::DeviceDesynchronized { .. }
         ),
         "{err:?}"
     );
-    assert_eq!(plugin.appliquees(), vec![vec_s(&[CMD_A])]);
-    assert!(!banc.lignes().iter().any(|l| l == CMD_B));
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(plugin.applied_all(), vec![vec_s(&[CMD_A])]);
+    assert!(!bench.lines().iter().any(|l| l == CMD_B));
+    assert!(!bench.session.is_usable());
 
-    // Panique du calcul des inverses : le retour arrière échoue, état inconnu.
-    let plugin = PluginTest::inverses();
-    plugin.armer(Panique::Inverses);
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.refuse.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    // Panic in the inverse computation: the rollback fails, unknown state.
+    let plugin = PluginTest::inverse_items();
+    plugin.arm(Panic::Inverse);
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.refused.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { equipement, .. } if equipement == "sw1"),
+        matches!(&err, ConnectionError::DeviceDesynchronized { device, .. } if device == "sw1"),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn s03_gestion_timeout_session() {
-    // Équipement muet : `DelaiDepasse` de l'opération `cli`, borné par le délai de commande.
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.delai_commande = Duration::from_millis(150);
-    let mut banc = Banc::nouveau(regles, &[("hostname", "r1")]);
-    banc.regler(|e| e.muet.push("afficher".to_owned()));
-    let r = banc.session.envoyer_ligne("afficher configuration");
+fn s03_session_timeout_management() {
+    // Silent device: `TimeoutExceeded` of operation `cli`, bounded by the command timeout.
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.command_timeout = Duration::from_millis(150);
+    let mut bench = Bench::new(rules, &[("hostname", "r1")]);
+    bench.set(|e| e.silent.push("afficher".to_owned()));
+    let r = bench.session.send_line("afficher configuration");
     assert!(
-        matches!(&r, Err(ErreurConnexion::DelaiDepasse { operation, duree })
-            if operation == "cli" && *duree <= Duration::from_millis(150)),
+        matches!(&r, Err(ConnectionError::TimeoutExceeded { operation, duration })
+            if operation == "cli" && *duration <= Duration::from_millis(150)),
         "{r:?}"
     );
     {
-        let e = verrou(&banc.etat);
-        assert!(!e.delais.is_empty());
+        let e = lock(&bench.state);
+        assert!(!e.timeouts.is_empty());
         assert!(
-            e.delais.iter().all(|d| *d <= Duration::from_millis(150)),
+            e.timeouts.iter().all(|d| *d <= Duration::from_millis(150)),
             "{:?}",
-            e.delais
+            e.timeouts
         );
     }
 
-    // Dans une écriture, le mutisme laisse l'équipement dans un état inconnu et la session morte.
-    let plugin = PluginTest::sans_retour();
-    let mut banc = Banc::pour(&plugin);
-    banc.regler(|e| e.muet.push("definir description".to_owned()));
-    let err = lancer(&plugin, &mut banc, &diff_standard()).err().attendu();
+    // In a write, silence leaves the device in an unknown state and the session dead.
+    let plugin = PluginTest::without_return();
+    let mut bench = Bench::purpose(&plugin);
+    bench.set(|e| e.silent.push("definir description".to_owned()));
+    let err = launch(&plugin, &mut bench, &diff_standard()).err().expected();
     assert!(
-        matches!(&err, ErreurConnexion::EquipementDesynchronise { .. }),
+        matches!(&err, ConnectionError::DeviceDesynchronized { .. }),
         "{err:?}"
     );
-    assert_eq!(err.effet_ecriture(), EffetEcriture::Incertain);
-    assert!(!banc.session.est_utilisable());
-    assert!(!banc.lignes().iter().any(|l| l == CMD_C));
+    assert_eq!(err.effect_writing(), WriteEffect::Uncertain);
+    assert!(!bench.session.is_usable());
+    assert!(!bench.lines().iter().any(|l| l == CMD_C));
 }
 
 // exigence: BRIEF-TEST-6
 #[test]
-fn s11_resynchronisation_apres_sortie_incoherente() {
-    let mut banc = Banc::simple();
-    // Une sortie perdue traîne dans le terminal.
-    banc.regler(|e| {
-        e.sortie
+fn s11_resynchronization_after_incoherent_output() {
+    let mut bench = Bench::simple();
+    // A lost output lingers in the terminal.
+    bench.set(|e| {
+        e.output
             .push_back(b"reste d'une commande precedente\r\n".to_vec());
     });
-    banc.session.resynchroniser().attendu();
-    // La ligne vide a été envoyée, ce qui précédait est jeté : la commande suivante ne voit pas
-    // le reste.
-    let sortie = banc
+    bench.session.resynchronize().expected();
+    // The empty line was sent, and what preceded it is discarded: the next command does not
+    // see the rest.
+    let output = bench
         .session
-        .envoyer_ligne("afficher configuration")
-        .attendu();
-    assert!(!sortie.contains("reste d'une commande"), "{sortie:?}");
-    assert!(sortie.contains("hostname r1"), "{sortie:?}");
-    assert_eq!(banc.lignes().first().map(String::as_str), Some(""));
+        .send_line("afficher configuration")
+        .expected();
+    assert!(!output.contains("reste d'une commande"), "{output:?}");
+    assert!(output.contains("hostname r1"), "{output:?}");
+    assert_eq!(bench.lines().first().map(String::as_str), Some(""));
 
-    // Équipement muet : la resynchronisation échoue et la session devient inutilisable.
-    let mut regles = ReglesSessionCli::par_defaut(INVITE);
-    regles.delai_commande = Duration::from_millis(100);
-    let mut banc = Banc::nouveau(regles, &[]);
-    banc.regler(|e| e.muet.push(String::new()));
-    let r = banc.session.resynchroniser();
+    // Silent device: resynchronization fails and the session becomes unusable.
+    let mut rules = CliSessionRules::by_default(PROMPT);
+    rules.command_timeout = Duration::from_millis(100);
+    let mut bench = Bench::new(rules, &[]);
+    bench.set(|e| e.silent.push(String::new()));
+    let r = bench.session.resynchronize();
     assert!(r.is_err());
-    assert!(!banc.session.est_utilisable());
+    assert!(!bench.session.is_usable());
 }

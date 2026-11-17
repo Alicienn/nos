@@ -1,523 +1,523 @@
-//! Évaluation des templates : de l'arbre analysé et des données d'une instance aux effets par
-//! équipement (contrat de WP302, corps de WP314).
+//! Evaluation of templates: from the parsed tree and an instance's data to the effects per
+//! device (contract of WP302, body of WP314).
 //!
-//! `Template::appliquer` est **pure et déterministe** : aucune entrée-sortie, aucune horloge, aucune
-//! structure à ordre aléatoire. Règles : proposition §3.3 à §3.6.
+//! `Template::apply` is **pure and deterministic**: no I/O, no clock, no
+//! structure with random order. Rules: proposal §3.3 to §3.6.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nos_data::arbre::{ArbreDonnees, VueNoeud};
-use nos_data::chemin::{CheminDonnees, Etape, Predicat};
-use nos_data::valeur::Valeur;
-use nos_data::xpath::{ContexteXPath, Expression, FonctionXPath, Prefixes, ValeurXPath};
-use nos_yang::contexte::ContexteYang;
-use nos_yang::schema::GenreNoeud;
+use nos_data::tree::{DataTree, NodeView};
+use nos_data::path::{DataPath, Step, Predicate};
+use nos_data::value::DataValue;
+use nos_data::xpath::{XPathContext, Expression, XPathFunction, Prefixes, XPathValue};
+use nos_yang::context::YangContext;
+use nos_yang::schema::NodeKind;
 
-use super::{InstructionTemplate, NoeudTemplate, OperationTemplate, SegmentValeur, Template};
-use crate::erreurs::{ErreurTemplate, LimiteTemplate, PositionTemplate};
-use crate::memoire::EtatEquipements;
+use super::{InstructionTemplate, NodeTemplate, OperationTemplate, ValueSegment, Template};
+use crate::errors::{TemplateError, TemplateLimit, PositionTemplate};
+use crate::memory::DevicesState;
 
-/// Schémas et profils des équipements (sans connexion). Réalisé par `nos-server` (WP323) et par le bac
-/// à sable.
+/// Schemas and profiles of devices (no connection). Implemented by `nos-server` (WP323) and by the
+/// sandbox.
 ///
 /// ```no_run
-/// # fn exemple(f: &dyn nos_services::template::evaluation::FournisseurSchemas) {
-/// for e in f.equipements() {
-///     println!("{e} {:?}", f.profil(&e));
+/// # fn exemple(f: &dyn nos_services::template::evaluation::SchemasProvider) {
+/// for e in f.devices() {
+///     println!("{e} {:?}", f.profile(&e));
 /// }
 /// # }
 /// ```
-pub trait FournisseurSchemas: Send + Sync {
-    /// Schéma de l'équipement, ou `None` s'il est inconnu.
-    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>>;
-    /// Profil (M6) de l'équipement, ou `None` s'il est inconnu. Pas de `ned-id` en J3.
-    fn profil(&self, equipement: &str) -> Option<String>;
-    /// Tous les équipements connus, triés.
-    fn equipements(&self) -> Vec<String>;
+pub trait SchemasProvider: Send + Sync {
+    /// Schema of the device, or `None` if it is unknown.
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>>;
+    /// Profile (M6) of the device, or `None` if it is unknown. No `ned-id` in J3.
+    fn profile(&self, device: &str) -> Option<String>;
+    /// All known devices, sorted.
+    fn devices(&self) -> Vec<String>;
 }
 
-/// Bornes d'une application de template (départ : 64, 100 000, 1 000 000).
+/// Bounds of a template application (starting values: 64, 100 000, 1 000 000).
 ///
 /// ```
-/// use nos_services::template::evaluation::LimitesTemplate;
+/// use nos_services::template::evaluation::TemplateLimits;
 ///
-/// let l = LimitesTemplate::default();
-/// assert_eq!((l.profondeur, l.iterations, l.effets), (64, 100_000, 1_000_000));
+/// let l = TemplateLimits::default();
+/// assert_eq!((l.depth, l.iterations, l.effects), (64, 100_000, 1_000_000));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LimitesTemplate {
-    /// Profondeur d'imbrication maximale à l'évaluation.
-    pub profondeur: usize,
-    /// Nombre total de tours de `foreach` et de `for`.
+pub struct TemplateLimits {
+    /// Maximum nesting depth at evaluation.
+    pub depth: usize,
+    /// Total number of iterations of `foreach` and `for`.
     pub iterations: usize,
-    /// Nombre d'effets.
-    pub effets: usize,
+    /// Number of effects.
+    pub effects: usize,
 }
 
-impl Default for LimitesTemplate {
+impl Default for TemplateLimits {
     /// 64, 100 000, 1 000 000.
-    fn default() -> LimitesTemplate {
-        LimitesTemplate {
-            profondeur: 64,
+    fn default() -> TemplateLimits {
+        TemplateLimits {
+            depth: 64,
             iterations: 100_000,
-            effets: 1_000_000,
+            effects: 1_000_000,
         }
     }
 }
 
-/// Position d'une insertion dans une liste `ordered-by user`.
+/// Position of an insertion in a `ordered-by user` list.
 ///
 /// ```
 /// use nos_services::template::evaluation::PositionInsertion;
 ///
-/// assert_ne!(PositionInsertion::Premier, PositionInsertion::Dernier);
+/// assert_ne!(PositionInsertion::First, PositionInsertion::Last);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PositionInsertion {
-    /// En tête.
-    Premier,
-    /// En queue.
-    Dernier,
-    /// Juste avant l'entrée désignée.
-    Avant(Etape),
-    /// Juste après l'entrée désignée.
-    Apres(Etape),
+    /// At the head.
+    First,
+    /// At the tail.
+    Last,
+    /// Just before the designated entry.
+    Before(Step),
+    /// Just after the designated entry.
+    After(Step),
 }
 
-/// Un changement demandé à la config d'un équipement.
+/// A change requested to a device's config.
 ///
-/// `chemin` est relatif à la racine de config de l'équipement et se résout sur son schéma. Un effet est
-/// émis pour chaque conteneur de présence, entrée de liste, feuille et entrée de feuille-liste que le
-/// template traite (jamais pour un conteneur sans présence, sauf `Remplacement` et `Suppression`).
-/// `valeur` n'existe que pour les feuilles et les entrées de feuille-liste.
+/// `path` is relative to the device's config root and is resolved against its schema. An effect is
+/// emitted for each presence container, list entry, leaf and leaf-list entry that the
+/// template processes (never for a non-presence container, except `Replacement` and `Deletion`).
+/// `value` exists only for leaves and leaf-list entries.
 ///
 /// ```
-/// use nos_services::template::evaluation::EffetEquipement;
+/// use nos_services::template::evaluation::DeviceEffect;
 /// use nos_services::template::OperationTemplate;
 ///
-/// # fn exemple(chemin: nos_data::chemin::CheminDonnees) {
-/// let e = EffetEquipement {
-///     equipement: "r1".to_owned(),
-///     chemin,
-///     operation: OperationTemplate::Fusion,
-///     valeur: None,
+/// # fn exemple(path: nos_data::path::DataPath) {
+/// let e = DeviceEffect {
+///     device: "r1".to_owned(),
+///     path,
+///     operation: OperationTemplate::Merge,
+///     value: None,
 ///     insertion: None,
 /// };
-/// assert_eq!(e.equipement, "r1");
+/// assert_eq!(e.device, "r1");
 /// # }
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct EffetEquipement {
-    /// Équipement.
-    pub equipement: String,
-    /// Chemin dans la config de l'équipement.
-    pub chemin: CheminDonnees,
-    /// Opération.
+pub struct DeviceEffect {
+    /// Device.
+    pub device: String,
+    /// Path in the device's config.
+    pub path: DataPath,
+    /// Operation.
     pub operation: OperationTemplate,
-    /// Valeur de la feuille.
-    pub valeur: Option<Valeur>,
-    /// Position demandée (listes `ordered-by user`) ; `None` : ne pas déplacer.
+    /// Value of the leaf.
+    pub value: Option<DataValue>,
+    /// Requested position (`ordered-by user` lists); `None`: do not move.
     pub insertion: Option<PositionInsertion>,
 }
 
-/// Une ligne de la trace (`debug template`, `NSO-TEMPLATE-DEBUG-01`).
+/// One line of the trace (`debug template`, `NSO-TEMPLATE-DEBUG-01`).
 ///
 /// ```
-/// # fn exemple(l: &nos_services::template::evaluation::LigneTrace) {
-/// println!("{} {} -> {}", l.position, l.expression, l.resultat);
+/// # fn exemple(l: &nos_services::template::evaluation::TraceLine) {
+/// println!("{} {} -> {}", l.position, l.expression, l.outcome);
 /// # }
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct LigneTrace {
-    /// Position de l'expression.
+pub struct TraceLine {
+    /// Position of the expression.
     pub position: PositionTemplate,
-    /// Texte de l'expression.
+    /// Text of the expression.
     pub expression: String,
-    /// Résultat : la valeur texte, ou les chemins des nœuds séparés par `, `.
-    pub resultat: String,
-    /// Nœud de contexte de l'évaluation.
-    pub noeud_contexte: CheminDonnees,
-    /// Opération de l'élément englobant (`None` hors élément).
+    /// Result: the text value, or the node paths separated by `, `.
+    pub outcome: String,
+    /// Context node of the evaluation.
+    pub context_node: DataPath,
+    /// Operation of the enclosing item (`None` outside an item).
     pub operation: Option<OperationTemplate>,
 }
 
-impl std::fmt::Debug for LigneTrace {
+impl std::fmt::Debug for TraceLine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LigneTrace")
             .field("position", &self.position)
             .field("expression", &self.expression)
             .field("resultat", &"<résultat>")
-            .field("noeud_contexte", &self.noeud_contexte)
+            .field("noeud_contexte", &self.context_node)
             .field("operation", &self.operation)
             .finish()
     }
 }
 
-/// Résultat d'un template : les effets dans l'ordre d'émission, et la trace éventuelle.
+/// Result of a template: the effects in emission order, and the trace if any.
 ///
 /// ```
-/// use nos_services::template::evaluation::Effets;
+/// use nos_services::template::evaluation::Effects;
 ///
-/// let e = Effets::nouveau(Vec::new());
-/// assert!(e.est_vide() && e.trace().is_empty());
+/// let e = Effects::new(Vec::new());
+/// assert!(e.is_empty() && e.trace().is_empty());
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct Effets {
-    effets: Vec<EffetEquipement>,
-    effets_hors_memoire: Vec<EffetEquipement>,
-    nombre_effets_avant_memoire: usize,
-    trace: Vec<LigneTrace>,
+pub struct Effects {
+    effects: Vec<DeviceEffect>,
+    effects_outside_memory: Vec<DeviceEffect>,
+    effect_count_before_memory: usize,
+    trace: Vec<TraceLine>,
 }
 
-impl std::fmt::Debug for EffetEquipement {
-    /// Équipement, chemin, opération ; la valeur est seulement signalée (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
+impl std::fmt::Debug for DeviceEffect {
+    /// Device, path, operation; the value is only reported (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EffetEquipement")
-            .field("equipement", &self.equipement)
-            .field("chemin", &self.chemin.to_string())
+            .field("equipement", &self.device)
+            .field("chemin", &self.path.to_string())
             .field("operation", &self.operation)
-            .field("valeur", &self.valeur.as_ref().map(|_| "<valeur>"))
+            .field("valeur", &self.value.as_ref().map(|_| "<valeur>"))
             .field("insertion", &self.insertion.is_some())
             .finish()
     }
 }
 
-impl std::fmt::Debug for Effets {
-    /// Tailles seulement (jamais de valeur de config).
+impl std::fmt::Debug for Effects {
+    /// Sizes only (never a config value).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Effets")
-            .field("effets", &self.effets.len())
+            .field("effets", &self.effects.len())
             .field("trace", &self.trace.len())
             .finish()
     }
 }
 
-impl Effets {
-    /// Construit sans contrôle (sert aux tests de la mémoire). Fonction écrite.
-    pub fn nouveau(effets: Vec<EffetEquipement>) -> Effets {
-        Effets {
-            nombre_effets_avant_memoire: 0,
-            effets,
-            effets_hors_memoire: Vec::new(),
+impl Effects {
+    /// Built without check (used by the memory tests). Function written.
+    pub fn new(effects: Vec<DeviceEffect>) -> Effects {
+        Effects {
+            effect_count_before_memory: 0,
+            effects,
+            effects_outside_memory: Vec::new(),
             trace: Vec::new(),
         }
     }
 
-    /// Ajoute les écritures du plan hors mémoire, avant puis après les effets ordinaires. Les
-    /// effets ordinaires restent accessibles par [`Effets::effets`]. Fonction écrite.
-    pub fn avec_effets_hors_memoire(
+    /// Adds the out-of-memory writes of the plan, before and after the ordinary effects. The
+    /// ordinary effects remain accessible through [`Effects::effects`]. Function written.
+    pub fn with_out_of_memory_effects(
         mut self,
-        avant: Vec<EffetEquipement>,
-        apres: Vec<EffetEquipement>,
-    ) -> Effets {
-        self.nombre_effets_avant_memoire = avant.len();
-        self.effets_hors_memoire = avant;
-        self.effets_hors_memoire.extend(apres);
+        prior: Vec<DeviceEffect>,
+        after: Vec<DeviceEffect>,
+    ) -> Effects {
+        self.effect_count_before_memory = prior.len();
+        self.effects_outside_memory = prior;
+        self.effects_outside_memory.extend(after);
         self
     }
 
-    /// Les écritures du plan dans leur ordre d'émission. Fonction écrite.
-    pub(crate) fn effets_du_plan(&self) -> impl Iterator<Item = &EffetEquipement> {
-        self.effets_hors_memoire[..self.nombre_effets_avant_memoire]
+    /// The plan's writes in their emission order. Function written.
+    pub(crate) fn effects_of_plan(&self) -> impl Iterator<Item = &DeviceEffect> {
+        self.effects_outside_memory[..self.effect_count_before_memory]
             .iter()
-            .chain(&self.effets)
-            .chain(&self.effets_hors_memoire[self.nombre_effets_avant_memoire..])
+            .chain(&self.effects)
+            .chain(&self.effects_outside_memory[self.effect_count_before_memory..])
     }
 
-    /// Les écritures hors mémoire émises avant les effets ordinaires.
-    pub(crate) fn effets_avant_memoire(&self) -> &[EffetEquipement] {
-        &self.effets_hors_memoire[..self.nombre_effets_avant_memoire]
+    /// Out-of-memory writes emitted before the ordinary effects.
+    pub(crate) fn effects_before_memory(&self) -> &[DeviceEffect] {
+        &self.effects_outside_memory[..self.effect_count_before_memory]
     }
 
-    /// Les écritures hors mémoire émises après les effets ordinaires.
-    pub(crate) fn effets_apres_memoire(&self) -> &[EffetEquipement] {
-        &self.effets_hors_memoire[self.nombre_effets_avant_memoire..]
+    /// Out-of-memory writes emitted after the ordinary effects.
+    pub(crate) fn effects_after_memory(&self) -> &[DeviceEffect] {
+        &self.effects_outside_memory[self.effect_count_before_memory..]
     }
 
-    /// Ajoute la trace (WP314). Fonction écrite.
-    pub fn avec_trace(mut self, trace: Vec<LigneTrace>) -> Effets {
+    /// Adds the trace (WP314). Function written.
+    pub fn with_trace(mut self, trace: Vec<TraceLine>) -> Effects {
         self.trace = trace;
         self
     }
 
-    /// Les effets enregistrés dans la mémoire, dans leur ordre d'émission. Fonction écrite.
-    pub fn effets(&self) -> &[EffetEquipement] {
-        &self.effets
+    /// The effects recorded in memory, in their emission order. Function written.
+    pub fn effects(&self) -> &[DeviceEffect] {
+        &self.effects
     }
 
-    /// Les effets groupés par équipement, **sans réordonner** à l'intérieur d'un groupe. Fonction
-    /// écrite.
-    pub fn par_equipement(&self) -> BTreeMap<String, Vec<EffetEquipement>> {
-        let mut groupes: BTreeMap<String, Vec<EffetEquipement>> = BTreeMap::new();
-        for e in self.effets_du_plan() {
-            groupes
-                .entry(e.equipement.clone())
+    /// The effects grouped by device, **without reordering** within a group. Function
+    /// written.
+    pub fn by_device(&self) -> BTreeMap<String, Vec<DeviceEffect>> {
+        let mut groups: BTreeMap<String, Vec<DeviceEffect>> = BTreeMap::new();
+        for e in self.effects_of_plan() {
+            groups
+                .entry(e.device.clone())
                 .or_default()
                 .push(e.clone());
         }
-        groupes
+        groups
     }
 
-    /// `true` si aucun effet. Fonction écrite.
-    pub fn est_vide(&self) -> bool {
-        self.effets.is_empty() && self.effets_hors_memoire.is_empty()
+    /// `true` if no effect. Function written.
+    pub fn is_empty(&self) -> bool {
+        self.effects.is_empty() && self.effects_outside_memory.is_empty()
     }
 
-    /// La trace (vide sans `avec_trace(true)`). Fonction écrite.
-    pub fn trace(&self) -> &[LigneTrace] {
+    /// The trace (empty without `with_trace(true)`). Function written.
+    pub fn trace(&self) -> &[TraceLine] {
         &self.trace
     }
 }
 
-/// Tout ce dont l'évaluation d'un template a besoin.
+/// Everything the evaluation of a template needs.
 ///
-/// Au départ, le nœud de contexte **et** la racine XPath sont l'instance (`NSO-TEMPLATE-CONTEXTE-01`).
+/// Initially, the context node **and** the XPath root are the instance (`NSO-TEMPLATE-CONTEXT-01`).
 ///
 /// ```no_run
 /// use std::sync::Arc;
-/// use nos_services::template::evaluation::{ContexteTemplate, FournisseurSchemas};
+/// use nos_services::template::evaluation::{TemplateContext, SchemasProvider};
 ///
-/// # fn exemple(donnees: &nos_data::arbre::ArbreDonnees, i: nos_data::chemin::CheminDonnees, s: Arc<dyn FournisseurSchemas>) {
-/// let _ctx = ContexteTemplate::nouveau(donnees, i, s).avec_variable("PE", "pe0").avec_trace(true);
+/// # fn exemple(data: &nos_data::tree::DataTree, i: nos_data::path::DataPath, s: Arc<dyn SchemasProvider>) {
+/// let _ctx = TemplateContext::new(data, i, s).with_variable("PE", "pe0").with_trace(true);
 /// # }
 /// ```
-pub struct ContexteTemplate<'a> {
-    donnees: &'a ArbreDonnees,
-    instance: CheminDonnees,
-    schemas: Arc<dyn FournisseurSchemas>,
+pub struct TemplateContext<'a> {
+    data: &'a DataTree,
+    instance: DataPath,
+    schemas: Arc<dyn SchemasProvider>,
     variables: BTreeMap<String, String>,
-    configs: Option<&'a EtatEquipements>,
+    configs: Option<&'a DevicesState>,
     prefixes: Prefixes,
-    limites: LimitesTemplate,
+    limits: TemplateLimits,
     trace: bool,
-    fonctions: Vec<(String, Arc<dyn FonctionXPath>)>,
+    functions: Vec<(String, Arc<dyn XPathFunction>)>,
 }
 
-impl<'a> ContexteTemplate<'a> {
-    /// Contexte pour l'instance `instance` de la vue de données `donnees`. Sans variable, sans config
-    /// d'équipement (les équipements sont vus **vides**), limites par défaut, sans trace. Fonction
-    /// écrite.
-    pub fn nouveau(
-        donnees: &'a ArbreDonnees,
-        instance: CheminDonnees,
-        schemas: Arc<dyn FournisseurSchemas>,
-    ) -> ContexteTemplate<'a> {
-        ContexteTemplate {
-            donnees,
+impl<'a> TemplateContext<'a> {
+    /// Context for instance `instance` of data view `data`. No variable,
+    /// no device config (devices are seen **empty**), default
+    /// limits, no trace. Function written.
+    pub fn new(
+        data: &'a DataTree,
+        instance: DataPath,
+        schemas: Arc<dyn SchemasProvider>,
+    ) -> TemplateContext<'a> {
+        TemplateContext {
+            data,
             instance,
             schemas,
             variables: BTreeMap::new(),
             configs: None,
-            prefixes: Prefixes::nouveau(),
-            limites: LimitesTemplate::default(),
+            prefixes: Prefixes::new(),
+            limits: TemplateLimits::default(),
             trace: false,
-            fonctions: Vec::new(),
+            functions: Vec::new(),
         }
     }
 
-    /// Ajoute une variable (toujours une chaîne ; `""` : l'instruction qui la lit seule est ignorée).
-    /// Un nom déjà donné est remplacé. `DEVICE` et `TEMPLATE_NAME` sont définies par le moteur :
-    /// la valeur donnée ici est ignorée pour `TEMPLATE_NAME`, et pour `DEVICE` elle n'a d'effet qu'hors
-    /// d'une entrée `devices/device`. Fonction écrite.
-    pub fn avec_variable(mut self, nom: &str, valeur: &str) -> ContexteTemplate<'a> {
-        self.variables.insert(nom.to_owned(), valeur.to_owned());
+    /// Adds a variable (always a string; `""`: the instruction that reads it alone is ignored).
+    /// A name already given is replaced. `DEVICE` and `TEMPLATE_NAME` are defined by the engine: the value given
+    /// here is ignored for `TEMPLATE_NAME`, and for `DEVICE` it only has an effect outside an entry `devices/device`. Function
+    /// written.
+    pub fn with_variable(mut self, name: &str, value: &str) -> TemplateContext<'a> {
+        self.variables.insert(name.to_owned(), value.to_owned());
         self
     }
 
-    /// Donne la config existante de chaque équipement (nécessaire à `create`, `nocreate`, `delete` et
-    /// aux listes `ordered-by user`). Sans elle, les équipements sont vus vides. Fonction écrite.
-    pub fn avec_configs(mut self, configs: &'a EtatEquipements) -> ContexteTemplate<'a> {
+    /// Gives the existing config of each device (needed for `create`, `nocreate`, `delete` and the lists `ordered-by user`).
+    /// Without it, devices are seen empty. Function written.
+    pub fn with_configs(mut self, configs: &'a DevicesState) -> TemplateContext<'a> {
         self.configs = Some(configs);
         self
     }
 
-    /// Préfixes supplémentaires pour les expressions (après ceux que le template déclare par `xmlns`).
-    /// Fonction écrite.
-    pub fn avec_prefixes(mut self, prefixes: Prefixes) -> ContexteTemplate<'a> {
+    /// Additional prefixes for expressions (after those the template declares through `xmlns`).
+    /// Function written.
+    pub fn with_prefixes(mut self, prefixes: Prefixes) -> TemplateContext<'a> {
         self.prefixes = prefixes;
         self
     }
 
-    /// Remplace les limites. Fonction écrite.
-    pub fn avec_limites(mut self, limites: LimitesTemplate) -> ContexteTemplate<'a> {
-        self.limites = limites;
+    /// Replaces the limits. Function written.
+    pub fn with_limits(mut self, limits: TemplateLimits) -> TemplateContext<'a> {
+        self.limits = limits;
         self
     }
 
-    /// Active la trace de `Effets::trace`. Fonction écrite.
-    pub fn avec_trace(mut self, active: bool) -> ContexteTemplate<'a> {
+    /// Enables the trace of `Effects::trace`. Function written.
+    pub fn with_trace(mut self, active: bool) -> TemplateContext<'a> {
         self.trace = active;
         self
     }
 
-    /// Ajoute une fonction XPath (en plus de `fonctions_nso`). Fonction écrite.
-    pub fn avec_fonction(
+    /// Adds an XPath function (in addition to `nso_functions`). Function written.
+    pub fn with_function(
         mut self,
-        nom: &str,
-        fonction: Arc<dyn FonctionXPath>,
-    ) -> ContexteTemplate<'a> {
-        self.fonctions.push((nom.to_owned(), fonction));
+        name: &str,
+        function: Arc<dyn XPathFunction>,
+    ) -> TemplateContext<'a> {
+        self.functions.push((name.to_owned(), function));
         self
     }
 
-    /// Vue de données. Fonction écrite.
-    pub fn donnees(&self) -> &'a ArbreDonnees {
-        self.donnees
+    /// Data view. Function written.
+    pub fn data(&self) -> &'a DataTree {
+        self.data
     }
 
-    /// Chemin de l'instance. Fonction écrite.
-    pub fn instance(&self) -> &CheminDonnees {
+    /// Instance path. Function written.
+    pub fn instance(&self) -> &DataPath {
         &self.instance
     }
 
-    /// Fournisseur de schémas. Fonction écrite.
-    pub fn schemas(&self) -> &Arc<dyn FournisseurSchemas> {
+    /// Schema provider. Function written.
+    pub fn schemas(&self) -> &Arc<dyn SchemasProvider> {
         &self.schemas
     }
 
-    /// Valeur d'une variable donnée par `avec_variable`. Fonction écrite.
-    pub fn variable(&self, nom: &str) -> Option<&str> {
-        self.variables.get(nom).map(String::as_str)
+    /// Value of a variable given by `with_variable`. Function written.
+    pub fn variable(&self, name: &str) -> Option<&str> {
+        self.variables.get(name).map(String::as_str)
     }
 
-    /// Configs d'équipements données, s'il y en a. Fonction écrite.
-    pub fn configs(&self) -> Option<&'a EtatEquipements> {
+    /// Given device configs, if any. Function written.
+    pub fn configs(&self) -> Option<&'a DevicesState> {
         self.configs
     }
 
-    /// Préfixes supplémentaires. Fonction écrite.
+    /// Additional prefixes. Function written.
     pub fn prefixes(&self) -> &Prefixes {
         &self.prefixes
     }
 
-    /// Limites. Fonction écrite.
-    pub fn limites(&self) -> LimitesTemplate {
-        self.limites
+    /// Limits. Function written.
+    pub fn limits(&self) -> TemplateLimits {
+        self.limits
     }
 
-    /// `true` si la trace est active. Fonction écrite.
+    /// `true` if the trace is active. Function written.
     pub fn trace_active(&self) -> bool {
         self.trace
     }
 
-    /// Fonctions ajoutées, dans l'ordre. Fonction écrite.
-    pub fn fonctions(&self) -> &[(String, Arc<dyn FonctionXPath>)] {
-        &self.fonctions
+    /// Added functions, in order. Function written.
+    pub fn functions(&self) -> &[(String, Arc<dyn XPathFunction>)] {
+        &self.functions
     }
 }
 
 impl Template {
-    /// Applique le template à une instance : les effets par équipement, dans l'ordre du parcours du
-    /// document (puis des itérations). **Pure** : mêmes entrées, mêmes `Effets` dans le même ordre
-    /// (invariant `T1`). Contrôle d'abord, avant tout effet, les espaces de noms
-    /// (`EspaceDeNomsInconnu`), le `cbtype` (`InstructionNonSupportee`), les blocs `if-ned-id*`
-    /// (`InstructionNonSupportee`) et tout élément hors de `devices/device/config`
-    /// (`NoeudInconnu`, proposition §3.6).
+    /// Applies the template to an instance: the effects per
+    /// device, in document traversal order (then iteration
+    /// order). **Pure**: same inputs, same `Effects` in the same order
+    /// (invariant `T1`). First checks, before any effect, the
+    /// namespaces (`UnknownNamespace`), the `cbtype` (`InstructionNotSupported`), the blocks `if-ned-id*` (`InstructionNotSupported`) and
+    /// any element outside `devices/device/config` (`NodeUnknown`, proposal §3.6).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Dans l'ordre : contrôles statiques ci-dessus (ordre du document), puis, à l'évaluation et dans
-    /// l'ordre du parcours, la première rencontrée : `LimiteDepassee`, `VariableAbsente`,
-    /// `VariableReservee`, `ExpressionXPath`, `EnsembleNonUnique`, `ContexteInconnu`,
-    /// `EquipementInconnu`, `NoeudInconnu`, `ValeurInvalide`, `CreationExistante`. Aucun effet partiel
-    /// n'est rendu.
+    /// In order: the static checks above (document order), then, at evaluation and in traversal
+    /// order, the first one encountered: `LimitExceeded`, `AbsentVariable`,
+    /// `ReservedVariable`, `ExpressionXPath`, `NonUniqueSet`, `UnknownContext`,
+    /// `UnknownDevice`, `NodeUnknown`, `InvalidValue`, `ExistingCreation`. No partial effect
+    /// is returned.
     ///
     /// ```no_run
-    /// # use nos_services::template::{Template, evaluation::ContexteTemplate};
-    /// # fn exemple(t: &Template, ctx: &ContexteTemplate<'_>) -> Result<(), nos_services::erreurs::ErreurTemplate> {
-    /// let effets = t.appliquer(ctx)?;
-    /// println!("{}", effets.effets().len());
+    /// # use nos_services::template::{Template, evaluation::TemplateContext};
+    /// # fn exemple(t: &Template, ctx: &TemplateContext<'_>) -> Result<(), nos_services::errors::TemplateError> {
+    /// let effects = t.apply(ctx)?;
+    /// println!("{}", effects.effects().len());
     /// # Ok(()) }
     /// ```
-    pub fn appliquer(&self, contexte: &ContexteTemplate<'_>) -> Result<Effets, ErreurTemplate> {
-        let mut evaluation = Evaluation::nouvelle(self, contexte);
-        if self.type_rappel != super::TypeRappel::Create {
-            let position = match &self.racine {
-                NoeudTemplate::Element { position, .. } => position.clone(),
-                _ => PositionTemplate::nouvelle(self.nom(), 1, 1),
+    pub fn apply(&self, context: &TemplateContext<'_>) -> Result<Effects, TemplateError> {
+        let mut evaluation = Evaluation::new_value(self, context);
+        if self.callback_type != super::CallbackType::Create {
+            let position = match &self.root {
+                NodeTemplate::Element { position, .. } => position.clone(),
+                _ => PositionTemplate::new_value(self.name(), 1, 1),
             };
-            return Err(ErreurTemplate::InstructionNonSupportee {
+            return Err(TemplateError::InstructionNotSupported {
                 position,
-                nom: "cbtype".into(),
+                name: "cbtype".into(),
             });
         }
-        evaluation.controles_statiques(&self.racine)?;
-        if let NoeudTemplate::Element { enfants, .. } = &self.racine {
-            evaluation.evaluer_sequence(enfants, Portee::Racine, 0)?;
+        evaluation.static_checks(&self.root)?;
+        if let NodeTemplate::Element { children, .. } = &self.root {
+            evaluation.evaluate_sequence(children, Scope::Root, 0)?;
         }
-        Ok(Effets::nouveau(evaluation.effets).avec_trace(evaluation.trace))
+        Ok(Effects::new(evaluation.effects).with_trace(evaluation.trace))
     }
 }
 
-/// Les fonctions XPath propres à NSO fournies par le moteur : `sort-by`, `compare`, `max`, `min`
-/// (`NSO-TEMPLATE-FONCTION-03`, `-04` ; règles au §3.5 de la proposition). Enregistrées par
-/// `Template::appliquer` ; exposées pour les autres usages (validation, adaptateurs).
+/// The XPath functions specific to NSO provided by the engine: `sort-by`, `compare`, `max`, `min`
+/// (`NSO-TEMPLATE-FONCTION-03`, `-04`; rules in §3.5 of the proposal). Registered by
+/// `Template::apply`; exposed for other uses (validation, adapters).
 ///
 /// ```no_run
-/// let fonctions = nos_services::template::evaluation::fonctions_nso();
-/// assert_eq!(fonctions.len(), 4);
+/// let functions = nos_services::template::evaluation::nso_functions();
+/// assert_eq!(functions.len(), 4);
 /// ```
-pub fn fonctions_nso() -> Vec<(&'static str, Arc<dyn FonctionXPath>)> {
+pub fn nso_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
     vec![
-        ("sort-by", Arc::new(FonctionNso::SortBy)),
-        ("compare", Arc::new(FonctionNso::Compare)),
-        ("max", Arc::new(FonctionNso::Max)),
-        ("min", Arc::new(FonctionNso::Min)),
+        ("sort-by", Arc::new(NsoFunction::SortBy)),
+        ("compare", Arc::new(NsoFunction::Compare)),
+        ("max", Arc::new(NsoFunction::Max)),
+        ("min", Arc::new(NsoFunction::Min)),
     ]
 }
 
 #[derive(Clone, Copy)]
-enum FonctionNso {
+enum NsoFunction {
     SortBy,
     Compare,
     Max,
     Min,
 }
 
-impl std::fmt::Debug for FonctionNso {
+impl std::fmt::Debug for NsoFunction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("FonctionNso")
     }
 }
 
-impl FonctionXPath for FonctionNso {
-    fn appeler(
+impl XPathFunction for NsoFunction {
+    fn call(
         &self,
-        ctx: &ContexteXPath<'_>,
-        args: &[ValeurXPath],
-    ) -> Result<ValeurXPath, nos_data::erreurs::ErreurXPath> {
-        use nos_data::erreurs::ErreurXPath;
-        let erreur = || ErreurXPath::Type {
-            raison: "nombre ou type d'arguments invalide".into(),
+        ctx: &XPathContext<'_>,
+        args: &[XPathValue],
+    ) -> Result<XPathValue, nos_data::errors::XPathError> {
+        use nos_data::errors::XPathError;
+        let error = || XPathError::Type {
+            reason: "nombre ou type d'arguments invalide".into(),
         };
         match self {
             Self::Compare if args.len() == 2 => {
-                let a = args[0].en_chaine(ctx)?;
-                let b = args[1].en_chaine(ctx)?;
-                let an = args[0].en_nombre(ctx)?;
-                let bn = args[1].en_nombre(ctx)?;
-                let ordre = if !an.is_nan() && !bn.is_nan() {
+                let a = args[0].as_chain(ctx)?;
+                let b = args[1].as_chain(ctx)?;
+                let an = args[0].in_count(ctx)?;
+                let bn = args[1].in_count(ctx)?;
+                let order = if !an.is_nan() && !bn.is_nan() {
                     an.partial_cmp(&bn)
                 } else {
                     Some(a.cmp(&b))
                 };
-                Ok(ValeurXPath::Nombre(match ordre {
+                Ok(XPathValue::Count(match order {
                     Some(std::cmp::Ordering::Less) => -1.0,
                     Some(std::cmp::Ordering::Greater) => 1.0,
                     _ => 0.0,
                 }))
             }
             Self::Max | Self::Min if args.len() == 1 => {
-                let ValeurXPath::Noeuds(nodes) = &args[0] else {
-                    return Err(erreur());
+                let XPathValue::Nodes(nodes) = &args[0] else {
+                    return Err(error());
                 };
                 let mut numbers = Vec::new();
                 for node in nodes {
-                    let local = ContexteXPath::nouveau(ctx.arbre(), node);
-                    let value = ValeurXPath::Noeuds(vec![node.clone()]).en_nombre(&local)?;
+                    let local = XPathContext::new(ctx.tree(), node);
+                    let value = XPathValue::Nodes(vec![node.clone()]).in_count(&local)?;
                     if value.is_nan() {
-                        return Ok(ValeurXPath::Nombre(f64::NAN));
+                        return Ok(XPathValue::Count(f64::NAN));
                     }
                     numbers.push(value);
                 }
@@ -525,535 +525,535 @@ impl FonctionXPath for FonctionNso {
                     Self::Max => numbers.into_iter().reduce(f64::max),
                     _ => numbers.into_iter().reduce(f64::min),
                 };
-                Ok(ValeurXPath::Nombre(value.unwrap_or(f64::NAN)))
+                Ok(XPathValue::Count(value.unwrap_or(f64::NAN)))
             }
             Self::SortBy if args.len() == 2 => {
-                let (ValeurXPath::Noeuds(nodes), ValeurXPath::Chaine(key)) = (&args[0], &args[1])
+                let (XPathValue::Nodes(nodes), XPathValue::Chain(key)) = (&args[0], &args[1])
                 else {
-                    return Err(erreur());
+                    return Err(error());
                 };
-                let expression = Expression::analyser(key, &Prefixes::nouveau())?;
+                let expression = Expression::parse(key, &Prefixes::new())?;
                 let mut keyed = Vec::new();
                 for (index, node) in nodes.iter().enumerate() {
-                    let local = ContexteXPath::nouveau(ctx.arbre(), node);
-                    let value = expression.evaluer(&local)?.en_chaine(&local)?;
+                    let local = XPathContext::new(ctx.tree(), node);
+                    let value = expression.evaluate(&local)?.as_chain(&local)?;
                     keyed.push((index, value, node.clone()));
                 }
                 keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-                Ok(ValeurXPath::Noeuds(
+                Ok(XPathValue::Nodes(
                     keyed.into_iter().map(|x| x.2).collect(),
                 ))
             }
-            _ => Err(erreur()),
+            _ => Err(error()),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Portee {
-    Racine,
+enum Scope {
+    Root,
     Config,
     Device,
-    Autre,
+    Other,
 }
 
-struct ListeEvaluation<'a> {
-    attrs: &'a super::AttributsTemplate,
-    enfants: &'a [NoeudTemplate],
+struct EvaluationList<'a> {
+    attrs: &'a super::TemplateAttributes,
+    children: &'a [NodeTemplate],
     pos: &'a PositionTemplate,
-    profondeur: usize,
+    depth: usize,
     device: String,
     op: OperationTemplate,
-    target: nos_yang::schema::NoeudSchema<'a>,
+    target: nos_yang::schema::NodeSchema<'a>,
 }
 
 struct Evaluation<'a, 'b> {
     template: &'a Template,
-    contexte: &'b ContexteTemplate<'b>,
-    noeud: CheminDonnees,
-    racine: CheminDonnees,
-    cible: CheminDonnees,
+    context: &'b TemplateContext<'b>,
+    node: DataPath,
+    root: DataPath,
+    target: DataPath,
     variables: BTreeMap<String, String>,
-    sauv: BTreeMap<String, (CheminDonnees, CheminDonnees)>,
-    appareil: Option<String>,
+    save: BTreeMap<String, (DataPath, DataPath)>,
+    device: Option<String>,
     operation_mode: OperationTemplate,
-    operation_courante: Option<OperationTemplate>,
-    effets: Vec<EffetEquipement>,
-    trace: Vec<LigneTrace>,
+    current_operation: Option<OperationTemplate>,
+    effects: Vec<DeviceEffect>,
+    trace: Vec<TraceLine>,
     iterations: usize,
     expressions: BTreeMap<String, Expression>,
-    prefixes_compiles: Prefixes,
-    fonctions_compilees: Vec<(String, Arc<dyn FonctionXPath>)>,
-    index_effets: BTreeMap<(String, CheminDonnees), (usize, OperationTemplate)>,
-    espaces_connus: std::collections::BTreeSet<String>,
+    prefixes_compiled: Prefixes,
+    compiled_functions: Vec<(String, Arc<dyn XPathFunction>)>,
+    index_effects: BTreeMap<(String, DataPath), (usize, OperationTemplate)>,
+    known_spaces: std::collections::BTreeSet<String>,
 }
 
 impl<'a, 'b> Evaluation<'a, 'b> {
-    fn nouvelle(template: &'a Template, contexte: &'b ContexteTemplate<'b>) -> Self {
-        let espaces_connus = contexte
+    fn new_value(template: &'a Template, context: &'b TemplateContext<'b>) -> Self {
+        let known_spaces = context
             .schemas
-            .equipements()
+            .devices()
             .iter()
-            .filter_map(|nom| contexte.schemas.schema(nom))
+            .filter_map(|name| context.schemas.schema(name))
             .flat_map(|schema| {
                 schema
                     .modules()
                     .iter()
-                    .map(|module| module.espace_de_noms.clone())
+                    .map(|module| module.namespace.clone())
                     .collect::<Vec<_>>()
             })
             .collect();
         Self {
             template,
-            contexte,
-            noeud: contexte.instance.clone(),
-            racine: contexte.instance.clone(),
-            cible: CheminDonnees::racine(),
+            context,
+            node: context.instance.clone(),
+            root: context.instance.clone(),
+            target: DataPath::root(),
             variables: BTreeMap::new(),
-            sauv: BTreeMap::new(),
-            appareil: None,
-            operation_mode: OperationTemplate::Fusion,
-            operation_courante: None,
-            effets: Vec::new(),
+            save: BTreeMap::new(),
+            device: None,
+            operation_mode: OperationTemplate::Merge,
+            current_operation: None,
+            effects: Vec::new(),
             trace: Vec::new(),
             iterations: 0,
             expressions: BTreeMap::new(),
-            prefixes_compiles: prefixes_template(template, contexte),
-            fonctions_compilees: fonctions_nso()
+            prefixes_compiled: prefixes_template(template, context),
+            compiled_functions: nso_functions()
                 .into_iter()
-                .map(|(name, f)| (name.to_owned(), f))
+                .map(|(device_name, f)| (device_name.to_owned(), f))
                 .chain(
-                    contexte
-                        .fonctions
+                    context
+                        .functions
                         .iter()
-                        .map(|(name, f)| (name.clone(), Arc::clone(f))),
+                        .map(|(device_name, f)| (device_name.clone(), Arc::clone(f))),
                 )
                 .collect(),
-            index_effets: BTreeMap::new(),
-            espaces_connus,
+            index_effects: BTreeMap::new(),
+            known_spaces,
         }
     }
 
-    fn controles_statiques(&self, n: &NoeudTemplate) -> Result<(), ErreurTemplate> {
-        self.controles_statiques_scope(n, Portee::Racine)
+    fn static_checks(&self, n: &NodeTemplate) -> Result<(), TemplateError> {
+        self.static_checks_scope(n, Scope::Root)
     }
 
-    fn controles_statiques_scope(
+    fn static_checks_scope(
         &self,
-        n: &NoeudTemplate,
-        scope: Portee,
-    ) -> Result<(), ErreurTemplate> {
+        n: &NodeTemplate,
+        scope: Scope,
+    ) -> Result<(), TemplateError> {
         match n {
-            NoeudTemplate::Element {
-                nom,
-                espace_de_noms,
-                enfants,
+            NodeTemplate::Element {
+                name,
+                namespace,
+                children,
                 position,
                 ..
             } => {
-                if nom == "config-template" {
-                    for c in enfants {
-                        self.controles_statiques_scope(c, Portee::Racine)?;
+                if name == "config-template" {
+                    for c in children {
+                        self.static_checks_scope(c, Scope::Root)?;
                     }
                     return Ok(());
                 }
                 let child_scope = match scope {
-                    Portee::Racine if nom == "devices" => Portee::Autre,
-                    Portee::Autre if nom == "device" => Portee::Device,
-                    Portee::Device if nom == "config" => Portee::Config,
-                    Portee::Device if nom == "name" => Portee::Autre,
-                    Portee::Config => Portee::Config,
+                    Scope::Root if name == "devices" => Scope::Other,
+                    Scope::Other if name == "device" => Scope::Device,
+                    Scope::Device if name == "config" => Scope::Config,
+                    Scope::Device if name == "name" => Scope::Other,
+                    Scope::Config => Scope::Config,
                     _ => {
-                        return Err(ErreurTemplate::NoeudInconnu {
+                        return Err(TemplateError::NodeUnknown {
                             position: position.clone(),
-                            chemin: nom.clone(),
+                            path: name.clone(),
                         });
                     }
                 };
-                if scope == Portee::Config && !self.espaces_connus.contains(espace_de_noms) {
-                    return Err(ErreurTemplate::EspaceDeNomsInconnu {
+                if scope == Scope::Config && !self.known_spaces.contains(namespace) {
+                    return Err(TemplateError::UnknownNamespace {
                         position: position.clone(),
-                        espace: espace_de_noms.clone(),
+                        space: namespace.clone(),
                     });
                 }
-                for c in enfants {
-                    self.controles_statiques_scope(c, child_scope)?;
+                for c in children {
+                    self.static_checks_scope(c, child_scope)?;
                 }
                 Ok(())
             }
-            NoeudTemplate::Instruction(i) => match i {
-                InstructionTemplate::SiNedId {
+            NodeTemplate::Instruction(i) => match i {
+                InstructionTemplate::IfNedId {
                     branches, position, ..
                 } => {
-                    let name = branches
+                    let device_name = branches
                         .first()
-                        .map(|(genre, _, _)| match genre {
-                            super::GenreNedId::Identifiants => "if-ned-id",
-                            super::GenreNedId::Motif => "if-ned-id-match",
+                        .map(|(kind, _, _)| match kind {
+                            super::NedIdKind::Credentials => "if-ned-id",
+                            super::NedIdKind::Pattern => "if-ned-id-match",
                         })
                         .unwrap_or("if-ned-id");
-                    Err(ErreurTemplate::InstructionNonSupportee {
+                    Err(TemplateError::InstructionNotSupported {
                         position: position.clone(),
-                        nom: name.into(),
+                        name: device_name.into(),
                     })
                 }
-                InstructionTemplate::Si {
-                    branches, sinon, ..
+                InstructionTemplate::If {
+                    branches, otherwise, ..
                 } => {
                     for (_, body) in branches {
                         for child in body {
-                            self.controles_statiques_scope(child, scope)?;
+                            self.static_checks_scope(child, scope)?;
                         }
                     }
-                    if let Some(body) = sinon {
+                    if let Some(body) = otherwise {
                         for child in body {
-                            self.controles_statiques_scope(child, scope)?;
+                            self.static_checks_scope(child, scope)?;
                         }
                     }
                     Ok(())
                 }
-                InstructionTemplate::PourChaque { corps, .. }
-                | InstructionTemplate::Pour { corps, .. } => {
-                    for child in corps {
-                        self.controles_statiques_scope(child, scope)?;
+                InstructionTemplate::ForEach { body, .. }
+                | InstructionTemplate::For { body, .. } => {
+                    for child in body {
+                        self.static_checks_scope(child, scope)?;
                     }
                     Ok(())
                 }
                 _ => Ok(()),
             },
-            NoeudTemplate::Texte { .. } => Ok(()),
+            NodeTemplate::Text { .. } => Ok(()),
         }
     }
 
-    fn evaluer_sequence(
+    fn evaluate_sequence(
         &mut self,
-        nodes: &[NoeudTemplate],
-        portee: Portee,
-        profondeur: usize,
-    ) -> Result<(), ErreurTemplate> {
-        if profondeur > self.contexte.limites.profondeur {
+        nodes: &[NodeTemplate],
+        scope: Scope,
+        depth: usize,
+    ) -> Result<(), TemplateError> {
+        if depth > self.context.limits.depth {
             let position = nodes
                 .first()
-                .map(position_noeud)
-                .unwrap_or_else(|| PositionTemplate::nouvelle(self.template.nom(), 1, 1));
-            return Err(self.limite(LimiteTemplate::Profondeur, &position));
+                .map(position_of_node)
+                .unwrap_or_else(|| PositionTemplate::new_value(self.template.name(), 1, 1));
+            return Err(self.limit(TemplateLimit::Depth, &position));
         }
-        let old_node = self.noeud.clone();
-        let old_root = self.racine.clone();
-        let old_device = self.appareil.clone();
+        let old_node = self.node.clone();
+        let old_root = self.root.clone();
+        let old_device = self.device.clone();
         let old_vars = self.variables.clone();
         for node in nodes {
-            self.evaluer_noeud(node, portee, profondeur)?;
+            self.evaluate_node(node, scope, depth)?;
         }
-        self.noeud = old_node;
-        self.racine = old_root;
-        self.appareil = old_device;
-        let mut variables_restaurees = old_vars.clone();
-        for nom in old_vars.keys() {
-            if let Some(value) = self.variables.get(nom) {
-                variables_restaurees.insert(nom.clone(), value.clone());
+        self.node = old_node;
+        self.root = old_root;
+        self.device = old_device;
+        let mut restored_variables = old_vars.clone();
+        for name in old_vars.keys() {
+            if let Some(value) = self.variables.get(name) {
+                restored_variables.insert(name.clone(), value.clone());
             }
         }
-        self.variables = variables_restaurees;
+        self.variables = restored_variables;
         Ok(())
     }
 
-    fn evaluer_noeud(
+    fn evaluate_node(
         &mut self,
-        node: &NoeudTemplate,
-        portee: Portee,
-        profondeur: usize,
-    ) -> Result<(), ErreurTemplate> {
+        node: &NodeTemplate,
+        scope: Scope,
+        depth: usize,
+    ) -> Result<(), TemplateError> {
         match node {
-            NoeudTemplate::Texte { .. } => Ok(()),
-            NoeudTemplate::Instruction(i) => self.evaluer_instruction(i, portee, profondeur),
-            NoeudTemplate::Element {
-                nom,
-                espace_de_noms,
-                attributs,
-                enfants,
+            NodeTemplate::Text { .. } => Ok(()),
+            NodeTemplate::Instruction(i) => self.evaluate_instruction(i, scope, depth),
+            NodeTemplate::Element {
+                name,
+                namespace,
+                attributes,
+                children,
                 position,
             } => {
-                if matches!(portee, Portee::Racine) {
-                    match nom.as_str() {
-                        "devices" => self.evaluer_sequence(enfants, Portee::Autre, profondeur + 1),
-                        _ => Err(ErreurTemplate::NoeudInconnu {
+                if matches!(scope, Scope::Root) {
+                    match name.as_str() {
+                        "devices" => self.evaluate_sequence(children, Scope::Other, depth + 1),
+                        _ => Err(TemplateError::NodeUnknown {
                             position: position.clone(),
-                            chemin: nom.clone(),
+                            path: name.clone(),
                         }),
                     }
-                } else if matches!(portee, Portee::Autre) {
-                    match nom.as_str() {
+                } else if matches!(scope, Scope::Other) {
+                    match name.as_str() {
                         "device" => {
-                            self.evaluer_device(attributs, enfants, position, profondeur + 1)
+                            self.evaluate_device(attributes, children, position, depth + 1)
                         }
-                        _ => Err(ErreurTemplate::NoeudInconnu {
+                        _ => Err(TemplateError::NodeUnknown {
                             position: position.clone(),
-                            chemin: nom.clone(),
+                            path: name.clone(),
                         }),
                     }
-                } else if matches!(portee, Portee::Device) {
-                    match nom.as_str() {
+                } else if matches!(scope, Scope::Device) {
+                    match name.as_str() {
                         "name" => Ok(()),
                         "config" => {
-                            let old = std::mem::replace(&mut self.cible, CheminDonnees::racine());
+                            let old = std::mem::replace(&mut self.target, DataPath::root());
                             let result =
-                                self.evaluer_sequence(enfants, Portee::Config, profondeur + 1);
-                            self.cible = old;
+                                self.evaluate_sequence(children, Scope::Config, depth + 1);
+                            self.target = old;
                             result
                         }
-                        _ => Err(ErreurTemplate::NoeudInconnu {
+                        _ => Err(TemplateError::NodeUnknown {
                             position: position.clone(),
-                            chemin: nom.clone(),
+                            path: name.clone(),
                         }),
                     }
                 } else {
-                    self.evaluer_element_config(
-                        nom,
-                        espace_de_noms,
-                        attributs,
-                        enfants,
+                    self.evaluate_config_item(
+                        name,
+                        namespace,
+                        attributes,
+                        children,
                         position,
-                        profondeur,
+                        depth,
                     )
                 }
             }
         }
     }
 
-    fn evaluer_device(
+    fn evaluate_device(
         &mut self,
-        attrs: &super::AttributsTemplate,
-        enfants: &[NoeudTemplate],
+        attrs: &super::TemplateAttributes,
+        children: &[NodeTemplate],
         pos: &PositionTemplate,
-        profondeur: usize,
-    ) -> Result<(), ErreurTemplate> {
-        let mut name = None;
-        for child in enfants {
-            if let NoeudTemplate::Element { nom, enfants, .. } = child
-                && nom == "name"
+        depth: usize,
+    ) -> Result<(), TemplateError> {
+        let mut device_name = None;
+        for child in children {
+            if let NodeTemplate::Element { name, children, .. } = child
+                && name == "name"
             {
-                for text in enfants {
-                    if let NoeudTemplate::Texte { segments, position } = text {
-                        name = self.evaluer_valeur(segments, position)?;
+                for text in children {
+                    if let NodeTemplate::Text { segments, position } = text {
+                        device_name = self.evaluate_value(segments, position)?;
                         break;
                     }
                 }
                 break;
             }
         }
-        let name = name.unwrap_or_default();
-        if self.contexte.schemas.schema(&name).is_none() {
-            if attrs.operation == Some(OperationTemplate::SansCreation) {
+        let device_name = device_name.unwrap_or_default();
+        if self.context.schemas.schema(&device_name).is_none() {
+            if attrs.operation == Some(OperationTemplate::WithoutCreation) {
                 return Ok(());
             }
-            return Err(ErreurTemplate::EquipementInconnu {
+            return Err(TemplateError::UnknownDevice {
                 position: pos.clone(),
-                equipement: name,
+                device: device_name,
             });
         }
-        let old = self.appareil.replace(name.clone());
-        let result = self.evaluer_sequence(enfants, Portee::Device, profondeur + 1);
-        self.appareil = old;
+        let old = self.device.replace(device_name.clone());
+        let result = self.evaluate_sequence(children, Scope::Device, depth + 1);
+        self.device = old;
         result
     }
 
-    fn evaluer_element_config(
+    fn evaluate_config_item(
         &mut self,
-        nom: &str,
+        name: &str,
         ns: &str,
-        attrs: &super::AttributsTemplate,
-        enfants: &[NoeudTemplate],
+        attrs: &super::TemplateAttributes,
+        children: &[NodeTemplate],
         pos: &PositionTemplate,
-        profondeur: usize,
-    ) -> Result<(), ErreurTemplate> {
-        let Some(device) = self.appareil.clone() else {
-            return Err(ErreurTemplate::NoeudInconnu {
+        depth: usize,
+    ) -> Result<(), TemplateError> {
+        let Some(device) = self.device.clone() else {
+            return Err(TemplateError::NodeUnknown {
                 position: pos.clone(),
-                chemin: nom.into(),
+                path: name.into(),
             });
         };
-        let Some(schema) = self.contexte.schemas.schema(&device) else {
-            return Err(ErreurTemplate::EquipementInconnu {
+        let Some(schema) = self.context.schemas.schema(&device) else {
+            return Err(TemplateError::UnknownDevice {
                 position: pos.clone(),
-                equipement: device,
+                device: device,
             });
         };
-        let Some(module) = schema.module_par_espace_de_noms(ns) else {
+        let Some(module) = schema.module_by_namespace(ns) else {
             return Ok(());
         };
-        let path_text = format!("{}/{}", self.cible, nom);
-        let local_path = append_step(&self.cible, Etape::simple(Some(&module.nom), nom));
-        let schema_path = if self.cible.est_racine() {
-            format!("/{}:{}", module.nom, nom)
+        let path_text = format!("{}/{}", self.target, name);
+        let local_path = append_step(&self.target, Step::simple(Some(&module.name), name));
+        let schema_path = if self.target.is_root() {
+            format!("/{}:{}", module.name, name)
         } else {
-            let parent_module = self.cible.etapes().last().and_then(|e| e.module.as_deref());
-            if parent_module == Some(module.nom.as_str()) {
-                format!("{}/{}", self.cible, nom)
+            let parent_module = self.target.steps().last().and_then(|e| e.module.as_deref());
+            if parent_module == Some(module.name.as_str()) {
+                format!("{}/{}", self.target, name)
             } else {
-                format!("{}/{}:{}", self.cible, module.nom, nom)
+                format!("{}/{}:{}", self.target, module.name, name)
             }
         };
-        let schema_path = retirer_predicats(&schema_path);
-        let Ok(target) = schema.noeud(&schema_path) else {
-            return Err(ErreurTemplate::NoeudInconnu {
+        let schema_path = remove_predicates(&schema_path);
+        let Ok(target) = schema.node(&schema_path) else {
+            return Err(TemplateError::NodeUnknown {
                 position: pos.clone(),
-                chemin: path_text,
+                path: path_text,
             });
         };
         let op = attrs.operation.unwrap_or(self.operation_mode);
-        let output_path = CheminDonnees::depuis_etapes(local_path.etapes().to_vec());
-        let est_liste = matches!(
-            target.genre(),
-            GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+        let output_path = DataPath::from_steps(local_path.steps().to_vec());
+        let is_list = matches!(
+            target.kind(),
+            NodeKind::List | NodeKind::LeavesList
         );
-        if op == OperationTemplate::Suppression && !est_liste {
+        if op == OperationTemplate::Deletion && !is_list {
             self.push_effect(device, output_path, op, None, None, pos)?;
             return Ok(());
         }
         if op == OperationTemplate::Creation
-            && !est_liste
-            && self.existe_config(&device, &output_path)
+            && !is_list
+            && self.exists_config(&device, &output_path)
         {
-            return Err(ErreurTemplate::CreationExistante {
+            return Err(TemplateError::ExistingCreation {
                 position: pos.clone(),
-                chemin: output_path,
+                path: output_path,
             });
         }
-        if op == OperationTemplate::SansCreation
-            && !est_liste
-            && !self.existe_config(&device, &output_path)
+        if op == OperationTemplate::WithoutCreation
+            && !is_list
+            && !self.exists_config(&device, &output_path)
         {
             return Ok(());
         }
-        let ancien_mode = self.operation_mode;
-        let ancienne_operation = self.operation_courante;
-        self.operation_courante = Some(op);
-        self.operation_mode = attrs.operation_enfants.unwrap_or_else(|| {
-            if attrs.heritage == Some(false) {
-                OperationTemplate::Fusion
+        let old_mode = self.operation_mode;
+        let former_operation = self.current_operation;
+        self.current_operation = Some(op);
+        self.operation_mode = attrs.operation_children.unwrap_or_else(|| {
+            if attrs.inheritance == Some(false) {
+                OperationTemplate::Merge
             } else if attrs.operation.is_none() {
                 op
             } else {
                 match op {
-                    OperationTemplate::Fusion | OperationTemplate::SansCreation => op,
-                    OperationTemplate::Remplacement | OperationTemplate::Creation
-                        if attrs.heritage == Some(true) =>
+                    OperationTemplate::Merge | OperationTemplate::WithoutCreation => op,
+                    OperationTemplate::Replacement | OperationTemplate::Creation
+                        if attrs.inheritance == Some(true) =>
                     {
                         op
                     }
-                    _ => OperationTemplate::Fusion,
+                    _ => OperationTemplate::Merge,
                 }
             }
         });
         if matches!(
-            target.genre(),
-            GenreNoeud::Liste | GenreNoeud::ListeFeuilles
+            target.kind(),
+            NodeKind::List | NodeKind::LeavesList
         ) {
-            let result = self.evaluer_liste(ListeEvaluation {
+            let result = self.evaluate_list(EvaluationList {
                 attrs,
-                enfants,
+                children,
                 pos,
-                profondeur,
+                depth,
                 device,
                 op,
                 target,
             });
-            self.operation_mode = ancien_mode;
-            self.operation_courante = ancienne_operation;
+            self.operation_mode = old_mode;
+            self.current_operation = former_operation;
             return result;
         }
-        match target.genre() {
-            GenreNoeud::Feuille => {
-                let text = enfants.iter().find_map(|n| {
-                    if let NoeudTemplate::Texte { segments, .. } = n {
+        match target.kind() {
+            NodeKind::Leaf => {
+                let text = children.iter().find_map(|n| {
+                    if let NodeTemplate::Text { segments, .. } = n {
                         Some(segments.as_slice())
                     } else {
                         None
                     }
                 });
                 let value = if let Some(text) = text {
-                    self.evaluer_valeur(text, pos)?
+                    self.evaluate_value(text, pos)?
                 } else {
                     Some(String::new())
                 };
                 let Some(value) = value else {
                     return Ok(());
                 };
-                let value = Valeur::depuis_lexical(target, &value).map_err(|_| {
-                    ErreurTemplate::ValeurInvalide {
+                let value = DataValue::from_lexical(target, &value).map_err(|_| {
+                    TemplateError::InvalidValue {
                         position: pos.clone(),
-                        chemin: output_path.clone(),
-                        raison: "valeur incompatible avec le type YANG".into(),
+                        path: output_path.clone(),
+                        reason: "valeur incompatible avec le type YANG".into(),
                     }
                 })?;
                 let result = self.push_effect(device, output_path, op, Some(value), None, pos);
-                self.operation_mode = ancien_mode;
-                self.operation_courante = ancienne_operation;
+                self.operation_mode = old_mode;
+                self.current_operation = former_operation;
                 result
             }
-            GenreNoeud::Conteneur { presence } => {
-                if presence || matches!(op, OperationTemplate::Remplacement) {
+            NodeKind::Container { presence } => {
+                if presence || matches!(op, OperationTemplate::Replacement) {
                     self.push_effect(device.clone(), output_path, op, None, None, pos)?;
                 }
-                let old = self.cible.clone();
-                self.cible = local_path;
-                let r = self.evaluer_sequence(enfants, Portee::Config, profondeur + 1);
-                self.cible = old;
-                self.operation_mode = ancien_mode;
-                self.operation_courante = ancienne_operation;
+                let old = self.target.clone();
+                self.target = local_path;
+                let r = self.evaluate_sequence(children, Scope::Config, depth + 1);
+                self.target = old;
+                self.operation_mode = old_mode;
+                self.current_operation = former_operation;
                 r
             }
             _ => {
-                let old = self.cible.clone();
-                self.cible = local_path;
-                let r = self.evaluer_sequence(enfants, Portee::Config, profondeur + 1);
-                self.cible = old;
-                self.operation_mode = ancien_mode;
-                self.operation_courante = ancienne_operation;
+                let old = self.target.clone();
+                self.target = local_path;
+                let r = self.evaluate_sequence(children, Scope::Config, depth + 1);
+                self.target = old;
+                self.operation_mode = old_mode;
+                self.current_operation = former_operation;
                 r
             }
         }
     }
 
-    fn evaluer_liste(&mut self, liste: ListeEvaluation<'_>) -> Result<(), ErreurTemplate> {
-        let ListeEvaluation {
+    fn evaluate_list(&mut self, list: EvaluationList<'_>) -> Result<(), TemplateError> {
+        let EvaluationList {
             attrs,
-            enfants,
+            children,
             pos,
-            profondeur,
+            depth,
             device,
             op,
             target,
-        } = liste;
-        let nom = target.nom();
+        } = list;
+        let name = target.name();
         let module = target.module();
-        if target.genre() == GenreNoeud::ListeFeuilles {
-            let path = append_step(&self.cible, Etape::simple(Some(module), nom));
-            let text = enfants.iter().find_map(|n| match n {
-                NoeudTemplate::Texte { segments, .. } => Some(segments.as_slice()),
+        if target.kind() == NodeKind::LeavesList {
+            let path = append_step(&self.target, Step::simple(Some(module), name));
+            let text = children.iter().find_map(|n| match n {
+                NodeTemplate::Text { segments, .. } => Some(segments.as_slice()),
                 _ => None,
             });
-            let values = if let Some([SegmentValeur::Expression { texte, position }]) = text {
-                if let Some(name) = texte.strip_prefix('$')
-                    && self.variable(name).as_deref() == Some("")
+            let values = if let Some([ValueSegment::Expression { text, position }]) = text {
+                if let Some(device_name) = text.strip_prefix('$')
+                    && self.variable(device_name).as_deref() == Some("")
                 {
                     return Ok(());
                 }
-                match self.evaluer_expr(texte, position)? {
-                    ValeurXPath::Noeuds(nodes) => nodes
+                match self.evaluate_expr(text, position)? {
+                    XPathValue::Nodes(nodes) => nodes
                         .into_iter()
                         .map(|node| {
-                            let local = ContexteXPath::nouveau(self.contexte.donnees, &self.noeud);
-                            ValeurXPath::Noeuds(vec![node])
-                                .en_chaine(&local)
+                            let local = XPathContext::new(self.context.data, &self.node);
+                            XPathValue::Nodes(vec![node])
+                                .as_chain(&local)
                                 .map_err(|e| self.convert_xpath(e, position))
                         })
                         .collect::<Result<Vec<_>, _>>()?,
                     value => vec![self.xpath_string(&value, pos)?],
                 }
             } else if let Some(segments) = text {
-                match self.evaluer_valeur(segments, pos)? {
+                match self.evaluate_value(segments, pos)? {
                     Some(v) => vec![v],
                     None => Vec::new(),
                 }
@@ -1061,25 +1061,25 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 vec![String::new()]
             };
             for value in values {
-                let typed = Valeur::depuis_lexical(target, &value).map_err(|_| {
-                    ErreurTemplate::ValeurInvalide {
+                let typed = DataValue::from_lexical(target, &value).map_err(|_| {
+                    TemplateError::InvalidValue {
                         position: pos.clone(),
-                        chemin: path.clone(),
-                        raison: "valeur incompatible avec le type YANG".into(),
+                        path: path.clone(),
+                        reason: "valeur incompatible avec le type YANG".into(),
                     }
                 })?;
                 let entry = append_step(
-                    &self.cible,
-                    Etape::nouvelle(Some(module), nom, Predicat::Valeur(typed.canonique())),
+                    &self.target,
+                    Step::new_value(Some(module), name, Predicate::DataValue(typed.canonical_form())),
                 );
-                let exists = self.existe_config(&device, &entry);
+                let exists = self.exists_config(&device, &entry);
                 if op == OperationTemplate::Creation && exists {
-                    return Err(ErreurTemplate::CreationExistante {
+                    return Err(TemplateError::ExistingCreation {
                         position: pos.clone(),
-                        chemin: entry,
+                        path: entry,
                     });
                 }
-                if op == OperationTemplate::SansCreation && !exists {
+                if op == OperationTemplate::WithoutCreation && !exists {
                     continue;
                 }
                 let insertion = self.insertion(attrs, target, &entry, pos)?;
@@ -1087,53 +1087,53 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             }
             return Ok(());
         }
-        let keys = target.cles();
-        let mut values = vec![(Vec::<(String, String)>::new(), None::<CheminDonnees>)];
+        let keys = target.keys();
+        let mut values = vec![(Vec::<(String, String)>::new(), None::<DataPath>)];
         let mut multiple_key_seen = false;
         for key in keys {
-            let Some(child) = enfants
+            let Some(child) = children
                 .iter()
-                .find(|n| matches!(n, NoeudTemplate::Element { nom, .. } if nom == key.nom()))
+                .find(|n| matches!(n, NodeTemplate::Element { name, .. } if name == key.name()))
             else {
-                return Err(ErreurTemplate::ValeurInvalide {
+                return Err(TemplateError::InvalidValue {
                     position: pos.clone(),
-                    chemin: self.noeud.clone(),
-                    raison: "clé de liste manquante".into(),
+                    path: self.node.clone(),
+                    reason: "clé de liste manquante".into(),
                 });
             };
-            let NoeudTemplate::Element {
-                enfants: kchildren, ..
+            let NodeTemplate::Element {
+                children: kchildren, ..
             } = child
             else {
                 continue;
             };
             let segments = kchildren.iter().find_map(|n| match n {
-                NoeudTemplate::Texte { segments, .. } => Some(segments.as_slice()),
+                NodeTemplate::Text { segments, .. } => Some(segments.as_slice()),
                 _ => None,
             });
-            let choices: Vec<(String, Option<CheminDonnees>)> =
-                if let Some([SegmentValeur::Expression { texte, position }]) = segments {
-                    if let Some(name) = texte.strip_prefix('$')
-                        && self.variable(name).as_deref() == Some("")
+            let choices: Vec<(String, Option<DataPath>)> =
+                if let Some([ValueSegment::Expression { text, position }]) = segments {
+                    if let Some(device_name) = text.strip_prefix('$')
+                        && self.variable(device_name).as_deref() == Some("")
                     {
                         return Ok(());
                     }
-                    match self.evaluer_expr(texte, position)? {
-                        ValeurXPath::Noeuds(nodes) => nodes
+                    match self.evaluate_expr(text, position)? {
+                        XPathValue::Nodes(nodes) => nodes
                             .into_iter()
                             .map(|node| {
                                 let value = self.xpath_string(
-                                    &ValeurXPath::Noeuds(vec![node.clone()]),
+                                    &XPathValue::Nodes(vec![node.clone()]),
                                     position,
                                 )?;
                                 let parent = parent_path(&node);
                                 Ok((value, Some(parent)))
                             })
-                            .collect::<Result<Vec<_>, ErreurTemplate>>()?,
+                            .collect::<Result<Vec<_>, TemplateError>>()?,
                         value => vec![(self.xpath_string(&value, position)?, None)],
                     }
                 } else if let Some(segments) = segments {
-                    match self.evaluer_valeur(segments, pos)? {
+                    match self.evaluate_value(segments, pos)? {
                         Some(value) => vec![(value, None)],
                         None => return Ok(()),
                     }
@@ -1141,10 +1141,10 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     vec![(String::new(), None)]
                 };
             if choices.len() > 1 && multiple_key_seen {
-                return Err(ErreurTemplate::ValeurInvalide {
+                return Err(TemplateError::InvalidValue {
                     position: pos.clone(),
-                    chemin: self.cible.clone(),
-                    raison: "plusieurs clés de liste produisent chacune plusieurs nœuds".into(),
+                    path: self.target.clone(),
+                    reason: "plusieurs clés de liste produisent chacune plusieurs nœuds".into(),
                 });
             }
             if choices.len() > 1 {
@@ -1154,7 +1154,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             for (old, context) in values {
                 for (value, node_context) in &choices {
                     let mut row = old.clone();
-                    row.push((key.nom().to_owned(), value.clone()));
+                    row.push((key.name().to_owned(), value.clone()));
                     let selected_context = if choices.len() > 1 {
                         node_context.clone()
                     } else {
@@ -1166,146 +1166,146 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             values = expanded;
         }
         for (values, context) in values {
-            let pred = Predicat::Cles(values.clone());
-            let step = Etape::nouvelle(Some(module), nom, pred);
-            let path = append_step(&self.cible, step);
-            if op == OperationTemplate::Creation && self.existe_config(&device, &path) {
-                return Err(ErreurTemplate::CreationExistante {
+            let pred = Predicate::Keys(values.clone());
+            let step = Step::new_value(Some(module), name, pred);
+            let path = append_step(&self.target, step);
+            if op == OperationTemplate::Creation && self.exists_config(&device, &path) {
+                return Err(TemplateError::ExistingCreation {
                     position: pos.clone(),
-                    chemin: path,
+                    path: path,
                 });
             }
-            if op == OperationTemplate::SansCreation && !self.existe_config(&device, &path) {
+            if op == OperationTemplate::WithoutCreation && !self.exists_config(&device, &path) {
                 continue;
             }
             let insertion = self.insertion(attrs, target, &path, pos)?;
             self.push_effect(device.clone(), path.clone(), op, None, insertion, pos)?;
-            if op == OperationTemplate::Suppression {
+            if op == OperationTemplate::Deletion {
                 continue;
             }
-            let old_target = self.cible.clone();
-            let old_context = self.noeud.clone();
-            self.cible = path;
+            let old_target = self.target.clone();
+            let old_context = self.node.clone();
+            self.target = path;
             if let Some(context) = context {
-                self.noeud = context;
+                self.node = context;
             }
-            let key_names: Vec<&str> = target.cles().iter().map(|key| key.nom()).collect();
-            let children_without_keys: Vec<NoeudTemplate> = enfants
+            let key_names: Vec<&str> = target.keys().iter().map(|key| key.name()).collect();
+            let children_without_keys: Vec<NodeTemplate> = children
                 .iter()
                 .filter(|child| {
-                    !matches!(child, NoeudTemplate::Element { nom, .. } if key_names.contains(&nom.as_str()))
+                    !matches!(child, NodeTemplate::Element { name, .. } if key_names.contains(&name.as_str()))
                 })
                 .cloned()
                 .collect();
-            self.evaluer_sequence(&children_without_keys, Portee::Config, profondeur + 1)?;
-            self.cible = old_target;
-            self.noeud = old_context;
+            self.evaluate_sequence(&children_without_keys, Scope::Config, depth + 1)?;
+            self.target = old_target;
+            self.node = old_context;
         }
         Ok(())
     }
 
     fn insertion(
         &mut self,
-        attrs: &super::AttributsTemplate,
-        target: nos_yang::schema::NoeudSchema<'_>,
-        candidate_path: &CheminDonnees,
+        attrs: &super::TemplateAttributes,
+        target: nos_yang::schema::NodeSchema<'_>,
+        candidate_path: &DataPath,
         pos: &PositionTemplate,
-    ) -> Result<Option<PositionInsertion>, ErreurTemplate> {
+    ) -> Result<Option<PositionInsertion>, TemplateError> {
         let module = target.module();
-        let name = target.nom();
+        let device_name = target.name();
         let keys = candidate_path
-            .etapes()
+            .steps()
             .last()
-            .and_then(|step| match &step.predicat {
-                Predicat::Cles(keys) => Some(keys.as_slice()),
+            .and_then(|step| match &step.predicate {
+                Predicate::Keys(keys) => Some(keys.as_slice()),
                 _ => None,
             })
             .unwrap_or_default();
         let Some(spec) = &attrs.insertion else {
             return Ok(None);
         };
-        if !target.ordonne_par_utilisateur() {
-            return Err(ErreurTemplate::AttributInvalide {
+        if !target.ordered_by_user() {
+            return Err(TemplateError::InvalidAttribute {
                 position: pos.clone(),
-                nom: "insert".into(),
-                valeur: "liste non ordonnée".into(),
+                name: "insert".into(),
+                value: "liste non ordonnée".into(),
             });
         }
         let requested = match spec {
-            super::InsertionTemplate::Premier => PositionInsertion::Premier,
-            super::InsertionTemplate::Dernier => PositionInsertion::Dernier,
-            super::InsertionTemplate::Avant(segments)
-            | super::InsertionTemplate::Apres(segments) => {
-                let value = self.evaluer_valeur(segments, pos)?.unwrap_or_default();
-                let step = if target.genre() == GenreNoeud::ListeFeuilles {
-                    Etape::nouvelle(Some(module), name, Predicat::Valeur(value))
+            super::InsertionTemplate::First => PositionInsertion::First,
+            super::InsertionTemplate::Last => PositionInsertion::Last,
+            super::InsertionTemplate::Before(segments)
+            | super::InsertionTemplate::After(segments) => {
+                let value = self.evaluate_value(segments, pos)?.unwrap_or_default();
+                let step = if target.kind() == NodeKind::LeavesList {
+                    Step::new_value(Some(module), device_name, Predicate::DataValue(value))
                 } else {
                     let key_name = target
-                        .cles()
+                        .keys()
                         .first()
-                        .map(|k| k.nom().to_owned())
+                        .map(|k| k.name().to_owned())
                         .unwrap_or_default();
                     let mut key_values = keys.to_vec();
                     if let Some((_, v)) = key_values.iter_mut().find(|(k, _)| *k == key_name) {
                         *v = value;
                     }
-                    Etape::nouvelle(Some(module), name, Predicat::Cles(key_values))
+                    Step::new_value(Some(module), device_name, Predicate::Keys(key_values))
                 };
-                if matches!(spec, super::InsertionTemplate::Avant(_)) {
-                    PositionInsertion::Avant(step)
+                if matches!(spec, super::InsertionTemplate::Before(_)) {
+                    PositionInsertion::Before(step)
                 } else {
-                    PositionInsertion::Apres(step)
+                    PositionInsertion::After(step)
                 }
             }
         };
-        let Some(guard) = &attrs.garde else {
+        let Some(guard) = &attrs.guard else {
             return Ok(Some(requested));
         };
-        let guard_value = self.evaluer_valeur(guard, pos)?.unwrap_or_default();
-        let guard_step = if target.genre() == GenreNoeud::ListeFeuilles {
-            Etape::nouvelle(Some(module), name, Predicat::Valeur(guard_value))
+        let guard_value = self.evaluate_value(guard, pos)?.unwrap_or_default();
+        let guard_step = if target.kind() == NodeKind::LeavesList {
+            Step::new_value(Some(module), device_name, Predicate::DataValue(guard_value))
         } else {
             let key_name = target
-                .cles()
+                .keys()
                 .first()
-                .map(|k| k.nom().to_owned())
+                .map(|k| k.name().to_owned())
                 .unwrap_or_default();
             let mut guard_keys = keys.to_vec();
             if let Some((_, value)) = guard_keys.iter_mut().find(|(key, _)| *key == key_name) {
                 *value = guard_value;
             }
-            Etape::nouvelle(Some(module), name, Predicat::Cles(guard_keys))
+            Step::new_value(Some(module), device_name, Predicate::Keys(guard_keys))
         };
         let candidate_step =
-            candidate_path.etapes().last().cloned().unwrap_or_else(|| {
-                Etape::nouvelle(Some(module), name, Predicat::Cles(keys.to_vec()))
+            candidate_path.steps().last().cloned().unwrap_or_else(|| {
+                Step::new_value(Some(module), device_name, Predicate::Keys(keys.to_vec()))
             });
-        let mut children: Vec<Etape> = self
-            .contexte
+        let mut children: Vec<Step> = self
+            .context
             .configs
-            .and_then(|configs| configs.get(self.appareil.as_deref().unwrap_or_default()))
+            .and_then(|configs| configs.get(self.device.as_deref().unwrap_or_default()))
             .map(|tree| {
-                let nodes = if self.cible.est_racine() {
-                    tree.racines()
+                let nodes = if self.target.is_root() {
+                    tree.roots()
                 } else {
-                    tree.obtenir(&self.cible)
-                        .map(|node| node.enfants())
+                    tree.obtain(&self.target)
+                        .map(|node| node.children())
                         .unwrap_or_default()
                 };
-                nodes.iter().map(|node| node.etape().clone()).collect()
+                nodes.iter().map(|node| node.step().clone()).collect()
             })
             .unwrap_or_default();
-        for effect in &self.effets {
-            if effect.equipement != self.appareil.as_deref().unwrap_or_default()
-                || parent_path(&effect.chemin) != self.cible
+        for effect in &self.effects {
+            if effect.device != self.device.as_deref().unwrap_or_default()
+                || parent_path(&effect.path) != self.target
             {
                 continue;
             }
-            let step = effect.chemin.etapes().last();
+            let step = effect.path.steps().last();
             let Some(step) = step else {
                 continue;
             };
-            if effect.operation == OperationTemplate::Suppression {
+            if effect.operation == OperationTemplate::Deletion {
                 children.retain(|child| child != step);
             } else if !children.iter().any(|child| child == step) {
                 children.push(step.clone());
@@ -1315,7 +1315,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             let candidate = children.iter().position(|child| child == &candidate_step);
             let guard = children.iter().position(|child| child == &guard_step);
             let value_step = match &requested {
-                PositionInsertion::Avant(step) | PositionInsertion::Apres(step) => Some(step),
+                PositionInsertion::Before(step) | PositionInsertion::After(step) => Some(step),
                 _ => None,
             };
             let value =
@@ -1324,11 +1324,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         };
         if let (Some(candidate), Some(guard_index), value) = indices {
             let place = match requested {
-                PositionInsertion::Premier => candidate < guard_index,
-                PositionInsertion::Dernier => candidate > guard_index,
-                PositionInsertion::Apres(_) => value
+                PositionInsertion::First => candidate < guard_index,
+                PositionInsertion::Last => candidate > guard_index,
+                PositionInsertion::After(_) => value
                     .is_some_and(|value_index| candidate > value_index && candidate < guard_index),
-                PositionInsertion::Avant(_) => value
+                PositionInsertion::Before(_) => value
                     .is_some_and(|value_index| candidate > guard_index && candidate < value_index),
             };
             if place {
@@ -1338,110 +1338,110 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         Ok(Some(requested))
     }
 
-    fn evaluer_instruction(
+    fn evaluate_instruction(
         &mut self,
         i: &InstructionTemplate,
-        portee: Portee,
-        profondeur: usize,
-    ) -> Result<(), ErreurTemplate> {
+        scope: Scope,
+        depth: usize,
+    ) -> Result<(), TemplateError> {
         match i {
             InstructionTemplate::Set {
-                nom,
-                valeur,
+                name,
+                value,
                 position,
             } => {
-                self.verifier_variable(nom, position)?;
-                if let Some(v) = self.evaluer_affectation(valeur, position)? {
-                    self.variables.insert(nom.clone(), v);
+                self.verify_variable(name, position)?;
+                if let Some(v) = self.evaluate_assignment(value, position)? {
+                    self.variables.insert(name.clone(), v);
                 }
                 Ok(())
             }
-            InstructionTemplate::Si {
-                branches, sinon, ..
+            InstructionTemplate::If {
+                branches, otherwise, ..
             } => {
                 for (cond, body) in branches {
-                    let v = self.evaluer_segments(cond)?;
-                    if v.en_booleen() {
-                        return self.evaluer_sequence(body, portee, profondeur + 1);
+                    let v = self.evaluate_segments(cond)?;
+                    if v.as_boolean() {
+                        return self.evaluate_sequence(body, scope, depth + 1);
                     }
                 }
-                if let Some(body) = sinon {
-                    self.evaluer_sequence(body, portee, profondeur + 1)?;
+                if let Some(body) = otherwise {
+                    self.evaluate_sequence(body, scope, depth + 1)?;
                 }
                 Ok(())
             }
-            InstructionTemplate::PourChaque {
+            InstructionTemplate::ForEach {
                 expression,
-                corps,
+                body,
                 position,
             } => {
-                let v = self.evaluer_expr(&expression.texte, &expression.position)?;
-                let ValeurXPath::Noeuds(nodes) = v else {
+                let v = self.evaluate_expr(&expression.text, &expression.position)?;
+                let XPathValue::Nodes(nodes) = v else {
                     return Err(self.xpath_type(&expression.position));
                 };
                 for node in nodes {
-                    self.incrementer(position)?;
-                    let previous = self.noeud.clone();
-                    self.noeud = node;
-                    self.evaluer_sequence(corps, portee, profondeur + 1)?;
-                    self.noeud = previous;
+                    self.increment(position)?;
+                    let previous = self.node.clone();
+                    self.node = node;
+                    self.evaluate_sequence(body, scope, depth + 1)?;
+                    self.node = previous;
                 }
                 Ok(())
             }
-            InstructionTemplate::Pour {
-                initialisation,
+            InstructionTemplate::For {
+                initialization,
                 condition,
-                pas,
-                corps,
+                step,
+                body,
                 position,
             } => {
                 let saved_variables = self.variables.clone();
-                if let Some(a) = initialisation {
-                    self.evaluer_set(a, position)?;
+                if let Some(a) = initialization {
+                    self.evaluate_set(a, position)?;
                 }
                 let result = (|| {
-                    for _ in 0..self.contexte.limites.iterations.saturating_add(1) {
-                        let cond = self.evaluer_expr(&condition.texte, &condition.position)?;
-                        if !cond.en_booleen() {
+                    for _ in 0..self.context.limits.iterations.saturating_add(1) {
+                        let cond = self.evaluate_expr(&condition.text, &condition.position)?;
+                        if !cond.as_boolean() {
                             return Ok(());
                         }
-                        self.incrementer(position)?;
-                        self.evaluer_sequence(corps, portee, profondeur + 1)?;
-                        if let Some(a) = pas {
-                            self.evaluer_set(a, position)?;
+                        self.increment(position)?;
+                        self.evaluate_sequence(body, scope, depth + 1)?;
+                        if let Some(a) = step {
+                            self.evaluate_set(a, position)?;
                         }
                     }
-                    Err(self.limite(LimiteTemplate::Iterations, position))
+                    Err(self.limit(TemplateLimit::Iterations, position))
                 })();
                 self.variables = saved_variables;
                 result
             }
-            InstructionTemplate::ChangerContexte {
+            InstructionTemplate::ChangeContext {
                 expression,
                 position,
             }
-            | InstructionTemplate::ChangerRacine {
+            | InstructionTemplate::ChangeRoot {
                 expression,
                 position,
             } => {
-                let root = matches!(i, InstructionTemplate::ChangerRacine { .. });
-                let expression_node = self.noeud.clone();
+                let root = matches!(i, InstructionTemplate::ChangeRoot { .. });
+                let expression_node = self.node.clone();
                 let expression_root = if root {
-                    CheminDonnees::racine()
+                    DataPath::root()
                 } else {
-                    self.racine.clone()
+                    self.root.clone()
                 };
-                let v = self.evaluer_expr_ctx(
-                    &expression.texte,
+                let v = self.evaluate_expr_ctx(
+                    &expression.text,
                     &expression.position,
                     &expression_node,
                     &expression_root,
                 )?;
-                let ValeurXPath::Noeuds(nodes) = v else {
+                let XPathValue::Nodes(nodes) = v else {
                     return Err(self.xpath_type(position));
                 };
                 if nodes.len() != 1 {
-                    return Err(ErreurTemplate::EnsembleNonUnique {
+                    return Err(TemplateError::NonUniqueSet {
                         position: position.clone(),
                         instruction: if root {
                             "set-root-node"
@@ -1449,136 +1449,136 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                             "set-context-node"
                         }
                         .into(),
-                        trouves: nodes.len(),
+                        found_all: nodes.len(),
                     });
                 }
                 if root {
-                    self.racine = nodes[0].clone();
+                    self.root = nodes[0].clone();
                 } else {
-                    self.noeud = nodes[0].clone();
+                    self.node = nodes[0].clone();
                 }
                 Ok(())
             }
-            InstructionTemplate::SauverContexte { nom, .. } => {
-                self.sauv
-                    .insert(nom.clone(), (self.noeud.clone(), self.racine.clone()));
+            InstructionTemplate::SaveContext { name, .. } => {
+                self.save
+                    .insert(name.clone(), (self.node.clone(), self.root.clone()));
                 Ok(())
             }
-            InstructionTemplate::BasculerContexte { nom, position } => {
-                if let Some((n, r)) = self.sauv.get(nom).cloned() {
-                    self.noeud = n;
-                    self.racine = r;
+            InstructionTemplate::SwitchContext { name, position } => {
+                if let Some((n, r)) = self.save.get(name).cloned() {
+                    self.node = n;
+                    self.root = r;
                     Ok(())
                 } else {
-                    Err(ErreurTemplate::ContexteInconnu {
+                    Err(TemplateError::UnknownContext {
                         position: position.clone(),
-                        nom: nom.clone(),
+                        name: name.clone(),
                     })
                 }
             }
-            InstructionTemplate::CopieArbre {
+            InstructionTemplate::TreeCopy {
                 expression,
                 position,
             } => {
-                if !matches!(portee, Portee::Config) {
-                    return Err(ErreurTemplate::NoeudInconnu {
+                if !matches!(scope, Scope::Config) {
+                    return Err(TemplateError::NodeUnknown {
                         position: position.clone(),
-                        chemin: "copy-tree hors de config".into(),
+                        path: "copy-tree hors de config".into(),
                     });
                 }
-                let copy_context = self.noeud.clone();
-                let copy_root = self.racine.clone();
-                let prefixe_cible = expression
-                    .texte
+                let copy_context = self.node.clone();
+                let copy_root = self.root.clone();
+                let target_prefix = expression
+                    .text
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != ':')
                     .find_map(|part| {
                         part.split_once(':').and_then(|(prefix, _)| {
-                            self.prefixes_compiles
+                            self.prefixes_compiled
                                 .module(prefix)
                                 .map(|_| prefix.to_owned())
                         })
                     });
-                let expression_source = prefixe_cible.as_deref().map_or_else(
-                    || expression.texte.clone(),
-                    |prefixe| qualifier_predicats_non_qualifies(&expression.texte, prefixe),
+                let expression_source = target_prefix.as_deref().map_or_else(
+                    || expression.text.clone(),
+                    |path_prefix| qualify_predicates_not_qualified(&expression.text, path_prefix),
                 );
-                let v = self.evaluer_expr_ctx_module(
+                let v = self.evaluate_expr_ctx_module(
                     &expression_source,
                     &expression.position,
                     &copy_context,
                     &copy_root,
                     None,
                 )?;
-                if self.contexte.trace
+                if self.context.trace
                     && let Some(trace) = self.trace.last_mut()
                 {
-                    trace.expression = expression.texte.clone();
+                    trace.expression = expression.text.clone();
                 }
-                let ValeurXPath::Noeuds(nodes) = v else {
+                let XPathValue::Nodes(nodes) = v else {
                     return Err(self.xpath_type(position));
                 };
                 if nodes.len() != 1 {
-                    return Err(ErreurTemplate::EnsembleNonUnique {
+                    return Err(TemplateError::NonUniqueSet {
                         position: position.clone(),
                         instruction: "copy-tree".into(),
-                        trouves: nodes.len(),
+                        found_all: nodes.len(),
                     });
                 }
-                let Some(source) = self.contexte.donnees.obtenir(&nodes[0]) else {
-                    return Err(ErreurTemplate::NoeudInconnu {
+                let Some(source) = self.context.data.obtain(&nodes[0]) else {
+                    return Err(TemplateError::NodeUnknown {
                         position: position.clone(),
-                        chemin: nodes[0].to_string(),
+                        path: nodes[0].to_string(),
                     });
                 };
-                let Some(device) = self.appareil.clone() else {
-                    return Err(ErreurTemplate::NoeudInconnu {
+                let Some(device) = self.device.clone() else {
+                    return Err(TemplateError::NodeUnknown {
                         position: position.clone(),
-                        chemin: nodes[0].to_string(),
+                        path: nodes[0].to_string(),
                     });
                 };
-                let Some(schema) = self.contexte.schemas.schema(&device) else {
-                    return Err(ErreurTemplate::EquipementInconnu {
+                let Some(schema) = self.context.schemas.schema(&device) else {
+                    return Err(TemplateError::UnknownDevice {
                         position: position.clone(),
-                        equipement: device,
+                        device: device,
                     });
                 };
-                self.copier_noeud(source, &self.cible.clone(), &device, &schema, position)
+                self.copy_node(source, &self.target.clone(), &device, &schema, position)
             }
-            InstructionTemplate::SiNedId { position, .. } => {
-                Err(ErreurTemplate::InstructionNonSupportee {
+            InstructionTemplate::IfNedId { position, .. } => {
+                Err(TemplateError::InstructionNotSupported {
                     position: position.clone(),
-                    nom: "if-ned-id".into(),
+                    name: "if-ned-id".into(),
                 })
             }
         }
     }
 
-    fn evaluer_set(
+    fn evaluate_set(
         &mut self,
-        a: &super::AffectationTemplate,
+        a: &super::TemplateAssignment,
         pos: &PositionTemplate,
-    ) -> Result<(), ErreurTemplate> {
-        self.verifier_variable(&a.nom, pos)?;
-        if let Some(v) = self.evaluer_affectation(&a.valeur, pos)? {
-            self.variables.insert(a.nom.clone(), v);
+    ) -> Result<(), TemplateError> {
+        self.verify_variable(&a.name, pos)?;
+        if let Some(v) = self.evaluate_assignment(&a.value, pos)? {
+            self.variables.insert(a.name.clone(), v);
         }
         Ok(())
     }
 
-    fn evaluer_affectation(
+    fn evaluate_assignment(
         &mut self,
-        segments: &[SegmentValeur],
+        segments: &[ValueSegment],
         pos: &PositionTemplate,
-    ) -> Result<Option<String>, ErreurTemplate> {
-        if let [SegmentValeur::Expression { texte, position }] = segments {
-            let value = self.evaluer_expr(texte, position)?;
-            if let ValeurXPath::Noeuds(nodes) = value {
+    ) -> Result<Option<String>, TemplateError> {
+        if let [ValueSegment::Expression { text, position }] = segments {
+            let value = self.evaluate_expr(text, position)?;
+            if let XPathValue::Nodes(nodes) = value {
                 let mut output = String::new();
                 for node in nodes {
-                    let local = ContexteXPath::nouveau(self.contexte.donnees, &self.noeud);
+                    let local = XPathContext::new(self.context.data, &self.node);
                     output.push_str(
-                        &ValeurXPath::Noeuds(vec![node])
-                            .en_chaine(&local)
+                        &XPathValue::Nodes(vec![node])
+                            .as_chain(&local)
                             .map_err(|e| self.convert_xpath(e, position))?,
                     );
                 }
@@ -1586,37 +1586,37 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             }
             return Ok(Some(self.xpath_string(&value, position)?));
         }
-        self.evaluer_valeur(segments, pos)
+        self.evaluate_value(segments, pos)
     }
-    fn verifier_variable(
+    fn verify_variable(
         &self,
-        nom: &str,
+        name: &str,
         position: &PositionTemplate,
-    ) -> Result<(), ErreurTemplate> {
-        if nom == "DEVICE" || nom == "TEMPLATE_NAME" {
-            Err(ErreurTemplate::VariableReservee {
+    ) -> Result<(), TemplateError> {
+        if name == "DEVICE" || name == "TEMPLATE_NAME" {
+            Err(TemplateError::ReservedVariable {
                 position: position.clone(),
-                nom: nom.into(),
+                name: name.into(),
             })
         } else {
             Ok(())
         }
     }
-    fn evaluer_valeur(
+    fn evaluate_value(
         &mut self,
-        segs: &[SegmentValeur],
+        segs: &[ValueSegment],
         pos: &PositionTemplate,
-    ) -> Result<Option<String>, ErreurTemplate> {
-        if let [SegmentValeur::Expression { texte, position }] = segs {
-            let value = self.evaluer_expr(texte, position)?;
-            if let ValeurXPath::Noeuds(nodes) = &value
+    ) -> Result<Option<String>, TemplateError> {
+        if let [ValueSegment::Expression { text, position }] = segs {
+            let value = self.evaluate_expr(text, position)?;
+            if let XPathValue::Nodes(nodes) = &value
                 && nodes.is_empty()
             {
                 return Ok(None);
             }
-            if let Some(name) = texte.strip_prefix('$')
-                && !name.contains(char::is_whitespace)
-                && self.variable(name).as_deref() == Some("")
+            if let Some(device_name) = text.strip_prefix('$')
+                && !device_name.contains(char::is_whitespace)
+                && self.variable(device_name).as_deref() == Some("")
             {
                 return Ok(None);
             }
@@ -1625,9 +1625,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let mut out = String::new();
         for s in segs {
             match s {
-                SegmentValeur::Statique(t) => out.push_str(t),
-                SegmentValeur::Expression { texte, position } => {
-                    let v = self.evaluer_expr(texte, position)?;
+                ValueSegment::Static(t) => out.push_str(t),
+                ValueSegment::Expression { text, position } => {
+                    let v = self.evaluate_expr(text, position)?;
                     out.push_str(&self.xpath_string(&v, position)?);
                 }
             }
@@ -1635,93 +1635,93 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let _ = pos;
         Ok(Some(out))
     }
-    fn evaluer_segments(&mut self, segs: &[SegmentValeur]) -> Result<ValeurXPath, ErreurTemplate> {
-        if let [SegmentValeur::Expression { texte, position }] = segs {
-            self.evaluer_expr(texte, position)
+    fn evaluate_segments(&mut self, segs: &[ValueSegment]) -> Result<XPathValue, TemplateError> {
+        if let [ValueSegment::Expression { text, position }] = segs {
+            self.evaluate_expr(text, position)
         } else {
-            let position = PositionTemplate::nouvelle(self.template.nom(), 1, 1);
-            Ok(ValeurXPath::Chaine(
-                self.evaluer_valeur(segs, &position)?.unwrap_or_default(),
+            let position = PositionTemplate::new_value(self.template.name(), 1, 1);
+            Ok(XPathValue::Chain(
+                self.evaluate_value(segs, &position)?.unwrap_or_default(),
             ))
         }
     }
-    fn evaluer_expr(
+    fn evaluate_expr(
         &mut self,
         text: &str,
         pos: &PositionTemplate,
-    ) -> Result<ValeurXPath, ErreurTemplate> {
-        let node = self.noeud.clone();
-        let root = self.racine.clone();
-        self.evaluer_expr_ctx(text, pos, &node, &root)
+    ) -> Result<XPathValue, TemplateError> {
+        let node = self.node.clone();
+        let root = self.root.clone();
+        self.evaluate_expr_ctx(text, pos, &node, &root)
     }
-    fn evaluer_expr_ctx(
+    fn evaluate_expr_ctx(
         &mut self,
         text: &str,
         pos: &PositionTemplate,
-        node: &CheminDonnees,
-        root: &CheminDonnees,
-    ) -> Result<ValeurXPath, ErreurTemplate> {
-        self.evaluer_expr_ctx_module(text, pos, node, root, None)
+        node: &DataPath,
+        root: &DataPath,
+    ) -> Result<XPathValue, TemplateError> {
+        self.evaluate_expr_ctx_module(text, pos, node, root, None)
     }
-    fn evaluer_expr_ctx_module(
+    fn evaluate_expr_ctx_module(
         &mut self,
         text: &str,
         pos: &PositionTemplate,
-        node: &CheminDonnees,
-        root: &CheminDonnees,
-        module_courant: Option<&str>,
-    ) -> Result<ValeurXPath, ErreurTemplate> {
-        let rewritten = reecrire_chemins_absolus(text, root);
+        node: &DataPath,
+        root: &DataPath,
+        current_module: Option<&str>,
+    ) -> Result<XPathValue, TemplateError> {
+        let rewritten = rewrite_absolute_paths(text, root);
         if text.trim() != "/" && text.trim_end().ends_with('/') && !text.trim_end().ends_with("//")
         {
             return Err(self.convert_xpath(
-                nos_data::erreurs::ErreurXPath::Syntaxe {
+                nos_data::errors::XPathError::Syntax {
                     position: text.len(),
-                    raison: "chemin XPath terminé par un séparateur".into(),
+                    reason: "chemin XPath terminé par un séparateur".into(),
                 },
                 pos,
             ));
         }
-        let cache_key = module_courant.map_or_else(
+        let cache_key = current_module.map_or_else(
             || rewritten.clone(),
             |module| format!("{rewritten}\0{module}"),
         );
         if !self.expressions.contains_key(&cache_key) {
-            let prefixes = module_courant.map_or_else(
-                || self.prefixes_compiles.clone(),
-                |module| self.prefixes_compiles.clone().avec_module_courant(module),
+            let prefixes = current_module.map_or_else(
+                || self.prefixes_compiled.clone(),
+                |module| self.prefixes_compiled.clone().with_current_module(module),
             );
-            let expression = Expression::analyser(&rewritten, &prefixes)
+            let expression = Expression::parse(&rewritten, &prefixes)
                 .map_err(|e| self.convert_xpath(e, pos))?;
             self.expressions.insert(cache_key.clone(), expression);
         }
         let Some(expr) = self.expressions.get(&cache_key) else {
             return Err(self.xpath_type(pos));
         };
-        let mut ctx = ContexteXPath::nouveau(self.contexte.donnees, node);
-        for (name, value) in &self.contexte.variables {
-            ctx = ctx.avec_variable(name, ValeurXPath::Chaine(value.clone()));
+        let mut ctx = XPathContext::new(self.context.data, node);
+        for (device_name, value) in &self.context.variables {
+            ctx = ctx.with_variable(device_name, XPathValue::Chain(value.clone()));
         }
-        for (name, value) in &self.variables {
-            ctx = ctx.avec_variable(name, ValeurXPath::Chaine(value.clone()));
+        for (device_name, value) in &self.variables {
+            ctx = ctx.with_variable(device_name, XPathValue::Chain(value.clone()));
         }
-        ctx = ctx.avec_variable(
+        ctx = ctx.with_variable(
             "TEMPLATE_NAME",
-            ValeurXPath::Chaine(self.template.nom.clone()),
+            XPathValue::Chain(self.template.name.clone()),
         );
-        if let Some(device) = &self.appareil {
-            ctx = ctx.avec_variable("DEVICE", ValeurXPath::Chaine(device.clone()));
+        if let Some(device) = &self.device {
+            ctx = ctx.with_variable("DEVICE", XPathValue::Chain(device.clone()));
         }
-        for (name, f) in &self.fonctions_compilees {
-            ctx = ctx.avec_fonction(name, Arc::clone(f));
+        for (device_name, f) in &self.compiled_functions {
+            ctx = ctx.with_function(device_name, Arc::clone(f));
         }
-        let v = expr.evaluer(&ctx).map_err(|e| self.convert_xpath(e, pos))?;
-        if let ValeurXPath::Noeuds(paths) = &v
+        let v = expr.evaluate(&ctx).map_err(|e| self.convert_xpath(e, pos))?;
+        if let XPathValue::Nodes(paths) = &v
             && paths.iter().any(|p| !is_descendant(p, root))
         {
             return Err(self.convert_xpath(
-                nos_data::erreurs::ErreurXPath::NoeudInconnu {
-                    chemin: paths
+                nos_data::errors::XPathError::NodeUnknown {
+                    path: paths
                         .iter()
                         .find(|p| !is_descendant(p, root))
                         .cloned()
@@ -1730,116 +1730,116 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 pos,
             ));
         }
-        if self.contexte.trace {
+        if self.context.trace {
             let result = match &v {
-                ValeurXPath::Noeuds(p) => p
+                XPathValue::Nodes(p) => p
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", "),
-                _ => v.en_chaine(&ctx).unwrap_or_default(),
+                _ => v.as_chain(&ctx).unwrap_or_default(),
             };
-            self.trace.push(LigneTrace {
+            self.trace.push(TraceLine {
                 position: pos.clone(),
                 expression: text.into(),
-                resultat: result,
-                noeud_contexte: node.clone(),
-                operation: self.operation_courante,
+                outcome: result,
+                context_node: node.clone(),
+                operation: self.current_operation,
             });
         }
         Ok(v)
     }
     fn convert_xpath(
         &self,
-        e: nos_data::erreurs::ErreurXPath,
+        e: nos_data::errors::XPathError,
         p: &PositionTemplate,
-    ) -> ErreurTemplate {
-        if let nos_data::erreurs::ErreurXPath::VariableAbsente { nom, .. } = &e {
-            return ErreurTemplate::VariableAbsente {
+    ) -> TemplateError {
+        if let nos_data::errors::XPathError::AbsentVariable { name, .. } = &e {
+            return TemplateError::AbsentVariable {
                 position: p.clone(),
-                nom: nom.clone(),
+                name: name.clone(),
             };
         }
-        ErreurTemplate::ExpressionXPath {
+        TemplateError::ExpressionXPath {
             position: p.clone(),
-            erreur: Box::new(e),
+            error: Box::new(e),
         }
     }
     fn xpath_string(
         &self,
-        v: &ValeurXPath,
+        v: &XPathValue,
         p: &PositionTemplate,
-    ) -> Result<String, ErreurTemplate> {
-        let c = ContexteXPath::nouveau(self.contexte.donnees, &self.noeud);
-        v.en_chaine(&c).map_err(|e| self.convert_xpath(e, p))
+    ) -> Result<String, TemplateError> {
+        let c = XPathContext::new(self.context.data, &self.node);
+        v.as_chain(&c).map_err(|e| self.convert_xpath(e, p))
     }
     fn variable(&self, n: &str) -> Option<String> {
         if n == "DEVICE" {
-            self.appareil
+            self.device
                 .clone()
-                .or_else(|| self.contexte.variables.get(n).cloned())
+                .or_else(|| self.context.variables.get(n).cloned())
         } else if n == "TEMPLATE_NAME" {
-            Some(self.template.nom.clone())
+            Some(self.template.name.clone())
         } else {
             self.variables
                 .get(n)
                 .cloned()
-                .or_else(|| self.contexte.variables.get(n).cloned())
+                .or_else(|| self.context.variables.get(n).cloned())
         }
     }
-    fn copier_noeud(
+    fn copy_node(
         &mut self,
-        source: VueNoeud<'_>,
-        parent: &CheminDonnees,
+        source: NodeView<'_>,
+        parent: &DataPath,
         device: &str,
-        schema: &ContexteYang,
+        schema: &YangContext,
         pos: &PositionTemplate,
-    ) -> Result<(), ErreurTemplate> {
-        let path = append_step(parent, source.etape());
-        let schema_path = retirer_predicats(&path.to_string());
+    ) -> Result<(), TemplateError> {
+        let path = append_step(parent, source.step());
+        let schema_path = remove_predicates(&path.to_string());
         let target = schema
-            .noeud(&schema_path)
-            .map_err(|_| ErreurTemplate::NoeudInconnu {
+            .node(&schema_path)
+            .map_err(|_| TemplateError::NodeUnknown {
                 position: pos.clone(),
-                chemin: path.to_string(),
+                path: path.to_string(),
             })?;
-        let op = OperationTemplate::Fusion;
-        let value = if let Some(v) = source.valeur() {
-            Some(Valeur::depuis_lexical(target, &v.canonique()).map_err(|_| {
-                ErreurTemplate::ValeurInvalide {
+        let op = OperationTemplate::Merge;
+        let value = if let Some(v) = source.value() {
+            Some(DataValue::from_lexical(target, &v.canonical_form()).map_err(|_| {
+                TemplateError::InvalidValue {
                     position: pos.clone(),
-                    chemin: path.clone(),
-                    raison: "valeur incompatible avec le type YANG".into(),
+                    path: path.clone(),
+                    reason: "valeur incompatible avec le type YANG".into(),
                 }
             })?)
         } else {
             None
         };
-        let emit = match target.genre() {
-            GenreNoeud::Feuille | GenreNoeud::ListeFeuilles | GenreNoeud::Liste => true,
-            GenreNoeud::Conteneur { presence } => presence,
+        let emit = match target.kind() {
+            NodeKind::Leaf | NodeKind::LeavesList | NodeKind::List => true,
+            NodeKind::Container { presence } => presence,
             _ => false,
         };
-        let insertion = if target.ordonne_par_utilisateur() {
-            Some(PositionInsertion::Dernier)
+        let insertion = if target.ordered_by_user() {
+            Some(PositionInsertion::Last)
         } else {
             None
         };
         if emit {
             self.push_effect(device.to_owned(), path.clone(), op, value, insertion, pos)?;
         }
-        for child in source.enfants() {
-            self.copier_noeud(child, &path, device, schema, pos)?;
+        for child in source.children() {
+            self.copy_node(child, &path, device, schema, pos)?;
         }
         Ok(())
     }
-    fn existe_config(&self, dev: &str, path: &CheminDonnees) -> bool {
-        let exact = self.index_effets.get(&(dev.to_owned(), path.clone()));
+    fn exists_config(&self, dev: &str, path: &DataPath) -> bool {
+        let exact = self.index_effects.get(&(dev.to_owned(), path.clone()));
         let mut reset: Option<usize> = None;
-        for depth in 0..path.etapes().len() {
-            let ancestor = CheminDonnees::depuis_etapes(path.etapes()[..=depth].to_vec());
-            if let Some((serial, operation)) = self.index_effets.get(&(dev.to_owned(), ancestor))
-                && *operation == OperationTemplate::Suppression
+        for depth in 0..path.steps().len() {
+            let ancestor = DataPath::from_steps(path.steps()[..=depth].to_vec());
+            if let Some((serial, operation)) = self.index_effects.get(&(dev.to_owned(), ancestor))
+                && *operation == OperationTemplate::Deletion
             {
                 reset = Some(reset.map_or(*serial, |previous| previous.max(*serial)));
             }
@@ -1847,122 +1847,122 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         if let Some((serial, operation)) = exact
             && reset.is_none_or(|reset_serial| *serial > reset_serial)
         {
-            return *operation != OperationTemplate::Suppression;
+            return *operation != OperationTemplate::Deletion;
         }
         if reset.is_some() {
             return false;
         }
-        self.contexte
+        self.context
             .configs
             .and_then(|c| c.get(dev))
-            .and_then(|a| a.obtenir(path))
+            .and_then(|a| a.obtain(path))
             .is_some()
     }
     fn push_effect(
         &mut self,
         dev: String,
-        path: CheminDonnees,
+        path: DataPath,
         op: OperationTemplate,
-        value: Option<Valeur>,
+        value: Option<DataValue>,
         insertion: Option<PositionInsertion>,
         pos: &PositionTemplate,
-    ) -> Result<(), ErreurTemplate> {
-        if self.effets.len() >= self.contexte.limites.effets {
-            return Err(self.limite(LimiteTemplate::Effets, pos));
+    ) -> Result<(), TemplateError> {
+        if self.effects.len() >= self.context.limits.effects {
+            return Err(self.limit(TemplateLimit::Effects, pos));
         }
-        let serial = self.effets.len();
-        self.index_effets
+        let serial = self.effects.len();
+        self.index_effects
             .insert((dev.clone(), path.clone()), (serial, op));
-        self.effets.push(EffetEquipement {
-            equipement: dev,
-            chemin: path,
+        self.effects.push(DeviceEffect {
+            device: dev,
+            path: path,
             operation: op,
-            valeur: value,
+            value: value,
             insertion,
         });
         Ok(())
     }
-    fn incrementer(&mut self, pos: &PositionTemplate) -> Result<(), ErreurTemplate> {
+    fn increment(&mut self, pos: &PositionTemplate) -> Result<(), TemplateError> {
         self.iterations = self.iterations.saturating_add(1);
-        if self.iterations > self.contexte.limites.iterations {
-            Err(self.limite(LimiteTemplate::Iterations, pos))
+        if self.iterations > self.context.limits.iterations {
+            Err(self.limit(TemplateLimit::Iterations, pos))
         } else {
             Ok(())
         }
     }
-    fn limite(&self, l: LimiteTemplate, p: &PositionTemplate) -> ErreurTemplate {
-        ErreurTemplate::LimiteDepassee {
+    fn limit(&self, l: TemplateLimit, p: &PositionTemplate) -> TemplateError {
+        TemplateError::LimitExceeded {
             position: p.clone(),
-            limite: l,
+            limit: l,
         }
     }
-    fn xpath_type(&self, p: &PositionTemplate) -> ErreurTemplate {
+    fn xpath_type(&self, p: &PositionTemplate) -> TemplateError {
         self.convert_xpath(
-            nos_data::erreurs::ErreurXPath::Type {
-                raison: "type XPath incompatible".into(),
+            nos_data::errors::XPathError::Type {
+                reason: "type XPath incompatible".into(),
             },
             p,
         )
     }
 }
 
-fn append_step(path: &CheminDonnees, step: Etape) -> CheminDonnees {
-    let mut steps = path.etapes().to_vec();
+fn append_step(path: &DataPath, step: Step) -> DataPath {
+    let mut steps = path.steps().to_vec();
     steps.push(step);
-    CheminDonnees::depuis_etapes(steps)
+    DataPath::from_steps(steps)
 }
 
-fn position_noeud(node: &NoeudTemplate) -> PositionTemplate {
+fn position_of_node(node: &NodeTemplate) -> PositionTemplate {
     match node {
-        NoeudTemplate::Element { position, .. } | NoeudTemplate::Texte { position, .. } => {
+        NodeTemplate::Element { position, .. } | NodeTemplate::Text { position, .. } => {
             position.clone()
         }
-        NoeudTemplate::Instruction(instruction) => match instruction {
+        NodeTemplate::Instruction(instruction) => match instruction {
             InstructionTemplate::Set { position, .. }
-            | InstructionTemplate::Si { position, .. }
-            | InstructionTemplate::PourChaque { position, .. }
-            | InstructionTemplate::Pour { position, .. }
-            | InstructionTemplate::CopieArbre { position, .. }
-            | InstructionTemplate::ChangerRacine { position, .. }
-            | InstructionTemplate::ChangerContexte { position, .. }
-            | InstructionTemplate::SauverContexte { position, .. }
-            | InstructionTemplate::BasculerContexte { position, .. }
-            | InstructionTemplate::SiNedId { position, .. } => position.clone(),
+            | InstructionTemplate::If { position, .. }
+            | InstructionTemplate::ForEach { position, .. }
+            | InstructionTemplate::For { position, .. }
+            | InstructionTemplate::TreeCopy { position, .. }
+            | InstructionTemplate::ChangeRoot { position, .. }
+            | InstructionTemplate::ChangeContext { position, .. }
+            | InstructionTemplate::SaveContext { position, .. }
+            | InstructionTemplate::SwitchContext { position, .. }
+            | InstructionTemplate::IfNedId { position, .. } => position.clone(),
         },
     }
 }
 
-fn prefixes_template(template: &Template, contexte: &ContexteTemplate<'_>) -> Prefixes {
-    let courant = contexte
+fn prefixes_template(template: &Template, context: &TemplateContext<'_>) -> Prefixes {
+    let current = context
         .instance
-        .etapes()
+        .steps()
         .first()
         .and_then(|e| e.module.as_deref())
         .unwrap_or("");
-    let mut prefixes = contexte.prefixes.clone().avec_module_courant(courant);
-    for module in contexte.donnees.schema().modules() {
-        prefixes = prefixes.avec(&module.nom, &module.nom);
+    let mut prefixes = context.prefixes.clone().with_current_module(current);
+    for module in context.data.schema().modules() {
+        prefixes = prefixes.with(&module.name, &module.name);
     }
-    for (prefixe, espace) in &template.prefixes {
-        if let Some(module) = contexte.donnees.schema().module_par_espace_de_noms(espace) {
-            prefixes = prefixes.avec(prefixe, &module.nom);
+    for (path_prefix, space) in &template.prefixes {
+        if let Some(module) = context.data.schema().module_by_namespace(space) {
+            prefixes = prefixes.with(path_prefix, &module.name);
         }
     }
     prefixes
 }
-fn parent_path(path: &CheminDonnees) -> CheminDonnees {
-    CheminDonnees::depuis_etapes(
-        path.etapes()
-            .get(..path.etapes().len().saturating_sub(1))
+fn parent_path(path: &DataPath) -> DataPath {
+    DataPath::from_steps(
+        path.steps()
+            .get(..path.steps().len().saturating_sub(1))
             .unwrap_or_default()
             .to_vec(),
     )
 }
-fn reecrire_chemins_absolus(text: &str, root: &CheminDonnees) -> String {
-    if root.est_racine() && text.trim() == "/" {
+fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
+    if root.is_root() && text.trim() == "/" {
         return "/".into();
     }
-    let prefix = if root.est_racine() {
+    let prefix = if root.is_root() {
         String::new()
     } else {
         root.to_string()
@@ -1996,7 +1996,7 @@ fn reecrire_chemins_absolus(text: &str, root: &CheminDonnees) -> String {
                     | Some('!')
             )
         {
-            if root.est_racine() {
+            if root.is_root() {
                 if text.trim() != "/" {
                     output.push('/');
                 }
@@ -2011,40 +2011,40 @@ fn reecrire_chemins_absolus(text: &str, root: &CheminDonnees) -> String {
     }
     output
 }
-fn is_descendant(path: &CheminDonnees, root: &CheminDonnees) -> bool {
-    path.etapes().starts_with(root.etapes())
+fn is_descendant(path: &DataPath, root: &DataPath) -> bool {
+    path.steps().starts_with(root.steps())
 }
 
-fn qualifier_predicats_non_qualifies(expression: &str, prefixe: &str) -> String {
+fn qualify_predicates_not_qualified(expression: &str, path_prefix: &str) -> String {
     let mut output = String::with_capacity(expression.len());
     let mut predicate_depth = 0usize;
     let mut quote = None;
     let mut chars = expression.char_indices().peekable();
-    while let Some((_, ch)) = chars.next() {
+    while let Some((_, cur_path)) = chars.next() {
         if let Some(delimiter) = quote {
-            output.push(ch);
-            if ch == delimiter {
+            output.push(cur_path);
+            if cur_path == delimiter {
                 quote = None;
             }
             continue;
         }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            output.push(ch);
+        if cur_path == '\'' || cur_path == '"' {
+            quote = Some(cur_path);
+            output.push(cur_path);
             continue;
         }
-        if ch == '[' {
+        if cur_path == '[' {
             predicate_depth = predicate_depth.saturating_add(1);
-            output.push(ch);
+            output.push(cur_path);
             continue;
         }
-        if ch == ']' {
+        if cur_path == ']' {
             predicate_depth = predicate_depth.saturating_sub(1);
-            output.push(ch);
+            output.push(cur_path);
             continue;
         }
-        if predicate_depth > 0 && (ch.is_ascii_alphabetic() || ch == '_') {
-            let mut token = String::from(ch);
+        if predicate_depth > 0 && (cur_path.is_ascii_alphabetic() || cur_path == '_') {
+            let mut token = String::from(cur_path);
             while let Some((_, next)) = chars.peek().copied()
                 && (next.is_ascii_alphanumeric() || next == '_' || next == '-' || next == ':')
             {
@@ -2055,68 +2055,68 @@ fn qualifier_predicats_non_qualifies(expression: &str, prefixe: &str) -> String 
             let is_qualified =
                 token.contains(':') || chars.peek().is_some_and(|(_, next)| *next == '(');
             if !is_operator && !is_qualified {
-                output.push_str(prefixe);
+                output.push_str(path_prefix);
                 output.push(':');
             }
             output.push_str(&token);
         } else {
-            output.push(ch);
+            output.push(cur_path);
         }
     }
     output
 }
 
-fn retirer_predicats(path: &str) -> String {
+fn remove_predicates(path: &str) -> String {
     let mut output = String::with_capacity(path.len());
-    let mut profondeur = 0usize;
+    let mut depth = 0usize;
     for c in path.chars() {
         match c {
-            '[' => profondeur = profondeur.saturating_add(1),
-            ']' => profondeur = profondeur.saturating_sub(1),
-            _ if profondeur == 0 => output.push(c),
+            '[' => depth = depth.saturating_add(1),
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => output.push(c),
             _ => {}
         }
     }
     output
 }
 
-/// Garde de compilation : `Send + Sync`.
-const fn verifier_send_sync<T: Send + Sync>() {}
+/// Compilation guard: `Send + Sync`.
+const fn verify_send_sync<T: Send + Sync>() {}
 const _: () = {
-    verifier_send_sync::<ContexteTemplate<'static>>();
-    verifier_send_sync::<Effets>();
-    verifier_send_sync::<EffetEquipement>();
+    verify_send_sync::<TemplateContext<'static>>();
+    verify_send_sync::<Effects>();
+    verify_send_sync::<DeviceEffect>();
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
-    struct SchemaEquipements(Arc<ContexteYang>, Vec<String>);
+    struct DeviceSchemas(Arc<YangContext>, Vec<String>);
 
-    impl FournisseurSchemas for SchemaEquipements {
-        fn schema(&self, _equipement: &str) -> Option<Arc<ContexteYang>> {
+    impl SchemasProvider for DeviceSchemas {
+        fn schema(&self, _device: &str) -> Option<Arc<YangContext>> {
             Some(Arc::clone(&self.0))
         }
 
-        fn profil(&self, _equipement: &str) -> Option<String> {
+        fn profile(&self, _device: &str) -> Option<String> {
             None
         }
 
-        fn equipements(&self) -> Vec<String> {
+        fn devices(&self) -> Vec<String> {
             self.1.clone()
         }
     }
 
     struct Fixture {
-        arbre: ArbreDonnees,
-        instance: CheminDonnees,
-        schemas: Arc<dyn FournisseurSchemas>,
+        tree: DataTree,
+        instance: DataPath,
+        schemas: Arc<dyn SchemasProvider>,
     }
 
     fn fixture() -> Fixture {
-        let schema = compiler(&[
+        let schema = compile(&[
             r#"module svc { yang-version 1.1; namespace "urn:test:service"; prefix s;
                 list service { key name; leaf name { type string; }
                     list ep { key id; leaf id { type string; } } } }"#,
@@ -2124,28 +2124,28 @@ mod tests {
                 list item { key name; leaf name { type string; } leaf value { type string; } }
                 leaf-list label { type string; } leaf value { type string; } }"#,
         ]);
-        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
-        let instance = CheminDonnees::analyser("/svc:service[name='s1']");
+        let mut tree = DataTree::new(Arc::clone(&schema));
+        let instance = DataPath::parse("/svc:service[name='s1']");
         assert!(instance.is_ok());
         let Ok(instance) = instance else {
             return Fixture {
-                arbre,
-                instance: CheminDonnees::racine(),
-                schemas: Arc::new(SchemaEquipements(schema, vec!["r1".into()])),
+                tree,
+                instance: DataPath::root(),
+                schemas: Arc::new(DeviceSchemas(schema, vec!["r1".into()])),
             };
         };
         assert!(
-            arbre
-                .definir_texte(
-                    &CheminDonnees::analyser("/svc:service[name='s1']/name").unwrap_or_default(),
+            tree
+                .define_text(
+                    &DataPath::parse("/svc:service[name='s1']/name").unwrap_or_default(),
                     "s1"
                 )
                 .is_ok()
         );
         Fixture {
-            arbre,
+            tree,
             instance,
-            schemas: Arc::new(SchemaEquipements(schema, vec!["r1".into()])),
+            schemas: Arc::new(DeviceSchemas(schema, vec!["r1".into()])),
         }
     }
 
@@ -2153,49 +2153,49 @@ mod tests {
         let source = format!(
             r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" xmlns:n="urn:test:ncs" xmlns:d="urn:test:device"><devices xmlns="urn:test:ncs"><device><name>r1</name><config>{body}</config></device></devices></config-template>"#
         );
-        match Template::analyser("test.xml", &source) {
+        match Template::parse("test.xml", &source) {
             Ok(template) => template,
             Err(error) => panic!("template de test invalide: {error}"),
         }
     }
 
-    fn template_nom_equipement(value: &str) -> Template {
+    fn template_device_name(value: &str) -> Template {
         let source = format!(
             r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"><devices><device><name>{value}</name><config/></device></devices></config-template>"#
         );
-        match Template::analyser("test.xml", &source) {
+        match Template::parse("test.xml", &source) {
             Ok(template) => template,
             Err(error) => panic!("template de test invalide: {error}"),
         }
     }
 
-    fn appliquer(
+    fn apply(
         f: &Fixture,
         template: &Template,
-        configs: Option<&EtatEquipements>,
-    ) -> Result<Effets, ErreurTemplate> {
-        let mut contexte =
-            ContexteTemplate::nouveau(&f.arbre, f.instance.clone(), Arc::clone(&f.schemas));
+        configs: Option<&DevicesState>,
+    ) -> Result<Effects, TemplateError> {
+        let mut context =
+            TemplateContext::new(&f.tree, f.instance.clone(), Arc::clone(&f.schemas));
         if let Some(configs) = configs {
-            contexte = contexte.avec_configs(configs);
+            context = context.with_configs(configs);
         }
-        template.appliquer(&contexte)
+        template.apply(&context)
     }
 
-    fn compiler(modules: &[&str]) -> Arc<ContexteYang> {
-        let constructeur = modules
+    fn compile(modules: &[&str]) -> Arc<YangContext> {
+        let builder = modules
             .iter()
-            .try_fold(ConstructeurContexte::nouveau(), |constructeur, module| {
-                constructeur.ajouter_module_texte(module, FormatSource::Yang)
+            .try_fold(ContextBuilder::new(), |builder, module| {
+                builder.add_module_text(module, FormatSource::Yang)
             });
-        match constructeur.and_then(ConstructeurContexte::compiler) {
+        match builder.and_then(ContextBuilder::compile) {
             Ok(schema) => Arc::new(schema),
-            Err(erreur) => panic!("le schéma YANG de test doit compiler: {erreur}"),
+            Err(error) => panic!("le schéma YANG de test doit compiler: {error}"),
         }
     }
 
     #[test]
-    fn evaluation_pour_cinq_cents_equipements() {
+    fn evaluation_for_five_hundred_devices() {
         let modules = [
             r#"module ex-ncs {
                 yang-version 1.1;
@@ -2229,20 +2229,20 @@ mod tests {
                 }
             }
         }"#;
-        let vue_schema = compiler(&[modules[0], modules[1], service]);
-        let equipement_schema = Arc::clone(&vue_schema);
-        let mut donnees = ArbreDonnees::nouveau(vue_schema);
-        let service_instance = CheminDonnees::analyser("/ex-svc:serv[name='s1']/name");
+        let view_schema = compile(&[modules[0], modules[1], service]);
+        let device_schema = Arc::clone(&view_schema);
+        let mut data = DataTree::new(view_schema);
+        let service_instance = DataPath::parse("/ex-svc:serv[name='s1']/name");
         assert!(service_instance.is_ok());
-        if let Ok(chemin) = service_instance {
-            assert!(donnees.definir_texte(&chemin, "s1").is_ok());
+        if let Ok(path) = service_instance {
+            assert!(data.define_text(&path, "s1").is_ok());
         }
         for index in 0..500 {
-            let chemin =
-                CheminDonnees::analyser(&format!("/ex-ncs:devices/device[name='r{index:03}']"));
-            assert!(chemin.is_ok());
-            if let Ok(chemin) = chemin {
-                assert!(donnees.creer(&chemin).is_ok());
+            let path =
+                DataPath::parse(&format!("/ex-ncs:devices/device[name='r{index:03}']"));
+            assert!(path.is_ok());
+            if let Ok(path) = path {
+                assert!(data.create(&path).is_ok());
             }
         }
         let mut source = String::from(
@@ -2254,100 +2254,100 @@ mod tests {
             ));
         }
         source.push_str("</devices></config-template>");
-        let template = Template::analyser("test.xml", &source);
+        let template = Template::parse("test.xml", &source);
         assert!(template.is_ok(), "le template de test doit être lisible");
-        let instance = CheminDonnees::analyser("/ex-svc:serv[name='s1']");
+        let instance = DataPath::parse("/ex-svc:serv[name='s1']");
         assert!(instance.is_ok(), "le chemin d'instance doit être lisible");
         if let (Ok(template), Ok(instance)) = (template, instance) {
-            let noms = (0..500).map(|index| format!("r{index:03}")).collect();
-            let schemas: Arc<dyn FournisseurSchemas> =
-                Arc::new(SchemaEquipements(equipement_schema, noms));
-            let contexte = ContexteTemplate::nouveau(&donnees, instance, schemas);
-            let effets = template.appliquer(&contexte);
+            let names = (0..500).map(|index| format!("r{index:03}")).collect();
+            let schemas: Arc<dyn SchemasProvider> =
+                Arc::new(DeviceSchemas(device_schema, names));
+            let context = TemplateContext::new(&data, instance, schemas);
+            let effects = template.apply(&context);
             assert!(
-                effets.is_ok(),
-                "l'évaluation de 500 équipements doit réussir: {effets:?}"
+                effects.is_ok(),
+                "l'évaluation de 500 équipements doit réussir: {effects:?}"
             );
-            if let Ok(effets) = effets {
-                assert_eq!(effets.effets().len(), 500);
-                assert_eq!(effets.effets()[0].equipement, "r000");
-                assert_eq!(effets.effets()[499].equipement, "r499");
+            if let Ok(effects) = effects {
+                assert_eq!(effects.effects().len(), 500);
+                assert_eq!(effects.effects()[0].device, "r000");
+                assert_eq!(effects.effects()[499].device, "r499");
             }
         }
     }
 
     #[test]
-    fn cle_de_liste_ne_produit_pas_deffet_unitaire() {
+    fn list_key_produces_no_unit_effect() {
         let f = fixture();
         let t = template(r#"<item xmlns="urn:test:device"><name>x</name><value>v</value></item>"#);
-        let result = appliquer(&f, &t, None);
+        let result = apply(&f, &t, None);
         assert!(result.is_ok());
-        let effects = result.map(|e| e.effets().to_vec()).unwrap_or_default();
+        let effects = result.map(|e| e.effects().to_vec()).unwrap_or_default();
         assert_eq!(effects.len(), 2);
         assert!(
             effects
                 .iter()
-                .all(|e| !e.chemin.to_string().ends_with("/name"))
+                .all(|e| !e.path.to_string().ends_with("/name"))
         );
     }
 
     #[test]
-    fn namespace_inconnu_sans_prefixe_urn_est_refuse() {
+    fn namespace_unknown_without_urn_prefix_is_refused() {
         let f = fixture();
         let t = template(r#"<unknown xmlns="http://other.example/schema"/>"#);
-        let result = appliquer(&f, &t, None);
+        let result = apply(&f, &t, None);
         assert!(matches!(
             result,
-            Err(ErreurTemplate::EspaceDeNomsInconnu { .. })
+            Err(TemplateError::UnknownNamespace { .. })
         ));
     }
 
     #[test]
-    fn feuille_liste_nocreate_absente_nemet_rien_et_create_existant_echoue() {
+    fn leaf_list_nocreate_absent_not_emit_nothing_and_create_existing_fails() {
         let f = fixture();
         let nocreate = template(r#"<label xmlns="urn:test:device" tags="nocreate">x</label>"#);
-        let result = appliquer(&f, &nocreate, None);
+        let result = apply(&f, &nocreate, None);
         assert!(result.is_ok());
-        assert!(result.is_ok_and(|e| e.est_vide()));
+        assert!(result.is_ok_and(|e| e.is_empty()));
 
-        let mut config = ArbreDonnees::nouveau(Arc::clone(&compiler(&[
+        let mut config = DataTree::new(Arc::clone(&compile(&[
             r#"module dev { yang-version 1.1; namespace "urn:test:device"; prefix d; leaf-list label { type string; } }"#,
         ])));
-        let path = CheminDonnees::analyser("/dev:label[.='x']");
+        let path = DataPath::parse("/dev:label[.='x']");
         assert!(path.is_ok());
         if let Ok(path) = path {
-            assert!(config.definir_texte(&path, "x").is_ok());
+            assert!(config.define_text(&path, "x").is_ok());
         }
         let configs = BTreeMap::from([("r1".to_owned(), config)]);
         let create = template(r#"<label xmlns="urn:test:device" tags="create">x</label>"#);
-        let result = appliquer(&f, &create, Some(&configs));
+        let result = apply(&f, &create, Some(&configs));
         assert!(matches!(
             result,
-            Err(ErreurTemplate::CreationExistante { .. })
+            Err(TemplateError::ExistingCreation { .. })
         ));
     }
 
     #[test]
-    fn copy_tree_apres_set_root_garde_le_contexte_de_linstance() {
+    fn copy_tree_after_set_root_keeps_instance_context() {
         let mut f = fixture();
-        let path = CheminDonnees::analyser("/dev:value");
+        let path = DataPath::parse("/dev:value");
         assert!(path.is_ok());
         if let Ok(path) = path {
-            assert!(f.arbre.definir_texte(&path, "source").is_ok());
+            assert!(f.tree.define_text(&path, "source").is_ok());
         }
         let t = template("<?set-root-node {/}?><?copy-tree {/d:value}?>");
-        let result = appliquer(&f, &t, None);
+        let result = apply(&f, &t, None);
         assert!(result.is_ok());
-        assert_eq!(result.map(|e| e.effets().len()).unwrap_or_default(), 1);
+        assert_eq!(result.map(|e| e.effects().len()).unwrap_or_default(), 1);
     }
 
     #[test]
-    fn erreur_de_variable_du_nom_equipement_est_propagee() {
+    fn variable_error_of_device_name_is_propagated() {
         let f = fixture();
-        let t = template_nom_equipement("{$absente}");
-        let result = appliquer(&f, &t, None);
+        let t = template_device_name("{$absente}");
+        let result = apply(&f, &t, None);
         assert!(
-            matches!(result, Err(ErreurTemplate::VariableAbsente { nom, .. }) if nom == "absente")
+            matches!(result, Err(TemplateError::AbsentVariable { name, .. }) if name == "absente")
         );
     }
 }

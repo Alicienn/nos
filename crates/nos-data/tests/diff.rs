@@ -1,26 +1,26 @@
-//! Tests d'acceptation de `diff`, `appliquer`, `Difference::inverse`, `resume`, `chemins_touches` et
-//! `en_edition` (WP114T, contrat WP102).
+//! Acceptance tests of `diff`, `apply`, `Difference::inverse`, `summary`, `touched_paths` and
+//! `in_revision` (WP114T, contract WP102).
 //!
-//! Le module de test `t-donnees` / `t-aug` est inventé (même texte que WP112T). Notation :
-//! `i(n)` = `/t-donnees:racine/interface[nom='n']`, `r(k)` = `/t-donnees:racine/regle[seq='k']`,
-//! `g(n, v)` = `i(n)/groupes[.='v']`. Les tests qui attendent des changements comparent la liste
-//! complète de `changements()` (chemins, genres, valeurs, positions, ordre).
+//! The test module `t-data` / `t-aug` is invented (same text as
+//! WP112T). Notation: `i(n)` = `/t-data:root/interface[name='n']`, `r(k)` = `/t-data:root/rule[seq='k']`, `g(n, v)` = `i(n)/groups[.='v']`.
+//! The tests that expect changes compare the full list of
+//! `changes()` (paths, kinds, values, positions, order).
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_data::arbre::{ArbreDonnees, Position};
-use nos_data::chemin::{CheminDonnees, Predicat};
-use nos_data::diff::{Changement, Difference, GenreChangement, ResumeDifference, appliquer, diff};
-use nos_data::erreurs::ErreurDonnees;
-use nos_data::fusion::{
-    Edition, GenreOperation, Insertion, NoeudEdition, OperationParDefaut, Suppression,
-    appliquer_edition,
+use nos_data::tree::{DataTree, Position};
+use nos_data::path::{DataPath, Predicate};
+use nos_data::diff::{Change, Difference, ChangeKind, DiffSummary, apply, diff};
+use nos_data::errors::DataError;
+use nos_data::merge::{
+    Edition, OperationKind, Insertion, NodeEdition, DefaultOperation, Deletion,
+    apply_edition,
 };
-use nos_data::valeur::Valeur;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::value::DataValue;
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-const T_DONNEES: &str = r#"
+const T_DATA: &str = r#"
 module t-donnees {
   yang-version 1.1; namespace "urn:nos:test:donnees"; prefix td;
   identity type-if; identity ethernet { base type-if; } identity boucle { base type-if; }
@@ -72,16 +72,16 @@ module t-aug {
 }
 "#;
 
-const RACINE: &str = "/t-donnees:racine";
+const ROOT: &str = "/t-donnees:racine";
 
-/// Extraction qui fait échouer le test avec un message clair (les aides hors `#[test]` n'ont pas
-/// droit à `unwrap`).
-trait Attendu<T> {
-    fn attendu(self) -> T;
+/// Extraction that makes the test fail with a clear
+/// message (helpers outside `#[test]` may not use `unwrap`).
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: std::fmt::Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: std::fmt::Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -89,8 +89,8 @@ impl<T, E: std::fmt::Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-impl<T> Attendu<T> for Option<T> {
-    fn attendu(self) -> T {
+impl<T> Expected<T> for Option<T> {
+    fn expected(self) -> T {
         match self {
             Some(v) => v,
             None => panic!("valeur attendue, obtenu None"),
@@ -98,36 +98,36 @@ impl<T> Attendu<T> for Option<T> {
     }
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_DONNEES, FormatSource::Yang)
-            .attendu()
-            .ajouter_module_texte(T_AUG, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_DATA, FormatSource::Yang)
+            .expected()
+            .add_module_text(T_AUG, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn ctx_sans_aug() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx_without_augmented() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_DONNEES, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_DATA, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
 fn i(n: &str) -> String {
@@ -142,295 +142,295 @@ fn g(n: &str, v: &str) -> String {
     format!("{}/groupes[.='{v}']", i(n))
 }
 
-fn mtu_de(n: &str) -> String {
+fn mtu_of(n: &str) -> String {
     format!("{}/mtu", i(n))
 }
 
-fn desc_de(n: &str) -> String {
+fn desc_of(n: &str) -> String {
     format!("{}/description", i(n))
 }
 
-fn vide() -> ArbreDonnees {
-    ArbreDonnees::nouveau(ctx())
+fn empty() -> DataTree {
+    DataTree::new(ctx())
 }
 
-fn texte(a: &mut ArbreDonnees, chemin: &str, t: &str) {
-    a.definir_texte(&p(chemin), t).attendu();
+fn text(a: &mut DataTree, path: &str, t: &str) {
+    a.define_text(&p(path), t).expected();
 }
 
-fn creer(a: &mut ArbreDonnees, chemin: &str) {
-    a.creer(&p(chemin)).attendu();
+fn create(a: &mut DataTree, path: &str) {
+    a.create(&p(path)).expected();
 }
 
-/// Arbre dont les feuilles sont données par (chemin, texte), dans l'ordre.
-fn arb(items: &[(String, &str)]) -> ArbreDonnees {
-    let mut a = vide();
-    for (chemin, t) in items {
-        texte(&mut a, chemin, t);
+/// Tree whose leaves are given by (path, text), in order.
+fn tree_abbrev(items: &[(String, &str)]) -> DataTree {
+    let mut a = empty();
+    for (path, t) in items {
+        text(&mut a, path, t);
     }
     a
 }
 
-fn regles(ks: &[u32]) -> ArbreDonnees {
-    let mut a = vide();
+fn rules(ks: &[u32]) -> DataTree {
+    let mut a = empty();
     for k in ks {
-        creer(&mut a, &r(*k));
+        create(&mut a, &r(*k));
     }
     a
 }
 
-fn groupes(n: &str, vs: &[&str]) -> ArbreDonnees {
-    let mut a = vide();
-    creer(&mut a, &i(n));
+fn groups(n: &str, vs: &[&str]) -> DataTree {
+    let mut a = empty();
+    create(&mut a, &i(n));
     for v in vs {
-        texte(&mut a, &g(n, v), v);
+        text(&mut a, &g(n, v), v);
     }
     a
 }
 
-fn etiquettes(n: &str, vs: &[&str]) -> ArbreDonnees {
-    let mut a = vide();
-    creer(&mut a, &i(n));
+fn labels(n: &str, vs: &[&str]) -> DataTree {
+    let mut a = empty();
+    create(&mut a, &i(n));
     for v in vs {
-        texte(&mut a, &format!("{}/etiquettes[.='{v}']", i(n)), v);
+        text(&mut a, &format!("{}/etiquettes[.='{v}']", i(n)), v);
     }
     a
 }
 
-fn cles(k: u32) -> Predicat {
-    Predicat::Cles(vec![("seq".to_owned(), k.to_string())])
+fn keys(k: u32) -> Predicate {
+    Predicate::Keys(vec![("seq".to_owned(), k.to_string())])
 }
 
 fn pos_r(k: u32) -> Position {
-    Position::Avant(cles(k))
+    Position::Before(keys(k))
 }
 
 fn pos_g(v: &str) -> Position {
-    Position::Avant(Predicat::Valeur(v.to_owned()))
+    Position::Before(Predicate::DataValue(v.to_owned()))
 }
 
 fn ins(position: Position) -> Option<Insertion> {
     Some(Insertion { position })
 }
 
-fn u16v(x: u16) -> Option<Valeur> {
-    Some(Valeur::Uint16(x))
+fn u16v(x: u16) -> Option<DataValue> {
+    Some(DataValue::Uint16(x))
 }
 
-fn chaine(x: &str) -> Option<Valeur> {
-    Some(Valeur::Chaine(x.to_owned()))
+fn chain(x: &str) -> Option<DataValue> {
+    Some(DataValue::Chain(x.to_owned()))
 }
 
-fn enumeration(x: &str) -> Valeur {
-    Valeur::Enumeration(x.to_owned())
+fn enumeration(x: &str) -> DataValue {
+    DataValue::Enumeration(x.to_owned())
 }
 
 fn nd(
-    chemin: &str,
-    valeur: Option<Valeur>,
-    operation: Option<GenreOperation>,
+    path: &str,
+    value: Option<DataValue>,
+    operation: Option<OperationKind>,
     insertion: Option<Insertion>,
-    enfants: Vec<NoeudEdition>,
-) -> NoeudEdition {
-    NoeudEdition {
-        chemin: p(chemin),
-        valeur,
+    children: Vec<NodeEdition>,
+) -> NodeEdition {
+    NodeEdition {
+        path: p(path),
+        value,
         operation,
         insertion,
-        enfants,
+        children,
     }
 }
 
-fn cle_i(n: &str) -> NoeudEdition {
-    nd(&format!("{}/nom", i(n)), chaine(n), None, None, Vec::new())
+fn key_i(n: &str) -> NodeEdition {
+    nd(&format!("{}/nom", i(n)), chain(n), None, None, Vec::new())
 }
 
-fn cle_r(k: u32) -> NoeudEdition {
+fn key_r(k: u32) -> NodeEdition {
     nd(
         &format!("{}/seq", r(k)),
-        Some(Valeur::Uint32(k)),
+        Some(DataValue::Uint32(k)),
         None,
         None,
         Vec::new(),
     )
 }
 
-fn racine_edition(enfants: Vec<NoeudEdition>) -> Vec<NoeudEdition> {
-    vec![nd(RACINE, None, None, None, enfants)]
+fn root_edition(children: Vec<NodeEdition>) -> Vec<NodeEdition> {
+    vec![nd(ROOT, None, None, None, children)]
 }
 
-// --- Construction des changements attendus ---
+// --- Building the expected changes ---
 
-fn cree(b: &ArbreDonnees, chemin: &str, position: Option<Position>) -> Changement {
-    Changement {
-        chemin: p(chemin),
-        genre: GenreChangement::Cree {
-            contenu: b.sous_arbre(&p(chemin)).attendu(),
+fn created(b: &DataTree, path: &str, position: Option<Position>) -> Change {
+    Change {
+        path: p(path),
+        kind: ChangeKind::Created {
+            content: b.sub_tree(&p(path)).expected(),
             position,
         },
     }
 }
 
-fn supprime(a: &ArbreDonnees, chemin: &str, ancienne_position: Option<Position>) -> Changement {
-    Changement {
-        chemin: p(chemin),
-        genre: GenreChangement::Supprime {
-            ancien: a.sous_arbre(&p(chemin)).attendu(),
-            ancienne_position,
+fn deleted(a: &DataTree, path: &str, former_position: Option<Position>) -> Change {
+    Change {
+        path: p(path),
+        kind: ChangeKind::Deleted {
+            old: a.sub_tree(&p(path)).expected(),
+            former_position,
         },
     }
 }
 
-fn modifie(chemin: &str, avant: Valeur, apres: Valeur) -> Changement {
-    Changement {
-        chemin: p(chemin),
-        genre: GenreChangement::ValeurModifiee { avant, apres },
+fn modified(path: &str, prior: DataValue, after: DataValue) -> Change {
+    Change {
+        path: p(path),
+        kind: ChangeKind::ModifiedValue { prior, after },
     }
 }
 
-fn deplace(chemin: &str, avant: Position, apres: Position) -> Changement {
-    Changement {
-        chemin: p(chemin),
-        genre: GenreChangement::Deplace { avant, apres },
+fn moved(path: &str, prior: Position, after: Position) -> Change {
+    Change {
+        path: p(path),
+        kind: ChangeKind::Moved { prior, after },
     }
 }
 
-fn changements(a: &ArbreDonnees, b: &ArbreDonnees) -> Vec<Changement> {
-    diff(a, b).attendu().changements().to_vec()
+fn changes(a: &DataTree, b: &DataTree) -> Vec<Change> {
+    diff(a, b).expected().changes().to_vec()
 }
 
-fn chemins(d: &Difference) -> Vec<CheminDonnees> {
-    d.changements().iter().map(|c| c.chemin.clone()).collect()
+fn paths(d: &Difference) -> Vec<DataPath> {
+    d.changes().iter().map(|c| c.path.clone()).collect()
 }
 
-/// Valeurs de clé (ou de feuille) des enfants `nom` de `parent`, dans l'ordre de l'arbre.
-fn ordre(a: &ArbreDonnees, parent: &str, nom: &str) -> Vec<String> {
-    let Some(v) = a.obtenir(&p(parent)) else {
+/// Key (or leaf) values of the children `name` of `parent`, in tree order.
+fn order(a: &DataTree, parent: &str, name: &str) -> Vec<String> {
+    let Some(v) = a.obtain(&p(parent)) else {
         return Vec::new();
     };
-    v.enfants()
+    v.children()
         .iter()
-        .filter(|e| e.nom() == nom)
-        .map(|e| match e.etape().predicat {
-            Predicat::Cles(c) => c.into_iter().map(|(_, x)| x).collect::<Vec<_>>().join("/"),
-            Predicat::Valeur(s) => s,
-            Predicat::Aucun => String::new(),
+        .filter(|e| e.name() == name)
+        .map(|e| match e.step().predicate {
+            Predicate::Keys(c) => c.into_iter().map(|(_, x)| x).collect::<Vec<_>>().join("/"),
+            Predicate::DataValue(s) => s,
+            Predicate::NoneValue => String::new(),
         })
         .collect()
 }
 
-fn liste(xs: &[&str]) -> Vec<String> {
+fn list(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|x| (*x).to_owned()).collect()
 }
 
-fn egal(a: &ArbreDonnees, attendu: &ArbreDonnees) {
-    assert_eq!(a, attendu);
-    assert_eq!(a.taille(), attendu.taille());
+fn equal(a: &DataTree, expected: &DataTree) {
+    assert_eq!(a, expected);
+    assert_eq!(a.size(), expected.size());
 }
 
 // --- Situations (A, B) ---
 
-fn s02() -> (ArbreDonnees, ArbreDonnees) {
-    let a = arb(&[(desc_de("a"), "x")]);
+fn s02() -> (DataTree, DataTree) {
+    let a = tree_abbrev(&[(desc_of("a"), "x")]);
     let mut b = a.clone();
-    texte(&mut b, &mtu_de("a"), "1400");
+    text(&mut b, &mtu_of("a"), "1400");
     (a, b)
 }
 
-fn s04() -> (ArbreDonnees, ArbreDonnees) {
-    (arb(&[(mtu_de("a"), "1400")]), arb(&[(mtu_de("a"), "9000")]))
+fn s04() -> (DataTree, DataTree) {
+    (tree_abbrev(&[(mtu_of("a"), "1400")]), tree_abbrev(&[(mtu_of("a"), "9000")]))
 }
 
-fn s05() -> (ArbreDonnees, ArbreDonnees) {
-    let a = arb(&[(mtu_de("a"), "1400")]);
+fn s05() -> (DataTree, DataTree) {
+    let a = tree_abbrev(&[(mtu_of("a"), "1400")]);
     let mut b = a.clone();
-    texte(&mut b, &mtu_de("c"), "1500");
-    texte(&mut b, &desc_de("c"), "d");
+    text(&mut b, &mtu_of("c"), "1500");
+    text(&mut b, &desc_of("c"), "d");
     (a, b)
 }
 
-fn s09() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1, 2, 3, 4, 5]), regles(&[1, 3, 4, 2, 5]))
+fn s09() -> (DataTree, DataTree) {
+    (rules(&[1, 2, 3, 4, 5]), rules(&[1, 3, 4, 2, 5]))
 }
 
-fn s10a() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1, 2, 3, 4]), regles(&[4, 3, 2, 1]))
+fn s10a() -> (DataTree, DataTree) {
+    (rules(&[1, 2, 3, 4]), rules(&[4, 3, 2, 1]))
 }
 
-fn s10b() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1, 2, 3]), regles(&[3, 1, 2]))
+fn s10b() -> (DataTree, DataTree) {
+    (rules(&[1, 2, 3]), rules(&[3, 1, 2]))
 }
 
-fn s11() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1, 2, 3]), regles(&[2, 3, 1]))
+fn s11() -> (DataTree, DataTree) {
+    (rules(&[1, 2, 3]), rules(&[2, 3, 1]))
 }
 
-fn s12a() -> (ArbreDonnees, ArbreDonnees) {
+fn s12a() -> (DataTree, DataTree) {
     (
-        groupes("a", &["x", "y", "z"]),
-        groupes("a", &["z", "x", "y"]),
+        groups("a", &["x", "y", "z"]),
+        groups("a", &["z", "x", "y"]),
     )
 }
 
-fn s12b() -> (ArbreDonnees, ArbreDonnees) {
-    (groupes("a", &["x", "y"]), groupes("a", &["x", "w", "y"]))
+fn s12b() -> (DataTree, DataTree) {
+    (groups("a", &["x", "y"]), groups("a", &["x", "w", "y"]))
 }
 
-fn s13a() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1, 3]), regles(&[1, 2, 3]))
+fn s13a() -> (DataTree, DataTree) {
+    (rules(&[1, 3]), rules(&[1, 2, 3]))
 }
 
-fn s13b() -> (ArbreDonnees, ArbreDonnees) {
-    (regles(&[1]), regles(&[1, 2]))
+fn s13b() -> (DataTree, DataTree) {
+    (rules(&[1]), rules(&[1, 2]))
 }
 
-fn s14() -> (ArbreDonnees, ArbreDonnees) {
-    (etiquettes("a", &["a", "b"]), etiquettes("a", &["b", "c"]))
+fn s14() -> (DataTree, DataTree) {
+    (labels("a", &["a", "b"]), labels("a", &["b", "c"]))
 }
 
-fn s15a() -> (ArbreDonnees, ArbreDonnees) {
-    let mut a = vide();
-    creer(&mut a, &i("a"));
+fn s15a() -> (DataTree, DataTree) {
+    let mut a = empty();
+    create(&mut a, &i("a"));
     let mut b = a.clone();
-    creer(&mut b, &format!("{}/surveillance", i("a")));
+    create(&mut b, &format!("{}/surveillance", i("a")));
     (a, b)
 }
 
-fn s15b() -> (ArbreDonnees, ArbreDonnees) {
-    let mut a = vide();
-    creer(&mut a, &i("a"));
+fn s15b() -> (DataTree, DataTree) {
+    let mut a = empty();
+    create(&mut a, &i("a"));
     let mut b = a.clone();
-    texte(&mut b, &format!("{}/surveillance/seuil", i("a")), "5");
+    text(&mut b, &format!("{}/surveillance/seuil", i("a")), "5");
     (a, b)
 }
 
-fn s16() -> (ArbreDonnees, ArbreDonnees) {
+fn s16() -> (DataTree, DataTree) {
     (
-        arb(&[(format!("{}/vlan", i("a")), "10")]),
-        arb(&[
+        tree_abbrev(&[(format!("{}/vlan", i("a")), "10")]),
+        tree_abbrev(&[
             (format!("{}/vlans[.='20']", i("a")), "20"),
             (format!("{}/vlans[.='30']", i("a")), "30"),
         ]),
     )
 }
 
-fn s17() -> (ArbreDonnees, ArbreDonnees) {
-    let mut a = regles(&[1, 2, 3]);
-    texte(&mut a, &format!("{RACINE}/nom-hote"), "alpha");
-    texte(&mut a, &desc_de("a"), "d");
-    texte(&mut a, &mtu_de("a"), "1400");
-    texte(&mut a, &mtu_de("b"), "1500");
-    let mut b = regles(&[2, 3, 1]);
-    texte(&mut b, &format!("{RACINE}/nom-hote"), "beta");
-    texte(&mut b, &desc_de("a"), "d");
-    texte(&mut b, &mtu_de("a"), "9000");
-    texte(&mut b, &format!("{}/t-aug:cout", i("a")), "7");
-    texte(&mut b, &mtu_de("c"), "1600");
+fn s17() -> (DataTree, DataTree) {
+    let mut a = rules(&[1, 2, 3]);
+    text(&mut a, &format!("{ROOT}/nom-hote"), "alpha");
+    text(&mut a, &desc_of("a"), "d");
+    text(&mut a, &mtu_of("a"), "1400");
+    text(&mut a, &mtu_of("b"), "1500");
+    let mut b = rules(&[2, 3, 1]);
+    text(&mut b, &format!("{ROOT}/nom-hote"), "beta");
+    text(&mut b, &desc_of("a"), "d");
+    text(&mut b, &mtu_of("a"), "9000");
+    text(&mut b, &format!("{}/t-aug:cout", i("a")), "7");
+    text(&mut b, &mtu_of("c"), "1600");
     (a, b)
 }
 
-/// Les situations de D02 à D17, dans les deux sens.
-fn paires() -> Vec<(ArbreDonnees, ArbreDonnees)> {
+/// The situations D02 to D17, in both directions.
+fn pairs() -> Vec<(DataTree, DataTree)> {
     let mut v = vec![
         s02(),
         s04(),
@@ -449,223 +449,223 @@ fn paires() -> Vec<(ArbreDonnees, ArbreDonnees)> {
         s16(),
         s17(),
     ];
-    let inverses: Vec<(ArbreDonnees, ArbreDonnees)> =
+    let inverse_items: Vec<(DataTree, DataTree)> =
         v.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
-    v.extend(inverses);
+    v.extend(inverse_items);
     v
 }
 
-/// Arbre avec trois interfaces, des listes de feuilles et des règles ; `inverse` change l'ordre
-/// d'insertion des listes `ordered-by system`.
-fn gros(inverse: bool) -> ArbreDonnees {
-    let mut a = vide();
-    let mut noms = ["a", "b", "c"];
-    let mut etiq = ["x", "y"];
+/// Tree with three interfaces, leaf-lists and rules;
+/// `inverse` changes the insertion order of the lists `ordered-by system`.
+fn bulk(inverse: bool) -> DataTree {
+    let mut a = empty();
+    let mut names = ["a", "b", "c"];
+    let mut tag = ["x", "y"];
     if inverse {
-        noms.reverse();
-        etiq.reverse();
+        names.reverse();
+        tag.reverse();
     }
-    for n in noms {
-        texte(&mut a, &mtu_de(n), "1400");
+    for n in names {
+        text(&mut a, &mtu_of(n), "1400");
     }
-    for e in etiq {
-        texte(&mut a, &format!("{}/etiquettes[.='{e}']", i("b")), e);
+    for e in tag {
+        text(&mut a, &format!("{}/etiquettes[.='{e}']", i("b")), e);
     }
     for k in [3, 1, 2] {
-        creer(&mut a, &r(k));
+        create(&mut a, &r(k));
     }
     a
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d01_identiques() {
-    let a = gros(false);
-    let d = diff(&a, &a).attendu();
-    assert!(d.est_vide());
-    assert!(d.changements().is_empty());
-    let a2 = gros(true);
+fn d01_identical() {
+    let a = bulk(false);
+    let d = diff(&a, &a).expected();
+    assert!(d.is_empty());
+    assert!(d.changes().is_empty());
+    let a2 = bulk(true);
     assert_eq!(a, a2);
-    let d = diff(&a, &a2).attendu();
-    assert!(d.est_vide());
-    assert!(d.changements().is_empty());
-    assert!(diff(&vide(), &vide()).attendu().est_vide());
+    let d = diff(&a, &a2).expected();
+    assert!(d.is_empty());
+    assert!(d.changes().is_empty());
+    assert!(diff(&empty(), &empty()).expected().is_empty());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d02_feuille_creee() {
+fn d02_leaf_created() {
     let (a, b) = s02();
-    assert_eq!(changements(&a, &b), vec![cree(&b, &mtu_de("a"), None)]);
+    assert_eq!(changes(&a, &b), vec![created(&b, &mtu_of("a"), None)]);
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d03_feuille_supprimee() {
+fn d03_leaf_deleted() {
     let (b, a) = s02();
-    assert_eq!(changements(&a, &b), vec![supprime(&a, &mtu_de("a"), None)]);
-    let c = changements(&a, &b);
-    match &c[0].genre {
-        GenreChangement::Supprime { ancien, .. } => {
-            assert_eq!(ancien.vue().valeur(), Some(&Valeur::Uint16(1400)));
+    assert_eq!(changes(&a, &b), vec![deleted(&a, &mtu_of("a"), None)]);
+    let c = changes(&a, &b);
+    match &c[0].kind {
+        ChangeKind::Deleted { old, .. } => {
+            assert_eq!(old.view().value(), Some(&DataValue::Uint16(1400)));
         }
-        autre => panic!("Supprime attendu, obtenu {autre:?}"),
+        other => panic!("Supprime attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d04_valeur_modifiee() {
+fn d04_value_modified() {
     let (a, b) = s04();
     assert_eq!(
-        changements(&a, &b),
-        vec![modifie(
-            &mtu_de("a"),
-            Valeur::Uint16(1400),
-            Valeur::Uint16(9000)
+        changes(&a, &b),
+        vec![modified(
+            &mtu_of("a"),
+            DataValue::Uint16(1400),
+            DataValue::Uint16(9000)
         )]
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d05_sous_arbre_cree_un_changement() {
+fn d05_sub_tree_created_change() {
     let (a, b) = s05();
-    let c = changements(&a, &b);
-    assert_eq!(c, vec![cree(&b, &i("c"), None)]);
-    match &c[0].genre {
-        GenreChangement::Cree { contenu, position } => {
+    let c = changes(&a, &b);
+    assert_eq!(c, vec![created(&b, &i("c"), None)]);
+    match &c[0].kind {
+        ChangeKind::Created { content, position } => {
             // entrée, clé, mtu, description
-            assert_eq!(contenu.taille(), 4);
+            assert_eq!(content.size(), 4);
             assert_eq!(*position, None);
         }
-        autre => panic!("Cree attendu, obtenu {autre:?}"),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d06_sous_arbre_supprime_un_changement() {
+fn d06_sub_tree_deleted_change() {
     let (b, a) = s05();
-    let c = changements(&a, &b);
-    assert_eq!(c, vec![supprime(&a, &i("c"), None)]);
-    match &c[0].genre {
-        GenreChangement::Supprime {
-            ancien,
-            ancienne_position,
+    let c = changes(&a, &b);
+    assert_eq!(c, vec![deleted(&a, &i("c"), None)]);
+    match &c[0].kind {
+        ChangeKind::Deleted {
+            old,
+            former_position,
         } => {
-            assert_eq!(ancien.taille(), 4);
-            assert_eq!(*ancienne_position, None);
+            assert_eq!(old.size(), 4);
+            assert_eq!(*former_position, None);
         }
-        autre => panic!("Supprime attendu, obtenu {autre:?}"),
+        other => panic!("Supprime attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: RFC7950-9.1-MUST-2
 #[test]
-fn d07_canonique_egal() {
-    let a = arb(&[(mtu_de("a"), "+1400")]);
-    let b = arb(&[(mtu_de("a"), "1400")]);
+fn d07_canonical_equal() {
+    let a = tree_abbrev(&[(mtu_of("a"), "+1400")]);
+    let b = tree_abbrev(&[(mtu_of("a"), "1400")]);
     assert_eq!(a, b);
-    assert!(diff(&a, &b).attendu().est_vide());
-    assert!(diff(&b, &a).attendu().est_vide());
+    assert!(diff(&a, &b).expected().is_empty());
+    assert!(diff(&b, &a).expected().is_empty());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d08_ordre_systeme_ignore() {
-    let a = arb(&[
-        (mtu_de("b"), "1500"),
-        (mtu_de("a"), "1400"),
-        (mtu_de("c"), "1600"),
+fn d08_system_order_ignored() {
+    let a = tree_abbrev(&[
+        (mtu_of("b"), "1500"),
+        (mtu_of("a"), "1400"),
+        (mtu_of("c"), "1600"),
     ]);
-    let b = arb(&[
-        (mtu_de("a"), "1400"),
-        (mtu_de("b"), "1500"),
-        (mtu_de("c"), "1600"),
+    let b = tree_abbrev(&[
+        (mtu_of("a"), "1400"),
+        (mtu_of("b"), "1500"),
+        (mtu_of("c"), "1600"),
     ]);
     assert_eq!(a, b);
-    assert!(diff(&a, &b).attendu().changements().is_empty());
-    assert!(diff(&b, &a).attendu().changements().is_empty());
+    assert!(diff(&a, &b).expected().changes().is_empty());
+    assert!(diff(&b, &a).expected().changes().is_empty());
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d09_deplacement_unique() {
+fn d09_move_unique() {
     let (a, b) = s09();
     assert_eq!(
-        changements(&a, &b),
-        vec![deplace(&r(2), pos_r(3), pos_r(5))]
+        changes(&a, &b),
+        vec![moved(&r(2), pos_r(3), pos_r(5))]
     );
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d10_deplacements_minimaux() {
-    // Départage : la sous-suite commune {1} est la plus petite pour l'ordre de `Valeur`.
+fn d10_moves_minimal() {
+    // Tie-break: the common subsequence {1} is the smallest for the order of `DataValue`.
     let (a, b) = s10a();
     assert_eq!(
-        changements(&a, &b),
+        changes(&a, &b),
         vec![
-            deplace(&r(4), Position::Dernier, pos_r(3)),
-            deplace(&r(3), pos_r(4), pos_r(2)),
-            deplace(&r(2), pos_r(3), pos_r(1)),
+            moved(&r(4), Position::Last, pos_r(3)),
+            moved(&r(3), pos_r(4), pos_r(2)),
+            moved(&r(2), pos_r(3), pos_r(1)),
         ]
     );
     let (a, b) = s10b();
     assert_eq!(
-        changements(&a, &b),
-        vec![deplace(&r(3), Position::Dernier, pos_r(1))]
+        changes(&a, &b),
+        vec![moved(&r(3), Position::Last, pos_r(1))]
     );
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d11_deplacement_en_dernier() {
+fn d11_move_last() {
     let (a, b) = s11();
     assert_eq!(
-        changements(&a, &b),
-        vec![deplace(&r(1), pos_r(2), Position::Dernier)]
+        changes(&a, &b),
+        vec![moved(&r(1), pos_r(2), Position::Last)]
     );
 }
 
 // exigence: RFC7950-7.7.9-MUST-1
 #[test]
-fn d12_liste_feuilles_utilisateur() {
+fn d12_user_list_leaves() {
     let (a, b) = s12a();
     assert_eq!(
-        changements(&a, &b),
-        vec![deplace(&g("a", "z"), Position::Dernier, pos_g("x"))]
+        changes(&a, &b),
+        vec![moved(&g("a", "z"), Position::Last, pos_g("x"))]
     );
     let (a, b) = s12b();
     assert_eq!(
-        changements(&a, &b),
-        vec![cree(&b, &g("a", "w"), Some(pos_g("y")))]
+        changes(&a, &b),
+        vec![created(&b, &g("a", "w"), Some(pos_g("y")))]
     );
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d13_creation_dans_liste_utilisateur() {
+fn d13_creation_in_user_list() {
     let (a, b) = s13a();
-    assert_eq!(changements(&a, &b), vec![cree(&b, &r(2), Some(pos_r(3)))]);
+    assert_eq!(changes(&a, &b), vec![created(&b, &r(2), Some(pos_r(3)))]);
     let (a, b) = s13b();
     assert_eq!(
-        changements(&a, &b),
-        vec![cree(&b, &r(2), Some(Position::Dernier))]
+        changes(&a, &b),
+        vec![created(&b, &r(2), Some(Position::Last))]
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d14_liste_feuilles_systeme() {
+fn d14_system_list_leaves() {
     let (a, b) = s14();
-    let etiquette = |v: &str| format!("{}/etiquettes[.='{v}']", i("a"));
+    let label = |v: &str| format!("{}/etiquettes[.='{v}']", i("a"));
     assert_eq!(
-        changements(&a, &b),
+        changes(&a, &b),
         vec![
-            supprime(&a, &etiquette("a"), None),
-            cree(&b, &etiquette("c"), None),
+            deleted(&a, &label("a"), None),
+            created(&b, &label("c"), None),
         ]
     );
 }
@@ -673,404 +673,404 @@ fn d14_liste_feuilles_systeme() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn d15_presence() {
-    let surveillance = format!("{}/surveillance", i("a"));
+    let watch = format!("{}/surveillance", i("a"));
     let (a, b) = s15a();
-    let c = changements(&a, &b);
-    assert_eq!(c, vec![cree(&b, &surveillance, None)]);
-    match &c[0].genre {
-        GenreChangement::Cree { contenu, .. } => assert_eq!(contenu.taille(), 1),
-        autre => panic!("Cree attendu, obtenu {autre:?}"),
+    let c = changes(&a, &b);
+    assert_eq!(c, vec![created(&b, &watch, None)]);
+    match &c[0].kind {
+        ChangeKind::Created { content, .. } => assert_eq!(content.size(), 1),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
     let (a, b) = s15b();
-    let c = changements(&a, &b);
-    assert_eq!(c, vec![cree(&b, &surveillance, None)]);
-    match &c[0].genre {
-        GenreChangement::Cree { contenu, .. } => {
-            assert_eq!(contenu.taille(), 2);
-            let noms: Vec<&str> = contenu.vue().enfants().iter().map(|e| e.nom()).collect();
-            assert_eq!(noms, vec!["seuil"]);
+    let c = changes(&a, &b);
+    assert_eq!(c, vec![created(&b, &watch, None)]);
+    match &c[0].kind {
+        ChangeKind::Created { content, .. } => {
+            assert_eq!(content.size(), 2);
+            let names: Vec<&str> = content.view().children().iter().map(|e| e.name()).collect();
+            assert_eq!(names, vec!["seuil"]);
         }
-        autre => panic!("Cree attendu, obtenu {autre:?}"),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
 }
 
 // exigence: RFC7950-8.1-MUST-8
 #[test]
-fn d16_choix_bascule() {
+fn d16_choice_toggle() {
     let (a, b) = s16();
     let vlans = |v: &str| format!("{}/vlans[.='{v}']", i("a"));
-    // Ordre du schéma (`vlan` avant `vlans`), entrées de la liste système triées.
+    // Schema order (`vlan` before `vlans`), entries of the system list sorted.
     assert_eq!(
-        changements(&a, &b),
+        changes(&a, &b),
         vec![
-            supprime(&a, &format!("{}/vlan", i("a")), None),
-            cree(&b, &vlans("20"), None),
-            cree(&b, &vlans("30"), None),
+            deleted(&a, &format!("{}/vlan", i("a")), None),
+            created(&b, &vlans("20"), None),
+            created(&b, &vlans("30"), None),
         ]
     );
-    // Dans l'autre sens : mêmes changements, quel que soit leur ordre.
-    let inverse = changements(&b, &a);
+    // In the other direction: same changes, whatever their order.
+    let inverse = changes(&b, &a);
     assert_eq!(inverse.len(), 3);
-    for attendu in [
-        supprime(&b, &vlans("20"), None),
-        supprime(&b, &vlans("30"), None),
-        cree(&a, &format!("{}/vlan", i("a")), None),
+    for expected in [
+        deleted(&b, &vlans("20"), None),
+        deleted(&b, &vlans("30"), None),
+        created(&a, &format!("{}/vlan", i("a")), None),
     ] {
-        assert!(inverse.contains(&attendu), "manque {attendu:?}");
+        assert!(inverse.contains(&expected), "manque {expected:?}");
     }
 }
 
-fn changements_d17(a: &ArbreDonnees, b: &ArbreDonnees) -> Vec<Changement> {
+fn changes_d17(a: &DataTree, b: &DataTree) -> Vec<Change> {
     vec![
-        modifie(
-            &format!("{RACINE}/nom-hote"),
-            Valeur::Chaine("alpha".to_owned()),
-            Valeur::Chaine("beta".to_owned()),
+        modified(
+            &format!("{ROOT}/nom-hote"),
+            DataValue::Chain("alpha".to_owned()),
+            DataValue::Chain("beta".to_owned()),
         ),
-        modifie(&mtu_de("a"), Valeur::Uint16(1400), Valeur::Uint16(9000)),
-        cree(b, &format!("{}/t-aug:cout", i("a")), None),
-        supprime(a, &i("b"), None),
-        cree(b, &i("c"), None),
-        deplace(&r(1), pos_r(2), Position::Dernier),
+        modified(&mtu_of("a"), DataValue::Uint16(1400), DataValue::Uint16(9000)),
+        created(b, &format!("{}/t-aug:cout", i("a")), None),
+        deleted(a, &i("b"), None),
+        created(b, &i("c"), None),
+        moved(&r(1), pos_r(2), Position::Last),
     ]
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d17_ordre_des_changements() {
+fn d17_order_changes() {
     let (a, b) = s17();
-    // Préfixe de l'union : `nom-hote`, puis les interfaces triées (a : ses feuilles dans l'ordre du
-    // schéma, l'augment ensuite ; b supprimée ; c créée), puis les règles.
-    assert_eq!(changements(&a, &b), changements_d17(&a, &b));
+    // Prefix of the union: `name-host`, then the interfaces sorted (a: its leaves in
+    // schema order, the augment after; b removed; c created), then the rules.
+    assert_eq!(changes(&a, &b), changes_d17(&a, &b));
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
 fn d18_inverse() {
-    for (a, b) in paires() {
-        let d = diff(&a, &b).attendu();
-        let di = diff(&b, &a).attendu();
+    for (a, b) in pairs() {
+        let d = diff(&a, &b).expected();
+        let di = diff(&b, &a).expected();
         assert_eq!(d.inverse(), di);
         assert_eq!(di.inverse(), d);
         assert_eq!(d.inverse().inverse(), d);
-        let (rd, ri) = (d.resume(), di.resume());
-        assert_eq!(rd.crees, ri.supprimes);
-        assert_eq!(rd.supprimes, ri.crees);
+        let (rd, ri) = (d.summary(), di.summary());
+        assert_eq!(rd.created_items, ri.deleted_items);
+        assert_eq!(rd.deleted_items, ri.created_items);
         assert_eq!(rd.modifies, ri.modifies);
-        assert_eq!(rd.deplaces, ri.deplaces);
+        assert_eq!(rd.moved, ri.moved);
     }
-    // Les positions sont échangées, pas oubliées.
+    // The positions are swapped, not forgotten.
     let (a, b) = s09();
-    let inverse = diff(&a, &b).attendu().inverse();
+    let inverse = diff(&a, &b).expected().inverse();
     assert_eq!(
-        inverse.changements().to_vec(),
-        vec![deplace(&r(2), pos_r(5), pos_r(3))]
+        inverse.changes().to_vec(),
+        vec![moved(&r(2), pos_r(5), pos_r(3))]
     );
     let (a, b) = s13a();
-    let inverse = diff(&a, &b).attendu().inverse();
+    let inverse = diff(&a, &b).expected().inverse();
     assert_eq!(
-        inverse.changements().to_vec(),
-        vec![supprime(&b, &r(2), Some(pos_r(3)))]
+        inverse.changes().to_vec(),
+        vec![deleted(&b, &r(2), Some(pos_r(3)))]
     );
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn d19_appliquer() {
-    for (a, b) in paires() {
-        let d = diff(&a, &b).attendu();
+fn d19_apply() {
+    for (a, b) in pairs() {
+        let d = diff(&a, &b).expected();
         let mut c = a.clone();
-        appliquer(&mut c, &d).attendu();
-        egal(&c, &b);
+        apply(&mut c, &d).expected();
+        equal(&c, &b);
         assert_eq!(c, b);
     }
 }
 
-fn conflit(c: &mut ArbreDonnees, d: &Difference, chemin: &str) {
-    let avant = c.clone();
-    let err = match appliquer(c, d) {
+fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
+    let prior = c.clone();
+    let err = match apply(c, d) {
         Ok(()) => panic!("un conflit était attendu"),
         Err(e) => e,
     };
-    assert_eq!(err.etiquette_netconf(), "operation-failed");
+    assert_eq!(err.netconf_label(), "operation-failed");
     match err {
-        ErreurDonnees::Conflit { chemin: ch, raison } => {
-            assert_eq!(ch, p(chemin));
-            assert!(!raison.is_empty());
+        DataError::Conflict { path: cur_path, reason } => {
+            assert_eq!(cur_path, p(path));
+            assert!(!reason.is_empty());
         }
-        autre => panic!("Conflit attendu, obtenu {autre:?}"),
+        other => panic!("Conflit attendu, obtenu {other:?}"),
     }
-    egal(c, &avant);
+    equal(c, &prior);
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d20_appliquer_conflit() {
-    // La valeur `avant` diffère.
+fn d20_apply_conflict() {
+    // The value `prior` differs.
     let (a, b) = s04();
-    let d = diff(&a, &b).attendu();
-    let mut c = arb(&[(mtu_de("a"), "1500")]);
-    conflit(&mut c, &d, &mtu_de("a"));
-    // Le nœud à créer existe déjà.
-    let a = arb(&[(mtu_de("a"), "1400")]);
+    let d = diff(&a, &b).expected();
+    let mut c = tree_abbrev(&[(mtu_of("a"), "1500")]);
+    conflict(&mut c, &d, &mtu_of("a"));
+    // The node to create already exists.
+    let a = tree_abbrev(&[(mtu_of("a"), "1400")]);
     let mut b = a.clone();
-    texte(&mut b, &mtu_de("c"), "1600");
-    let d = diff(&a, &b).attendu();
+    text(&mut b, &mtu_of("c"), "1600");
+    let d = diff(&a, &b).expected();
     let mut c = a.clone();
-    texte(&mut c, &mtu_de("c"), "1700");
-    conflit(&mut c, &d, &i("c"));
-    // Le nœud à supprimer manque.
-    let a = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1500")]);
-    let b = arb(&[(mtu_de("a"), "1400")]);
-    let d = diff(&a, &b).attendu();
+    text(&mut c, &mtu_of("c"), "1700");
+    conflict(&mut c, &d, &i("c"));
+    // The node to delete is missing.
+    let a = tree_abbrev(&[(mtu_of("a"), "1400"), (mtu_of("b"), "1500")]);
+    let b = tree_abbrev(&[(mtu_of("a"), "1400")]);
+    let d = diff(&a, &b).expected();
     let mut c = b.clone();
-    conflit(&mut c, &d, &i("b"));
-    // Le nœud à supprimer existe mais son contenu diffère.
-    let mut c = arb(&[(mtu_de("a"), "1400"), (mtu_de("b"), "1450")]);
-    conflit(&mut c, &d, &i("b"));
-    assert_eq!(c.taille(), 7);
-    assert!(c.obtenir(&p(&i("b"))).is_some());
+    conflict(&mut c, &d, &i("b"));
+    // The node to delete exists but its content differs.
+    let mut c = tree_abbrev(&[(mtu_of("a"), "1400"), (mtu_of("b"), "1450")]);
+    conflict(&mut c, &d, &i("b"));
+    assert_eq!(c.size(), 7);
+    assert!(c.obtain(&p(&i("b"))).is_some());
 }
 
-fn edition_d17(suppression: Suppression) -> Vec<NoeudEdition> {
-    let entree_a = nd(
+fn edition_d17(deletion: Deletion) -> Vec<NodeEdition> {
+    let entry_a = nd(
         &i("a"),
         None,
         None,
         None,
         vec![
-            cle_i("a"),
-            nd(&mtu_de("a"), u16v(9000), None, None, Vec::new()),
+            key_i("a"),
+            nd(&mtu_of("a"), u16v(9000), None, None, Vec::new()),
             nd(
                 &format!("{}/t-aug:cout", i("a")),
-                Some(Valeur::Uint32(7)),
+                Some(DataValue::Uint32(7)),
                 None,
                 None,
                 Vec::new(),
             ),
         ],
     );
-    let entree_b = nd(
+    let entry_b = nd(
         &i("b"),
         None,
-        Some(GenreOperation::from(suppression)),
+        Some(OperationKind::from(deletion)),
         None,
-        vec![cle_i("b")],
+        vec![key_i("b")],
     );
-    let entree_c = nd(
+    let entry_c = nd(
         &i("c"),
         None,
         None,
         None,
         vec![
-            cle_i("c"),
-            nd(&mtu_de("c"), u16v(1600), None, None, Vec::new()),
+            key_i("c"),
+            nd(&mtu_of("c"), u16v(1600), None, None, Vec::new()),
         ],
     );
-    let regle_1 = nd(&r(1), None, None, ins(Position::Dernier), vec![cle_r(1)]);
-    racine_edition(vec![
+    let rule_1 = nd(&r(1), None, None, ins(Position::Last), vec![key_r(1)]);
+    root_edition(vec![
         nd(
-            &format!("{RACINE}/nom-hote"),
-            chaine("beta"),
+            &format!("{ROOT}/nom-hote"),
+            chain("beta"),
             None,
             None,
             Vec::new(),
         ),
-        entree_a,
-        entree_b,
-        entree_c,
-        regle_1,
+        entry_a,
+        entry_b,
+        entry_c,
+        rule_1,
     ])
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn d21_en_edition_forme() {
+fn d21_edition_form() {
     let (a, b) = s17();
-    let d = diff(&a, &b).attendu();
-    let e = d.en_edition(Suppression::Delete);
-    assert_eq!(e.racines, edition_d17(Suppression::Delete));
-    let e = d.en_edition(Suppression::Remove);
-    assert_eq!(e.racines, edition_d17(Suppression::Remove));
-    // L'édition envoyée produit exactement B.
-    for s in [Suppression::Delete, Suppression::Remove] {
+    let d = diff(&a, &b).expected();
+    let e = d.in_revision(Deletion::Delete);
+    assert_eq!(e.roots, edition_d17(Deletion::Delete));
+    let e = d.in_revision(Deletion::Remove);
+    assert_eq!(e.roots, edition_d17(Deletion::Remove));
+    // The edit sent produces exactly B.
+    for s in [Deletion::Delete, Deletion::Remove] {
         let mut c = a.clone();
-        appliquer_edition(&mut c, &d.en_edition(s), OperationParDefaut::Fusion).attendu();
-        egal(&c, &b);
+        apply_edition(&mut c, &d.in_revision(s), DefaultOperation::Merge).expected();
+        equal(&c, &b);
     }
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d22_en_edition_ordre_inverse() {
+fn d22_edition_reverse_order() {
     let (a, b) = s10a();
-    let d = diff(&a, &b).attendu();
-    let e = d.en_edition(Suppression::Delete);
-    let entree = |k: u32, suivant: u32| nd(&r(k), None, None, ins(pos_r(suivant)), vec![cle_r(k)]);
-    // Ordre inverse de B (4, 3, 2, 1) : 2, 3, 4 ; chacune avant l'entrée qui la suit dans B.
+    let d = diff(&a, &b).expected();
+    let e = d.in_revision(Deletion::Delete);
+    let entry = |k: u32, next: u32| nd(&r(k), None, None, ins(pos_r(next)), vec![key_r(k)]);
+    // Reverse order of B (4, 3, 2, 1): 2, 3, 4; each before the entry that follows it in B.
     assert_eq!(
-        e.racines,
-        racine_edition(vec![entree(2, 1), entree(3, 2), entree(4, 3)])
+        e.roots,
+        root_edition(vec![entry(2, 1), entry(3, 2), entry(4, 3)])
     );
     let mut c = a.clone();
-    appliquer_edition(&mut c, &e, OperationParDefaut::Fusion).attendu();
-    egal(&c, &b);
-    assert_eq!(ordre(&c, RACINE, "regle"), liste(&["4", "3", "2", "1"]));
-    // Une entrée déplacée en dernier porte `last`.
+    apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
+    equal(&c, &b);
+    assert_eq!(order(&c, ROOT, "regle"), list(&["4", "3", "2", "1"]));
+    // An entry moved to last carries `last`.
     let (a, b) = s11();
-    let e = diff(&a, &b).attendu().en_edition(Suppression::Delete);
+    let e = diff(&a, &b).expected().in_revision(Deletion::Delete);
     assert_eq!(
-        e.racines,
-        racine_edition(vec![nd(
+        e.roots,
+        root_edition(vec![nd(
             &r(1),
             None,
             None,
-            ins(Position::Dernier),
-            vec![cle_r(1)]
+            ins(Position::Last),
+            vec![key_r(1)]
         )])
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d23_resume_et_chemins() {
+fn d23_summary_and_paths() {
     let (a, b) = s17();
-    let d = diff(&a, &b).attendu();
+    let d = diff(&a, &b).expected();
     assert_eq!(
-        d.resume(),
-        ResumeDifference {
-            crees: 2,
-            supprimes: 1,
+        d.summary(),
+        DiffSummary {
+            created_items: 2,
+            deleted_items: 1,
             modifies: 2,
-            deplaces: 1,
+            moved: 1,
         }
     );
-    let ordre_changements = chemins(&d);
-    let mut tri = ordre_changements.clone();
-    tri.sort();
-    tri.dedup();
-    // Le test est discriminant : l'ordre des changements n'est pas l'ordre trié.
-    assert_ne!(ordre_changements, tri);
-    assert_eq!(d.chemins_touches(), tri);
-    assert_eq!(d.chemins_touches().len(), 6);
-    assert!(diff(&a, &a).attendu().chemins_touches().is_empty());
-    assert_eq!(diff(&a, &a).attendu().resume(), ResumeDifference::default());
+    let order_changes = paths(&d);
+    let mut sort = order_changes.clone();
+    sort.sort();
+    sort.dedup();
+    // The test is discriminating: the order of the changes is not the sorted order.
+    assert_ne!(order_changes, sort);
+    assert_eq!(d.touched_paths(), sort);
+    assert_eq!(d.touched_paths().len(), 6);
+    assert!(diff(&a, &a).expected().touched_paths().is_empty());
+    assert_eq!(diff(&a, &a).expected().summary(), DiffSummary::default());
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d24_defauts_marques_ignores() {
-    let mut a = vide();
-    a.definir_defaut(&p(&mtu_de("a")), Valeur::Uint16(1500))
-        .attendu();
-    let b = arb(&[(mtu_de("a"), "1500")]);
+fn d24_defaults_marked_ignored() {
+    let mut a = empty();
+    a.define_default(&p(&mtu_of("a")), DataValue::Uint16(1500))
+        .expected();
+    let b = tree_abbrev(&[(mtu_of("a"), "1500")]);
     assert_eq!(a, b);
-    assert!(diff(&a, &b).attendu().changements().is_empty());
-    assert!(diff(&b, &a).attendu().changements().is_empty());
-    // Le nœud marqué existe pour `diff` : sa valeur change.
-    let c = arb(&[(mtu_de("a"), "9000")]);
+    assert!(diff(&a, &b).expected().changes().is_empty());
+    assert!(diff(&b, &a).expected().changes().is_empty());
+    // The marked node exists for `diff`: its value changes.
+    let c = tree_abbrev(&[(mtu_of("a"), "9000")]);
     assert_eq!(
-        changements(&a, &c),
-        vec![modifie(
-            &mtu_de("a"),
-            Valeur::Uint16(1500),
-            Valeur::Uint16(9000)
+        changes(&a, &c),
+        vec![modified(
+            &mtu_of("a"),
+            DataValue::Uint16(1500),
+            DataValue::Uint16(9000)
         )]
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d25_schemas_differents() {
-    let a = arb(&[(mtu_de("a"), "1400")]);
-    let mut b = ArbreDonnees::nouveau(ctx_sans_aug());
-    texte(&mut b, &mtu_de("a"), "1400");
+fn d25_schemas_different() {
+    let a = tree_abbrev(&[(mtu_of("a"), "1400")]);
+    let mut b = DataTree::new(ctx_without_augmented());
+    text(&mut b, &mtu_of("a"), "1400");
     let err = match diff(&a, &b) {
         Ok(_) => panic!("SchemaDifferent attendu"),
         Err(e) => e,
     };
-    assert_eq!(err.etiquette_netconf(), "operation-failed");
+    assert_eq!(err.netconf_label(), "operation-failed");
     match err {
-        ErreurDonnees::SchemaDifferent { attendu, trouve } => {
-            assert_eq!(attendu, a.empreinte_schema());
-            assert_eq!(trouve, b.empreinte_schema());
-            assert_ne!(attendu, trouve);
+        DataError::SchemaDifferent { expected, found } => {
+            assert_eq!(expected, a.fingerprint_schema());
+            assert_eq!(found, b.fingerprint_schema());
+            assert_ne!(expected, found);
         }
-        autre => panic!("SchemaDifferent attendu, obtenu {autre:?}"),
+        other => panic!("SchemaDifferent attendu, obtenu {other:?}"),
     }
-    // `appliquer` compare l'empreinte de l'arbre et celle de la différence.
-    let d = diff(&b, &b).attendu();
-    let avant = a.clone();
+    // `apply` compares the fingerprint of the tree and that of the diff.
+    let d = diff(&b, &b).expected();
+    let prior = a.clone();
     let mut c = a.clone();
-    match appliquer(&mut c, &d) {
+    match apply(&mut c, &d) {
         Ok(()) => panic!("SchemaDifferent attendu"),
-        Err(ErreurDonnees::SchemaDifferent { attendu, trouve }) => {
-            assert_eq!(attendu, a.empreinte_schema());
-            assert_eq!(trouve, d.empreinte_schema());
+        Err(DataError::SchemaDifferent { expected, found }) => {
+            assert_eq!(expected, a.fingerprint_schema());
+            assert_eq!(found, d.fingerprint_schema());
         }
-        Err(autre) => panic!("SchemaDifferent attendu, obtenu {autre:?}"),
+        Err(other) => panic!("SchemaDifferent attendu, obtenu {other:?}"),
     }
-    egal(&c, &avant);
+    equal(&c, &prior);
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d26_complexite() {
-    // (a) 20 000 interfaces, une seule valeur change.
-    let mut a = vide();
+fn d26_complexity() {
+    // (a) 20,000 interfaces, only one value changes.
+    let mut a = empty();
     for n in 0..20_000 {
-        texte(&mut a, &mtu_de(&format!("i{n:05}")), "1400");
+        text(&mut a, &mtu_of(&format!("i{n:05}")), "1400");
     }
     let mut b = a.clone();
-    texte(&mut b, &mtu_de("i12345"), "9000");
-    let debut = Instant::now();
-    let d = diff(&a, &b).attendu();
-    let duree = debut.elapsed();
+    text(&mut b, &mtu_of("i12345"), "9000");
+    let start = Instant::now();
+    let d = diff(&a, &b).expected();
+    let duration = start.elapsed();
     assert_eq!(
-        d.changements().to_vec(),
-        vec![modifie(
-            &mtu_de("i12345"),
-            Valeur::Uint16(1400),
-            Valeur::Uint16(9000)
+        d.changes().to_vec(),
+        vec![modified(
+            &mtu_of("i12345"),
+            DataValue::Uint16(1400),
+            DataValue::Uint16(9000)
         )]
     );
-    assert!(duree < Duration::from_secs(5), "diff trop lent : {duree:?}");
-    // (b) liste `regle` de 10 000 entrées, la 5000e passe en dernier.
-    let tous: Vec<u32> = (1..=10_000).collect();
-    let mut deplace_b: Vec<u32> = tous.iter().copied().filter(|k| *k != 5000).collect();
-    deplace_b.push(5000);
-    let a = regles(&tous);
-    let b = regles(&deplace_b);
-    let debut = Instant::now();
-    let d = diff(&a, &b).attendu();
-    let duree = debut.elapsed();
+    assert!(duration < Duration::from_secs(5), "diff trop lent : {duration:?}");
+    // (b) list `rule` of 10,000 entries, the 5000th goes last.
+    let all: Vec<u32> = (1..=10_000).collect();
+    let mut moved_b: Vec<u32> = all.iter().copied().filter(|k| *k != 5000).collect();
+    moved_b.push(5000);
+    let a = rules(&all);
+    let b = rules(&moved_b);
+    let start = Instant::now();
+    let d = diff(&a, &b).expected();
+    let duration = start.elapsed();
     assert_eq!(
-        d.changements().to_vec(),
-        vec![deplace(&r(5000), pos_r(5001), Position::Dernier)]
+        d.changes().to_vec(),
+        vec![moved(&r(5000), pos_r(5001), Position::Last)]
     );
-    assert!(duree < Duration::from_secs(5), "diff trop lent : {duree:?}");
+    assert!(duration < Duration::from_secs(5), "diff trop lent : {duration:?}");
 }
 
 // exigence: RFC7950-8.1-MUST-8
 #[test]
-fn d27_en_edition_choix_suppressions_d_abord() {
+fn d27_edition_choice_deletions_first() {
     let vlans = |v: u16| format!("{}/vlans[.='{v}']", i("a"));
     let vlan = format!("{}/vlan", i("a"));
-    let entree = |enfants: Vec<NoeudEdition>| {
-        let mut tous = vec![cle_i("a")];
-        tous.extend(enfants);
-        racine_edition(vec![nd(&i("a"), None, None, None, tous)])
+    let entry = |children: Vec<NodeEdition>| {
+        let mut all = vec![key_i("a")];
+        all.extend(children);
+        root_edition(vec![nd(&i("a"), None, None, None, all)])
     };
-    // vlan 10 -> vlans 20, 30 : `delete` de `vlan`, puis les créations.
+    // vlan 10 -> vlans 20, 30: `delete` of `vlan`, then the creations.
     let (a, b) = s16();
-    let e = diff(&a, &b).attendu().en_edition(Suppression::Delete);
+    let e = diff(&a, &b).expected().in_revision(Deletion::Delete);
     assert_eq!(
-        e.racines,
-        entree(vec![
+        e.roots,
+        entry(vec![
             nd(
                 &vlan,
                 None,
-                Some(GenreOperation::Effacement),
+                Some(OperationKind::Erasure),
                 None,
                 Vec::new()
             ),
@@ -1079,24 +1079,24 @@ fn d27_en_edition_choix_suppressions_d_abord() {
         ])
     );
     let mut c = a.clone();
-    appliquer_edition(&mut c, &e, OperationParDefaut::Fusion).attendu();
-    egal(&c, &b);
-    // vlans 20, 30 -> vlan 10 : les `delete` passent avant la création, malgré l'ordre du schéma.
-    let e = diff(&b, &a).attendu().en_edition(Suppression::Delete);
+    apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
+    equal(&c, &b);
+    // vlans 20, 30 -> vlan 10: the `delete` come before the creation, despite the schema order.
+    let e = diff(&b, &a).expected().in_revision(Deletion::Delete);
     assert_eq!(
-        e.racines,
-        entree(vec![
+        e.roots,
+        entry(vec![
             nd(
                 &vlans(20),
                 u16v(20),
-                Some(GenreOperation::Effacement),
+                Some(OperationKind::Erasure),
                 None,
                 Vec::new()
             ),
             nd(
                 &vlans(30),
                 u16v(30),
-                Some(GenreOperation::Effacement),
+                Some(OperationKind::Erasure),
                 None,
                 Vec::new()
             ),
@@ -1104,57 +1104,57 @@ fn d27_en_edition_choix_suppressions_d_abord() {
         ])
     );
     let mut c = b.clone();
-    appliquer_edition(&mut c, &e, OperationParDefaut::Fusion).attendu();
-    egal(&c, &a);
+    apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
+    equal(&c, &a);
 }
 
 // exigence: BRIEF-SIG-1
 #[test]
-fn d28_edition_vide_pour_difference_vide() {
-    let a = gros(false);
-    let e = diff(&a, &a).attendu().en_edition(Suppression::Delete);
-    assert!(e.est_vide());
-    assert!(e.racines.is_empty());
+fn d28_edition_empty_for_empty_difference() {
+    let a = bulk(false);
+    let e = diff(&a, &a).expected().in_revision(Deletion::Delete);
+    assert!(e.is_empty());
+    assert!(e.roots.is_empty());
 }
 
-fn contrat_a_b() -> (ArbreDonnees, ArbreDonnees) {
-    let mut a = regles(&[1, 2, 3, 4]);
-    let mut b = regles(&[3, 1, 5, 2]);
+fn contract_a_b() -> (DataTree, DataTree) {
+    let mut a = rules(&[1, 2, 3, 4]);
+    let mut b = rules(&[3, 1, 5, 2]);
     for k in [1, 2, 3, 4] {
-        texte(&mut a, &format!("{}/action", r(k)), "accepter");
+        text(&mut a, &format!("{}/action", r(k)), "accepter");
     }
     for k in [2, 3, 5] {
-        texte(&mut b, &format!("{}/action", r(k)), "accepter");
+        text(&mut b, &format!("{}/action", r(k)), "accepter");
     }
-    texte(&mut b, &format!("{}/action", r(1)), "refuser");
+    text(&mut b, &format!("{}/action", r(1)), "refuser");
     (a, b)
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d29_exemple_du_contrat() {
-    let (a, b) = contrat_a_b();
+fn d29_contract_example() {
+    let (a, b) = contract_a_b();
     assert_eq!(
-        changements(&a, &b),
+        changes(&a, &b),
         vec![
-            deplace(&r(3), pos_r(4), pos_r(1)),
-            supprime(&a, &r(4), Some(Position::Dernier)),
-            modifie(
+            moved(&r(3), pos_r(4), pos_r(1)),
+            deleted(&a, &r(4), Some(Position::Last)),
+            modified(
                 &format!("{}/action", r(1)),
                 enumeration("accepter"),
                 enumeration("refuser")
             ),
-            cree(&b, &r(5), Some(pos_r(2))),
+            created(&b, &r(5), Some(pos_r(2))),
         ]
     );
-    let d = diff(&a, &b).attendu();
+    let d = diff(&a, &b).expected();
     assert_eq!(
-        d.resume(),
-        ResumeDifference {
-            crees: 1,
-            supprimes: 1,
+        d.summary(),
+        DiffSummary {
+            created_items: 1,
+            deleted_items: 1,
             modifies: 1,
-            deplaces: 1,
+            moved: 1,
         }
     );
     let action = |k: u32, v: &str| {
@@ -1166,97 +1166,97 @@ fn d29_exemple_du_contrat() {
             Vec::new(),
         )
     };
-    let attendu = |suppression: Suppression| {
-        racine_edition(vec![
+    let expected = |deletion: Deletion| {
+        root_edition(vec![
             nd(
                 &r(4),
                 None,
-                Some(GenreOperation::from(suppression)),
+                Some(OperationKind::from(deletion)),
                 None,
-                vec![cle_r(4)],
+                vec![key_r(4)],
             ),
             nd(
                 &r(1),
                 None,
                 None,
                 None,
-                vec![cle_r(1), action(1, "refuser")],
+                vec![key_r(1), action(1, "refuser")],
             ),
             nd(
                 &r(5),
                 None,
                 None,
                 ins(pos_r(2)),
-                vec![cle_r(5), action(5, "accepter")],
+                vec![key_r(5), action(5, "accepter")],
             ),
-            nd(&r(3), None, None, ins(pos_r(1)), vec![cle_r(3)]),
+            nd(&r(3), None, None, ins(pos_r(1)), vec![key_r(3)]),
         ])
     };
-    for s in [Suppression::Delete, Suppression::Remove] {
-        let e = d.en_edition(s);
-        assert_eq!(e.racines, attendu(s));
+    for s in [Deletion::Delete, Deletion::Remove] {
+        let e = d.in_revision(s);
+        assert_eq!(e.roots, expected(s));
         let mut c = a.clone();
-        appliquer_edition(&mut c, &e, OperationParDefaut::Fusion).attendu();
-        egal(&c, &b);
-        assert_eq!(ordre(&c, RACINE, "regle"), liste(&["3", "1", "5", "2"]));
+        apply_edition(&mut c, &e, DefaultOperation::Merge).expected();
+        equal(&c, &b);
+        assert_eq!(order(&c, ROOT, "regle"), list(&["3", "1", "5", "2"]));
     }
     let mut c = a.clone();
-    appliquer(&mut c, &d).attendu();
-    egal(&c, &b);
+    apply(&mut c, &d).expected();
+    equal(&c, &b);
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d30_edition_est_une_edition_du_meme_schema() {
+fn d30_edition_is_edition_of_same_schema() {
     let (a, b) = s17();
-    let e: Edition = diff(&a, &b).attendu().en_edition(Suppression::Delete);
-    assert_eq!(e.empreinte_schema(), a.empreinte_schema());
+    let e: Edition = diff(&a, &b).expected().in_revision(Deletion::Delete);
+    assert_eq!(e.fingerprint_schema(), a.fingerprint_schema());
 }
 
 // exigence: RFC7950-7.8.6-MUST-1
 #[test]
-fn d31_departage_ensembles_de_plusieurs_entrees() {
-    // Plus longues sous-suites communes : (1, 2) et (3, 4). L'ensemble {1, 2} est le plus petit :
-    // 1 et 2 restent en place, 3 et 4 sont déplacées (dans l'ordre de B).
-    let (a, b) = (regles(&[1, 2, 3, 4]), regles(&[3, 4, 1, 2]));
+fn d31_tiebreak_sets_of_multiple_entries() {
+    // Longest common subsequences: (1, 2) and (3, 4). The set {1, 2} is the
+    // smallest: 1 and 2 stay in place, 3 and 4 are moved (in B's order).
+    let (a, b) = (rules(&[1, 2, 3, 4]), rules(&[3, 4, 1, 2]));
     assert_eq!(
-        changements(&a, &b),
+        changes(&a, &b),
         vec![
-            deplace(&r(3), pos_r(4), pos_r(4)),
-            deplace(&r(4), Position::Dernier, pos_r(1)),
+            moved(&r(3), pos_r(4), pos_r(4)),
+            moved(&r(4), Position::Last, pos_r(1)),
         ]
     );
-    // Sens inverse : la règle est symétrique, {1, 2} reste en place, 3 et 4 sont déplacées.
+    // Reverse direction: the rule is symmetric, {1, 2} stays in place, 3 and 4 are moved.
     assert_eq!(
-        changements(&b, &a),
+        changes(&b, &a),
         vec![
-            deplace(&r(3), pos_r(4), pos_r(4)),
-            deplace(&r(4), pos_r(1), Position::Dernier),
+            moved(&r(3), pos_r(4), pos_r(4)),
+            moved(&r(4), pos_r(1), Position::Last),
         ]
     );
 }
 
 // exigence: BRIEF-TEST-3
 #[test]
-fn d32_chemins_touches_tri_textuel() {
-    let mut a = regles(&[9, 10]);
-    let mut b = regles(&[9, 10]);
+fn d32_touched_paths_textual_sort() {
+    let mut a = rules(&[9, 10]);
+    let mut b = rules(&[9, 10]);
     for k in [9, 10] {
-        texte(&mut a, &format!("{}/action", r(k)), "accepter");
-        texte(&mut b, &format!("{}/action", r(k)), "refuser");
+        text(&mut a, &format!("{}/action", r(k)), "accepter");
+        text(&mut b, &format!("{}/action", r(k)), "refuser");
     }
-    let d = diff(&a, &b).attendu();
-    // Ordre des changements : celui de B (9 puis 10).
+    let d = diff(&a, &b).expected();
+    // Order of the changes: that of B (9 then 10).
     assert_eq!(
-        chemins(&d),
+        paths(&d),
         vec![
             p(&format!("{}/action", r(9))),
             p(&format!("{}/action", r(10)))
         ]
     );
-    // Tri textuel : `[seq='10']` avant `[seq='9']`.
+    // Textual sort: `[seq='10']` before `[seq='9']`.
     assert_eq!(
-        d.chemins_touches(),
+        d.touched_paths(),
         vec![
             p("/t-donnees:racine/regle[seq='10']/action"),
             p("/t-donnees:racine/regle[seq='9']/action"),

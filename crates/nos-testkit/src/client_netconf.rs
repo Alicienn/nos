@@ -1,9 +1,9 @@
-//! Client NETCONF de test (SSH, RFC 6242 ; opérations de RFC 6241).
+//! Test NETCONF client (SSH, RFC 6242; operations of RFC 6241).
 //!
-//! Contrat de WP017. Ce client a **son propre**
-//! code de trames : il ne réutilise pas celui du simulateur, pour que l'un vérifie l'autre.
-//! Une `<rpc-error>` n'est **pas** une [`ErreurClient`] : elle est dans
-//! [`ReponseRpc::erreurs`].
+//! Contract of WP017. This client has **its own**
+//! frame code: it does not reuse the one from the
+//! simulator, so that each checks the other. A `<rpc-error>`
+//! is **not** a [`ClientError`]: it is in [`RpcResponse::errors`].
 
 use std::fmt;
 use std::path::PathBuf;
@@ -15,118 +15,118 @@ use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use thiserror::Error;
 
-use crate::sim_netconf::{MessageJournal, Sens, VersionBase};
+use crate::sim_netconf::{LogMessage, Direction, VersionBase};
 use crate::sim_store::{
-    Datastore, ErreurRpc, ErreurXml, NS_NETCONF_BASE, NoeudXml, OperationDefaut, OptionErreur,
-    Severite,
+    Datastore, RpcError, XmlError, NS_NETCONF_BASE, NodeXml, OperationDefault, ErrorOption,
+    Severity,
 };
 
-/// Fin de message de la base 1.0 (RFC 6242 §4.3).
-const FIN_10: &[u8] = b"]]>]]>";
-/// Taille maximale d'un message reçu, en octets (protège la mémoire du client).
-const TAILLE_MAX_MESSAGE: usize = 256 * 1024 * 1024;
+/// End-of-message for base 1.0 (RFC 6242 §4.3).
+const END_10: &[u8] = b"]]>]]>";
+/// Maximum size of a received message, in bytes (protects the client's memory).
+const MESSAGE_SIZE_MAX: usize = 256 * 1024 * 1024;
 
-/// Secret de connexion. `Debug` masque les valeurs (`"***"`).
+/// Connection secret. `Debug` masks the values (`"***"`).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Secret {
-    /// Mot de passe.
-    MotDePasse(String),
-    /// Chemin d'un fichier de clé privée.
-    ClePrivee(PathBuf),
+    /// Password.
+    Password(String),
+    /// Path of a private key file.
+    PrivateKey(PathBuf),
 }
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Secret::MotDePasse(_) => f.write_str("MotDePasse(\"***\")"),
-            Secret::ClePrivee(_) => f.write_str("ClePrivee(\"***\")"),
+            Secret::Password(_) => f.write_str("MotDePasse(\"***\")"),
+            Secret::PrivateKey(_) => f.write_str("ClePrivee(\"***\")"),
         }
     }
 }
 
-/// Politique de vérification de la clé d'hôte du serveur.
+/// Host key verification policy of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PolitiqueCleHote {
-    /// Accepte n'importe quelle clé (banc et simulateurs seulement).
-    AccepterTout,
-    /// N'accepte que la clé dont l'empreinte est `SHA256:<base64 sans =>`.
-    Empreinte(String),
+pub enum HostKeyPolicy {
+    /// Accepts any key (bench and simulators only).
+    AcceptEverything,
+    /// Accepts only the key whose fingerprint is `SHA256:<base64 without =>`.
+    Fingerprint(String),
 }
 
-/// Paramètres d'une connexion NETCONF.
+/// Parameters of a NETCONF connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParametresConnexion {
-    /// Nom ou adresse de l'hôte.
-    pub hote: String,
+pub struct ConnectionParameters {
+    /// Host name or address.
+    pub host: String,
     /// Port TCP.
     pub port: u16,
-    /// Nom d'utilisateur.
-    pub utilisateur: String,
-    /// Secret (jamais affiché).
+    /// User name.
+    pub user: String,
+    /// Secret (never displayed).
     pub secret: Secret,
-    /// Vérification de la clé d'hôte.
-    pub cle_hote: PolitiqueCleHote,
-    /// Délai maximal de connexion et de chaque échange.
-    pub delai: Duration,
-    /// Versions de base annoncées dans le `<hello>`.
+    /// Host key verification.
+    pub host_key: HostKeyPolicy,
+    /// Maximum timeout for the connection and for each exchange.
+    pub timeout: Duration,
+    /// Base versions announced in the `<hello>`.
     pub versions: Vec<VersionBase>,
 }
 
-/// Options de `<edit-config>`. `Default` (dérivé) : `Merge` et `StopOnError`.
+/// Options of `<edit-config>`. `Default` (derived): `Merge` and `StopOnError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OptionsEdition {
     /// `default-operation`.
-    pub operation_defaut: OperationDefaut,
+    pub default_operation: OperationDefault,
     /// `error-option`.
-    pub option_erreur: OptionErreur,
+    pub option_error: ErrorOption,
 }
 
-/// Réponse à un RPC.
+/// Response to an RPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReponseRpc {
-    /// `message-id` de la réponse.
+pub struct RpcResponse {
+    /// `message-id` of the response.
     pub message_id: String,
-    /// `true` si et seulement si la réponse ne contient **aucune** `<rpc-error>` de sévérité
-    /// `error` : `<ok/>` seul, `<data>` seul, ou même une réponse vide (ni `<ok/>` ni
-    /// `<data>`, par exemple un `<rpc-reply>` à contenu propre à une opération) donnent
-    /// `true`. Une `<rpc-error>` de sévérité `warning` ne rend pas `ok` faux (elle reste
-    /// dans `erreurs`).
+    /// `true` if and only if the response contains **no** `<rpc-error>` of severity
+    /// `error`: `<ok/>` alone, `<data>` alone, or even an empty response (neither `<ok/>` nor
+    /// `<data>`, for example an `<rpc-reply>` with content specific to an operation) give
+    /// `true`. A `<rpc-error>` of severity `warning` does not make `ok` false (it stays in
+    /// `errors`).
     pub ok: bool,
-    /// Les `<rpc-error>` de la réponse (une erreur de protocole n'est pas une erreur du client).
-    pub erreurs: Vec<ErreurRpc>,
-    /// L'élément `<data>` d'un `get` ou `get-config`.
-    pub donnees: Option<NoeudXml>,
-    /// Le texte brut de la réponse, sans les trames.
-    pub brut: String,
+    /// The `<rpc-error>` of the response (a protocol error is not a client error).
+    pub errors: Vec<RpcError>,
+    /// The `<data>` element of an `get` or `get-config`.
+    pub data: Option<NodeXml>,
+    /// The raw text of the response, without the frames.
+    pub raw: String,
 }
 
-/// Point d'entrée du client.
+/// Entry point of the client.
 #[derive(Debug)]
 pub struct ClientNetconf;
 
 impl ClientNetconf {
-    /// Ouvre une session NETCONF : connexion SSH, sous-système `netconf`, échange des
-    /// `<hello>`, choix de la version de base (RFC 6242 §3, §4.1).
+    /// Opens a NETCONF session: SSH connection, subsystem `netconf`, exchange of
+    /// `<hello>`, choice of the base version (RFC 6242 §3, §4.1).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurClient`] : connexion refusée, authentification refusée, clé d'hôte refusée,
-    /// `<hello>` invalide, délai dépassé.
+    /// [`ClientError`]: connection refused, authentication refused, host key refused,
+    /// `<hello>` invalid, timeout exceeded.
     ///
     /// ```no_run
     /// use std::time::Duration;
     /// use nos_testkit::client_netconf::{
-    ///     ClientNetconf, ParametresConnexion, PolitiqueCleHote, Secret,
+    ///     ClientNetconf, ConnectionParameters, HostKeyPolicy, Secret,
     /// };
     /// use nos_testkit::sim_netconf::VersionBase;
     /// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
-    /// let session = ClientNetconf::connecter(ParametresConnexion {
-    ///     hote: "127.0.0.1".into(),
+    /// let session = ClientNetconf::connect(ConnectionParameters {
+    ///     host: "127.0.0.1".into(),
     ///     port: 830,
-    ///     utilisateur: std::env::var("NOS_SIM_UTILISATEUR")?,
-    ///     secret: Secret::MotDePasse(std::env::var("NOS_SIM_MOT_DE_PASSE")?),
-    ///     cle_hote: PolitiqueCleHote::AccepterTout,
-    ///     delai: Duration::from_secs(10),
+    ///     user: std::env::var("NOS_SIM_UTILISATEUR")?,
+    ///     secret: Secret::Password(std::env::var("NOS_SIM_MOT_DE_PASSE")?),
+    ///     host_key: HostKeyPolicy::AcceptEverything,
+    ///     timeout: Duration::from_secs(10),
     ///     versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     /// })
     /// .await?;
@@ -134,35 +134,35 @@ impl ClientNetconf {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn connecter(
-        parametres: ParametresConnexion,
-    ) -> Result<SessionNetconf, ErreurClient> {
-        let delai = parametres.delai;
-        match tokio::time::timeout(delai, etablir(parametres)).await {
-            Ok(resultat) => resultat,
-            Err(_) => Err(ErreurClient::Delai {
+    pub async fn connect(
+        parameters: ConnectionParameters,
+    ) -> Result<SessionNetconf, ClientError> {
+        let timeout = parameters.timeout;
+        match tokio::time::timeout(timeout, establish(parameters)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(ClientError::Timeout {
                 operation: "connexion".to_string(),
-                duree: delai,
+                duration: timeout,
             }),
         }
     }
 }
 
-/// Session NETCONF ouverte. Les méthodes réseau sont `async`.
+/// NETCONF session opened. The network methods are `async`.
 pub struct SessionNetconf {
-    handle: client::Handle<Poignee>,
-    canal: CanalNetconf,
+    handle: client::Handle<Handle>,
+    channel: NetconfChannel,
     id: u32,
-    capacites: Vec<String>,
+    capabilities: Vec<String>,
     version: VersionBase,
-    delai: Duration,
-    prochain_id: u64,
-    journal: Vec<MessageJournal>,
-    debut: Instant,
+    timeout: Duration,
+    next_id: u64,
+    log: Vec<LogMessage>,
+    start: Instant,
 }
 
 impl SessionNetconf {
-    /// Identifiant de session donné par le serveur dans son `<hello>`.
+    /// Session identifier given by the server in its `<hello>`.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -173,21 +173,21 @@ impl SessionNetconf {
         self.id
     }
 
-    /// Capacités annoncées par le serveur.
+    /// Capabilities announced by the server.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
     /// let _a_candidate = session
-    ///     .capacites_serveur()
+    ///     .capabilities_server()
     ///     .iter()
     ///     .any(|c| c.contains(":candidate"));
     /// # }
     /// ```
-    pub fn capacites_serveur(&self) -> &[String] {
-        &self.capacites
+    pub fn capabilities_server(&self) -> &[String] {
+        &self.capabilities
     }
 
-    /// Version de base négociée.
+    /// Negotiated base version.
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
@@ -198,94 +198,94 @@ impl SessionNetconf {
         self.version
     }
 
-    /// Envoie un RPC : `contenu` est placé dans `<rpc message-id="...">`, le `message-id` de
-    /// la réponse est vérifié.
+    /// Sends an RPC: `content` is placed in `<rpc message-id="...">`,
+    /// the `message-id` of the response is checked.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurClient`] ; en particulier [`ErreurClient::MessageIdIncoherent`]. Une
-    /// `<rpc-error>` du serveur est dans `ReponseRpc::erreurs`, pas ici.
+    /// [`ClientError`]; in particular [`ClientError::MessageIdIncoherent`]. A
+    /// `<rpc-error>` from the server is in `RpcResponse::errors`, not here.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.rpc("<get/>").await?;
-    /// assert!(reponse.ok);
+    /// let response = session.rpc("<get/>").await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn rpc(&mut self, contenu: &str) -> Result<ReponseRpc, ErreurClient> {
-        self.prochain_id += 1;
-        let id = self.prochain_id.to_string();
+    pub async fn rpc(&mut self, content: &str) -> Result<RpcResponse, ClientError> {
+        self.next_id += 1;
+        let id = self.next_id.to_string();
         let message =
-            format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\">{contenu}</rpc>");
-        let brut = self.echanger(&message, "réponse").await?;
-        let reponse = lire_reponse(&brut)?;
-        if reponse.message_id != id {
-            return Err(ErreurClient::MessageIdIncoherent {
-                attendu: id,
-                recu: reponse.message_id,
+            format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\">{content}</rpc>");
+        let raw = self.exchange(&message, "réponse").await?;
+        let response = read_response(&raw)?;
+        if response.message_id != id {
+            return Err(ClientError::MessageIdIncoherent {
+                expected: id,
+                received: response.message_id,
             });
         }
-        Ok(reponse)
+        Ok(response)
     }
 
-    /// Envoie un message tel quel (trames ajoutées, rien d'autre) et renvoie la réponse brute.
+    /// Sends a message as is (frames added, nothing else) and returns the raw response.
     ///
-    /// Sert aux tests de messages invalides.
+    /// Used for invalid-message tests.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurClient::Trame`], [`ErreurClient::Delai`], [`ErreurClient::SessionFermee`].
+    /// [`ClientError::Frame`], [`ClientError::Timeout`], [`ClientError::ClosedSession`].
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let brut = session.rpc_brut("<rpc/>").await?;
-    /// assert!(brut.contains("rpc-reply"));
+    /// let raw = session.rpc_raw("<rpc/>").await?;
+    /// assert!(raw.contains("rpc-reply"));
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn rpc_brut(&mut self, message: &str) -> Result<String, ErreurClient> {
-        self.echanger(message, "réponse").await
+    pub async fn rpc_raw(&mut self, message: &str) -> Result<String, ClientError> {
+        self.exchange(message, "réponse").await
     }
 
-    /// `<get-config>` (RFC 6241 §7.1) avec un filtre de sous-arbre facultatif (contenu de
+    /// `<get-config>` (RFC 6241 §7.1) with an optional subtree filter (content of
     /// `<filter type="subtree">`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.get_config(Datastore::Running, None).await?;
-    /// assert!(reponse.donnees.is_some());
+    /// let response = session.get_config(Datastore::Running, None).await?;
+    /// assert!(response.data.is_some());
     /// # Ok(())
     /// # }
     /// ```
     pub async fn get_config(
         &mut self,
         ds: Datastore,
-        filtre: Option<&str>,
-    ) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!(
+        filter: Option<&str>,
+    ) -> Result<RpcResponse, ClientError> {
+        let content = format!(
             "<get-config><source><{}/></source>{}</get-config>",
-            nom_datastore(ds),
-            xml_filtre(filtre)
+            datastore_name(ds),
+            xml_filter(filter)
         );
-        self.rpc(&contenu).await
+        self.rpc(&content).await
     }
 
-    /// `<edit-config>` (RFC 6241 §7.2) ; `config` est le contenu de `<config>`.
+    /// `<edit-config>` (RFC 6241 §7.2); `config` is the content of `<config>`.
     ///
     /// ```no_run
     /// use nos_testkit::client_netconf::OptionsEdition;
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session
+    /// let response = session
     ///     .edit_config(Datastore::Candidate, "<a xmlns=\"urn:x\"/>", OptionsEdition::default())
     ///     .await?;
-    /// assert!(reponse.ok);
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
@@ -294,46 +294,46 @@ impl SessionNetconf {
         ds: Datastore,
         config: &str,
         options: OptionsEdition,
-    ) -> Result<ReponseRpc, ErreurClient> {
-        let operation = match options.operation_defaut {
-            OperationDefaut::Merge => "merge",
-            OperationDefaut::Replace => "replace",
-            OperationDefaut::Aucune => "none",
+    ) -> Result<RpcResponse, ClientError> {
+        let operation = match options.default_operation {
+            OperationDefault::Merge => "merge",
+            OperationDefault::Replace => "replace",
+            OperationDefault::NoneEntry => "none",
         };
-        let erreur = match options.option_erreur {
-            OptionErreur::StopOnError => "stop-on-error",
-            OptionErreur::ContinueOnError => "continue-on-error",
-            OptionErreur::RollbackOnError => "rollback-on-error",
+        let error = match options.option_error {
+            ErrorOption::StopOnError => "stop-on-error",
+            ErrorOption::ContinueOnError => "continue-on-error",
+            ErrorOption::RollbackOnError => "rollback-on-error",
         };
-        let contenu = format!(
-            "<edit-config><target><{}/></target><default-operation>{operation}</default-operation><error-option>{erreur}</error-option><config>{config}</config></edit-config>",
-            nom_datastore(ds)
+        let content = format!(
+            "<edit-config><target><{}/></target><default-operation>{operation}</default-operation><error-option>{error}</error-option><config>{config}</config></edit-config>",
+            datastore_name(ds)
         );
-        self.rpc(&contenu).await
+        self.rpc(&content).await
     }
 
-    /// `<copy-config>` (RFC 6241 §7.3) ; `source` est le contenu de `<source>` (par exemple
-    /// `<running/>` ou `<config>...</config>`).
+    /// `<copy-config>` (RFC 6241 §7.3); `source` is the content of `<source>` (for example
+    /// `<running/>` or `<config>...</config>`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.copy_config(Datastore::Candidate, "<running/>").await?;
-    /// assert!(reponse.ok);
+    /// let response = session.copy_config(Datastore::Candidate, "<running/>").await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
     pub async fn copy_config(
         &mut self,
-        cible: Datastore,
+        target: Datastore,
         source: &str,
-    ) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!(
+    ) -> Result<RpcResponse, ClientError> {
+        let content = format!(
             "<copy-config><target><{}/></target><source>{source}</source></copy-config>",
-            nom_datastore(cible)
+            datastore_name(target)
         );
-        self.rpc(&contenu).await
+        self.rpc(&content).await
     }
 
     /// `<delete-config>` (RFC 6241 §7.4).
@@ -342,17 +342,17 @@ impl SessionNetconf {
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.delete_config(Datastore::Candidate).await?;
-    /// assert!(reponse.ok);
+    /// let response = session.delete_config(Datastore::Candidate).await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn delete_config(&mut self, ds: Datastore) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!(
+    pub async fn delete_config(&mut self, ds: Datastore) -> Result<RpcResponse, ClientError> {
+        let content = format!(
             "<delete-config><target><{}/></target></delete-config>",
-            nom_datastore(ds)
+            datastore_name(ds)
         );
-        self.rpc(&contenu).await
+        self.rpc(&content).await
     }
 
     /// `<lock>` (RFC 6241 §7.5).
@@ -361,14 +361,14 @@ impl SessionNetconf {
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.lock(Datastore::Running).await?;
-    /// assert!(reponse.ok);
+    /// let response = session.lock(Datastore::Running).await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn lock(&mut self, ds: Datastore) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!("<lock><target><{}/></target></lock>", nom_datastore(ds));
-        self.rpc(&contenu).await
+    pub async fn lock(&mut self, ds: Datastore) -> Result<RpcResponse, ClientError> {
+        let content = format!("<lock><target><{}/></target></lock>", datastore_name(ds));
+        self.rpc(&content).await
     }
 
     /// `<unlock>` (RFC 6241 §7.6).
@@ -377,29 +377,29 @@ impl SessionNetconf {
     /// use nos_testkit::sim_store::Datastore;
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.unlock(Datastore::Running).await?;
-    /// assert!(reponse.ok);
+    /// let response = session.unlock(Datastore::Running).await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn unlock(&mut self, ds: Datastore) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!("<unlock><target><{}/></target></unlock>", nom_datastore(ds));
-        self.rpc(&contenu).await
+    pub async fn unlock(&mut self, ds: Datastore) -> Result<RpcResponse, ClientError> {
+        let content = format!("<unlock><target><{}/></target></unlock>", datastore_name(ds));
+        self.rpc(&content).await
     }
 
-    /// `<get>` (RFC 6241 §7.7) avec un filtre de sous-arbre facultatif.
+    /// `<get>` (RFC 6241 §7.7) with an optional subtree filter.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.get(None).await?;
-    /// assert!(reponse.donnees.is_some());
+    /// let response = session.get(None).await?;
+    /// assert!(response.data.is_some());
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn get(&mut self, filtre: Option<&str>) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!("<get>{}</get>", xml_filtre(filtre));
-        self.rpc(&contenu).await
+    pub async fn get(&mut self, filter: Option<&str>) -> Result<RpcResponse, ClientError> {
+        let content = format!("<get>{}</get>", xml_filter(filter));
+        self.rpc(&content).await
     }
 
     /// `<commit>` (RFC 6241 §8.3.4.1).
@@ -407,12 +407,12 @@ impl SessionNetconf {
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.commit().await?;
-    /// assert!(reponse.ok);
+    /// let response = session.commit().await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn commit(&mut self) -> Result<ReponseRpc, ErreurClient> {
+    pub async fn commit(&mut self) -> Result<RpcResponse, ClientError> {
         self.rpc("<commit/>").await
     }
 
@@ -421,646 +421,646 @@ impl SessionNetconf {
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.discard_changes().await?;
-    /// assert!(reponse.ok);
+    /// let response = session.discard_changes().await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn discard_changes(&mut self) -> Result<ReponseRpc, ErreurClient> {
+    pub async fn discard_changes(&mut self) -> Result<RpcResponse, ClientError> {
         self.rpc("<discard-changes/>").await
     }
 
-    /// `<kill-session>` (RFC 6241 §7.9) pour la session d'identifiant `id`.
+    /// `<kill-session>` (RFC 6241 §7.9) for session identifier `id`.
     ///
     /// ```no_run
     /// # async fn f(session: &mut nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.kill_session(2).await?;
-    /// assert!(reponse.ok);
+    /// let response = session.kill_session(2).await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn kill_session(&mut self, id: u32) -> Result<ReponseRpc, ErreurClient> {
-        let contenu = format!("<kill-session><session-id>{id}</session-id></kill-session>");
-        self.rpc(&contenu).await
+    pub async fn kill_session(&mut self, id: u32) -> Result<RpcResponse, ClientError> {
+        let content = format!("<kill-session><session-id>{id}</session-id></kill-session>");
+        self.rpc(&content).await
     }
 
-    /// `<close-session>` (RFC 6241 §7.8) puis fermeture de la connexion. Consomme la session.
+    /// `<close-session>` (RFC 6241 §7.8), then closes the connection. Consumes the session.
     ///
     /// ```no_run
     /// # async fn f(session: nos_testkit::client_netconf::SessionNetconf)
     /// # -> Result<(), Box<dyn std::error::Error>> {
-    /// let reponse = session.close_session().await?;
-    /// assert!(reponse.ok);
+    /// let response = session.close_session().await?;
+    /// assert!(response.ok);
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn close_session(mut self) -> Result<ReponseRpc, ErreurClient> {
-        let resultat = self.rpc("<close-session/>").await;
-        let _ = self.canal.fermer().await;
+    pub async fn close_session(mut self) -> Result<RpcResponse, ClientError> {
+        let outcome = self.rpc("<close-session/>").await;
+        let _ = self.channel.close().await;
         let _ = self
             .handle
             .disconnect(Disconnect::ByApplication, "fin de session", "fr")
             .await;
-        resultat
+        outcome
     }
 
-    /// Journal des messages échangés par cette session, **du point de vue du client** :
-    /// `Sens::Envoye` = envoyé par le client, `Sens::Recu` = reçu par le client. C'est
-    /// l'inverse de la vue « équipement » des journaux de simulateur ; l'action de scénario
-    /// `capturer: journal` inverse les sens pour écrire la vue **équipement**
-    /// (`Sens::Recu` = reçu par l'équipement).
+    /// Log of the messages exchanged by this session, **from the client's point of view**:
+    /// `Direction::Sent` = sent by the client, `Direction::Received` = received by the client. This is the
+    /// opposite of the « device » view of the simulator logs; the scenario action
+    /// `capture: log` reverses the directions to write the **device** view
+    /// (`Direction::Received` = received by the device).
     ///
     /// ```no_run
     /// # fn f(session: &nos_testkit::client_netconf::SessionNetconf) {
-    /// let _messages = session.journal();
+    /// let _messages = session.log();
     /// # }
     /// ```
-    pub fn journal(&self) -> Vec<MessageJournal> {
-        self.journal.clone()
+    pub fn log(&self) -> Vec<LogMessage> {
+        self.log.clone()
     }
 }
 
-/// Erreur du client (hors `<rpc-error>`).
+/// Client error (other than `<rpc-error>`).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurClient {
-    /// La connexion TCP ou SSH a échoué.
-    #[error("connexion à {hote}:{port} impossible : {raison}")]
-    Connexion {
-        /// Hôte visé.
-        hote: String,
-        /// Port visé.
+pub enum ClientError {
+    /// The TCP or SSH connection failed.
+    #[error("connexion à {host}:{port} impossible : {reason}")]
+    Connection {
+        /// Target host.
+        host: String,
+        /// Target port.
         port: u16,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// L'authentification est refusée.
-    #[error("authentification refusée pour l'utilisateur {utilisateur}")]
-    Authentification {
-        /// Nom d'utilisateur.
-        utilisateur: String,
+    /// Authentication is denied.
+    #[error("authentification refusée pour l'utilisateur {user}")]
+    Authentication {
+        /// User name.
+        user: String,
     },
-    /// La clé d'hôte du serveur ne correspond pas à l'empreinte attendue.
-    #[error("clé d'hôte refusée : attendue {attendue}, reçue {recue}")]
-    CleHoteRefusee {
-        /// Empreinte attendue.
-        attendue: String,
-        /// Empreinte reçue.
-        recue: String,
+    /// The server host key does not match the expected fingerprint.
+    #[error("clé d'hôte refusée : attendue {expected_value}, reçue {received_entry}")]
+    HostKeyRefused {
+        /// Expected fingerprint.
+        expected_value: String,
+        /// Received fingerprint.
+        received_entry: String,
     },
-    /// Le `<hello>` du serveur est invalide ou la négociation échoue.
-    #[error("<hello> : {raison}")]
+    /// The server's `<hello>` is invalid or the negotiation fails.
+    #[error("<hello> : {reason}")]
     Hello {
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Une trame est invalide.
-    #[error("trame invalide : {raison}")]
-    Trame {
+    /// A frame is invalid.
+    #[error("trame invalide : {reason}")]
+    Frame {
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Le délai est dépassé.
-    #[error("délai dépassé pendant {operation} ({duree:?})")]
-    Delai {
-        /// Ce qui était en cours.
+    /// The timeout is exceeded.
+    #[error("délai dépassé pendant {operation} ({duration:?})")]
+    Timeout {
+        /// What was in progress.
         operation: String,
-        /// Durée attendue.
-        duree: Duration,
+        /// Expected duration.
+        duration: Duration,
     },
-    /// La session a été fermée par le serveur.
+    /// The session was closed by the server.
     #[error("session fermée")]
-    SessionFermee,
-    /// Une réponse n'est pas du XML valide.
+    ClosedSession,
+    /// A response is not valid XML.
     #[error("XML invalide : {0}")]
-    Xml(#[from] ErreurXml),
-    /// Le `message-id` de la réponse n'est pas celui de la requête.
-    #[error("message-id incohérent : attendu {attendu}, reçu {recu}")]
+    Xml(#[from] XmlError),
+    /// The `message-id` of the response is not that of the request.
+    #[error("message-id incohérent : attendu {expected}, reçu {received}")]
     MessageIdIncoherent {
-        /// Identifiant envoyé.
-        attendu: String,
-        /// Identifiant reçu.
-        recu: String,
+        /// Identifier sent.
+        expected: String,
+        /// Identifier received.
+        received: String,
     },
 }
 
 // ---------------------------------------------------------------------------------------
-// Trames (code propre au client, indépendant de celui du simulateur)
+// Frames (client-specific code, independent of the simulator's)
 // ---------------------------------------------------------------------------------------
 
-/// Encode un message avec les trames de la version donnée (RFC 6242 §4.2 et §4.3).
+/// Encodes a message with the frames of the given version (RFC 6242 §4.2 and §4.3).
 fn encoder(version: VersionBase, message: &str) -> Vec<u8> {
     match version {
         VersionBase::V1_0 => {
-            let mut octets = message.as_bytes().to_vec();
-            octets.extend_from_slice(FIN_10);
-            octets
+            let mut bytes = message.as_bytes().to_vec();
+            bytes.extend_from_slice(END_10);
+            bytes
         }
         VersionBase::V1_1 => {
-            let mut octets = Vec::with_capacity(message.len() + 16);
+            let mut bytes = Vec::with_capacity(message.len() + 16);
             if !message.is_empty() {
-                octets.extend_from_slice(format!("\n#{}\n", message.len()).as_bytes());
-                octets.extend_from_slice(message.as_bytes());
+                bytes.extend_from_slice(format!("\n#{}\n", message.len()).as_bytes());
+                bytes.extend_from_slice(message.as_bytes());
             }
-            octets.extend_from_slice(b"\n##\n");
-            octets
+            bytes.extend_from_slice(b"\n##\n");
+            bytes
         }
     }
 }
 
-/// Un message complet lu sur le canal.
+/// A complete message read from the channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MessageRecu {
-    /// Texte du message, sans les trames.
-    texte: String,
-    /// Octets lus, trames comprises.
-    octets: Vec<u8>,
+struct ReceivedMessage {
+    /// Text of the message, without the frames.
+    text: String,
+    /// Bytes read, frames included.
+    bytes: Vec<u8>,
 }
 
-/// Décodeur de trames du client : reçoit des morceaux d'octets de taille quelconque et rend
-/// les messages complets, un par un.
+/// Client frame decoder: receives byte chunks of any size and returns
+/// the complete messages, one by one.
 #[derive(Debug)]
-struct Decodeur {
+struct Decoder {
     version: VersionBase,
-    tampon: Vec<u8>,
-    /// Début de la zone de `tampon` déjà balayée sans y trouver `]]>]]>` (base 1.0).
-    balayes: usize,
+    buffer: Vec<u8>,
+    /// Start of the `buffer` area already scanned without finding `]]>]]>` (base 1.0).
+    swept: usize,
 }
 
-impl Decodeur {
-    fn nouveau() -> Decodeur {
-        Decodeur {
+impl Decoder {
+    fn new() -> Decoder {
+        Decoder {
             version: VersionBase::V1_0,
-            tampon: Vec::new(),
-            balayes: 0,
+            buffer: Vec::new(),
+            swept: 0,
         }
     }
 
-    /// Change de version ; les octets déjà reçus sont conservés.
-    fn passer_en(&mut self, version: VersionBase) {
+    /// Changes version; bytes already received are kept.
+    fn switch_to(&mut self, version: VersionBase) {
         self.version = version;
-        self.balayes = 0;
+        self.swept = 0;
     }
 
-    fn ajouter(&mut self, octets: &[u8]) {
-        self.tampon.extend_from_slice(octets);
+    fn add(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
     }
 
-    /// Extrait le prochain message complet, s'il y en a un.
-    fn suivant(&mut self) -> Result<Option<MessageRecu>, ErreurClient> {
+    /// Extracts the next complete message, if there is one.
+    fn next(&mut self) -> Result<Option<ReceivedMessage>, ClientError> {
         match self.version {
-            VersionBase::V1_0 => self.suivant_10(),
-            VersionBase::V1_1 => self.suivant_11(),
+            VersionBase::V1_0 => self.next_10(),
+            VersionBase::V1_1 => self.next_11(),
         }
     }
 
-    fn suivant_10(&mut self) -> Result<Option<MessageRecu>, ErreurClient> {
-        let depart = self.balayes.saturating_sub(FIN_10.len() - 1);
-        let position = self.tampon[depart..]
-            .windows(FIN_10.len())
-            .position(|fenetre| fenetre == FIN_10)
-            .map(|p| p + depart);
+    fn next_10(&mut self) -> Result<Option<ReceivedMessage>, ClientError> {
+        let departure = self.swept.saturating_sub(END_10.len() - 1);
+        let position = self.buffer[departure..]
+            .windows(END_10.len())
+            .position(|window| window == END_10)
+            .map(|p| p + departure);
         let Some(position) = position else {
-            if self.tampon.len() > TAILLE_MAX_MESSAGE + FIN_10.len() {
-                return Err(trame("message trop grand"));
+            if self.buffer.len() > MESSAGE_SIZE_MAX + END_10.len() {
+                return Err(frame("message trop grand"));
             }
-            self.balayes = self.tampon.len();
+            self.swept = self.buffer.len();
             return Ok(None);
         };
-        let fin = position + FIN_10.len();
-        let octets: Vec<u8> = self.tampon.drain(..fin).collect();
-        self.balayes = 0;
-        let texte = texte_utf8(&octets[..position])?;
-        Ok(Some(MessageRecu { texte, octets }))
+        let end = position + END_10.len();
+        let bytes: Vec<u8> = self.buffer.drain(..end).collect();
+        self.swept = 0;
+        let text = utf8_text(&bytes[..position])?;
+        Ok(Some(ReceivedMessage { text, bytes }))
     }
 
-    fn suivant_11(&mut self) -> Result<Option<MessageRecu>, ErreurClient> {
+    fn next_11(&mut self) -> Result<Option<ReceivedMessage>, ClientError> {
         let mut position = 0usize;
-        let mut corps: Vec<u8> = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
         loop {
-            // en-tête de bloc : « \n# », puis la taille et « \n », ou « #\n » pour la fin
-            if self.octet(position, b'\n')?.is_none() || self.octet(position + 1, b'#')?.is_none() {
+            // chunk header: "\n#", then the size and "\n", or "#\n" for the end
+            if self.byte(position, b'\n')?.is_none() || self.byte(position + 1, b'#')?.is_none() {
                 return Ok(None);
             }
-            let Some(&premier) = self.tampon.get(position + 2) else {
+            let Some(&first) = self.buffer.get(position + 2) else {
                 return Ok(None);
             };
-            if premier == b'#' {
-                if self.octet(position + 3, b'\n')?.is_none() {
+            if first == b'#' {
+                if self.byte(position + 3, b'\n')?.is_none() {
                     return Ok(None);
                 }
-                let octets: Vec<u8> = self.tampon.drain(..position + 4).collect();
-                let texte = texte_utf8(&corps)?;
-                return Ok(Some(MessageRecu { texte, octets }));
+                let bytes: Vec<u8> = self.buffer.drain(..position + 4).collect();
+                let text = utf8_text(&body)?;
+                return Ok(Some(ReceivedMessage { text, bytes }));
             }
-            let mut taille: usize = 0;
-            let mut chiffres = 0usize;
-            let mut curseur = position + 2;
+            let mut size: usize = 0;
+            let mut digits = 0usize;
+            let mut cursor = position + 2;
             loop {
-                let Some(&c) = self.tampon.get(curseur) else {
+                let Some(&c) = self.buffer.get(cursor) else {
                     return Ok(None);
                 };
                 if c == b'\n' {
                     break;
                 }
-                let valide = c.is_ascii_digit() && !(chiffres == 0 && c == b'0');
-                if !valide || chiffres >= 10 {
-                    return Err(trame("taille de bloc invalide"));
+                let valid = c.is_ascii_digit() && !(digits == 0 && c == b'0');
+                if !valid || digits >= 10 {
+                    return Err(frame("taille de bloc invalide"));
                 }
-                taille = taille * 10 + usize::from(c - b'0');
-                chiffres += 1;
-                curseur += 1;
+                size = size * 10 + usize::from(c - b'0');
+                digits += 1;
+                cursor += 1;
             }
-            if chiffres == 0 || taille > u32::MAX as usize {
-                return Err(trame("taille de bloc invalide"));
+            if digits == 0 || size > u32::MAX as usize {
+                return Err(frame("taille de bloc invalide"));
             }
-            if corps.len() + taille > TAILLE_MAX_MESSAGE {
-                return Err(trame("message trop grand"));
+            if body.len() + size > MESSAGE_SIZE_MAX {
+                return Err(frame("message trop grand"));
             }
-            let debut_bloc = curseur + 1;
-            let fin_bloc = debut_bloc + taille;
-            if self.tampon.len() < fin_bloc {
+            let block_start = cursor + 1;
+            let block_end = block_start + size;
+            if self.buffer.len() < block_end {
                 return Ok(None);
             }
-            corps.extend_from_slice(&self.tampon[debut_bloc..fin_bloc]);
-            position = fin_bloc;
+            body.extend_from_slice(&self.buffer[block_start..block_end]);
+            position = block_end;
         }
     }
 
-    /// Contrôle l'octet à `position` : `Ok(Some(()))` s'il vaut `attendu`, `Ok(None)` s'il
-    /// n'est pas encore arrivé, une erreur de trame sinon.
-    fn octet(&self, position: usize, attendu: u8) -> Result<Option<()>, ErreurClient> {
-        match self.tampon.get(position) {
+    /// Checks the byte at `position`: `Ok(Some(()))` if it is `expected`, `Ok(None)` if it
+    /// has not arrived yet, a frame error otherwise.
+    fn byte(&self, position: usize, expected: u8) -> Result<Option<()>, ClientError> {
+        match self.buffer.get(position) {
             None => Ok(None),
-            Some(&o) if o == attendu => Ok(Some(())),
-            Some(_) => Err(trame("en-tête de bloc invalide")),
+            Some(&o) if o == expected => Ok(Some(())),
+            Some(_) => Err(frame("en-tête de bloc invalide")),
         }
     }
 }
 
-fn trame(raison: &str) -> ErreurClient {
-    ErreurClient::Trame {
-        raison: raison.to_string(),
+fn frame(reason: &str) -> ClientError {
+    ClientError::Frame {
+        reason: reason.to_string(),
     }
 }
 
-fn texte_utf8(octets: &[u8]) -> Result<String, ErreurClient> {
-    String::from_utf8(octets.to_vec()).map_err(|_| trame("message non UTF-8"))
+fn utf8_text(bytes: &[u8]) -> Result<String, ClientError> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| frame("message non UTF-8"))
 }
 
 // ---------------------------------------------------------------------------------------
-// Canal NETCONF
+// NETCONF channel
 // ---------------------------------------------------------------------------------------
 
-/// Le sous-système `netconf` ouvert, avec son décodeur.
-struct CanalNetconf {
-    canal: russh::Channel<client::Msg>,
-    decodeur: Decodeur,
+/// The `netconf` subsystem opened, with its decoder.
+struct NetconfChannel {
+    channel: russh::Channel<client::Msg>,
+    decoder: Decoder,
 }
 
-impl CanalNetconf {
-    async fn envoyer(&self, octets: &[u8]) -> Result<(), ErreurClient> {
-        self.canal
-            .data(octets)
+impl NetconfChannel {
+    async fn send(&self, bytes: &[u8]) -> Result<(), ClientError> {
+        self.channel
+            .data(bytes)
             .await
-            .map_err(|_| ErreurClient::SessionFermee)
+            .map_err(|_| ClientError::ClosedSession)
     }
 
-    /// Attend le prochain message complet.
-    async fn recevoir(&mut self) -> Result<MessageRecu, ErreurClient> {
+    /// Waits for the next complete message.
+    async fn receive(&mut self) -> Result<ReceivedMessage, ClientError> {
         loop {
-            if let Some(message) = self.decodeur.suivant()? {
+            if let Some(message) = self.decoder.next()? {
                 return Ok(message);
             }
-            match self.canal.wait().await {
-                Some(ChannelMsg::Data { data }) => self.decodeur.ajouter(&data),
+            match self.channel.wait().await {
+                Some(ChannelMsg::Data { data }) => self.decoder.add(&data),
                 Some(ChannelMsg::Failure) => {
-                    return Err(ErreurClient::Hello {
-                        raison: "sous-système netconf refusé par le serveur".to_string(),
+                    return Err(ClientError::Hello {
+                        reason: "sous-système netconf refusé par le serveur".to_string(),
                     });
                 }
                 Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
-                    return Err(ErreurClient::SessionFermee);
+                    return Err(ClientError::ClosedSession);
                 }
                 Some(_) => {}
             }
         }
     }
 
-    async fn fermer(&self) -> Result<(), russh::Error> {
-        self.canal.eof().await?;
-        self.canal.close().await
+    async fn close(&self) -> Result<(), russh::Error> {
+        self.channel.eof().await?;
+        self.channel.close().await
     }
 }
 
-/// Gestionnaire SSH du client : vérifie la clé d'hôte et garde l'empreinte reçue.
-struct Poignee {
-    politique: PolitiqueCleHote,
-    recue: Arc<Mutex<Option<String>>>,
+/// Client SSH handler: checks the host key and keeps the received fingerprint.
+struct Handle {
+    policy: HostKeyPolicy,
+    received_entry: Arc<Mutex<Option<String>>>,
 }
 
-impl client::Handler for Poignee {
+impl client::Handler for Handle {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        cle: &PublicKeyOrCertificate,
+        key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let empreinte = match cle {
+        let fingerprint = match key {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
                 key.fingerprint(HashAlg::Sha256).to_string()
             }
-            PublicKeyOrCertificate::Certificate(certificat) => certificat
+            PublicKeyOrCertificate::Certificate(certificate) => certificate
                 .public_key()
                 .fingerprint(HashAlg::Sha256)
                 .to_string(),
         };
-        let acceptee = empreinte_acceptee(&self.politique, &empreinte);
-        if let Ok(mut recue) = self.recue.lock() {
-            *recue = Some(empreinte);
+        let accepted_flag = fingerprint_accepted(&self.policy, &fingerprint);
+        if let Ok(mut received_entry) = self.received_entry.lock() {
+            *received_entry = Some(fingerprint);
         }
-        Ok(acceptee)
+        Ok(accepted_flag)
     }
 }
 
-/// `true` si la politique accepte l'empreinte reçue (`SHA256:<base64>`, `=` final toléré).
-fn empreinte_acceptee(politique: &PolitiqueCleHote, recue: &str) -> bool {
-    match politique {
-        PolitiqueCleHote::AccepterTout => true,
-        PolitiqueCleHote::Empreinte(attendue) => {
-            attendue.trim_end_matches('=') == recue.trim_end_matches('=')
+/// `true` if the policy accepts the received fingerprint (`SHA256:<base64>`, `=` final tolerated).
+fn fingerprint_accepted(policy: &HostKeyPolicy, received_entry: &str) -> bool {
+    match policy {
+        HostKeyPolicy::AcceptEverything => true,
+        HostKeyPolicy::Fingerprint(expected_value) => {
+            expected_value.trim_end_matches('=') == received_entry.trim_end_matches('=')
         }
     }
 }
 
-/// Établit la session : SSH, authentification, sous-système, `<hello>`.
-async fn etablir(parametres: ParametresConnexion) -> Result<SessionNetconf, ErreurClient> {
-    let debut = Instant::now();
-    let recue = Arc::new(Mutex::new(None));
-    let poignee = Poignee {
-        politique: parametres.cle_hote.clone(),
-        recue: recue.clone(),
+/// Establishes the session: SSH, authentication, subsystem, `<hello>`.
+async fn establish(parameters: ConnectionParameters) -> Result<SessionNetconf, ClientError> {
+    let start = Instant::now();
+    let received_entry = Arc::new(Mutex::new(None));
+    let handle = Handle {
+        policy: parameters.host_key.clone(),
+        received_entry: received_entry.clone(),
     };
     let configuration = Arc::new(client::Config::default());
-    let adresse = (parametres.hote.as_str(), parametres.port);
-    let mut handle = client::connect(configuration, adresse, poignee)
+    let address = (parameters.host.as_str(), parameters.port);
+    let mut handle = client::connect(configuration, address, handle)
         .await
         .map_err(|e| {
-            let empreinte = recue.lock().ok().and_then(|g| g.clone());
-            erreur_connexion(&parametres, empreinte.as_deref(), &e)
+            let fingerprint = received_entry.lock().ok().and_then(|g| g.clone());
+            connection_error(&parameters, fingerprint.as_deref(), &e)
         })?;
-    authentifier(&mut handle, &parametres).await?;
-    let canal = handle
+    authenticate(&mut handle, &parameters).await?;
+    let channel = handle
         .channel_open_session()
         .await
-        .map_err(|e| erreur_ssh(&parametres, &e))?;
-    canal
+        .map_err(|e| ssh_error(&parameters, &e))?;
+    channel
         .request_subsystem(true, "netconf")
         .await
-        .map_err(|e| erreur_ssh(&parametres, &e))?;
-    let mut canal = CanalNetconf {
-        canal,
-        decodeur: Decodeur::nouveau(),
+        .map_err(|e| ssh_error(&parameters, &e))?;
+    let mut channel = NetconfChannel {
+        channel,
+        decoder: Decoder::new(),
     };
 
-    // RFC 6241 §8.1 : chaque pair envoie son <hello> sans attendre l'autre.
-    let hello_client = construire_hello(&parametres.versions);
-    let octets_client = encoder(VersionBase::V1_0, &hello_client);
-    canal.envoyer(&octets_client).await?;
-    let hello = canal.recevoir().await?;
-    let serveur = lire_hello(&hello.texte)?;
-    let version = choisir_version(&parametres.versions, &serveur.capacites)?;
-    canal.decodeur.passer_en(version);
+    // RFC 6241 §8.1: each peer sends its <hello> without waiting for the other.
+    let hello_client = build_hello(&parameters.versions);
+    let client_bytes = encoder(VersionBase::V1_0, &hello_client);
+    channel.send(&client_bytes).await?;
+    let hello = channel.receive().await?;
+    let server = read_hello(&hello.text)?;
+    let version = choose_version(&parameters.versions, &server.capabilities)?;
+    channel.decoder.switch_to(version);
 
     let mut session = SessionNetconf {
         handle,
-        canal,
-        id: serveur.session_id,
-        capacites: serveur.capacites,
+        channel,
+        id: server.session_id,
+        capabilities: server.capabilities,
         version,
-        delai: parametres.delai,
-        prochain_id: 0,
-        journal: Vec::new(),
-        debut,
+        timeout: parameters.timeout,
+        next_id: 0,
+        log: Vec::new(),
+        start,
     };
-    session.journaliser(Sens::Envoye, &hello_client, octets_client);
-    session.journaliser(Sens::Recu, &hello.texte, hello.octets);
+    session.write_log(Direction::Sent, &hello_client, client_bytes);
+    session.write_log(Direction::Received, &hello.text, hello.bytes);
     Ok(session)
 }
 
-fn ms_depuis(debut: Instant) -> u64 {
-    u64::try_from(debut.elapsed().as_millis()).unwrap_or(u64::MAX)
+fn ms_since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-async fn authentifier(
-    handle: &mut client::Handle<Poignee>,
-    parametres: &ParametresConnexion,
-) -> Result<(), ErreurClient> {
-    let resultat = match &parametres.secret {
-        Secret::MotDePasse(mot_de_passe) => handle
-            .authenticate_password(parametres.utilisateur.clone(), mot_de_passe.clone())
+async fn authenticate(
+    handle: &mut client::Handle<Handle>,
+    parameters: &ConnectionParameters,
+) -> Result<(), ClientError> {
+    let outcome = match &parameters.secret {
+        Secret::Password(password) => handle
+            .authenticate_password(parameters.user.clone(), password.clone())
             .await
-            .map_err(|e| erreur_ssh(parametres, &e))?,
-        Secret::ClePrivee(chemin) => {
-            let cle = russh::keys::load_secret_key(chemin, None).map_err(|_| {
-                ErreurClient::Connexion {
-                    hote: parametres.hote.clone(),
-                    port: parametres.port,
-                    raison: "clé privée illisible".to_string(),
+            .map_err(|e| ssh_error(parameters, &e))?,
+        Secret::PrivateKey(path) => {
+            let key = russh::keys::load_secret_key(path, None).map_err(|_| {
+                ClientError::Connection {
+                    host: parameters.host.clone(),
+                    port: parameters.port,
+                    reason: "clé privée illisible".to_string(),
                 }
             })?;
-            let hachage = handle
+            let hash = handle
                 .best_supported_rsa_hash()
                 .await
-                .map_err(|e| erreur_ssh(parametres, &e))?
+                .map_err(|e| ssh_error(parameters, &e))?
                 .flatten();
             handle
                 .authenticate_publickey(
-                    parametres.utilisateur.clone(),
-                    PrivateKeyWithHashAlg::new(Arc::new(cle), hachage),
+                    parameters.user.clone(),
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash),
                 )
                 .await
-                .map_err(|e| erreur_ssh(parametres, &e))?
+                .map_err(|e| ssh_error(parameters, &e))?
         }
     };
-    if resultat.success() {
+    if outcome.success() {
         Ok(())
     } else {
-        Err(ErreurClient::Authentification {
-            utilisateur: parametres.utilisateur.clone(),
+        Err(ClientError::Authentication {
+            user: parameters.user.clone(),
         })
     }
 }
 
-fn erreur_ssh(parametres: &ParametresConnexion, e: &russh::Error) -> ErreurClient {
-    ErreurClient::Connexion {
-        hote: parametres.hote.clone(),
-        port: parametres.port,
-        raison: e.to_string(),
+fn ssh_error(parameters: &ConnectionParameters, e: &russh::Error) -> ClientError {
+    ClientError::Connection {
+        host: parameters.host.clone(),
+        port: parameters.port,
+        reason: e.to_string(),
     }
 }
 
-/// Erreur de `client::connect` : clé d'hôte refusée si l'empreinte reçue ne correspond pas à
-/// celle qui était attendue, sinon connexion impossible.
-fn erreur_connexion(
-    parametres: &ParametresConnexion,
-    recue: Option<&str>,
+/// `client::connect` error: host key denied if the received fingerprint does not match
+/// the expected one, otherwise connection impossible.
+fn connection_error(
+    parameters: &ConnectionParameters,
+    received_entry: Option<&str>,
     e: &russh::Error,
-) -> ErreurClient {
-    if let (PolitiqueCleHote::Empreinte(attendue), Some(recue)) = (&parametres.cle_hote, recue)
-        && !empreinte_acceptee(&parametres.cle_hote, recue)
+) -> ClientError {
+    if let (HostKeyPolicy::Fingerprint(expected_value), Some(received_entry)) = (&parameters.host_key, received_entry)
+        && !fingerprint_accepted(&parameters.host_key, received_entry)
     {
-        return ErreurClient::CleHoteRefusee {
-            attendue: attendue.clone(),
-            recue: recue.to_string(),
+        return ClientError::HostKeyRefused {
+            expected_value: expected_value.clone(),
+            received_entry: received_entry.to_string(),
         };
     }
-    erreur_ssh(parametres, e)
+    ssh_error(parameters, e)
 }
 
 // ---------------------------------------------------------------------------------------
-// <hello> et réponses
+// <hello> and replies
 // ---------------------------------------------------------------------------------------
 
-/// Le `<hello>` du client : les capacités de base des versions demandées.
-fn construire_hello(versions: &[VersionBase]) -> String {
-    let mut capacites = NoeudXml::element(Some(NS_NETCONF_BASE), "capabilities");
+/// The client's `<hello>`: the base capabilities of the requested versions.
+fn build_hello(versions: &[VersionBase]) -> String {
+    let mut capabilities = NodeXml::element(Some(NS_NETCONF_BASE), "capabilities");
     for version in versions {
-        capacites = capacites.avec_enfant(
-            NoeudXml::element(Some(NS_NETCONF_BASE), "capability").avec_texte(version.urn()),
+        capabilities = capabilities.with_child(
+            NodeXml::element(Some(NS_NETCONF_BASE), "capability").with_text(version.urn()),
         );
     }
-    NoeudXml::element(Some(NS_NETCONF_BASE), "hello")
-        .avec_enfant(capacites)
-        .serialiser()
+    NodeXml::element(Some(NS_NETCONF_BASE), "hello")
+        .with_child(capabilities)
+        .serialize()
 }
 
-/// Ce que le client retient du `<hello>` du serveur.
+/// What the client keeps from the server's `<hello>`.
 #[derive(Debug, PartialEq, Eq)]
-struct HelloServeur {
+struct HelloServer {
     session_id: u32,
-    capacites: Vec<String>,
+    capabilities: Vec<String>,
 }
 
-fn erreur_hello(raison: &str) -> ErreurClient {
-    ErreurClient::Hello {
-        raison: raison.to_string(),
+fn hello_error(reason: &str) -> ClientError {
+    ClientError::Hello {
+        reason: reason.to_string(),
     }
 }
 
-/// Lit le `<hello>` du serveur (RFC 6241 §8.1) : `<session-id>` obligatoire.
-fn lire_hello(xml: &str) -> Result<HelloServeur, ErreurClient> {
-    let hello = NoeudXml::analyser(xml).map_err(|e| ErreurClient::Hello {
-        raison: e.to_string(),
+/// Reads the server's `<hello>` (RFC 6241 §8.1): `<session-id>` mandatory.
+fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
+    let hello = NodeXml::parse(xml).map_err(|e| ClientError::Hello {
+        reason: e.to_string(),
     })?;
-    if hello.nom != "hello" || hello.espace_noms.as_deref() != Some(NS_NETCONF_BASE) {
-        return Err(erreur_hello("le premier message n'est pas un <hello>"));
+    if hello.name != "hello" || hello.namespace_names.as_deref() != Some(NS_NETCONF_BASE) {
+        return Err(hello_error("le premier message n'est pas un <hello>"));
     }
-    let capacites: Vec<String> = hello
-        .enfant(Some(NS_NETCONF_BASE), "capabilities")
-        .ok_or_else(|| erreur_hello("<capabilities> absent"))?
-        .enfants_nommes(Some(NS_NETCONF_BASE), "capability")
+    let capabilities: Vec<String> = hello
+        .child(Some(NS_NETCONF_BASE), "capabilities")
+        .ok_or_else(|| hello_error("<capabilities> absent"))?
+        .named_children(Some(NS_NETCONF_BASE), "capability")
         .iter()
-        .filter_map(|c| c.texte.as_deref().map(|t| t.trim().to_string()))
+        .filter_map(|c| c.text.as_deref().map(|t| t.trim().to_string()))
         .collect();
     let session_id = hello
-        .enfant(Some(NS_NETCONF_BASE), "session-id")
-        .and_then(|n| n.texte.as_deref())
-        .ok_or_else(|| erreur_hello("<session-id> absent"))?
+        .child(Some(NS_NETCONF_BASE), "session-id")
+        .and_then(|n| n.text.as_deref())
+        .ok_or_else(|| hello_error("<session-id> absent"))?
         .trim()
         .parse::<u32>()
         .ok()
         .filter(|id| *id > 0)
-        .ok_or_else(|| erreur_hello("<session-id> invalide"))?;
-    Ok(HelloServeur {
+        .ok_or_else(|| hello_error("<session-id> invalide"))?;
+    Ok(HelloServer {
         session_id,
-        capacites,
+        capabilities,
     })
 }
 
-/// Version la plus haute annoncée par les deux côtés (RFC 6242 §4.1).
-fn choisir_version(
-    demandees: &[VersionBase],
-    capacites: &[String],
-) -> Result<VersionBase, ErreurClient> {
+/// Highest version announced by both sides (RFC 6242 §4.1).
+fn choose_version(
+    requested_items: &[VersionBase],
+    capabilities: &[String],
+) -> Result<VersionBase, ClientError> {
     [VersionBase::V1_1, VersionBase::V1_0]
         .into_iter()
-        .find(|v| demandees.contains(v) && capacites.iter().any(|c| c == v.urn()))
-        .ok_or_else(|| erreur_hello("aucune version de base commune"))
+        .find(|v| requested_items.contains(v) && capabilities.iter().any(|c| c == v.urn()))
+        .ok_or_else(|| hello_error("aucune version de base commune"))
 }
 
-fn nom_datastore(ds: Datastore) -> &'static str {
+fn datastore_name(ds: Datastore) -> &'static str {
     match ds {
         Datastore::Running => "running",
         Datastore::Candidate => "candidate",
     }
 }
 
-fn xml_filtre(filtre: Option<&str>) -> String {
-    filtre.map_or_else(String::new, |f| {
+fn xml_filter(filter: Option<&str>) -> String {
+    filter.map_or_else(String::new, |f| {
         format!("<filter type=\"subtree\">{f}</filter>")
     })
 }
 
-/// Analyse un `<rpc-reply>`.
-fn lire_reponse(brut: &str) -> Result<ReponseRpc, ErreurClient> {
-    let racine = NoeudXml::analyser(brut)?;
-    if racine.nom != "rpc-reply" {
-        return Err(ErreurClient::Trame {
-            raison: format!("<rpc-reply> attendu, <{}> reçu", racine.nom),
+/// Parses a `<rpc-reply>`.
+fn read_response(raw: &str) -> Result<RpcResponse, ClientError> {
+    let root = NodeXml::parse(raw)?;
+    if root.name != "rpc-reply" {
+        return Err(ClientError::Frame {
+            reason: format!("<rpc-reply> attendu, <{}> reçu", root.name),
         });
     }
-    let message_id = racine
-        .attributs
+    let message_id = root
+        .attributes
         .iter()
-        .find(|a| a.nom == "message-id")
-        .map(|a| a.valeur.clone())
+        .find(|a| a.name == "message-id")
+        .map(|a| a.value.clone())
         .unwrap_or_default();
-    let erreurs = racine
-        .enfants_nommes(Some(NS_NETCONF_BASE), "rpc-error")
+    let errors = root
+        .named_children(Some(NS_NETCONF_BASE), "rpc-error")
         .into_iter()
-        .map(ErreurRpc::depuis_xml)
-        .collect::<Result<Vec<ErreurRpc>, ErreurXml>>()?;
-    let ok = !erreurs.iter().any(|e| e.severite == Severite::Error);
-    let donnees = racine.enfant(Some(NS_NETCONF_BASE), "data").cloned();
-    Ok(ReponseRpc {
+        .map(RpcError::from_xml)
+        .collect::<Result<Vec<RpcError>, XmlError>>()?;
+    let ok = !errors.iter().any(|e| e.severity == Severity::Error);
+    let data = root.child(Some(NS_NETCONF_BASE), "data").cloned();
+    Ok(RpcResponse {
         message_id,
         ok,
-        erreurs,
-        donnees,
-        brut: brut.to_string(),
+        errors,
+        data,
+        raw: raw.to_string(),
     })
 }
 
 impl SessionNetconf {
-    /// Envoie un message (trames ajoutées) et attend le message suivant, dans le délai.
-    async fn echanger(&mut self, message: &str, operation: &str) -> Result<String, ErreurClient> {
-        let delai = self.delai;
-        match tokio::time::timeout(delai, self.echanger_sans_delai(message)).await {
-            Ok(resultat) => resultat,
-            Err(_) => Err(ErreurClient::Delai {
+    /// Sends a message (frames added) and waits for the next message, within the timeout.
+    async fn exchange(&mut self, message: &str, operation: &str) -> Result<String, ClientError> {
+        let timeout = self.timeout;
+        match tokio::time::timeout(timeout, self.exchange_without_timeout(message)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(ClientError::Timeout {
                 operation: operation.to_string(),
-                duree: delai,
+                duration: timeout,
             }),
         }
     }
 
-    async fn echanger_sans_delai(&mut self, message: &str) -> Result<String, ErreurClient> {
-        let octets = encoder(self.version, message);
-        self.canal.envoyer(&octets).await?;
-        self.journaliser(Sens::Envoye, message, octets);
-        let recu = self.canal.recevoir().await?;
-        self.journaliser(Sens::Recu, &recu.texte, recu.octets);
-        Ok(recu.texte)
+    async fn exchange_without_timeout(&mut self, message: &str) -> Result<String, ClientError> {
+        let bytes = encoder(self.version, message);
+        self.channel.send(&bytes).await?;
+        self.write_log(Direction::Sent, message, bytes);
+        let received = self.channel.receive().await?;
+        self.write_log(Direction::Received, &received.text, received.bytes);
+        Ok(received.text)
     }
 
-    fn journaliser(&mut self, sens: Sens, xml: &str, octets: Vec<u8>) {
-        self.journal.push(MessageJournal {
+    fn write_log(&mut self, direction: Direction, xml: &str, bytes: Vec<u8>) {
+        self.log.push(LogMessage {
             session_id: self.id,
-            sens,
-            instant_ms: ms_depuis(self.debut),
+            direction,
+            instant_ms: ms_since(self.start),
             xml: xml.to_string(),
-            octets,
+            bytes,
         });
     }
 }
@@ -1078,13 +1078,13 @@ impl fmt::Debug for SessionNetconf {
 mod tests {
     use super::*;
 
-    fn pousser(d: &mut Decodeur, octets: &[u8]) -> Vec<String> {
-        d.ajouter(octets);
-        let mut sortie = Vec::new();
-        while let Some(m) = d.suivant().unwrap() {
-            sortie.push(m.texte);
+    fn push(d: &mut Decoder, bytes: &[u8]) -> Vec<String> {
+        d.add(bytes);
+        let mut output = Vec::new();
+        while let Some(m) = d.next().unwrap() {
+            output.push(m.text);
         }
-        sortie
+        output
     }
 
     #[test]
@@ -1098,41 +1098,41 @@ mod tests {
     }
 
     #[test]
-    fn decodeur_10_marque_coupee() {
-        let mut d = Decodeur::nouveau();
-        assert!(pousser(&mut d, b"<a/>]]>").is_empty());
-        assert_eq!(pousser(&mut d, b"]]><b/>]]"), vec!["<a/>".to_string()]);
-        assert_eq!(pousser(&mut d, b">]]>"), vec!["<b/>".to_string()]);
+    fn decoder_10_cut_mark() {
+        let mut d = Decoder::new();
+        assert!(push(&mut d, b"<a/>]]>").is_empty());
+        assert_eq!(push(&mut d, b"]]><b/>]]"), vec!["<a/>".to_string()]);
+        assert_eq!(push(&mut d, b">]]>"), vec!["<b/>".to_string()]);
     }
 
     #[test]
-    fn decodeur_10_octets_et_deux_messages() {
-        let mut d = Decodeur::nouveau();
-        d.ajouter(b"<a/>]]>]]><b/>]]>]]>");
-        let a = d.suivant().unwrap().unwrap();
-        assert_eq!(a.texte, "<a/>");
-        assert_eq!(a.octets, b"<a/>]]>]]>".to_vec());
-        assert_eq!(d.suivant().unwrap().unwrap().texte, "<b/>");
-        assert!(d.suivant().unwrap().is_none());
+    fn decoder_10_bytes_and_two_messages() {
+        let mut d = Decoder::new();
+        d.add(b"<a/>]]>]]><b/>]]>]]>");
+        let a = d.next().unwrap().unwrap();
+        assert_eq!(a.text, "<a/>");
+        assert_eq!(a.bytes, b"<a/>]]>]]>".to_vec());
+        assert_eq!(d.next().unwrap().unwrap().text, "<b/>");
+        assert!(d.next().unwrap().is_none());
     }
 
     #[test]
-    fn decodeur_11_blocs() {
-        let mut d = Decodeur::nouveau();
-        d.passer_en(VersionBase::V1_1);
+    fn decoder_11_blocks() {
+        let mut d = Decoder::new();
+        d.switch_to(VersionBase::V1_1);
         let m = b"\n#2\n<a\n#3\n/>x\n##\n";
         for o in m.iter().take(m.len() - 1) {
-            assert!(pousser(&mut d, &[*o]).is_empty());
+            assert!(push(&mut d, &[*o]).is_empty());
         }
         assert_eq!(
-            pousser(&mut d, &m[m.len() - 1..]),
+            push(&mut d, &m[m.len() - 1..]),
             vec!["<a/>x".to_string()]
         );
     }
 
     #[test]
-    fn decodeur_11_invalides() {
-        let cas: [&[u8]; 7] = [
+    fn decoder_11_invalid() {
+        let case: [&[u8]; 7] = [
             b"x",
             b"\n#zz\n",
             b"\n#0\n",
@@ -1141,29 +1141,29 @@ mod tests {
             b"\n#1\nab\n##\n",
             b"\n#4294967296\n",
         ];
-        for brut in cas {
-            let mut d = Decodeur::nouveau();
-            d.passer_en(VersionBase::V1_1);
-            d.ajouter(brut);
+        for raw in case {
+            let mut d = Decoder::new();
+            d.switch_to(VersionBase::V1_1);
+            d.add(raw);
             assert!(
-                matches!(d.suivant(), Err(ErreurClient::Trame { .. })),
-                "{brut:?}"
+                matches!(d.next(), Err(ClientError::Frame { .. })),
+                "{raw:?}"
             );
         }
-        let mut d = Decodeur::nouveau();
-        d.passer_en(VersionBase::V1_1);
-        d.ajouter(b"\n#2\n\xff\xfe\n##\n");
-        assert!(matches!(d.suivant(), Err(ErreurClient::Trame { .. })));
-        let mut d = Decodeur::nouveau();
-        d.ajouter(b"\xff]]>]]>");
-        assert!(matches!(d.suivant(), Err(ErreurClient::Trame { .. })));
+        let mut d = Decoder::new();
+        d.switch_to(VersionBase::V1_1);
+        d.add(b"\n#2\n\xff\xfe\n##\n");
+        assert!(matches!(d.next(), Err(ClientError::Frame { .. })));
+        let mut d = Decoder::new();
+        d.add(b"\xff]]>]]>");
+        assert!(matches!(d.next(), Err(ClientError::Frame { .. })));
     }
 
     #[test]
-    fn decodeur_11_incomplet() {
-        let mut d = Decodeur::nouveau();
-        d.passer_en(VersionBase::V1_1);
-        let cas: [&[u8]; 8] = [
+    fn decoder_11_incomplete() {
+        let mut d = Decoder::new();
+        d.switch_to(VersionBase::V1_1);
+        let case: [&[u8]; 8] = [
             b"",
             b"\n",
             b"\n#",
@@ -1173,31 +1173,31 @@ mod tests {
             b"\n#1\na\n##",
             b"\n#",
         ];
-        for brut in cas {
-            d.tampon.clear();
-            d.ajouter(brut);
-            assert!(d.suivant().unwrap().is_none(), "{brut:?}");
+        for raw in case {
+            d.buffer.clear();
+            d.add(raw);
+            assert!(d.next().unwrap().is_none(), "{raw:?}");
         }
     }
 
     #[test]
-    fn hello_client_et_serveur() {
-        let h = construire_hello(&[VersionBase::V1_0, VersionBase::V1_1]);
+    fn hello_client_and_server() {
+        let h = build_hello(&[VersionBase::V1_0, VersionBase::V1_1]);
         assert!(h.contains(VersionBase::V1_0.urn()) && h.contains(VersionBase::V1_1.urn()));
         assert!(!h.contains("session-id"));
         let s = format!(
             "<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities><capability> {} </capability><capability>urn:x</capability></capabilities><session-id>7</session-id></hello>",
             VersionBase::V1_1.urn()
         );
-        let lu = lire_hello(&s).unwrap();
+        let lu = read_hello(&s).unwrap();
         assert_eq!(lu.session_id, 7);
-        assert_eq!(lu.capacites.len(), 2);
-        assert_eq!(lu.capacites[0], VersionBase::V1_1.urn());
+        assert_eq!(lu.capabilities.len(), 2);
+        assert_eq!(lu.capabilities[0], VersionBase::V1_1.urn());
     }
 
     #[test]
-    fn hello_invalides() {
-        let cas = [
+    fn hello_invalid() {
+        let case = [
             "<hello".to_string(),
             "<autre/>".to_string(),
             "<hello xmlns=\"urn:x\"/>".to_string(),
@@ -1210,128 +1210,128 @@ mod tests {
                 "<hello xmlns=\"{NS_NETCONF_BASE}\"><capabilities/><session-id>x</session-id></hello>"
             ),
         ];
-        for c in cas {
+        for c in case {
             assert!(
-                matches!(lire_hello(&c), Err(ErreurClient::Hello { .. })),
+                matches!(read_hello(&c), Err(ClientError::Hello { .. })),
                 "{c}"
             );
         }
     }
 
     #[test]
-    fn choix_de_version() {
-        let deux = vec![
+    fn version_choice() {
+        let two = vec![
             VersionBase::V1_0.urn().to_string(),
             VersionBase::V1_1.urn().to_string(),
         ];
-        let tout = [VersionBase::V1_0, VersionBase::V1_1];
-        assert_eq!(choisir_version(&tout, &deux).unwrap(), VersionBase::V1_1);
+        let everything = [VersionBase::V1_0, VersionBase::V1_1];
+        assert_eq!(choose_version(&everything, &two).unwrap(), VersionBase::V1_1);
         assert_eq!(
-            choisir_version(&[VersionBase::V1_0], &deux).unwrap(),
+            choose_version(&[VersionBase::V1_0], &two).unwrap(),
             VersionBase::V1_0
         );
         assert_eq!(
-            choisir_version(&tout, &deux[..1]).unwrap(),
+            choose_version(&everything, &two[..1]).unwrap(),
             VersionBase::V1_0
         );
-        assert!(choisir_version(&[], &deux).is_err());
-        assert!(choisir_version(&tout, &[]).is_err());
-        assert!(choisir_version(&[VersionBase::V1_1], &deux[..1]).is_err());
+        assert!(choose_version(&[], &two).is_err());
+        assert!(choose_version(&everything, &[]).is_err());
+        assert!(choose_version(&[VersionBase::V1_1], &two[..1]).is_err());
     }
 
     #[test]
-    fn lecture_de_reponses() {
+    fn reading_responses() {
         let ok = format!(
             "<rpc-reply xmlns=\"{NS_NETCONF_BASE}\" message-id=\"3\"><data><a/></data></rpc-reply>"
         );
-        let r = lire_reponse(&ok).unwrap();
+        let r = read_response(&ok).unwrap();
         assert!(r.ok);
         assert_eq!(r.message_id, "3");
-        assert_eq!(r.donnees.unwrap().nom, "data");
-        assert_eq!(r.brut, ok);
+        assert_eq!(r.data.unwrap().name, "data");
+        assert_eq!(r.raw, ok);
         let err = format!(
             "<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error><error-type>rpc</error-type><error-tag>in-use</error-tag><error-severity>error</error-severity></rpc-error></rpc-reply>"
         );
-        let r = lire_reponse(&err).unwrap();
+        let r = read_response(&err).unwrap();
         assert!(!r.ok);
         assert_eq!(r.message_id, "");
-        assert_eq!(r.erreurs.len(), 1);
-        assert!(r.donnees.is_none());
+        assert_eq!(r.errors.len(), 1);
+        assert!(r.data.is_none());
         assert!(matches!(
-            lire_reponse("<hello/>"),
-            Err(ErreurClient::Trame { .. })
+            read_response("<hello/>"),
+            Err(ClientError::Frame { .. })
         ));
         assert!(matches!(
-            lire_reponse("<rpc-reply"),
-            Err(ErreurClient::Xml(_))
+            read_response("<rpc-reply"),
+            Err(ClientError::Xml(_))
         ));
-        let mauvaise = format!("<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error/></rpc-reply>");
-        assert!(matches!(lire_reponse(&mauvaise), Err(ErreurClient::Xml(_))));
+        let bad_value = format!("<rpc-reply xmlns=\"{NS_NETCONF_BASE}\"><rpc-error/></rpc-reply>");
+        assert!(matches!(read_response(&bad_value), Err(ClientError::Xml(_))));
     }
 
     #[test]
-    fn filtres_et_datastores() {
-        assert_eq!(nom_datastore(Datastore::Running), "running");
-        assert_eq!(nom_datastore(Datastore::Candidate), "candidate");
-        assert_eq!(xml_filtre(None), "");
+    fn filters_and_datastores() {
+        assert_eq!(datastore_name(Datastore::Running), "running");
+        assert_eq!(datastore_name(Datastore::Candidate), "candidate");
+        assert_eq!(xml_filter(None), "");
         assert_eq!(
-            xml_filtre(Some("<a/>")),
+            xml_filter(Some("<a/>")),
             "<filter type=\"subtree\"><a/></filter>"
         );
     }
 
-    fn params(cle: PolitiqueCleHote) -> ParametresConnexion {
-        ParametresConnexion {
-            hote: "h".into(),
+    fn params(key: HostKeyPolicy) -> ConnectionParameters {
+        ConnectionParameters {
+            host: "h".into(),
             port: 22,
-            utilisateur: "u".into(),
-            secret: Secret::MotDePasse("m".into()),
-            cle_hote: cle,
-            delai: Duration::from_secs(1),
+            user: "u".into(),
+            secret: Secret::Password("m".into()),
+            host_key: key,
+            timeout: Duration::from_secs(1),
             versions: vec![],
         }
     }
 
     #[test]
-    fn empreintes() {
-        let e = PolitiqueCleHote::Empreinte("SHA256:abc=".into());
-        assert!(empreinte_acceptee(&e, "SHA256:abc"));
-        assert!(!empreinte_acceptee(&e, "SHA256:abd"));
-        assert!(empreinte_acceptee(&PolitiqueCleHote::AccepterTout, "x"));
+    fn fingerprints() {
+        let e = HostKeyPolicy::Fingerprint("SHA256:abc=".into());
+        assert!(fingerprint_accepted(&e, "SHA256:abc"));
+        assert!(!fingerprint_accepted(&e, "SHA256:abd"));
+        assert!(fingerprint_accepted(&HostKeyPolicy::AcceptEverything, "x"));
         let err = russh::Error::Disconnect;
         let p = params(e);
         assert!(matches!(
-            erreur_connexion(&p, Some("SHA256:zzz"), &err),
-            ErreurClient::CleHoteRefusee { .. }
+            connection_error(&p, Some("SHA256:zzz"), &err),
+            ClientError::HostKeyRefused { .. }
         ));
         assert!(matches!(
-            erreur_connexion(&p, Some("SHA256:abc"), &err),
-            ErreurClient::Connexion { .. }
+            connection_error(&p, Some("SHA256:abc"), &err),
+            ClientError::Connection { .. }
         ));
         assert!(matches!(
-            erreur_connexion(&p, None, &err),
-            ErreurClient::Connexion { .. }
+            connection_error(&p, None, &err),
+            ClientError::Connection { .. }
         ));
-        let p = params(PolitiqueCleHote::AccepterTout);
+        let p = params(HostKeyPolicy::AcceptEverything);
         assert!(matches!(
-            erreur_connexion(&p, Some("x"), &err),
-            ErreurClient::Connexion { hote, port: 22, .. } if hote == "h"
+            connection_error(&p, Some("x"), &err),
+            ClientError::Connection { host, port: 22, .. } if host == "h"
         ));
     }
 
     #[test]
-    fn secret_et_defauts() {
+    fn secret_and_defaults() {
         assert_eq!(
-            format!("{:?}", Secret::MotDePasse("zz".into())),
+            format!("{:?}", Secret::Password("zz".into())),
             "MotDePasse(\"***\")"
         );
         assert_eq!(
-            format!("{:?}", Secret::ClePrivee("zz".into())),
+            format!("{:?}", Secret::PrivateKey("zz".into())),
             "ClePrivee(\"***\")"
         );
         let o = OptionsEdition::default();
-        assert_eq!(o.operation_defaut, OperationDefaut::Merge);
-        assert_eq!(o.option_erreur, OptionErreur::StopOnError);
-        assert!(ms_depuis(Instant::now()) < 1000);
+        assert_eq!(o.default_operation, OperationDefault::Merge);
+        assert_eq!(o.option_error, ErrorOption::StopOnError);
+        assert!(ms_since(Instant::now()) < 1000);
     }
 }

@@ -1,24 +1,24 @@
-//! Tests verrouillés de l'écho et de l'édition des touches de la CLI interactive.
+//! Locked tests of the echo and of the key editing of the interactive CLI.
 
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::codec_json::ArbreOperation;
+use nos_data::tree::DataTree;
+use nos_data::codec_json::OperationTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::erreurs::ErreurNord;
-use nos_north::netconf_serveur::session::ParametresTerminal;
+use nos_north::errors::NorthError;
+use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    Authentificateur, CibleNord, Coeur, ContextePortes, Datastore, EtatConfirmationNord,
-    FuturCoeur, Identite, InfoSession, LimitesPortes, Methode, ModificationNord, OptionsCommitNord,
-    PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+    Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
+    FutureCore, Identity, InfoSession, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
+    NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
 };
-use nos_store::historique::ResumeCommit;
-use nos_store::moteur::IdEquipement;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_store::history_log::CommitSummary;
+use nos_store::engine::DeviceId;
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-const MODELE: &str = r#"
+const MODEL: &str = r#"
 module echo-test {
   yang-version 1.1;
   namespace "urn:nos:test:echo";
@@ -27,252 +27,252 @@ module echo-test {
 }
 "#;
 
-fn schema() -> Arc<ContexteYang> {
-    static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn schema() -> Arc<YangContext> {
+    static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
     SCHEMA
         .get_or_init(|| {
-            let contexte = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(MODELE, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler);
-            match contexte {
-                Ok(contexte) => Arc::new(contexte),
-                Err(erreur) => panic!("modèle YANG de test invalide : {erreur}"),
+            let context = ContextBuilder::new()
+                .add_module_text(MODEL, FormatSource::Yang)
+                .and_then(ContextBuilder::compile);
+            match context {
+                Ok(context) => Arc::new(context),
+                Err(error) => panic!("modèle YANG de test invalide : {error}"),
             }
         })
         .clone()
 }
 
-struct CoeurTest;
+struct TestCore;
 
-impl Coeur for CoeurTest {
-    fn schema_serveur(&self) -> Arc<ContexteYang> {
+impl Core for TestCore {
+    fn schema_server(&self) -> Arc<YangContext> {
         schema()
     }
 
-    fn schema_equipement(&self, _: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
+    fn schema_device(&self, _: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
         Box::pin(std::future::ready(Ok(schema())))
     }
 
-    fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+    fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
-        _: &Identite,
+        _: &Identity,
         _: Datastore,
-        _: &CibleNord,
-        _: VersionLue,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+        _: &NorthboundTarget,
+        _: ReadVersion,
+    ) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn lire_etat(&self, _: &Identite, _: &CibleNord) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+    fn read_state(&self, _: &Identity, _: &NorthboundTarget) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn preparer_plan(&self, _: &Identite, _: Vec<ModificationNord>) -> FuturCoeur<'_, PlanNord> {
-        Box::pin(std::future::ready(Err(ErreurNord::Usage {
+    fn prepare_plan(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, NorthPlan> {
+        Box::pin(std::future::ready(Err(NorthError::Usage {
             message: "hors portée de ce test".to_owned(),
         })))
     }
 
-    fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
-        Box::pin(std::future::ready(Err(ErreurNord::Usage {
+    fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
+        Box::pin(std::future::ready(Err(NorthError::Usage {
             message: "hors portée de ce test".to_owned(),
         })))
     }
 
-    fn appliquer_plan(
+    fn apply_plan(
         &self,
-        _: &Identite,
-        _: &PlanNord,
-        _: &OptionsCommitNord,
-    ) -> FuturCoeur<'_, ResultatCommitNord> {
-        Box::pin(std::future::ready(Err(ErreurNord::Usage {
+        _: &Identity,
+        _: &NorthPlan,
+        _: &NorthCommitOptions,
+    ) -> FutureCore<'_, NorthboundCommitResult> {
+        Box::pin(std::future::ready(Err(NorthError::Usage {
             message: "hors portée de ce test".to_owned(),
         })))
     }
 
-    fn modifier_candidate(&self, _: &Identite, _: Vec<ModificationNord>) -> FuturCoeur<'_, ()> {
+    fn modify_candidate(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+    fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
+    fn cancel_candidate(&self, _: &Identity) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+    fn set_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+    fn release_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
+    fn session_terminated(&self, _: u32) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn tenant_verrou(&self, _: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+    fn holding_lock(&self, _: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+    fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+    fn confirm(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+    fn cancel_confirmation(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn executer_operation(
+    fn execute_operation(
         &self,
-        _: &Identite,
-        _: Option<&IdEquipement>,
-        _: ArbreOperation,
-    ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+        _: &Identity,
+        _: Option<&DeviceId>,
+        _: OperationTree,
+    ) -> FutureCore<'_, Option<OperationTree>> {
         Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
+    fn source_module(&self, _: &str, _: Option<&str>) -> FutureCore<'_, String> {
         Box::pin(std::future::ready(Ok(String::new())))
     }
 
-    fn historique(&self, _: &Identite, _: usize) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+    fn history_log(&self, _: &Identity, _: usize) -> FutureCore<'_, Vec<CommitSummary>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 }
 
 struct AuthTest;
 
-impl Authentificateur for AuthTest {
-    fn verifier_mot_de_passe(
+impl Authenticator for AuthTest {
+    fn verify_password(
         &self,
         _: &str,
         _: &str,
         _: IpAddr,
-        _: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Usage {
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Usage {
             message: "authentification inutilisée".to_owned(),
         })
     }
 
-    fn verifier_cle_publique(
+    fn verify_public_key(
         &self,
         _: &str,
         _: &str,
         _: IpAddr,
-        _: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Usage {
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Usage {
             message: "authentification inutilisée".to_owned(),
         })
     }
 
-    fn identite_depuis_certificat(
+    fn identity_from_certificate(
         &self,
         _: &[u8],
         _: IpAddr,
-        _: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Usage {
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Usage {
             message: "authentification inutilisée".to_owned(),
         })
     }
 }
 
 fn session() -> SessionCli {
-    let contexte = Arc::new(ContextePortes::nouveau(
-        Arc::new(CoeurTest),
+    let context = Arc::new(ListenersContext::new(
+        Arc::new(TestCore),
         Arc::new(AuthTest),
-        LimitesPortes::default(),
+        ListenerLimits::default(),
     ));
-    let identite = Identite::nouvelle(
+    let identity = Identity::new_value(
         "alice",
-        Methode::MotDePasse,
+        Method::Password,
         IpAddr::from([127, 0, 0, 1]),
-        Porte::Cli,
+        Listener::Cli,
     )
-    .avec_session(1);
+    .with_session(1);
     let info = InfoSession {
         id: 1,
-        identite,
-        ouverte_le: nos_store::moteur::Horodatage(0),
-        rpc_recus: 0,
-        rpc_en_erreur: 0,
+        identity,
+        opened_at: nos_store::engine::Timestamp(0),
+        rpc_received: 0,
+        rpc_in_error: 0,
     };
-    SessionCli::nouvelle(contexte, info, ParametresTerminal::par_defaut())
+    SessionCli::new_value(context, info, TerminalParameters::by_default())
 }
 
-async fn recevoir(session: &mut SessionCli, octets: &[u8]) -> String {
-    let sortie =
-        match tokio::time::timeout(Duration::from_secs(2), session.recevoir_octets(octets)).await {
-            Ok(sortie) => sortie,
+async fn receive(session: &mut SessionCli, bytes: &[u8]) -> String {
+    let output =
+        match tokio::time::timeout(Duration::from_secs(2), session.receive_bytes(bytes)).await {
+            Ok(output) => output,
             Err(_) => panic!("recevoir_octets doit terminer dans le délai du test"),
         };
-    match String::from_utf8(sortie.octets) {
-        Ok(texte) => texte,
-        Err(erreur) => panic!("la sortie de la CLI doit être en UTF-8 : {erreur}"),
+    match String::from_utf8(output.bytes) {
+        Ok(text) => text,
+        Err(error) => panic!("la sortie de la CLI doit être en UTF-8 : {error}"),
     }
 }
 
 #[tokio::test]
-async fn echo_caracteres_imprimables() {
+async fn echo_printable_characters() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
-    let sortie = recevoir(&mut session, b"sh").await;
+    let output = receive(&mut session, b"sh").await;
     assert!(
-        sortie.contains("sh"),
-        "la saisie doit être réaffichée : {sortie:?}"
+        output.contains("sh"),
+        "la saisie doit être réaffichée : {output:?}"
     );
 }
 
 #[tokio::test]
-async fn echo_retour_arriere() {
+async fn echo_rollback() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
-    let _ = recevoir(&mut session, b"shx").await;
-    let sortie = recevoir(&mut session, &[0x7f]).await;
+    let _ = receive(&mut session, b"shx").await;
+    let output = receive(&mut session, &[0x7f]).await;
     assert!(
-        sortie.contains("sh"),
-        "la ligne corrigée doit être réaffichée : {sortie:?}"
+        output.contains("sh"),
+        "la ligne corrigée doit être réaffichée : {output:?}"
     );
     assert!(
-        !sortie.contains('x'),
-        "le caractère effacé ne doit plus être visible : {sortie:?}"
-    );
-}
-
-#[tokio::test]
-async fn echo_point_d_interrogation_reaffiche_la_ligne() {
-    // exigence: NSO-CLI-EDITION-06
-    let mut session = session();
-    let sortie = recevoir(&mut session, b"sho?").await;
-    let debut_ligne = sortie.rfind("nos# ").expect("l'invite doit suivre l'aide");
-    assert!(
-        sortie[debut_ligne..].contains("sho"),
-        "l'invite doit être suivie de la ligne conservée : {sortie:?}"
+        !output.contains('x'),
+        "le caractère effacé ne doit plus être visible : {output:?}"
     );
 }
 
 #[tokio::test]
-async fn echo_tabulation_complete_et_affiche() {
+async fn echo_question_mark_redisplays_line() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
-    let sortie = recevoir(&mut session, b"conf\t").await;
+    let output = receive(&mut session, b"sho?").await;
+    let line_start = output.rfind("nos# ").expect("l'invite doit suivre l'aide");
     assert!(
-        sortie.contains("configure"),
-        "la complétion doit être visible : {sortie:?}"
+        output[line_start..].contains("sho"),
+        "l'invite doit être suivie de la ligne conservée : {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn echo_tab_completion_and_displayed() {
+    // exigence: NSO-CLI-EDITION-06
+    let mut session = session();
+    let output = receive(&mut session, b"conf\t").await;
+    assert!(
+        output.contains("configure"),
+        "la complétion doit être visible : {output:?}"
     );
 }
 
@@ -280,25 +280,25 @@ async fn echo_tabulation_complete_et_affiche() {
 async fn echo_utf8() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
-    let sortie = recevoir(&mut session, "é".as_bytes()).await;
+    let output = receive(&mut session, "é".as_bytes()).await;
     assert!(
-        sortie.contains('é'),
-        "le caractère UTF-8 doit être réaffiché : {sortie:?}"
+        output.contains('é'),
+        "le caractère UTF-8 doit être réaffiché : {output:?}"
     );
 }
 
 #[tokio::test]
-async fn echo_ne_montre_jamais_un_mot_de_passe() {
+async fn echo_never_shows_password() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
     let secret = "hunter2-ne-doit-pas-sortir";
-    let sortie = recevoir(&mut session, format!("set password {secret}").as_bytes()).await;
+    let output = receive(&mut session, format!("set password {secret}").as_bytes()).await;
     assert!(
-        !sortie.contains(secret),
-        "une ligne contenant un secret ne doit pas être réaffichée : {sortie:?}"
+        !output.contains(secret),
+        "une ligne contenant un secret ne doit pas être réaffichée : {output:?}"
     );
     assert!(
-        !sortie.is_empty(),
+        !output.is_empty(),
         "la saisie masquée doit produire un retour terminal sans révéler le secret"
     );
 }

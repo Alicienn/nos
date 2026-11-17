@@ -1,9 +1,9 @@
-//! Objectifs de performance, mesures et détection de recul.
+//! Performance objectives, measurements and regression detection.
 //!
-//! Contrat de WP019. Les fichiers YAML (`bench/objectifs.yaml`, résultats,
-//! `bench/scenarios/<profil>.yaml`) utilisent comme clés les noms des champs des types de ce
-//! module. Les mesures de J0 portent sur l'outillage (le simulateur) : elles ne disent rien
-//! des performances du produit.
+//! Contract of WP019. The YAML files (`bench/objectives.yaml`, results, `bench/scenarios/<profile>.yaml`) use
+//! as keys the field names of this module's types. The J0
+//! measurements concern the tooling (the simulator): they
+//! say nothing about the product's performance.
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
@@ -15,425 +15,425 @@ use thiserror::Error;
 use yaml_serde::{Mapping, Value};
 
 use crate::client_netconf::{
-    ClientNetconf, OptionsEdition, ParametresConnexion, PolitiqueCleHote, Secret,
+    ClientNetconf, OptionsEdition, ConnectionParameters, HostKeyPolicy, Secret,
 };
-use crate::sim_comportements::GenerateurConfig;
-use crate::sim_flotte::{ConfigFlotte, Flotte, memoire_residente_octets};
+use crate::sim_behaviors::ConfigGenerator;
+use crate::sim_fleet::{ConfigFleet, Fleet, resident_memory_bytes};
 use crate::sim_gnmi::{
-    CheminControle, ClientControleGnmi, ConfigSimulateurGnmi, DemandeGet, DemandeSet,
-    ElementControle, FixtureTls, MiseAJourControle, OptionsFixtureTls, ParametresControleGnmi,
-    SimulateurGnmi, TypeDonneesControle, ValeurControle, VerificationTlsControle,
+    ControlPath, GnmiControlClient, ConfigGnmiSimulator, GetRequest, SetRequest,
+    ControlItem, FixtureTls, UpdateControl, OptionsFixtureTls, GnmiControlParameters,
+    GnmiSimulator, ControlDataType, ControlValue, TlsControlVerification,
 };
 use crate::sim_netconf::{
-    Authentification, ConfigSimulateur, ProcesseurNetconf, Simulateur, VersionBase,
+    Authentication, ConfigSimulator, NetconfProcessor, Simulator, VersionBase,
 };
 use crate::sim_store::Datastore;
-use crate::sim_store::MagasinSimule;
+use crate::sim_store::SimulatedStore;
 
-/// Seuil de recul qui bloque la fusion : plus de 5 % de moins bien (`BRIEF-PERF-10`).
-pub const SEUIL_RECUL: f64 = 0.05;
+/// Regression threshold that blocks the merge: more than 5 % worse (`BRIEF-PERF-10`).
+pub const REGRESSION_THRESHOLD: f64 = 0.05;
 
-/// Sens d'amélioration d'une mesure.
+/// Direction of improvement of a measure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SensMesure {
-    /// Plus la valeur est petite, mieux c'est (durées, mémoire). YAML : `plus_petit_meilleur`.
-    PlusPetitMeilleur,
-    /// Plus la valeur est grande, mieux c'est (débits). YAML : `plus_grand_meilleur`.
-    PlusGrandMeilleur,
+pub enum MeasureDirection {
+    /// The smaller the value, the better (durations, memory). YAML: `plus_petit_meilleur`.
+    SmallerIsBetter,
+    /// The larger the value, the better (throughputs). YAML: `plus_grand_meilleur`.
+    LargerIsBetter,
 }
 
-/// Profil de mesure.
+/// Measurement profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Profil {
-    /// Petit profil, rapide (YAML : `petit`).
-    Petit,
-    /// Gros profil, pour les objectifs de taille (YAML : `gros`).
-    Gros,
+pub enum Profile {
+    /// Small, fast profile (YAML: `small`).
+    Small,
+    /// Large profile, for size objectives (YAML: `bulk`).
+    Big,
 }
 
-/// Un objectif de performance du brief.
+/// A performance objective from the brief.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Objectif {
-    /// Identifiant (`BRIEF-PERF-n`).
+pub struct Objective {
+    /// Identifier (`BRIEF-PERF-n`).
     pub id: String,
     /// Description.
     pub description: String,
-    /// Identifiant de la mesure qui le vérifie.
-    pub mesure: String,
-    /// Seuil à respecter.
-    pub seuil: f64,
-    /// Unité (`ms`, `Mio`, ...).
-    pub unite: String,
-    /// Sens d'amélioration.
-    pub sens: SensMesure,
-    /// Jalon où l'objectif devient obligatoire.
-    pub jalon: String,
+    /// Identifier of the measure that verifies it.
+    pub measure: String,
+    /// Threshold to respect.
+    pub threshold: f64,
+    /// Unit (`ms`, `Mio`, ...).
+    pub unit: String,
+    /// Direction of improvement.
+    pub direction: MeasureDirection,
+    /// Milestone where the objective becomes mandatory.
+    pub milestone: String,
 }
 
-/// Lit `bench/objectifs.yaml` (clé `objectifs`).
+/// Reads `bench/objectives.yaml` (key `objectives`).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurBench::Lecture`] ou [`ErreurBench::Yaml`].
+/// [`BenchError::Read`] or [`BenchError::Yaml`].
 ///
 /// ```no_run
 /// use std::path::Path;
-/// use nos_testkit::bench::charger_objectifs;
-/// let objectifs = charger_objectifs(Path::new("bench/objectifs.yaml"));
-/// assert!(objectifs.is_ok());
+/// use nos_testkit::bench::load_objectives;
+/// let objectives = load_objectives(Path::new("bench/objectifs.yaml"));
+/// assert!(objectives.is_ok());
 /// ```
-pub fn charger_objectifs(chemin: &Path) -> Result<Vec<Objectif>, ErreurBench> {
-    let racine = lire_yaml(chemin)?;
-    let liste = sous_liste(&racine, "objectifs", chemin)?;
-    liste
+pub fn load_objectives(path: &Path) -> Result<Vec<Objective>, BenchError> {
+    let root = read_yaml(path)?;
+    let list = sub_list(&root, "objectifs", path)?;
+    list
         .iter()
         .enumerate()
-        .map(|(rang, v)| {
-            let ou = format!("objectifs[{rang}]");
-            let t = table(v, &ou, chemin)?;
-            Ok(Objectif {
-                id: texte(t, "id", &ou, chemin)?,
-                description: texte(t, "description", &ou, chemin)?,
-                mesure: texte(t, "mesure", &ou, chemin)?,
-                seuil: nombre(t, "seuil", &ou, chemin)?,
-                unite: texte(t, "unite", &ou, chemin)?,
-                sens: sens(t, &ou, chemin)?,
-                jalon: texte(t, "jalon", &ou, chemin)?,
+        .map(|(rank, v)| {
+            let or = format!("objectifs[{rank}]");
+            let t = table(v, &or, path)?;
+            Ok(Objective {
+                id: text(t, "id", &or, path)?,
+                description: text(t, "description", &or, path)?,
+                measure: text(t, "mesure", &or, path)?,
+                threshold: count(t, "seuil", &or, path)?,
+                unit: text(t, "unite", &or, path)?,
+                direction: direction(t, &or, path)?,
+                milestone: text(t, "jalon", &or, path)?,
             })
         })
         .collect()
 }
 
-/// Une mesure : plusieurs échantillons d'une même grandeur.
+/// A measure: several samples of the same quantity.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Mesure {
-    /// Identifiant de la mesure, **unique** dans un fichier de résultats (c'est la clé de
-    /// `detecter_reculs`, `etat_objectifs` et du tri de `ecrire`).
+pub struct Measure {
+    /// Identifier of the measure, **unique** in a results file (it is the key of
+    /// `detect_regressions`, `objectives_state` and of the sort of `write`).
     pub id: String,
-    /// Unité.
-    pub unite: String,
-    /// Sens d'amélioration.
-    pub sens: SensMesure,
-    /// Valeurs mesurées.
-    pub echantillons: Vec<f64>,
+    /// Unit.
+    pub unit: String,
+    /// Direction of improvement.
+    pub direction: MeasureDirection,
+    /// Measured values.
+    pub samples: Vec<f64>,
 }
 
-impl Mesure {
-    /// Médiane des échantillons, ou `None` s'il n'y en a pas.
+impl Measure {
+    /// Median of the samples, or `None` if there are none.
     ///
     /// ```no_run
-    /// use nos_testkit::bench::{Mesure, SensMesure};
-    /// let m = Mesure {
+    /// use nos_testkit::bench::{Measure, MeasureDirection};
+    /// let m = Measure {
     ///     id: "demarrage".into(),
-    ///     unite: "ms".into(),
-    ///     sens: SensMesure::PlusPetitMeilleur,
-    ///     echantillons: vec![3.0, 1.0, 2.0],
+    ///     unit: "ms".into(),
+    ///     direction: MeasureDirection::SmallerIsBetter,
+    ///     samples: vec![3.0, 1.0, 2.0],
     /// };
-    /// assert_eq!(m.mediane(), Some(2.0));
+    /// assert_eq!(m.median(), Some(2.0));
     /// ```
-    pub fn mediane(&self) -> Option<f64> {
-        if self.echantillons.is_empty() {
+    pub fn median(&self) -> Option<f64> {
+        if self.samples.is_empty() {
             return None;
         }
-        let mut tries = self.echantillons.clone();
-        tries.sort_by(f64::total_cmp);
-        let milieu = tries.len() / 2;
-        let haut = *tries.get(milieu)?;
-        if tries.len() % 2 == 1 {
-            Some(haut)
+        let mut sorted_entries = self.samples.clone();
+        sorted_entries.sort_by(f64::total_cmp);
+        let middle = sorted_entries.len() / 2;
+        let high = *sorted_entries.get(middle)?;
+        if sorted_entries.len() % 2 == 1 {
+            Some(high)
         } else {
-            let bas = *tries.get(milieu - 1)?;
-            Some((bas + haut) / 2.0)
+            let low = *sorted_entries.get(middle - 1)?;
+            Some((low + high) / 2.0)
         }
     }
 }
 
-/// Résultats d'une campagne de mesures.
+/// Results of a measurement campaign.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ResultatsMesures {
-    /// Profil mesuré.
-    pub profil: Profil,
-    /// Identifiant de la machine : fourni par `nos-bench` (option `--machine`, sinon la
-    /// variable `NOS_BENCH_MACHINE`, sinon le nom d'hôte lu dans `/etc/hostname`, sinon
-    /// `inconnue`). Deux résultats ne sont comparables que si ce texte est identique.
+pub struct MeasureResults {
+    /// Measured profile.
+    pub profile: Profile,
+    /// Machine identifier: provided by `nos-bench` (option `--machine`, otherwise the
+    /// variable `NOS_BENCH_MACHINE`, otherwise the host name read in `/etc/hostname`, otherwise
+    /// `unknown_entry`). Two results are comparable only if this text is identical.
     pub machine: String,
-    /// Commit mesuré : fourni par `nos-bench` (option `--commit`, sinon la sortie de
-    /// `git rev-parse HEAD`, sinon `inconnu`). Informatif, jamais comparé.
+    /// Measured commit: provided by `nos-bench` (option `--commit`, otherwise the output of
+    /// `git rev-parse HEAD`, otherwise `unknown`). Informational, never compared.
     pub commit: String,
-    /// Mesures.
-    pub mesures: Vec<Mesure>,
+    /// Measurements.
+    pub measures: Vec<Measure>,
 }
 
-impl ResultatsMesures {
-    /// Lit un fichier de résultats YAML.
+impl MeasureResults {
+    /// Reads a YAML results file.
     ///
-    /// Une mesure doit porter la clé `echantillons` (une liste, éventuellement vide) ; son
-    /// absence est une erreur qui nomme la mesure.
+    /// A measure must carry the key `samples` (a list, possibly empty); its
+    /// absence is an error that names the measure.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurBench::Lecture`] ou [`ErreurBench::Yaml`].
+    /// [`BenchError::Read`] or [`BenchError::Yaml`].
     ///
     /// ```no_run
     /// use std::path::Path;
-    /// use nos_testkit::bench::ResultatsMesures;
-    /// let r = ResultatsMesures::charger(Path::new("bench/resultats/petit.yaml"));
+    /// use nos_testkit::bench::MeasureResults;
+    /// let r = MeasureResults::do_load(Path::new("bench/resultats/petit.yaml"));
     /// assert!(r.is_ok());
     /// ```
-    pub fn charger(chemin: &Path) -> Result<ResultatsMesures, ErreurBench> {
-        let racine = lire_yaml(chemin)?;
-        let t = table(&racine, "(racine)", chemin)?;
-        let profil = match texte(t, "profil", "(racine)", chemin)?.as_str() {
-            "petit" => Profil::Petit,
-            "gros" => Profil::Gros,
-            autre => {
-                return Err(erreur_yaml(
-                    chemin,
-                    format!("profil : « {autre} » inconnu (attendu : petit ou gros)"),
+    pub fn do_load(path: &Path) -> Result<MeasureResults, BenchError> {
+        let root = read_yaml(path)?;
+        let t = table(&root, "(racine)", path)?;
+        let profile = match text(t, "profile", "(racine)", path)?.as_str() {
+            "petit" => Profile::Small,
+            "gros" => Profile::Big,
+            other => {
+                return Err(yaml_error(
+                    path,
+                    format!("profil : « {other} » inconnu (attendu : petit ou gros)"),
                 ));
             }
         };
-        let machine = texte(t, "machine", "(racine)", chemin)?;
-        let commit = texte(t, "commit", "(racine)", chemin)?;
-        let liste = sous_liste(&racine, "mesures", chemin)?;
-        let mut vus = HashSet::new();
-        let mut mesures = Vec::with_capacity(liste.len());
-        for (rang, v) in liste.iter().enumerate() {
-            let ou = format!("mesures[{rang}]");
-            let m = table(v, &ou, chemin)?;
-            let id = texte(m, "id", &ou, chemin)?;
-            if !vus.insert(id.clone()) {
-                return Err(ErreurBench::IdentifiantEnDouble {
-                    chemin: chemin.to_path_buf(),
+        let machine = text(t, "machine", "(racine)", path)?;
+        let commit = text(t, "commit", "(racine)", path)?;
+        let list = sub_list(&root, "mesures", path)?;
+        let mut seen_items = HashSet::new();
+        let mut measures = Vec::with_capacity(list.len());
+        for (rank, v) in list.iter().enumerate() {
+            let or = format!("mesures[{rank}]");
+            let m = table(v, &or, path)?;
+            let id = text(m, "id", &or, path)?;
+            if !seen_items.insert(id.clone()) {
+                return Err(BenchError::DuplicateIdentifier {
+                    path: path.to_path_buf(),
                     id,
                 });
             }
-            let ou = format!("mesure « {id} »");
-            let unite = texte(m, "unite", &ou, chemin)?;
-            let sens = sens(m, &ou, chemin)?;
-            let Some(brut) = m.get("echantillons") else {
-                return Err(erreur_yaml(
-                    chemin,
-                    format!("{ou} : la clé « echantillons » est absente (liste attendue)"),
+            let or = format!("mesure « {id} »");
+            let unit = text(m, "unite", &or, path)?;
+            let direction = direction(m, &or, path)?;
+            let Some(raw) = m.get("echantillons") else {
+                return Err(yaml_error(
+                    path,
+                    format!("{or} : la clé « echantillons » est absente (liste attendue)"),
                 ));
             };
-            let Some(valeurs) = brut.as_sequence() else {
-                return Err(erreur_yaml(
-                    chemin,
-                    format!("{ou} : « echantillons » doit être une liste de nombres"),
+            let Some(values) = raw.as_sequence() else {
+                return Err(yaml_error(
+                    path,
+                    format!("{or} : « echantillons » doit être une liste de nombres"),
                 ));
             };
-            let mut echantillons = Vec::with_capacity(valeurs.len());
-            for valeur in valeurs {
-                let Some(x) = valeur.as_f64() else {
-                    return Err(erreur_yaml(
-                        chemin,
-                        format!("{ou} : échantillon non numérique"),
+            let mut samples = Vec::with_capacity(values.len());
+            for value in values {
+                let Some(x) = value.as_f64() else {
+                    return Err(yaml_error(
+                        path,
+                        format!("{or} : échantillon non numérique"),
                     ));
                 };
-                echantillons.push(x);
+                samples.push(x);
             }
-            mesures.push(Mesure {
+            measures.push(Measure {
                 id,
-                unite,
-                sens,
-                echantillons,
+                unit,
+                direction,
+                samples,
             });
         }
-        Ok(ResultatsMesures {
-            profil,
+        Ok(MeasureResults {
+            profile,
             machine,
             commit,
-            mesures,
+            measures,
         })
     }
 
-    /// Écrit les résultats en YAML, mesures triées par `id`.
+    /// Writes the results in YAML, measurements sorted by `id`.
     ///
-    /// Le fichier est déterministe : aucune date, mêmes octets pour un même contenu.
+    /// The file is deterministic: no date, same bytes for the same content.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurBench::Ecriture`] si le fichier ne peut pas être écrit.
+    /// [`BenchError::Write`] if the file cannot be written.
     ///
     /// ```no_run
     /// use std::path::Path;
-    /// # fn f(resultats: &nos_testkit::bench::ResultatsMesures) {
-    /// let _r = resultats.ecrire(Path::new("bench/resultats/petit.yaml"));
+    /// # fn f(results: &nos_testkit::bench::MeasureResults) {
+    /// let _r = results.write(Path::new("bench/resultats/petit.yaml"));
     /// # }
     /// ```
-    pub fn ecrire(&self, chemin: &Path) -> Result<(), ErreurBench> {
-        let mut triees: Vec<&Mesure> = self.mesures.iter().collect();
-        triees.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut sortie = String::new();
-        sortie.push_str(&format!("profil: {}\n", nom_profil(self.profil)));
-        sortie.push_str(&format!("machine: {}\n", scalaire(&self.machine)));
-        sortie.push_str(&format!("commit: {}\n", scalaire(&self.commit)));
-        if triees.is_empty() {
-            sortie.push_str("mesures: []\n");
+    pub fn write(&self, path: &Path) -> Result<(), BenchError> {
+        let mut sorted_list: Vec<&Measure> = self.measures.iter().collect();
+        sorted_list.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut output = String::new();
+        output.push_str(&format!("profile: {}\n", profile_name(self.profile)));
+        output.push_str(&format!("machine: {}\n", scalar(&self.machine)));
+        output.push_str(&format!("commit: {}\n", scalar(&self.commit)));
+        if sorted_list.is_empty() {
+            output.push_str("mesures: []\n");
         } else {
-            sortie.push_str("mesures:\n");
+            output.push_str("mesures:\n");
         }
-        for m in triees {
-            let valeurs: Vec<String> = m.echantillons.iter().map(|v| flottant(*v)).collect();
-            sortie.push_str(&format!("  - id: {}\n", scalaire(&m.id)));
-            sortie.push_str(&format!("    unite: {}\n", scalaire(&m.unite)));
-            sortie.push_str(&format!("    sens: {}\n", nom_sens(m.sens)));
-            sortie.push_str(&format!("    echantillons: [{}]\n", valeurs.join(", ")));
+        for m in sorted_list {
+            let values: Vec<String> = m.samples.iter().map(|v| floating(*v)).collect();
+            output.push_str(&format!("  - id: {}\n", scalar(&m.id)));
+            output.push_str(&format!("    unite: {}\n", scalar(&m.unit)));
+            output.push_str(&format!("    direction: {}\n", direction_name(m.direction)));
+            output.push_str(&format!("    echantillons: [{}]\n", values.join(", ")));
         }
-        std::fs::write(chemin, sortie).map_err(|e| ErreurBench::Ecriture {
-            chemin: chemin.to_path_buf(),
-            raison: e.to_string(),
+        std::fs::write(path, output).map_err(|e| BenchError::Write {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
         })
     }
 }
 
-/// Écart relatif entre une référence et une nouvelle valeur.
+/// Relative difference between a reference and a new value.
 ///
-/// Positif = moins bien. `(nouvelle - reference) / reference` pour `PlusPetitMeilleur`,
-/// `(reference - nouvelle) / reference` pour `PlusGrandMeilleur`.
+/// Positive = worse. `(new_value - reference) / reference` for `SmallerIsBetter`,
+/// `(reference - new_value) / reference` for `LargerIsBetter`.
 ///
-/// Quand `reference` vaut 0, le quotient n'est pas défini : le résultat est `+infini` si la
-/// nouvelle valeur est moins bonne que 0, `0.0` si elle est égale, `-infini` si elle est
-/// meilleure. Un argument `NaN` donne `NaN`. Dans `detecter_reculs`, un écart `NaN` n'est
-/// jamais un recul (la comparaison `> seuil` est fausse).
+/// When `reference` is 0, the quotient is not defined: the result is `+infini` if
+/// the new value is worse than 0, `0.0` if it is equal, `-infini` if it is
+/// better. An argument `NaN` gives `NaN`. In `detect_regressions`, a `NaN` difference is
+/// never a regression (the comparison `> threshold` is false).
 ///
 /// ```no_run
-/// use nos_testkit::bench::{ecart_relatif, SensMesure};
-/// let ecart = ecart_relatif(100.0, 110.0, SensMesure::PlusPetitMeilleur);
-/// assert!((ecart - 0.1).abs() < 1e-9);
+/// use nos_testkit::bench::{relative_drift, MeasureDirection};
+/// let drift = relative_drift(100.0, 110.0, MeasureDirection::SmallerIsBetter);
+/// assert!((drift - 0.1).abs() < 1e-9);
 /// ```
-pub fn ecart_relatif(reference: f64, nouvelle: f64, sens: SensMesure) -> f64 {
-    let pire = match sens {
-        SensMesure::PlusPetitMeilleur => nouvelle - reference,
-        SensMesure::PlusGrandMeilleur => reference - nouvelle,
+pub fn relative_drift(reference: f64, new_value: f64, direction: MeasureDirection) -> f64 {
+    let worst = match direction {
+        MeasureDirection::SmallerIsBetter => new_value - reference,
+        MeasureDirection::LargerIsBetter => reference - new_value,
     };
     if reference == 0.0 {
-        return if pire.is_nan() {
+        return if worst.is_nan() {
             f64::NAN
-        } else if pire > 0.0 {
+        } else if worst > 0.0 {
             f64::INFINITY
-        } else if pire < 0.0 {
+        } else if worst < 0.0 {
             f64::NEG_INFINITY
         } else {
             0.0
         };
     }
-    pire / reference
+    worst / reference
 }
 
-/// Un recul détecté.
+/// A regression detected.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Recul {
-    /// `id` de la mesure (identifiant unique de [`Mesure`]).
-    pub mesure: String,
-    /// Médiane de la référence.
+pub struct Regression {
+    /// `id` of the measurement (unique identifier of [`Measure`]).
+    pub measure: String,
+    /// Median of the reference.
     pub reference: f64,
-    /// Médiane de la nouvelle campagne (`None` : mesure absente).
-    pub nouvelle: Option<f64>,
-    /// Écart relatif (`None` : mesure absente).
-    pub ecart_relatif: Option<f64>,
+    /// Median of the new campaign (`None`: measurement absent).
+    pub new_value: Option<f64>,
+    /// Relative difference (`None`: measurement absent).
+    pub relative_drift: Option<f64>,
 }
 
-/// Détecte les reculs de la nouvelle campagne par rapport à la référence.
+/// Detects regressions of the new campaign against the reference.
 ///
-/// Il y a recul si l'écart relatif des médianes est **strictement** supérieur au `seuil`
-/// (par exemple 0,05 pour 5 %). Une mesure de la référence absente du nouveau est un recul.
-/// Une mesure de la référence sans aucun échantillon n'a rien à comparer : elle est ignorée.
+/// There is a regression if the relative difference of the medians is **strictly** greater than the `threshold`
+/// (for example 0.05 for 5%). A measurement of the reference that is absent from the new one is a
+/// regression. A measurement of the reference without any sample has nothing to compare: it is ignored.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurBench::ReferenceIncompatible`] si le `profil` ou la `machine` diffèrent.
+/// [`BenchError::ReferenceIncompatible`] if the `profile` or the `machine` differ.
 ///
 /// ```no_run
-/// use nos_testkit::bench::{detecter_reculs, ResultatsMesures};
-/// # fn f(reference: &ResultatsMesures, nouveau: &ResultatsMesures)
+/// use nos_testkit::bench::{detect_regressions, MeasureResults};
+/// # fn f(reference: &MeasureResults, new: &MeasureResults)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// let reculs = detecter_reculs(reference, nouveau, 0.05)?;
-/// assert!(reculs.is_empty());
+/// let regressions = detect_regressions(reference, new, 0.05)?;
+/// assert!(regressions.is_empty());
 /// # Ok(())
 /// # }
 /// ```
-pub fn detecter_reculs(
-    reference: &ResultatsMesures,
-    nouveau: &ResultatsMesures,
-    seuil: f64,
-) -> Result<Vec<Recul>, ErreurBench> {
-    verifier_compatibilite(reference, nouveau.profil, &nouveau.machine)?;
-    for ancienne in &reference.mesures {
-        if let Some(nouvelle) = nouveau.mesures.iter().find(|m| m.id == ancienne.id)
-            && ancienne.unite != nouvelle.unite
+pub fn detect_regressions(
+    reference: &MeasureResults,
+    new: &MeasureResults,
+    threshold: f64,
+) -> Result<Vec<Regression>, BenchError> {
+    verify_compatibility(reference, new.profile, &new.machine)?;
+    for former in &reference.measures {
+        if let Some(new_value) = new.measures.iter().find(|m| m.id == former.id)
+            && former.unit != new_value.unit
         {
-            return Err(ErreurBench::ReferenceIncompatible {
-                raison: format!(
+            return Err(BenchError::ReferenceIncompatible {
+                reason: format!(
                     "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
-                    ancienne.id, ancienne.unite, nouvelle.unite
+                    former.id, former.unit, new_value.unit
                 ),
             });
         }
     }
-    let mut reculs = Vec::new();
-    for ancienne in &reference.mesures {
-        let Some(valeur_reference) = ancienne.mediane() else {
+    let mut regressions = Vec::new();
+    for former in &reference.measures {
+        let Some(valeur_reference) = former.median() else {
             continue;
         };
-        let valeur_nouvelle = nouveau
-            .mesures
+        let value_new = new
+            .measures
             .iter()
-            .find(|m| m.id == ancienne.id)
-            .and_then(Mesure::mediane);
-        let Some(valeur_nouvelle) = valeur_nouvelle else {
-            reculs.push(Recul {
-                mesure: ancienne.id.clone(),
+            .find(|m| m.id == former.id)
+            .and_then(Measure::median);
+        let Some(value_new) = value_new else {
+            regressions.push(Regression {
+                measure: former.id.clone(),
                 reference: valeur_reference,
-                nouvelle: None,
-                ecart_relatif: None,
+                new_value: None,
+                relative_drift: None,
             });
             continue;
         };
-        let ecart = ecart_relatif(valeur_reference, valeur_nouvelle, ancienne.sens);
-        if ecart > seuil {
-            reculs.push(Recul {
-                mesure: ancienne.id.clone(),
+        let drift = relative_drift(valeur_reference, value_new, former.direction);
+        if drift > threshold {
+            regressions.push(Regression {
+                measure: former.id.clone(),
                 reference: valeur_reference,
-                nouvelle: Some(valeur_nouvelle),
-                ecart_relatif: Some(ecart),
+                new_value: Some(value_new),
+                relative_drift: Some(drift),
             });
         }
     }
-    Ok(reculs)
+    Ok(regressions)
 }
 
-/// Vérifie qu'une référence est comparable à une campagne du `profil` donné sur la `machine`
-/// donnée.
+/// Checks that a reference is comparable to a
+/// campaign of the given `profile` on the given `machine`.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurBench::ReferenceIncompatible`] si le profil ou la machine diffèrent.
+/// [`BenchError::ReferenceIncompatible`] if the profile or the machine differ.
 ///
 /// ```no_run
-/// use nos_testkit::bench::{verifier_compatibilite, Profil, ResultatsMesures};
-/// # fn f(reference: &ResultatsMesures) {
-/// assert!(verifier_compatibilite(reference, Profil::Petit, "banc-1").is_ok());
+/// use nos_testkit::bench::{verify_compatibility, Profile, MeasureResults};
+/// # fn f(reference: &MeasureResults) {
+/// assert!(verify_compatibility(reference, Profile::Small, "banc-1").is_ok());
 /// # }
 /// ```
-pub fn verifier_compatibilite(
-    reference: &ResultatsMesures,
-    profil: Profil,
+pub fn verify_compatibility(
+    reference: &MeasureResults,
+    profile: Profile,
     machine: &str,
-) -> Result<(), ErreurBench> {
-    if reference.profil != profil {
-        return Err(ErreurBench::ReferenceIncompatible {
-            raison: format!(
+) -> Result<(), BenchError> {
+    if reference.profile != profile {
+        return Err(BenchError::ReferenceIncompatible {
+            reason: format!(
                 "profil {} dans la référence, {} dans la campagne",
-                nom_profil(reference.profil),
-                nom_profil(profil)
+                profile_name(reference.profile),
+                profile_name(profile)
             ),
         });
     }
     if reference.machine != machine {
-        return Err(ErreurBench::ReferenceIncompatible {
-            raison: format!(
+        return Err(BenchError::ReferenceIncompatible {
+            reason: format!(
                 "machine « {} » dans la référence, « {machine} » dans la campagne",
                 reference.machine
             ),
@@ -442,232 +442,232 @@ pub fn verifier_compatibilite(
     Ok(())
 }
 
-/// Définition d'une mesure dans `bench/scenarios/<profil>.yaml`.
+/// Definition of a measurement in `bench/scenarios/<profile>.yaml`.
 ///
-/// Types connus en J0 et J8. Les paramètres texte de J8 sont validés lors du chargement et
-/// encodés en valeurs numériques réservées afin de préserver l'API publique de WP019.
+/// Types known at J0 and J8. The text parameters of J8 are validated at load time and
+/// encoded as reserved numeric values in order to preserve the public API of WP019.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DefinitionMesure {
-    /// Identifiant de la mesure produite.
+pub struct MeasureDefinition {
+    /// Identifier of the produced measurement.
     pub id: String,
-    /// Type de mesure (clé YAML `type`).
-    pub type_mesure: String,
-    /// Paramètres du type (`nombre`, `lignes`...).
-    pub parametres: BTreeMap<String, u64>,
-    /// Nombre de répétitions (nombre d'échantillons).
+    /// Measurement type (YAML key `type`).
+    pub measure_type: String,
+    /// Parameters of the type (`count`, `lines`...).
+    pub parameters: BTreeMap<String, u64>,
+    /// Number of repetitions (number of samples).
     pub repetitions: u32,
 }
 
-/// Scénario de mesures d'un profil.
+/// Scenario of measurements of a profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScenarioMesures {
-    /// Mesures à exécuter (clé YAML `mesures`).
-    pub mesures: Vec<DefinitionMesure>,
+pub struct MeasureScenario {
+    /// Measurements to run (YAML key `measures`).
+    pub measures: Vec<MeasureDefinition>,
 }
 
-impl ScenarioMesures {
-    /// Lit un fichier `bench/scenarios/<profil>.yaml`.
+impl MeasureScenario {
+    /// Reads a `bench/scenarios/<profile>.yaml` file.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurBench::Lecture`] ou [`ErreurBench::Yaml`].
+    /// [`BenchError::Read`] or [`BenchError::Yaml`].
     ///
     /// ```no_run
     /// use std::path::Path;
-    /// use nos_testkit::bench::ScenarioMesures;
-    /// let s = ScenarioMesures::charger(Path::new("bench/scenarios/petit.yaml"));
+    /// use nos_testkit::bench::MeasureScenario;
+    /// let s = MeasureScenario::do_load(Path::new("bench/scenarios/petit.yaml"));
     /// assert!(s.is_ok());
     /// ```
-    pub fn charger(chemin: &Path) -> Result<ScenarioMesures, ErreurBench> {
-        let racine = lire_yaml(chemin)?;
-        let liste = sous_liste(&racine, "mesures", chemin)?;
-        let mut vus = HashSet::new();
-        let mut mesures = Vec::with_capacity(liste.len());
-        for (rang, v) in liste.iter().enumerate() {
-            let ou = format!("mesures[{rang}]");
-            let t = table(v, &ou, chemin)?;
-            let id = texte(t, "id", &ou, chemin)?;
-            if !vus.insert(id.clone()) {
-                return Err(ErreurBench::IdentifiantEnDouble {
-                    chemin: chemin.to_path_buf(),
+    pub fn do_load(path: &Path) -> Result<MeasureScenario, BenchError> {
+        let root = read_yaml(path)?;
+        let list = sub_list(&root, "mesures", path)?;
+        let mut seen_items = HashSet::new();
+        let mut measures = Vec::with_capacity(list.len());
+        for (rank, v) in list.iter().enumerate() {
+            let or = format!("mesures[{rank}]");
+            let t = table(v, &or, path)?;
+            let id = text(t, "id", &or, path)?;
+            if !seen_items.insert(id.clone()) {
+                return Err(BenchError::DuplicateIdentifier {
+                    path: path.to_path_buf(),
                     id,
                 });
             }
-            let ou = format!("mesure « {id} »");
-            let type_mesure = texte(t, "type", &ou, chemin)?;
-            let mut parametres = BTreeMap::new();
-            if let Some(brut) = t.get("parametres") {
-                let Some(p) = brut.as_mapping() else {
-                    return Err(erreur_yaml(
-                        chemin,
-                        format!("{ou} : « parametres » doit être une table"),
+            let or = format!("mesure « {id} »");
+            let measure_type = text(t, "type", &or, path)?;
+            let mut parameters = BTreeMap::new();
+            if let Some(raw) = t.get("parametres") {
+                let Some(p) = raw.as_mapping() else {
+                    return Err(yaml_error(
+                        path,
+                        format!("{or} : « parametres » doit être une table"),
                     ));
                 };
-                for (cle, valeur) in p {
-                    let Some(cle) = cle.as_str() else {
-                        return Err(erreur_yaml(
-                            chemin,
-                            format!("{ou} : chaque nom de paramètre doit être un texte"),
+                for (key, value) in p {
+                    let Some(key) = key.as_str() else {
+                        return Err(yaml_error(
+                            path,
+                            format!("{or} : chaque nom de paramètre doit être un texte"),
                         ));
                     };
-                    let x = match valeur.as_u64() {
+                    let x = match value.as_u64() {
                         Some(x) => x,
-                        None => valeur_j8(cle, valeur).ok_or_else(|| {
-                            erreur_yaml(
-                                chemin,
+                        None => value_j8(key, value).ok_or_else(|| {
+                            yaml_error(
+                                path,
                                 format!(
-                                    "{ou} : paramètre « {cle} » absent ou de type/valeur invalide"
+                                    "{or} : paramètre « {key} » absent ou de type/valeur invalide"
                                 ),
                             )
                         })?,
                     };
-                    parametres.insert(cle.to_string(), x);
+                    parameters.insert(key.to_string(), x);
                 }
             }
-            let repetitions = entier(t, "repetitions", &ou, chemin)?;
-            mesures.push(DefinitionMesure {
+            let repetitions = integer(t, "repetitions", &or, path)?;
+            measures.push(MeasureDefinition {
                 id,
-                type_mesure,
-                parametres,
+                measure_type,
+                parameters,
                 repetitions,
             });
         }
-        Ok(ScenarioMesures { mesures })
+        Ok(MeasureScenario { measures })
     }
 }
 
-/// Exécute les mesures d'un scénario pour un profil.
+/// Runs the measurements of a scenario for a profile.
 ///
-/// Chaque mesure fait une répétition de chauffe, non comptée, puis `repetitions` échantillons.
-/// Les types et les paramètres sont vérifiés avant la première mesure. Les résultats portent
-/// `machine = "inconnue"` et `commit = "inconnu"` : c'est `nos-bench` qui les renseigne.
+/// Each measurement does one warm-up repetition, not counted, then `repetitions`
+/// samples. Types and parameters are checked before the first measurement.
+/// The results carry `machine = "unknown_entry"` and `commit = "unknown"`: it is `nos-bench` that fills them in.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurBench::Execution`] si une mesure échoue ou si son type est inconnu.
+/// [`BenchError::Execution`] if a measurement fails or if its type is unknown.
 ///
 /// ```no_run
-/// use nos_testkit::bench::{executer_mesures, Profil, ScenarioMesures};
-/// # async fn f(scenario: &ScenarioMesures) -> Result<(), Box<dyn std::error::Error>> {
-/// let resultats = executer_mesures(scenario, Profil::Petit).await?;
-/// assert_eq!(resultats.profil, Profil::Petit);
+/// use nos_testkit::bench::{execute_measures, Profile, MeasureScenario};
+/// # async fn f(scenario: &MeasureScenario) -> Result<(), Box<dyn std::error::Error>> {
+/// let results = execute_measures(scenario, Profile::Small).await?;
+/// assert_eq!(results.profile, Profile::Small);
 /// # Ok(())
 /// # }
 /// ```
-pub async fn executer_mesures(
-    scenario: &ScenarioMesures,
-    profil: Profil,
-) -> Result<ResultatsMesures, ErreurBench> {
-    let mut plan = Vec::with_capacity(scenario.mesures.len());
-    for d in &scenario.mesures {
-        plan.push((d, preparer_mesure(d)?));
+pub async fn execute_measures(
+    scenario: &MeasureScenario,
+    profile: Profile,
+) -> Result<MeasureResults, BenchError> {
+    let mut plan = Vec::with_capacity(scenario.measures.len());
+    for d in &scenario.measures {
+        plan.push((d, prepare_measure(d)?));
     }
-    let mut mesures = Vec::with_capacity(plan.len());
-    for (d, genre) in plan {
-        if let Genre::RapportJ8 { minimum } = genre {
-            mesures.push(calculer_rapport(d, minimum, &mesures)?);
+    let mut measures = Vec::with_capacity(plan.len());
+    for (d, kind) in plan {
+        if let Kind::ReportJ8 { minimum } = kind {
+            measures.push(compute_report(d, minimum, &measures)?);
             continue;
         }
-        if est_cible_nso(genre) && !variables_nso_disponibles() {
-            mesures.push(Mesure {
+        if is_nso_target(kind) && !available_nso_variables() {
+            measures.push(Measure {
                 id: d.id.clone(),
-                unite: unite_mesure(d, genre),
-                sens: sens_mesure(d),
-                echantillons: Vec::new(),
+                unit: unit_measure(d, kind),
+                direction: measured_direction(d),
+                samples: Vec::new(),
             });
             continue;
         }
-        let mut echantillons = Vec::new();
-        for rang in 0..=d.repetitions {
-            let valeur = mesurer_une_fois(d, genre).await?;
-            // Le rang 0 est la répétition de chauffe.
-            if rang > 0 {
-                echantillons.push(valeur);
+        let mut samples = Vec::new();
+        for rank in 0..=d.repetitions {
+            let value = measure_once(d, kind).await?;
+            // Rank 0 is the warm-up repetition.
+            if rank > 0 {
+                samples.push(value);
             }
         }
-        mesures.push(Mesure {
+        measures.push(Measure {
             id: d.id.clone(),
-            unite: unite_mesure(d, genre),
-            sens: sens_mesure(d),
-            echantillons,
+            unit: unit_measure(d, kind),
+            direction: measured_direction(d),
+            samples,
         });
     }
-    Ok(ResultatsMesures {
-        profil,
+    Ok(MeasureResults {
+        profile,
         machine: "inconnue".to_string(),
         commit: "inconnu".to_string(),
-        mesures,
+        measures,
     })
 }
 
-fn unite_mesure(d: &DefinitionMesure, genre: Genre) -> String {
+fn unit_measure(d: &MeasureDefinition, kind: Kind) -> String {
     if d.id == "synchro_surcout_outil" {
         "%".to_string()
     } else {
-        genre.unite().to_string()
+        kind.unit().to_string()
     }
 }
 
-fn sens_mesure(d: &DefinitionMesure) -> SensMesure {
+fn measured_direction(d: &MeasureDefinition) -> MeasureDirection {
     if d.id.starts_with("nso_ratio_") {
-        SensMesure::PlusGrandMeilleur
+        MeasureDirection::LargerIsBetter
     } else {
-        SensMesure::PlusPetitMeilleur
+        MeasureDirection::SmallerIsBetter
     }
 }
 
-fn est_cible_nso(genre: Genre) -> bool {
+fn is_nso_target(kind: Kind) -> bool {
     matches!(
-        genre,
-        Genre::FlotteJ8 {
-            cible_nso: true,
+        kind,
+        Kind::FleetJ8 {
+            nso_target: true,
             ..
-        } | Genre::TransactionJ8 {
-            cible_nso: true,
+        } | Kind::TransactionJ8 {
+            nso_target: true,
             ..
-        } | Genre::ServiceJ8 {
-            cible_nso: true,
+        } | Kind::ServiceJ8 {
+            nso_target: true,
             ..
         }
     )
 }
 
-fn variables_nso_disponibles() -> bool {
-    variable_nso_manquante([
+fn available_nso_variables() -> bool {
+    missing_nso_variable([
     ])
     .is_ok()
 }
 
-fn variable_nso_manquante(valeurs: [Option<String>; 3]) -> Result<(), ErreurBench> {
-    let manquant = [
+fn missing_nso_variable(values: [Option<String>; 3]) -> Result<(), BenchError> {
+    let missing = [
     ]
     .into_iter()
-    .zip(valeurs)
-    .find_map(|(nom, valeur)| {
-        valeur
+    .zip(values)
+    .find_map(|(name, value)| {
+        value
             .filter(|v| !v.trim().is_empty())
             .is_none()
-            .then_some(nom)
+            .then_some(name)
     });
-    match manquant {
-        Some(nom) => Err(variable_absente(nom)),
+    match missing {
+        Some(name) => Err(variable_absent(name)),
         None => Ok(()),
     }
 }
 
-fn variable_absente(nom: &'static str) -> ErreurBench {
-    ErreurBench::Execution {
-        mesure: "environnement".into(),
-        raison: format!("variable {nom} absente"),
+fn variable_absent(name: &'static str) -> BenchError {
+    BenchError::Execution {
+        measure: "environnement".into(),
+        reason: format!("variable {name} absente"),
     }
 }
 
-fn calculer_rapport(
-    d: &DefinitionMesure,
+fn compute_report(
+    d: &MeasureDefinition,
     minimum: bool,
-    mesures: &[Mesure],
-) -> Result<Mesure, ErreurBench> {
-    let valeurs: Vec<f64> = if minimum {
+    measures: &[Measure],
+) -> Result<Measure, BenchError> {
+    let values: Vec<f64> = if minimum {
         [
             ("nso_synchro", "synchro_1000x50000_lignes"),
             ("nso_transaction", "transaction_petite_surcout"),
@@ -676,292 +676,292 @@ fn calculer_rapport(
         ]
         .iter()
         .filter_map(|(n, d)| {
-            let haut = mesures
+            let high = measures
                 .iter()
                 .find(|m| m.id == *n)
-                .and_then(Mesure::mediane)?;
-            let bas = mesures
+                .and_then(Measure::median)?;
+            let low = measures
                 .iter()
                 .find(|m| m.id == *d)
-                .and_then(Mesure::mediane)?;
-            (bas > 0.0).then_some(haut / bas)
+                .and_then(Measure::median)?;
+            (low > 0.0).then_some(high / low)
         })
         .collect()
     } else {
-        let (num, den) = match d.id.as_str() {
+        let (number, den) = match d.id.as_str() {
             "nso_ratio_ecarts" => ("nso_ecarts", "ecarts_10000_inchanges"),
             "nso_ratio_modif_service" => {
                 ("nso_service_modification", "service_modif_parametre_500")
             }
-            _ => return Err(echec(d, "couple de mesures inconnu pour le rapport")),
+            _ => return Err(failure(d, "couple de mesures inconnu pour le rapport")),
         };
-        let n = mesures
+        let n = measures
             .iter()
-            .find(|m| m.id == num)
-            .and_then(Mesure::mediane);
-        let b = mesures
+            .find(|m| m.id == number)
+            .and_then(Measure::median);
+        let b = measures
             .iter()
             .find(|m| m.id == den)
-            .and_then(Mesure::mediane);
+            .and_then(Measure::median);
         match (n, b) {
             (Some(n), Some(b)) if b > 0.0 => vec![n / b],
             _ => Vec::new(),
         }
     };
-    let valeur = if minimum {
-        valeurs.into_iter().reduce(f64::min)
+    let value = if minimum {
+        values.into_iter().reduce(f64::min)
     } else {
-        valeurs.first().copied()
+        values.first().copied()
     };
-    Ok(Mesure {
+    Ok(Measure {
         id: d.id.clone(),
-        unite: "ratio".to_string(),
-        sens: SensMesure::PlusGrandMeilleur,
-        echantillons: valeur.into_iter().collect(),
+        unit: "ratio".to_string(),
+        direction: MeasureDirection::LargerIsBetter,
+        samples: value.into_iter().collect(),
     })
 }
 
-/// État d'un objectif après une campagne.
+/// State of an objective after a campaign.
 #[derive(Debug, Clone, PartialEq)]
-pub enum EtatObjectif {
-    /// La valeur mesurée respecte le seuil.
-    Atteint {
-        /// Médiane mesurée.
-        valeur: f64,
+pub enum ObjectiveState {
+    /// The measured value meets the threshold.
+    Reached {
+        /// Measured median.
+        value: f64,
     },
-    /// La valeur mesurée ne respecte pas le seuil.
-    NonAtteint {
-        /// Médiane mesurée.
-        valeur: f64,
+    /// The measured value does not meet the threshold.
+    NotReached {
+        /// Measured median.
+        value: f64,
     },
-    /// Aucune mesure ne correspond à l'objectif.
-    NonMesure,
+    /// No measurement matches the objective.
+    NotMeasured,
 }
 
-/// État de chaque objectif d'après des résultats, dans l'ordre des objectifs.
+/// State of each objective from the results, in the order of the objectives.
 ///
-/// Sortie : paires (`Objectif.mesure`, état), c'est-à-dire l'identifiant **unique** de la
-/// mesure et non l'`id` `BRIEF-PERF-n` de l'objectif. La mesure d'un objectif est la
-/// [`Mesure`] dont l'`id` (identifiant unique) vaut `Objectif.mesure` ; son état se juge sur la
-/// médiane : `Atteint` si elle respecte `seuil` selon `Objectif.sens` (égalité comprise),
-/// `NonAtteint` sinon, `NonMesure` si la mesure est absente ou sans échantillon.
+/// Output: pairs (`Objective.measure`, state), that is, the **unique** identifier of the measurement
+/// and not the `id` `BRIEF-PERF-n` of the objective. The measurement of an objective is the [`Measure`]
+/// whose `id` (unique identifier) equals `Objective.measure`; its state is judged on the median: `Reached`
+/// if it meets `threshold` according to `Objective.direction` (equality included), `NotReached` otherwise, `NotMeasured` if the
+/// measurement is absent or has no sample.
 ///
 /// ```no_run
-/// use nos_testkit::bench::{etat_objectifs, Objectif, ResultatsMesures};
-/// # fn f(resultats: &ResultatsMesures, objectifs: &[Objectif]) {
-/// for (_id, _etat) in etat_objectifs(resultats, objectifs) {}
+/// use nos_testkit::bench::{objectives_state, Objective, MeasureResults};
+/// # fn f(results: &MeasureResults, objectives: &[Objective]) {
+/// for (_id, _state) in objectives_state(results, objectives) {}
 /// # }
 /// ```
-pub fn etat_objectifs(
-    resultats: &ResultatsMesures,
-    objectifs: &[Objectif],
-) -> Vec<(String, EtatObjectif)> {
-    objectifs
+pub fn objectives_state(
+    results: &MeasureResults,
+    objectives: &[Objective],
+) -> Vec<(String, ObjectiveState)> {
+    objectives
         .iter()
         .map(|o| {
-            let mediane = resultats
-                .mesures
+            let median = results
+                .measures
                 .iter()
-                .find(|m| m.id == o.mesure)
-                .and_then(Mesure::mediane);
-            let etat = match mediane {
-                None => EtatObjectif::NonMesure,
-                Some(valeur) => {
-                    let respecte = match o.sens {
-                        SensMesure::PlusPetitMeilleur => valeur <= o.seuil,
-                        SensMesure::PlusGrandMeilleur => valeur >= o.seuil,
+                .find(|m| m.id == o.measure)
+                .and_then(Measure::median);
+            let state = match median {
+                None => ObjectiveState::NotMeasured,
+                Some(value) => {
+                    let respects = match o.direction {
+                        MeasureDirection::SmallerIsBetter => value <= o.threshold,
+                        MeasureDirection::LargerIsBetter => value >= o.threshold,
                     };
-                    if respecte {
-                        EtatObjectif::Atteint { valeur }
+                    if respects {
+                        ObjectiveState::Reached { value }
                     } else {
-                        EtatObjectif::NonAtteint { valeur }
+                        ObjectiveState::NotReached { value }
                     }
                 }
             };
-            (o.mesure.clone(), etat)
+            (o.measure.clone(), state)
         })
         .collect()
 }
 
-/// Erreur du module de mesures.
+/// Error of the measurements module.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurBench {
-    /// Un fichier n'a pas pu être lu.
-    #[error("lecture de {chemin:?} impossible : {raison}")]
-    Lecture {
-        /// Le chemin concerné.
-        chemin: PathBuf,
+pub enum BenchError {
+    /// A file could not be read.
+    #[error("lecture de {path:?} impossible : {reason}")]
+    Read {
+        /// The path concerned.
+        path: PathBuf,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Un fichier n'a pas pu être écrit.
-    #[error("écriture de {chemin:?} impossible : {raison}")]
-    Ecriture {
-        /// Le chemin concerné.
-        chemin: PathBuf,
+    /// A file could not be written.
+    #[error("écriture de {path:?} impossible : {reason}")]
+    Write {
+        /// The path concerned.
+        path: PathBuf,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Le YAML est invalide.
-    #[error("YAML invalide dans {chemin:?} : {message}")]
+    /// The YAML is invalid.
+    #[error("YAML invalide dans {path:?} : {message}")]
     Yaml {
-        /// Le fichier concerné.
-        chemin: PathBuf,
-        /// Message de l'analyseur YAML.
+        /// The file concerned.
+        path: PathBuf,
+        /// Message from the YAML parser.
         message: String,
     },
-    /// La référence n'est pas comparable (profil, machine ou unités différents).
-    #[error("référence incompatible : {raison}")]
+    /// The reference is not comparable (different profile, machine or units).
+    #[error("référence incompatible : {reason}")]
     ReferenceIncompatible {
         /// Pourquoi.
-        raison: String,
+        reason: String,
     },
-    /// Une mesure a échoué.
-    #[error("mesure {mesure} : {raison}")]
+    /// A measurement failed.
+    #[error("mesure {measure} : {reason}")]
     Execution {
-        /// Identifiant de la mesure.
-        mesure: String,
+        /// Measurement identifier.
+        measure: String,
         /// Cause.
-        raison: String,
+        reason: String,
     },
-    /// Un identifiant de mesure apparaît plusieurs fois dans le même fichier.
-    #[error("identifiant « {id} » en double dans {chemin:?}")]
-    IdentifiantEnDouble {
-        /// Le chemin du fichier concerné.
-        chemin: PathBuf,
-        /// L'identifiant de mesure en double.
+    /// A measurement identifier appears several times in the same file.
+    #[error("identifiant « {id} » en double dans {path:?}")]
+    DuplicateIdentifier {
+        /// The path of the file concerned.
+        path: PathBuf,
+        /// The duplicate measurement identifier.
         id: String,
     },
 }
 
 // ---------------------------------------------------------------------------------------------
-// Lecture et écriture YAML
+// YAML reading and writing
 // ---------------------------------------------------------------------------------------------
 
-fn erreur_yaml(chemin: &Path, message: String) -> ErreurBench {
-    ErreurBench::Yaml {
-        chemin: chemin.to_path_buf(),
+fn yaml_error(path: &Path, message: String) -> BenchError {
+    BenchError::Yaml {
+        path: path.to_path_buf(),
         message,
     }
 }
 
-fn lire_yaml(chemin: &Path) -> Result<Value, ErreurBench> {
-    let brut = lire_texte_borne(chemin, 4_194_304)?;
-    yaml_serde::from_str(&brut).map_err(|e| erreur_yaml(chemin, e.to_string()))
+fn read_yaml(path: &Path) -> Result<Value, BenchError> {
+    let raw = read_bounded_text(path, 4_194_304)?;
+    yaml_serde::from_str(&raw).map_err(|e| yaml_error(path, e.to_string()))
 }
 
-fn lire_texte_borne(chemin: &Path, maximum: u64) -> Result<String, ErreurBench> {
+fn read_bounded_text(path: &Path, maximum: u64) -> Result<String, BenchError> {
     use std::io::Read;
-    let fichier = std::fs::File::open(chemin).map_err(|e| ErreurBench::Lecture {
-        chemin: chemin.to_path_buf(),
-        raison: e.to_string(),
+    let file = std::fs::File::open(path).map_err(|e| BenchError::Read {
+        path: path.to_path_buf(),
+        reason: e.to_string(),
     })?;
-    let mut brut = String::new();
-    let mut limite = fichier.take(maximum.saturating_add(1));
-    limite
-        .read_to_string(&mut brut)
-        .map_err(|e| ErreurBench::Lecture {
-            chemin: chemin.to_path_buf(),
-            raison: e.to_string(),
+    let mut raw = String::new();
+    let mut limit = file.take(maximum.saturating_add(1));
+    limit
+        .read_to_string(&mut raw)
+        .map_err(|e| BenchError::Read {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
         })?;
-    if brut.len() as u64 > maximum {
-        return Err(ErreurBench::Lecture {
-            chemin: chemin.to_path_buf(),
-            raison: format!("fichier supérieur au plafond de {maximum} octets"),
+    if raw.len() as u64 > maximum {
+        return Err(BenchError::Read {
+            path: path.to_path_buf(),
+            reason: format!("fichier supérieur au plafond de {maximum} octets"),
         });
     }
-    Ok(brut)
+    Ok(raw)
 }
 
-fn table<'a>(valeur: &'a Value, ou: &str, chemin: &Path) -> Result<&'a Mapping, ErreurBench> {
-    valeur.as_mapping().ok_or_else(|| {
-        erreur_yaml(
-            chemin,
-            format!("{ou} : une table (clé: valeur) est attendue"),
+fn table<'a>(value: &'a Value, or: &str, path: &Path) -> Result<&'a Mapping, BenchError> {
+    value.as_mapping().ok_or_else(|| {
+        yaml_error(
+            path,
+            format!("{or} : une table (clé: valeur) est attendue"),
         )
     })
 }
 
-fn sous_liste<'a>(
-    racine: &'a Value,
-    cle: &str,
-    chemin: &Path,
-) -> Result<&'a Vec<Value>, ErreurBench> {
-    let t = table(racine, "(racine)", chemin)?;
-    let Some(brut) = t.get(cle) else {
-        return Err(erreur_yaml(chemin, format!("la clé « {cle} » est absente")));
+fn sub_list<'a>(
+    root: &'a Value,
+    key: &str,
+    path: &Path,
+) -> Result<&'a Vec<Value>, BenchError> {
+    let t = table(root, "(racine)", path)?;
+    let Some(raw) = t.get(key) else {
+        return Err(yaml_error(path, format!("la clé « {key} » est absente")));
     };
-    brut.as_sequence()
-        .ok_or_else(|| erreur_yaml(chemin, format!("« {cle} » doit être une liste")))
+    raw.as_sequence()
+        .ok_or_else(|| yaml_error(path, format!("« {key} » doit être une liste")))
 }
 
-fn champ<'a>(t: &'a Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<&'a Value, ErreurBench> {
-    t.get(cle)
-        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : la clé « {cle} » est absente")))
+fn field<'a>(t: &'a Mapping, key: &str, or: &str, path: &Path) -> Result<&'a Value, BenchError> {
+    t.get(key)
+        .ok_or_else(|| yaml_error(path, format!("{or} : la clé « {key} » est absente")))
 }
 
-fn texte(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<String, ErreurBench> {
-    champ(t, cle, ou, chemin)?
+fn text(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<String, BenchError> {
+    field(t, key, or, path)?
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : « {cle} » doit être un texte")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : « {key} » doit être un texte")))
 }
 
-fn nombre(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<f64, ErreurBench> {
-    champ(t, cle, ou, chemin)?
+fn count(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<f64, BenchError> {
+    field(t, key, or, path)?
         .as_f64()
-        .ok_or_else(|| erreur_yaml(chemin, format!("{ou} : « {cle} » doit être un nombre")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : « {key} » doit être un nombre")))
 }
 
-fn entier(t: &Mapping, cle: &str, ou: &str, chemin: &Path) -> Result<u32, ErreurBench> {
-    champ(t, cle, ou, chemin)?
+fn integer(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<u32, BenchError> {
+    field(t, key, or, path)?
         .as_u64()
         .and_then(|x| u32::try_from(x).ok())
         .ok_or_else(|| {
-            erreur_yaml(
-                chemin,
-                format!("{ou} : « {cle} » doit être un entier positif"),
+            yaml_error(
+                path,
+                format!("{or} : « {key} » doit être un entier positif"),
             )
         })
 }
 
-fn sens(t: &Mapping, ou: &str, chemin: &Path) -> Result<SensMesure, ErreurBench> {
-    match texte(t, "sens", ou, chemin)?.as_str() {
-        "plus_petit_meilleur" => Ok(SensMesure::PlusPetitMeilleur),
-        "plus_grand_meilleur" => Ok(SensMesure::PlusGrandMeilleur),
-        autre => Err(erreur_yaml(
-            chemin,
+fn direction(t: &Mapping, or: &str, path: &Path) -> Result<MeasureDirection, BenchError> {
+    match text(t, "direction", or, path)?.as_str() {
+        "plus_petit_meilleur" => Ok(MeasureDirection::SmallerIsBetter),
+        "plus_grand_meilleur" => Ok(MeasureDirection::LargerIsBetter),
+        other => Err(yaml_error(
+            path,
             format!(
-                "{ou} : sens « {autre} » inconnu (attendu : plus_petit_meilleur ou plus_grand_meilleur)"
+                "{or} : sens « {other} » inconnu (attendu : plus_petit_meilleur ou plus_grand_meilleur)"
             ),
         )),
     }
 }
 
-fn nom_profil(profil: Profil) -> &'static str {
-    match profil {
-        Profil::Petit => "petit",
-        Profil::Gros => "gros",
+fn profile_name(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Small => "petit",
+        Profile::Big => "gros",
     }
 }
 
-fn nom_sens(sens: SensMesure) -> &'static str {
-    match sens {
-        SensMesure::PlusPetitMeilleur => "plus_petit_meilleur",
-        SensMesure::PlusGrandMeilleur => "plus_grand_meilleur",
+fn direction_name(direction: MeasureDirection) -> &'static str {
+    match direction {
+        MeasureDirection::SmallerIsBetter => "plus_petit_meilleur",
+        MeasureDirection::LargerIsBetter => "plus_grand_meilleur",
     }
 }
 
-/// Texte YAML d'un scalaire : nu quand c'est possible, entre guillemets sinon.
-fn scalaire(s: &str) -> String {
+/// YAML text of a scalar: bare when possible, in quotes otherwise.
+fn scalar(s: &str) -> String {
     match yaml_serde::to_string(s) {
         Ok(t) if !t.trim_end().contains('\n') => t.trim_end().to_string(),
         _ => serde_json::to_string(s).unwrap_or_else(|_| "''".to_string()),
     }
 }
 
-/// Nombre YAML qui se relit à l'identique (représentation la plus courte).
-fn flottant(v: f64) -> String {
+/// YAML number that reads back identically (shortest representation).
+fn floating(v: f64) -> String {
     if v.is_nan() {
         ".nan".to_string()
     } else if v == f64::INFINITY {
@@ -974,128 +974,128 @@ fn flottant(v: f64) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mesures de J0 sur le simulateur
+// J0 measurements on the simulator
 // ---------------------------------------------------------------------------------------------
 
-/// Genre de mesure, avec ses paramètres vérifiés.
+/// Kind of measurement, with its checked parameters.
 #[derive(Debug, Clone, Copy)]
-enum Genre {
-    DemarrageFlotte {
-        nombre: usize,
-        lignes: usize,
+enum Kind {
+    FleetStartup {
+        count: usize,
+        lines: usize,
     },
-    MemoireFlotte {
-        nombre: usize,
-        lignes: usize,
+    FleetMemory {
+        count: usize,
+        lines: usize,
     },
     GetConfig {
-        lignes: usize,
+        lines: usize,
     },
     EditConfig {
-        lignes: usize,
+        lines: usize,
     },
-    AllerRetourGnmi {
-        lignes: usize,
+    GnmiRoundTrip {
+        lines: usize,
     },
-    AllerRetourNetconf {
-        lignes: usize,
+    NetconfRoundTrip {
+        lines: usize,
     },
-    FlotteJ8 {
-        synchro: bool,
-        nombre: usize,
-        lignes: usize,
-        cible_nso: bool,
+    FleetJ8 {
+        sync: bool,
+        count: usize,
+        lines: usize,
+        nso_target: bool,
     },
     TransactionJ8 {
-        repetitions_internes: usize,
-        cible_nso: bool,
+        internal_repetitions: usize,
+        nso_target: bool,
     },
     ServiceJ8 {
-        equipements: usize,
-        cible_nso: bool,
+        devices: usize,
+        nso_target: bool,
         file: bool,
         modification: bool,
     },
-    DemarrageServeurJ8 {
-        nombre: usize,
+    ServerStartupJ8 {
+        count: usize,
     },
-    MemoireServeurJ8 {
-        nombre: usize,
-        plafond_octets: usize,
+    ServerMemoryDay8 {
+        count: usize,
+        bytes_cap: usize,
     },
     MigrationJ8 {
-        equipements: usize,
-        lecteurs: usize,
-        ecrivains: usize,
+        devices: usize,
+        readers: usize,
+        writers: usize,
     },
-    RapportJ8 {
+    ReportJ8 {
         minimum: bool,
     },
 }
 
-impl Genre {
-    fn unite(self) -> &'static str {
+impl Kind {
+    fn unit(self) -> &'static str {
         match self {
-            Genre::MemoireFlotte { .. } => "Kio",
-            Genre::FlotteJ8 { .. } | Genre::ServiceJ8 { .. } | Genre::DemarrageServeurJ8 { .. } => {
+            Kind::FleetMemory { .. } => "Kio",
+            Kind::FleetJ8 { .. } | Kind::ServiceJ8 { .. } | Kind::ServerStartupJ8 { .. } => {
                 "s"
             }
-            Genre::TransactionJ8 { .. } => "ms",
-            Genre::MemoireServeurJ8 { .. } => "octets",
-            Genre::MigrationJ8 { .. } => "nombre",
-            Genre::RapportJ8 { .. } => "ratio",
-            Genre::GetConfig { .. } | Genre::EditConfig { .. } => "ms",
+            Kind::TransactionJ8 { .. } => "ms",
+            Kind::ServerMemoryDay8 { .. } => "bytes",
+            Kind::MigrationJ8 { .. } => "nombre",
+            Kind::ReportJ8 { .. } => "ratio",
+            Kind::GetConfig { .. } | Kind::EditConfig { .. } => "ms",
             _ => "ms",
         }
     }
 }
 
-/// Appels de traitement chronométrés ensemble : la valeur d'un échantillon est la moyenne.
-const LOT_TRAITEMENT: u32 = 20;
+/// Timed processing calls run together: the value of a sample is the average.
+const BATCH_PROCESSING: u32 = 20;
 
-/// Espace de noms de la configuration synthétique (`GenerateurConfig`).
-const NS_SYNTHETIQUE: &str = "urn:nosopensource:testkit:synthetique";
+/// Namespace of the synthetic configuration (`ConfigGenerator`).
+const NS_SYNTHETIC: &str = "urn:nosopensource:testkit:synthetique";
 
-fn echec(d: &DefinitionMesure, raison: impl Into<String>) -> ErreurBench {
-    ErreurBench::Execution {
-        mesure: d.id.clone(),
-        raison: raison.into(),
+fn failure(d: &MeasureDefinition, reason: impl Into<String>) -> BenchError {
+    BenchError::Execution {
+        measure: d.id.clone(),
+        reason: reason.into(),
     }
 }
 
-fn parametre(d: &DefinitionMesure, nom: &str) -> Result<usize, ErreurBench> {
-    let brut = d
-        .parametres
-        .get(nom)
-        .ok_or_else(|| echec(d, format!("paramètre « {nom} » absent")))?;
-    usize::try_from(*brut).map_err(|_| echec(d, format!("paramètre « {nom} » trop grand")))
+fn parameter(d: &MeasureDefinition, name: &str) -> Result<usize, BenchError> {
+    let raw = d
+        .parameters
+        .get(name)
+        .ok_or_else(|| failure(d, format!("paramètre « {name} » absent")))?;
+    usize::try_from(*raw).map_err(|_| failure(d, format!("paramètre « {name} » trop grand")))
 }
 
-fn preparer_mesure(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
-    let genre = match d.type_mesure.as_str() {
+fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
+    let kind = match d.measure_type.as_str() {
         "demarrage_flotte" | "memoire_flotte" => {
-            let nombre = parametre(d, "nombre")?;
-            let lignes = parametre(d, "lignes")?;
-            if nombre == 0 {
-                return Err(echec(d, "« nombre » doit valoir au moins 1"));
+            let count = parameter(d, "nombre")?;
+            let lines = parameter(d, "lignes")?;
+            if count == 0 {
+                return Err(failure(d, "« nombre » doit valoir au moins 1"));
             }
-            if d.type_mesure == "demarrage_flotte" {
-                Genre::DemarrageFlotte { nombre, lignes }
+            if d.measure_type == "demarrage_flotte" {
+                Kind::FleetStartup { count, lines }
             } else {
-                Genre::MemoireFlotte { nombre, lignes }
+                Kind::FleetMemory { count, lines }
             }
         }
-        "traitement_get_config" => Genre::GetConfig {
-            lignes: parametre(d, "lignes")?,
+        "traitement_get_config" => Kind::GetConfig {
+            lines: parameter(d, "lignes")?,
         },
-        "traitement_edit_config" => Genre::EditConfig {
-            lignes: parametre(d, "lignes")?,
+        "traitement_edit_config" => Kind::EditConfig {
+            lines: parameter(d, "lignes")?,
         },
-        "aller_retour_gnmi" => Genre::AllerRetourGnmi {
-            lignes: lignes_transport(d)?,
+        "aller_retour_gnmi" => Kind::GnmiRoundTrip {
+            lines: transport_lines(d)?,
         },
-        "aller_retour_netconf" => Genre::AllerRetourNetconf {
-            lignes: lignes_transport(d)?,
+        "aller_retour_netconf" => Kind::NetconfRoundTrip {
+            lines: transport_lines(d)?,
         },
         "ecarts_flotte"
         | "synchro_flotte"
@@ -1104,34 +1104,34 @@ fn preparer_mesure(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
         | "service_modification"
         | "demarrage_serveur"
         | "memoire_serveur"
-        | "migration_sous_charge" => return preparer_j8(d),
-        "rapport" | "rapport_minimum" => return preparer_rapport(d),
-        autre => return Err(echec(d, format!("type de mesure « {autre} » inconnu"))),
+        | "migration_sous_charge" => return prepare_j8(d),
+        "rapport" | "rapport_minimum" => return prepare_report(d),
+        other => return Err(failure(d, format!("type de mesure « {other} » inconnu"))),
     };
     if d.repetitions == 0 {
-        return Err(echec(d, "« repetitions » doit valoir au moins 1"));
+        return Err(failure(d, "« repetitions » doit valoir au moins 1"));
     }
-    Ok(genre)
+    Ok(kind)
 }
 
-/// Convertit les paramètres texte autorisés en codes internes stables.
-fn valeur_j8(cle: &str, valeur: &Value) -> Option<u64> {
-    if cle == "file" {
-        return match valeur.as_str()? {
+/// Converts the allowed text parameters into stable internal codes.
+fn value_j8(key: &str, value: &Value) -> Option<u64> {
+    if key == "file" {
+        return match value.as_str()? {
             "non" => Some(0),
             "oui" => Some(1),
             _ => None,
         };
     }
-    if cle == "mesures" {
-        let liste = valeur.as_sequence()?;
-        if liste.is_empty() || liste.len() > 16 || liste.iter().any(|v| v.as_str().is_none()) {
+    if key == "mesures" {
+        let list = value.as_sequence()?;
+        if list.is_empty() || list.len() > 16 || list.iter().any(|v| v.as_str().is_none()) {
             return None;
         }
-        return u64::try_from(liste.len()).ok();
+        return u64::try_from(list.len()).ok();
     }
-    if cle == "numerateur" || cle == "denominateur" {
-        let id = valeur.as_str()?;
+    if key == "numerateur" || key == "denominateur" {
+        let id = value.as_str()?;
         return match id {
             "nso_ecarts" => Some(1),
             "ecarts_10000_inchanges" => Some(2),
@@ -1148,8 +1148,8 @@ fn valeur_j8(cle: &str, valeur: &Value) -> Option<u64> {
             _ => None,
         };
     }
-    match cle {
-        "cible" => match valeur.as_str()? {
+    match key {
+        "target" => match value.as_str()? {
             "nos" => Some(0),
             "nso" => Some(1),
             _ => None,
@@ -1158,222 +1158,222 @@ fn valeur_j8(cle: &str, valeur: &Value) -> Option<u64> {
     }
 }
 
-fn preparer_j8(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
-    let cible = || -> Result<u64, ErreurBench> {
-        d.parametres
-            .get("cible")
+fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
+    let target = || -> Result<u64, BenchError> {
+        d.parameters
+            .get("target")
             .copied()
-            .ok_or_else(|| echec(d, "paramètre « cible » absent"))
+            .ok_or_else(|| failure(d, "paramètre « cible » absent"))
     };
-    let positif = |cle: &str| -> Result<usize, ErreurBench> {
-        let n = parametre(d, cle)?;
+    let positive = |key: &str| -> Result<usize, BenchError> {
+        let n = parameter(d, key)?;
         if n == 0 {
-            Err(echec(d, format!("« {cle} » doit valoir au moins 1")))
+            Err(failure(d, format!("« {key} » doit valoir au moins 1")))
         } else {
             Ok(n)
         }
     };
-    match d.type_mesure.as_str() {
+    match d.measure_type.as_str() {
         "ecarts_flotte" | "synchro_flotte" => {
-            let c = cible()?;
+            let c = target()?;
             if c > 1 {
-                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
-            let nombre = positif("nombre")?;
-            let lignes = positif("lignes")?;
-            if nombre > 10_000 || lignes > 50_000 {
-                return Err(echec(d, "flotte ou configuration au-delà du plafond J8"));
+            let count = positive("nombre")?;
+            let lines = positive("lignes")?;
+            if count > 10_000 || lines > 50_000 {
+                return Err(failure(d, "flotte ou configuration au-delà du plafond J8"));
             }
-            Ok(Genre::FlotteJ8 {
-                synchro: d.type_mesure == "synchro_flotte",
-                nombre,
-                lignes,
-                cible_nso: c == 1,
+            Ok(Kind::FleetJ8 {
+                sync: d.measure_type == "synchro_flotte",
+                count,
+                lines,
+                nso_target: c == 1,
             })
         }
         "transaction_petite" => {
-            let c = cible()?;
+            let c = target()?;
             if c > 1 {
-                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
-            let repetitions_internes = positif("repetitions_internes")?;
-            if repetitions_internes > 100_000 {
-                return Err(echec(d, "« repetitions_internes » dépasse 100000"));
+            let internal_repetitions = positive("repetitions_internes")?;
+            if internal_repetitions > 100_000 {
+                return Err(failure(d, "« repetitions_internes » dépasse 100000"));
             }
-            Ok(Genre::TransactionJ8 {
-                repetitions_internes,
-                cible_nso: c == 1,
+            Ok(Kind::TransactionJ8 {
+                internal_repetitions,
+                nso_target: c == 1,
             })
         }
         "service_deploiement" => {
-            let c = cible()?;
+            let c = target()?;
             if c > 1 {
-                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
-            let equipements = positif("equipements")?;
-            if equipements > 10_000 {
-                return Err(echec(d, "« equipements » dépasse 10000"));
+            let devices = positive("devices")?;
+            if devices > 10_000 {
+                return Err(failure(d, "« equipements » dépasse 10000"));
             }
             let file = *d
-                .parametres
+                .parameters
                 .get("file")
-                .ok_or_else(|| echec(d, "paramètre « file » absent"))?;
+                .ok_or_else(|| failure(d, "paramètre « file » absent"))?;
             if file > 1 {
-                return Err(echec(d, "« file » doit valoir oui ou non"));
+                return Err(failure(d, "« file » doit valoir oui ou non"));
             }
-            Ok(Genre::ServiceJ8 {
-                equipements,
-                cible_nso: c == 1,
+            Ok(Kind::ServiceJ8 {
+                devices,
+                nso_target: c == 1,
                 file: file == 1,
                 modification: false,
             })
         }
         "service_modification" => {
-            let c = cible()?;
+            let c = target()?;
             if c > 1 {
-                return Err(echec(d, "« cible » doit valoir nos ou nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
-            let equipements = positif("equipements")?;
-            if equipements > 10_000 {
-                return Err(echec(d, "« equipements » dépasse 10000"));
+            let devices = positive("devices")?;
+            if devices > 10_000 {
+                return Err(failure(d, "« equipements » dépasse 10000"));
             }
-            Ok(Genre::ServiceJ8 {
-                equipements,
-                cible_nso: c == 1,
+            Ok(Kind::ServiceJ8 {
+                devices,
+                nso_target: c == 1,
                 file: false,
                 modification: true,
             })
         }
         "demarrage_serveur" => {
-            let nombre = positif("nombre")?;
-            if nombre > 10_000 {
-                return Err(echec(d, "« nombre » dépasse 10000"));
+            let count = positive("nombre")?;
+            if count > 10_000 {
+                return Err(failure(d, "« nombre » dépasse 10000"));
             }
-            Ok(Genre::DemarrageServeurJ8 { nombre })
+            Ok(Kind::ServerStartupJ8 { count })
         }
         "memoire_serveur" => {
-            let nombre = positif("nombre")?;
-            let plafond_octets = parametre(d, "plafond_octets")?;
-            if nombre > 10_000 || plafond_octets > 570_425_344 {
-                return Err(echec(d, "plafond mémoire J8 dépassé"));
+            let count = positive("nombre")?;
+            let bytes_cap = parameter(d, "plafond_octets")?;
+            if count > 10_000 || bytes_cap > 570_425_344 {
+                return Err(failure(d, "plafond mémoire J8 dépassé"));
             }
-            Ok(Genre::MemoireServeurJ8 {
-                nombre,
-                plafond_octets,
+            Ok(Kind::ServerMemoryDay8 {
+                count,
+                bytes_cap,
             })
         }
         "migration_sous_charge" => {
-            let equipements = positif("equipements")?;
-            let lecteurs = positif("lecteurs")?;
-            let ecrivains = positif("ecrivains")?;
-            if equipements > 10_000 || lecteurs > 64 || ecrivains > 64 {
-                return Err(echec(d, "paramètre supérieur au plafond J8"));
+            let devices = positive("devices")?;
+            let readers = positive("lecteurs")?;
+            let writers = positive("ecrivains")?;
+            if devices > 10_000 || readers > 64 || writers > 64 {
+                return Err(failure(d, "paramètre supérieur au plafond J8"));
             }
-            Ok(Genre::MigrationJ8 {
-                equipements,
-                lecteurs,
-                ecrivains,
+            Ok(Kind::MigrationJ8 {
+                devices,
+                readers,
+                writers,
             })
         }
-        _ => Err(echec(d, "type J8 non pris en charge")),
+        _ => Err(failure(d, "type J8 non pris en charge")),
     }
 }
 
-fn preparer_rapport(d: &DefinitionMesure) -> Result<Genre, ErreurBench> {
-    if d.type_mesure == "rapport" {
-        // Les couples sont nommés dans le catalogue de mesures et restent vérifiables par id.
-        let num = d
-            .parametres
+fn prepare_report(d: &MeasureDefinition) -> Result<Kind, BenchError> {
+    if d.measure_type == "rapport" {
+        // The pairs are named in the measurement catalogue and remain verifiable by id.
+        let number = d
+            .parameters
             .get("numerateur")
             .copied()
-            .ok_or_else(|| echec(d, "paramètre « numerateur » absent"))?;
+            .ok_or_else(|| failure(d, "paramètre « numerateur » absent"))?;
         let den = d
-            .parametres
+            .parameters
             .get("denominateur")
             .copied()
-            .ok_or_else(|| echec(d, "paramètre « denominateur » absent"))?;
-        if num == den {
-            return Err(echec(d, "numérateur et dénominateur doivent différer"));
+            .ok_or_else(|| failure(d, "paramètre « denominateur » absent"))?;
+        if number == den {
+            return Err(failure(d, "numérateur et dénominateur doivent différer"));
         }
-        Ok(Genre::RapportJ8 { minimum: false })
+        Ok(Kind::ReportJ8 { minimum: false })
     } else {
-        let n = positif_rapport(d)?;
+        let n = positive_report(d)?;
         if n > 16 {
-            return Err(echec(d, "« mesures » dépasse 16"));
+            return Err(failure(d, "« mesures » dépasse 16"));
         }
-        Ok(Genre::RapportJ8 { minimum: true })
+        Ok(Kind::ReportJ8 { minimum: true })
     }
 }
 
-fn positif_rapport(d: &DefinitionMesure) -> Result<usize, ErreurBench> {
-    let n = parametre(d, "mesures")?;
+fn positive_report(d: &MeasureDefinition) -> Result<usize, BenchError> {
+    let n = parameter(d, "mesures")?;
     if n == 0 {
-        Err(echec(d, "« mesures » doit être une liste non vide"))
+        Err(failure(d, "« mesures » doit être une liste non vide"))
     } else {
         Ok(n)
     }
 }
 
-/// Les mesures de transport gardent leur charge assez petite pour une exécution locale prévisible.
-const LIGNES_TRANSPORT_MAX: usize = 1_000;
-const DELAI_TRANSPORT: Duration = Duration::from_secs(10);
+/// Transport measurements keep their payload small for predictable local execution.
+const LINES_TRANSPORT_MAX: usize = 1_000;
+const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn lignes_transport(d: &DefinitionMesure) -> Result<usize, ErreurBench> {
-    let lignes = parametre(d, "lignes")?;
-    if lignes == 0 || lignes > LIGNES_TRANSPORT_MAX {
-        return Err(echec(
+fn transport_lines(d: &MeasureDefinition) -> Result<usize, BenchError> {
+    let lines = parameter(d, "lignes")?;
+    if lines == 0 || lines > LINES_TRANSPORT_MAX {
+        return Err(failure(
             d,
-            format!("« lignes » doit être compris entre 1 et {LIGNES_TRANSPORT_MAX}"),
+            format!("« lignes » doit être compris entre 1 et {LINES_TRANSPORT_MAX}"),
         ));
     }
-    Ok(lignes)
+    Ok(lines)
 }
 
-fn en_millisecondes(duree: Duration) -> f64 {
-    duree.as_secs_f64() * 1000.0
+fn in_milliseconds(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
 }
 
-fn gabarit(lignes: usize) -> ConfigSimulateur {
-    let (config, schema) = GenerateurConfig {
-        lignes_cible: lignes,
-        graine: 1,
+fn template(lines: usize) -> ConfigSimulator {
+    let (config, schema) = ConfigGenerator {
+        target_lines: lines,
+        seed: 1,
     }
-    .generer();
-    // Aucun secret : une clé publique autorisée vide, le banc ne se connecte jamais en SSH.
-    let mut gabarit = ConfigSimulateur::nouvelle(
+    .generate();
+    // No secret: an empty authorized public key; the bench never connects over SSH.
+    let mut template = ConfigSimulator::new_value(
         "banc",
-        Authentification::ClesPubliques {
-            utilisateur: "banc".to_string(),
-            cles_openssh: Vec::new(),
+        Authentication::PublicKeys {
+            user: "banc".to_string(),
+            openssh_keys: Vec::new(),
         },
     );
-    gabarit.config_initiale = Some(Arc::new(config));
-    gabarit.schema = schema;
-    gabarit.journaliser = false;
-    gabarit
+    template.config_initial = Some(Arc::new(config));
+    template.schema = schema;
+    template.write_log = false;
+    template
 }
 
-fn config_flotte(nombre: usize, lignes: usize) -> ConfigFlotte {
-    ConfigFlotte {
-        prefixe_nom: "banc-".to_string(),
-        nombre,
-        gabarit: gabarit(lignes),
+fn config_fleet(count: usize, lines: usize) -> ConfigFleet {
+    ConfigFleet {
+        prefix_name: "banc-".to_string(),
+        count,
+        template: template(lines),
         ip: IpAddr::from([127, 0, 0, 1]),
         port_base: 0,
-        surcharges: BTreeMap::new(),
+        overloads: BTreeMap::new(),
     }
 }
 
-fn processeur(d: &DefinitionMesure, lignes: usize) -> Result<ProcesseurNetconf, ErreurBench> {
-    let config = gabarit(lignes);
-    let magasin = MagasinSimule::nouveau(
+fn processor(d: &MeasureDefinition, lines: usize) -> Result<NetconfProcessor, BenchError> {
+    let config = template(lines);
+    let store = SimulatedStore::new(
         config.schema.clone(),
-        config.config_initiale.clone(),
-        config.avec_candidate,
+        config.config_initial.clone(),
+        config.with_candidate,
     )
-    .map_err(|e| echec(d, format!("magasin simulé : {e}")))?;
-    Ok(ProcesseurNetconf::nouveau(
-        Arc::new(std::sync::Mutex::new(magasin)),
+    .map_err(|e| failure(d, format!("magasin simulé : {e}")))?;
+    Ok(NetconfProcessor::new(
+        Arc::new(std::sync::Mutex::new(store)),
         &config,
     ))
 }
@@ -1385,22 +1385,22 @@ fn rpc_edit_config(mtu: u64) -> String {
     format!(
         "<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\">\
 <edit-config><target><running/></target><config>\
-<interfaces xmlns=\"{NS_SYNTHETIQUE}\"><interface><nom>if-000001</nom><mtu>{mtu}</mtu></interface></interfaces>\
+<interfaces xmlns=\"{NS_SYNTHETIC}\"><interface><nom>if-000001</nom><mtu>{mtu}</mtu></interface></interfaces>\
 </config></edit-config></rpc>"
     )
 }
 
-/// Envoie un `<rpc>` au processeur et vérifie que la réponse contient `attendu`, sans erreur.
-fn traiter(
-    d: &DefinitionMesure,
-    p: &ProcesseurNetconf,
+/// Sends a `<rpc>` to the processor and checks that the response contains `expected`, without error.
+fn process(
+    d: &MeasureDefinition,
+    p: &NetconfProcessor,
     message: &str,
-    attendu: &str,
-) -> Result<(), ErreurBench> {
-    let reponse = p.traiter(1, message);
-    let xml = reponse.xml.unwrap_or_default();
-    if xml.contains("rpc-error") || !xml.contains(attendu) {
-        return Err(echec(
+    expected: &str,
+) -> Result<(), BenchError> {
+    let response = p.process(1, message);
+    let xml = response.xml.unwrap_or_default();
+    if xml.contains("rpc-error") || !xml.contains(expected) {
+        return Err(failure(
             d,
             format!("réponse inattendue du processeur : {xml}"),
         ));
@@ -1408,101 +1408,101 @@ fn traiter(
     Ok(())
 }
 
-async fn mesurer_une_fois(d: &DefinitionMesure, genre: Genre) -> Result<f64, ErreurBench> {
-    match genre {
-        Genre::DemarrageFlotte { nombre, lignes } => {
-            let debut = Instant::now();
-            let flotte = Flotte::demarrer(config_flotte(nombre, lignes))
+async fn measure_once(d: &MeasureDefinition, kind: Kind) -> Result<f64, BenchError> {
+    match kind {
+        Kind::FleetStartup { count, lines } => {
+            let start = Instant::now();
+            let fleet = Fleet::start(config_fleet(count, lines))
                 .await
-                .map_err(|e| echec(d, format!("démarrage de la flotte : {e}")))?;
-            let duree = debut.elapsed();
-            flotte.arreter().await;
-            Ok(en_millisecondes(duree))
+                .map_err(|e| failure(d, format!("démarrage de la flotte : {e}")))?;
+            let duration = start.elapsed();
+            fleet.stop().await;
+            Ok(in_milliseconds(duration))
         }
-        Genre::MemoireFlotte { nombre, lignes } => {
-            let avant = memoire_residente_octets()
-                .ok_or_else(|| echec(d, "mémoire résidente indisponible (Linux requis)"))?;
-            let flotte = Flotte::demarrer(config_flotte(nombre, lignes))
+        Kind::FleetMemory { count, lines } => {
+            let prior = resident_memory_bytes()
+                .ok_or_else(|| failure(d, "mémoire résidente indisponible (Linux requis)"))?;
+            let fleet = Fleet::start(config_fleet(count, lines))
                 .await
-                .map_err(|e| echec(d, format!("démarrage de la flotte : {e}")))?;
-            let apres = memoire_residente_octets().unwrap_or(avant);
-            flotte.arreter().await;
-            Ok(apres.saturating_sub(avant) as f64 / 1024.0)
+                .map_err(|e| failure(d, format!("démarrage de la flotte : {e}")))?;
+            let after = resident_memory_bytes().unwrap_or(prior);
+            fleet.stop().await;
+            Ok(after.saturating_sub(prior) as f64 / 1024.0)
         }
-        Genre::GetConfig { lignes } => {
-            let p = processeur(d, lignes)?;
-            let debut = Instant::now();
-            for _ in 0..LOT_TRAITEMENT {
-                traiter(d, &p, RPC_GET_CONFIG, "<data")?;
+        Kind::GetConfig { lines } => {
+            let p = processor(d, lines)?;
+            let start = Instant::now();
+            for _ in 0..BATCH_PROCESSING {
+                process(d, &p, RPC_GET_CONFIG, "<data")?;
             }
-            Ok(en_millisecondes(debut.elapsed()) / f64::from(LOT_TRAITEMENT))
+            Ok(in_milliseconds(start.elapsed()) / f64::from(BATCH_PROCESSING))
         }
-        Genre::EditConfig { lignes } => {
-            let p = processeur(d, lignes)?;
-            let messages: Vec<String> = (0..u64::from(LOT_TRAITEMENT))
+        Kind::EditConfig { lines } => {
+            let p = processor(d, lines)?;
+            let messages: Vec<String> = (0..u64::from(BATCH_PROCESSING))
                 .map(|i| rpc_edit_config(576 + i))
                 .collect();
-            let debut = Instant::now();
+            let start = Instant::now();
             for message in &messages {
-                traiter(d, &p, message, "<ok")?;
+                process(d, &p, message, "<ok")?;
             }
-            Ok(en_millisecondes(debut.elapsed()) / f64::from(LOT_TRAITEMENT))
+            Ok(in_milliseconds(start.elapsed()) / f64::from(BATCH_PROCESSING))
         }
-        Genre::AllerRetourGnmi { lignes } => mesurer_transport_gnmi(d, lignes).await,
-        Genre::AllerRetourNetconf { lignes } => mesurer_transport_netconf(d, lignes).await,
-        Genre::FlotteJ8 { .. }
-        | Genre::TransactionJ8 { .. }
-        | Genre::ServiceJ8 { .. }
-        | Genre::DemarrageServeurJ8 { .. }
-        | Genre::MemoireServeurJ8 { .. }
-        | Genre::MigrationJ8 { .. } => Err(echec(d, decrire_mesure_j8_non_cablee(genre))),
-        Genre::RapportJ8 { .. } => Err(echec(d, "un rapport se calcule après ses mesures sources")),
+        Kind::GnmiRoundTrip { lines } => measure_gnmi_transport(d, lines).await,
+        Kind::NetconfRoundTrip { lines } => measure_netconf_transport(d, lines).await,
+        Kind::FleetJ8 { .. }
+        | Kind::TransactionJ8 { .. }
+        | Kind::ServiceJ8 { .. }
+        | Kind::ServerStartupJ8 { .. }
+        | Kind::ServerMemoryDay8 { .. }
+        | Kind::MigrationJ8 { .. } => Err(failure(d, describe_measure_j8_not_wired(kind))),
+        Kind::ReportJ8 { .. } => Err(failure(d, "un rapport se calcule après ses mesures sources")),
     }
 }
 
-fn decrire_mesure_j8_non_cablee(genre: Genre) -> String {
-    let details = match genre {
-        Genre::FlotteJ8 {
-            synchro,
-            nombre,
-            lignes,
-            cible_nso,
+fn describe_measure_j8_not_wired(kind: Kind) -> String {
+    let details = match kind {
+        Kind::FleetJ8 {
+            sync,
+            count,
+            lines,
+            nso_target,
         } => format!(
-            "{} de {nombre} équipements × {lignes} lignes sur {}",
-            if synchro {
+            "{} de {count} équipements × {lines} lignes sur {}",
+            if sync {
                 "synchronisation"
             } else {
                 "vérification d'écarts"
             },
-            if cible_nso { "NSO" } else { "nos-server" }
+            if nso_target { "NSO" } else { "nos-server" }
         ),
-        Genre::TransactionJ8 {
-            repetitions_internes,
-            cible_nso,
+        Kind::TransactionJ8 {
+            internal_repetitions,
+            nso_target,
         } => format!(
-            "{repetitions_internes} transactions sur {}",
-            if cible_nso { "NSO" } else { "nos-server" }
+            "{internal_repetitions} transactions sur {}",
+            if nso_target { "NSO" } else { "nos-server" }
         ),
-        Genre::ServiceJ8 {
-            equipements,
-            cible_nso,
+        Kind::ServiceJ8 {
+            devices,
+            nso_target,
             file,
             modification,
         } => format!(
-            "service sur {equipements} équipements, modification={modification}, file={file}, cible={}",
-            if cible_nso { "NSO" } else { "nos-server" }
+            "service sur {devices} équipements, modification={modification}, file={file}, cible={}",
+            if nso_target { "NSO" } else { "nos-server" }
         ),
-        Genre::DemarrageServeurJ8 { nombre } => format!("démarrage avec {nombre} équipements"),
-        Genre::MemoireServeurJ8 {
-            nombre,
-            plafond_octets,
-        } => format!("mémoire avec {nombre} équipements, plafond {plafond_octets} octets"),
-        Genre::MigrationJ8 {
-            equipements,
-            lecteurs,
-            ecrivains,
+        Kind::ServerStartupJ8 { count } => format!("démarrage avec {count} équipements"),
+        Kind::ServerMemoryDay8 {
+            count,
+            bytes_cap,
+        } => format!("mémoire avec {count} équipements, plafond {bytes_cap} octets"),
+        Kind::MigrationJ8 {
+            devices,
+            readers,
+            writers,
         } => format!(
-            "migration avec {equipements} équipements, {lecteurs} lecteurs et {ecrivains} écrivains"
+            "migration avec {devices} équipements, {readers} lecteurs et {writers} écrivains"
         ),
         _ => "mesure boîte noire J8".to_string(),
     };
@@ -1511,167 +1511,167 @@ fn decrire_mesure_j8_non_cablee(genre: Genre) -> String {
     )
 }
 
-fn xml_charge(lignes: usize) -> String {
-    let mut xml = format!("<bench xmlns=\"{NS_SYNTHETIQUE}\">");
-    for ligne in 0..lignes {
-        xml.push_str(&format!("<leaf-{ligne:06}>{}</leaf-{ligne:06}>", ligne + 1));
+fn xml_load(lines: usize) -> String {
+    let mut xml = format!("<bench xmlns=\"{NS_SYNTHETIC}\">");
+    for line in 0..lines {
+        xml.push_str(&format!("<leaf-{line:06}>{}</leaf-{line:06}>", line + 1));
     }
     xml.push_str("</bench>");
     xml
 }
 
-fn chemins_gnmi(lignes: usize) -> Vec<CheminControle> {
-    (0..lignes)
-        .map(|ligne| CheminControle {
-            origine: None,
+fn gnmi_paths(lines: usize) -> Vec<ControlPath> {
+    (0..lines)
+        .map(|line| ControlPath {
+            origin: None,
             elements: vec![
-                ElementControle {
-                    nom: "bench".into(),
-                    cles: Default::default(),
+                ControlItem {
+                    name: "bench".into(),
+                    keys: Default::default(),
                 },
-                ElementControle {
-                    nom: format!("leaf-{ligne:06}"),
-                    cles: Default::default(),
+                ControlItem {
+                    name: format!("leaf-{line:06}"),
+                    keys: Default::default(),
                 },
             ],
         })
         .collect()
 }
 
-async fn mesurer_transport_gnmi(d: &DefinitionMesure, lignes: usize) -> Result<f64, ErreurBench> {
-    let fixture = FixtureTls::generer(&OptionsFixtureTls::par_defaut())
-        .map_err(|e| echec(d, format!("fixture TLS de test : {e}")))?;
-    let config = ConfigSimulateurGnmi::nouvelle("banc-gnmi", fixture.identite_serveur());
-    let simulateur = SimulateurGnmi::demarrer(config)
+async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f64, BenchError> {
+    let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default())
+        .map_err(|e| failure(d, format!("fixture TLS de test : {e}")))?;
+    let config = ConfigGnmiSimulator::new_value("banc-gnmi", fixture.identity_server());
+    let simulator = GnmiSimulator::start(config)
         .await
-        .map_err(|e| echec(d, format!("démarrage du simulateur gNMI : {e}")))?;
-    let adresse = simulateur.adresse();
-    let mut parametres = ParametresControleGnmi::nouveau(
-        simulateur.adresse(),
+        .map_err(|e| failure(d, format!("démarrage du simulateur gNMI : {e}")))?;
+    let address = simulator.address();
+    let mut parameters = GnmiControlParameters::new(
+        simulator.address(),
         "localhost",
-        VerificationTlsControle::Autorite(fixture.autorite_pem.clone()),
+        TlsControlVerification::Authority(fixture.pem_authority.clone()),
     );
-    parametres.delai = DELAI_TRANSPORT;
-    let client = ClientControleGnmi::connecter(parametres)
+    parameters.timeout = TRANSPORT_TIMEOUT;
+    let client = GnmiControlClient::connect(parameters)
         .await
-        .map_err(|e| echec(d, format!("connexion gNMI : {e}")));
-    let resultat = match client {
+        .map_err(|e| failure(d, format!("connexion gNMI : {e}")));
+    let outcome = match client {
         Ok(client) => {
-            let chemins = chemins_gnmi(lignes);
-            let demande_set = DemandeSet {
-                mises_a_jour: chemins
+            let paths = gnmi_paths(lines);
+            let request_set = SetRequest {
+                updates: paths
                     .iter()
                     .enumerate()
-                    .map(|(ligne, chemin)| MiseAJourControle {
-                        chemin: chemin.clone(),
-                        valeur: ValeurControle::Texte((ligne + 1).to_string()),
+                    .map(|(line, path)| UpdateControl {
+                        path: path.clone(),
+                        value: ControlValue::Text((line + 1).to_string()),
                     })
                     .collect(),
-                ..DemandeSet::default()
+                ..SetRequest::default()
             };
-            let demande_get = DemandeGet {
-                chemins,
-                type_donnees: TypeDonneesControle::Config,
-                ..DemandeGet::default()
+            let request_get = GetRequest {
+                paths,
+                data_type: ControlDataType::Config,
+                ..GetRequest::default()
             };
-            let debut = Instant::now();
+            let start = Instant::now();
             let operation = async {
-                let reponse_set =
-                    tokio::time::timeout(DELAI_TRANSPORT, client.ecrire(&demande_set))
+                let set_response =
+                    tokio::time::timeout(TRANSPORT_TIMEOUT, client.write(&request_set))
                         .await
                         .map_err(|_| "délai Set gNMI dépassé".to_string())?
                         .map_err(|e| format!("Set gNMI : {e}"))?;
-                if reponse_set.resultats.len() != lignes {
+                if set_response.results.len() != lines {
                     return Err("Set gNMI : nombre de résultats inattendu".to_string());
                 }
-                let reponse_get = tokio::time::timeout(DELAI_TRANSPORT, client.lire(&demande_get))
+                let get_response = tokio::time::timeout(TRANSPORT_TIMEOUT, client.read(&request_get))
                     .await
                     .map_err(|_| "délai Get gNMI dépassé".to_string())?
                     .map_err(|e| format!("Get gNMI : {e}"))?;
-                let recus: usize = reponse_get
+                let received_list: usize = get_response
                     .notifications
                     .iter()
-                    .map(|notification| notification.mises_a_jour.len())
+                    .map(|notification| notification.updates.len())
                     .sum();
-                if recus != lignes {
+                if received_list != lines {
                     return Err("Get gNMI : nombre de feuilles relues inattendu".to_string());
                 }
-                for (ligne, mise_a_jour) in reponse_get
+                for (line, update) in get_response
                     .notifications
                     .iter()
-                    .flat_map(|notification| &notification.mises_a_jour)
+                    .flat_map(|notification| &notification.updates)
                     .enumerate()
                 {
-                    let valeur = mise_a_jour
-                        .valeur
-                        .vers_json()
+                    let value = update
+                        .value
+                        .to_json()
                         .map_err(|e| format!("valeur relue gNMI invalide : {e}"))?;
-                    if valeur != serde_json::Value::String((ligne + 1).to_string()) {
+                    if value != serde_json::Value::String((line + 1).to_string()) {
                         return Err("Get gNMI : valeur relue différente de la valeur écrite".into());
                     }
                 }
                 Ok::<(), String>(())
             }
             .await;
-            let duree = en_millisecondes(debut.elapsed());
-            client.fermer().await;
-            operation.map(|()| duree).map_err(|raison| echec(d, raison))
+            let duration = in_milliseconds(start.elapsed());
+            client.close().await;
+            operation.map(|()| duration).map_err(|reason| failure(d, reason))
         }
-        Err(erreur) => Err(erreur),
+        Err(error) => Err(error),
     };
-    simulateur.arreter().await;
+    simulator.stop().await;
     match tokio::time::timeout(
         Duration::from_secs(1),
-        tokio::net::TcpStream::connect(adresse),
+        tokio::net::TcpStream::connect(address),
     )
     .await
     {
         Ok(Err(_)) => {}
         Ok(Ok(_)) => {
-            return Err(echec(
+            return Err(failure(
                 d,
                 "le simulateur gNMI est resté accessible après l'arrêt",
             ));
         }
-        Err(_) => return Err(echec(d, "délai de vérification d'arrêt gNMI dépassé")),
+        Err(_) => return Err(failure(d, "délai de vérification d'arrêt gNMI dépassé")),
     }
-    resultat
+    outcome
 }
 
-async fn mesurer_transport_netconf(
-    d: &DefinitionMesure,
-    lignes: usize,
-) -> Result<f64, ErreurBench> {
-    let mut config = ConfigSimulateur::nouvelle(
+async fn measure_netconf_transport(
+    d: &MeasureDefinition,
+    lines: usize,
+) -> Result<f64, BenchError> {
+    let mut config = ConfigSimulator::new_value(
         "banc-netconf",
-        Authentification::MotDePasse {
-            utilisateur: "banc".into(),
-            mot_de_passe: "banc-local".into(),
+        Authentication::Password {
+            user: "banc".into(),
+            password: "banc-local".into(),
         },
     );
-    config.journaliser = false;
-    let simulateur = Simulateur::demarrer(config)
+    config.write_log = false;
+    let simulator = Simulator::start(config)
         .await
-        .map_err(|e| echec(d, format!("démarrage du simulateur NETCONF : {e}")))?;
-    let adresse = simulateur.adresse();
-    let session = ClientNetconf::connecter(ParametresConnexion {
-        hote: simulateur.adresse().ip().to_string(),
-        port: simulateur.adresse().port(),
-        utilisateur: "banc".into(),
-        secret: Secret::MotDePasse("banc-local".into()),
-        cle_hote: PolitiqueCleHote::Empreinte(simulateur.empreinte_cle_hote()),
-        delai: DELAI_TRANSPORT,
+        .map_err(|e| failure(d, format!("démarrage du simulateur NETCONF : {e}")))?;
+    let address = simulator.address();
+    let session = ClientNetconf::connect(ConnectionParameters {
+        host: simulator.address().ip().to_string(),
+        port: simulator.address().port(),
+        user: "banc".into(),
+        secret: Secret::Password("banc-local".into()),
+        host_key: HostKeyPolicy::Fingerprint(simulator.fingerprint_host_key()),
+        timeout: TRANSPORT_TIMEOUT,
         versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     })
     .await
-    .map_err(|e| echec(d, format!("connexion NETCONF : {e}")));
-    let resultat = match session {
+    .map_err(|e| failure(d, format!("connexion NETCONF : {e}")));
+    let outcome = match session {
         Ok(mut session) => {
-            let config = xml_charge(lignes);
-            let debut = Instant::now();
+            let config = xml_load(lines);
+            let start = Instant::now();
             let operation = async {
                 let edit = tokio::time::timeout(
-                    DELAI_TRANSPORT,
+                    TRANSPORT_TIMEOUT,
                     session.edit_config(Datastore::Candidate, &config, OptionsEdition::default()),
                 )
                 .await
@@ -1680,26 +1680,26 @@ async fn mesurer_transport_netconf(
                 if !edit.ok {
                     return Err("edit-config NETCONF refusé".to_string());
                 }
-                let commit = tokio::time::timeout(DELAI_TRANSPORT, session.commit())
+                let commit = tokio::time::timeout(TRANSPORT_TIMEOUT, session.commit())
                     .await
                     .map_err(|_| "délai commit NETCONF dépassé".to_string())?
                     .map_err(|e| format!("commit NETCONF : {e}"))?;
                 if !commit.ok {
                     return Err("commit NETCONF refusé".to_string());
                 }
-                let lecture = tokio::time::timeout(
-                    DELAI_TRANSPORT,
+                let reading = tokio::time::timeout(
+                    TRANSPORT_TIMEOUT,
                     session.get_config(Datastore::Running, None),
                 )
                 .await
                 .map_err(|_| "délai get-config NETCONF dépassé".to_string())?
                 .map_err(|e| format!("get-config NETCONF : {e}"))?;
-                if !lecture.ok || lecture.donnees.is_none() {
+                if !reading.ok || reading.data.is_none() {
                     return Err("get-config NETCONF sans données".to_string());
                 }
-                for ligne in 0..lignes {
-                    let valeur = format!("<leaf-{ligne:06}>{}</leaf-{ligne:06}>", ligne + 1);
-                    if !lecture.brut.contains(&valeur) {
+                for line in 0..lines {
+                    let value = format!("<leaf-{line:06}>{}</leaf-{line:06}>", line + 1);
+                    if !reading.raw.contains(&value) {
                         return Err(
                             "get-config NETCONF : valeur relue absente ou différente".into()
                         );
@@ -1708,49 +1708,49 @@ async fn mesurer_transport_netconf(
                 Ok::<(), String>(())
             }
             .await;
-            let duree = en_millisecondes(debut.elapsed());
+            let duration = in_milliseconds(start.elapsed());
             drop(session);
-            operation.map(|()| duree).map_err(|raison| echec(d, raison))
+            operation.map(|()| duration).map_err(|reason| failure(d, reason))
         }
-        Err(erreur) => Err(erreur),
+        Err(error) => Err(error),
     };
-    simulateur.arreter().await;
+    simulator.stop().await;
     match tokio::time::timeout(
         Duration::from_secs(1),
-        tokio::net::TcpStream::connect(adresse),
+        tokio::net::TcpStream::connect(address),
     )
     .await
     {
         Ok(Err(_)) => {}
         Ok(Ok(_)) => {
-            return Err(echec(
+            return Err(failure(
                 d,
                 "le simulateur NETCONF est resté accessible après l'arrêt",
             ));
         }
-        Err(_) => return Err(echec(d, "délai de vérification d'arrêt NETCONF dépassé")),
+        Err(_) => return Err(failure(d, "délai de vérification d'arrêt NETCONF dépassé")),
     }
-    resultat
+    outcome
 }
 
 // ---------------------------------------------------------------------------------------------
-// Ligne de commande de `nos-bench`
+// Command line of `nos-bench`
 // ---------------------------------------------------------------------------------------------
 
-/// Rappel d'usage de `nos-bench`.
+/// Usage reminder for `nos-bench`.
 pub const USAGE: &str = "usage : nos-bench (--petit | --gros) [--scenarios <fichier>] [--sortie <fichier>] \
 [--reference <fichier>] [--machine <nom>] [--commit <sha>]";
 
-/// Options de `nos-bench`.
+/// Options of `nos-bench`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Profil demandé (`--petit` ou `--gros`).
-    pub profil: Profil,
-    /// Fichier de scénario (`--scenarios`).
+    /// Requested profile (`--small` or `--bulk`).
+    pub profile: Profile,
+    /// Scenario file (`--scenarios`).
     pub scenarios: Option<PathBuf>,
-    /// Fichier de sortie (`--sortie`).
-    pub sortie: Option<PathBuf>,
-    /// Fichier de référence (`--reference`).
+    /// Output file (`--output`).
+    pub output: Option<PathBuf>,
+    /// Reference file (`--reference`).
     pub reference: Option<PathBuf>,
     /// Machine (`--machine`).
     pub machine: Option<String>,
@@ -1758,24 +1758,24 @@ pub struct Options {
     pub commit: Option<String>,
 }
 
-/// Analyse les arguments de `nos-bench` (sans le nom du programme).
+/// Parses the arguments of `nos-bench` (without the program name).
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// Un message d'usage si le profil manque ou est donné deux fois, si une option est inconnue
-/// ou n'a pas de valeur.
+/// A usage message if the profile is missing or given
+/// twice, or if an option is unknown or has no value.
 ///
 /// ```no_run
-/// use nos_testkit::bench::analyser_arguments;
-/// let options = analyser_arguments(&["--petit".to_string()]);
+/// use nos_testkit::bench::parse_arguments;
+/// let options = parse_arguments(&["--small".to_string()]);
 /// assert!(options.is_ok());
 /// ```
-pub fn analyser_arguments(args: &[String]) -> Result<Options, String> {
-    let mut profil: Option<Profil> = None;
+pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
+    let mut profile: Option<Profile> = None;
     let mut options = Options {
-        profil: Profil::Petit,
+        profile: Profile::Small,
         scenarios: None,
-        sortie: None,
+        output: None,
         reference: None,
         machine: None,
         commit: None,
@@ -1784,501 +1784,501 @@ pub fn analyser_arguments(args: &[String]) -> Result<Options, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--petit" | "--gros" => {
-                if profil.is_some() {
+                if profile.is_some() {
                     return Err(
                         "--petit et --gros s'excluent (un seul profil par exécution)".into(),
                     );
                 }
-                profil = Some(if arg == "--petit" {
-                    Profil::Petit
+                profile = Some(if arg == "--petit" {
+                    Profile::Small
                 } else {
-                    Profil::Gros
+                    Profile::Big
                 });
             }
             "--scenarios" | "--sortie" | "--reference" | "--machine" | "--commit" => {
-                let valeur = it
+                let value = it
                     .next()
                     .ok_or_else(|| format!("l'option {arg} demande une valeur"))?;
                 match arg.as_str() {
-                    "--scenarios" => options.scenarios = Some(PathBuf::from(valeur)),
-                    "--sortie" => options.sortie = Some(PathBuf::from(valeur)),
-                    "--reference" => options.reference = Some(PathBuf::from(valeur)),
-                    "--machine" => options.machine = Some(valeur.clone()),
-                    _ => options.commit = Some(valeur.clone()),
+                    "--scenarios" => options.scenarios = Some(PathBuf::from(value)),
+                    "--sortie" => options.output = Some(PathBuf::from(value)),
+                    "--reference" => options.reference = Some(PathBuf::from(value)),
+                    "--machine" => options.machine = Some(value.clone()),
+                    _ => options.commit = Some(value.clone()),
                 }
             }
-            autre => return Err(format!("option inconnue : {autre}")),
+            other => return Err(format!("option inconnue : {other}")),
         }
     }
-    options.profil = profil.ok_or("un profil est requis : --petit ou --gros")?;
+    options.profile = profile.ok_or("un profil est requis : --petit ou --gros")?;
     Ok(options)
 }
 
-fn non_vide(valeur: Option<&str>) -> Option<&str> {
-    valeur.map(str::trim).filter(|s| !s.is_empty())
+fn not_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Identifiant de la machine : l'option `--machine`, sinon la variable `NOS_BENCH_MACHINE`,
-/// sinon le nom d'hôte, sinon `inconnue`. Les valeurs vides sont ignorées.
+/// Machine identifier: the `--machine` option, otherwise the `NOS_BENCH_MACHINE` variable,
+/// otherwise the host name, otherwise `unknown_entry`. Empty values are ignored.
 ///
 /// ```no_run
-/// use nos_testkit::bench::choisir_machine;
-/// assert_eq!(choisir_machine(Some("banc"), Some("env"), Some("hote")), "banc");
-/// assert_eq!(choisir_machine(None, None, None), "inconnue");
+/// use nos_testkit::bench::choose_machine;
+/// assert_eq!(choose_machine(Some("banc"), Some("env"), Some("hote")), "banc");
+/// assert_eq!(choose_machine(None, None, None), "inconnue");
 /// ```
-pub fn choisir_machine(
+pub fn choose_machine(
     option: Option<&str>,
     variable: Option<&str>,
-    nom_hote: Option<&str>,
+    host_name: Option<&str>,
 ) -> String {
-    non_vide(option)
-        .or(non_vide(variable))
-        .or(non_vide(nom_hote))
+    not_empty(option)
+        .or(not_empty(variable))
+        .or(not_empty(host_name))
         .unwrap_or("inconnue")
         .to_string()
 }
 
-/// Commit courant (`git rev-parse HEAD` dans `dossier`), ou `inconnu`.
+/// Current commit (`git rev-parse HEAD` in `folder`), or `unknown`.
 ///
 /// ```no_run
 /// use std::path::Path;
-/// use nos_testkit::bench::commit_courant;
-/// let _sha = commit_courant(Path::new("."));
+/// use nos_testkit::bench::commit_current;
+/// let _sha = commit_current(Path::new("."));
 /// ```
-pub fn commit_courant(dossier: &Path) -> String {
+pub fn commit_current(folder: &Path) -> String {
     std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
-        .current_dir(dossier)
+        .current_dir(folder)
         .output()
         .ok()
-        .filter(|sortie| sortie.status.success())
-        .and_then(|sortie| String::from_utf8(sortie.stdout).ok())
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "inconnu".to_string())
 }
 
-/// Référence par défaut : `bench/resultats/j<N>/<profil>.yaml` sous `racine`, avec le plus grand
-/// `N` (comparé comme un nombre : `j10` après `j9`) dont le fichier existe.
+/// Default reference: `bench/results/j<N>/<profile>.yaml` under `root`, with the largest `N`
+/// (compared as a number: `j10` after `j9`) whose file exists.
 ///
 /// ```no_run
 /// use std::path::Path;
-/// use nos_testkit::bench::{reference_par_defaut, Profil};
-/// let _r = reference_par_defaut(Path::new("."), Profil::Petit);
+/// use nos_testkit::bench::{reference_default, Profile};
+/// let _r = reference_default(Path::new("."), Profile::Small);
 /// ```
-pub fn reference_par_defaut(racine: &Path, profil: Profil) -> Option<PathBuf> {
-    let dossier = racine.join("bench").join("resultats");
-    let fichier = format!("{}.yaml", nom_profil(profil));
-    std::fs::read_dir(dossier)
+pub fn reference_default(root: &Path, profile: Profile) -> Option<PathBuf> {
+    let folder = root.join("bench").join("resultats");
+    let file = format!("{}.yaml", profile_name(profile));
+    std::fs::read_dir(folder)
         .ok()?
         .filter_map(Result::ok)
-        .filter_map(|entree| {
-            let nom = entree.file_name().into_string().ok()?;
-            let numero: u64 = nom.strip_prefix('j')?.parse().ok()?;
-            let chemin = entree.path().join(&fichier);
-            chemin.is_file().then_some((numero, chemin))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let number_value: u64 = name.strip_prefix('j')?.parse().ok()?;
+            let path = entry.path().join(&file);
+            path.is_file().then_some((number_value, path))
         })
-        .max_by_key(|(numero, _)| *numero)
-        .map(|(_, chemin)| chemin)
+        .max_by_key(|(number_value, _)| *number_value)
+        .map(|(_, path)| path)
 }
 
-/// Résultat d'une exécution de `nos-bench`.
+/// Result of a run of `nos-bench`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SortieCommande {
-    /// Code de sortie : 0 aucun recul, 1 recul, 2 usage ou erreur, 3 référence incompatible.
+pub struct CommandOutput {
+    /// Exit code: 0 no regression, 1 regression, 2 usage or error, 3 incompatible reference.
     pub code: u8,
-    /// Texte pour la sortie standard.
+    /// Text for standard output.
     pub standard: String,
-    /// Texte pour la sortie d'erreur.
-    pub erreur: String,
+    /// Text for standard error.
+    pub error: String,
 }
 
-impl SortieCommande {
-    fn erreur(code: u8, message: String) -> SortieCommande {
-        SortieCommande {
+impl CommandOutput {
+    fn error(code: u8, message: String) -> CommandOutput {
+        CommandOutput {
             code,
             standard: String::new(),
-            erreur: format!("nos-bench : {message}\n"),
+            error: format!("nos-bench : {message}\n"),
         }
     }
 }
 
-/// Exécute `nos-bench` : mesure, écrit les résultats, compare à la référence.
+/// Runs `nos-bench`: measures, writes the results, compares them to the reference.
 ///
-/// Les chemins relatifs sont pris sous `racine` (le dossier courant du binaire). Valeurs par
-/// défaut : scénario `bench/scenarios/<profil>.yaml`, sortie
-/// `bench/resultats/local/<profil>.yaml`, référence [`reference_par_defaut`], machine
-/// [`choisir_machine`] (variable `NOS_BENCH_MACHINE` fournie par `variable_machine`, puis
-/// `/etc/hostname`).
+/// Relative paths are taken under `root` (the
+/// current folder of the binary). Default
+/// values: scenario `bench/scenarios/<profile>.yaml`, output `bench/results/local/<profile>.yaml`,
+/// reference [`reference_default`], machine [`choose_machine`] (variable `NOS_BENCH_MACHINE`
+/// provided by `variable_machine`, then `/etc/hostname`).
 ///
 /// ```no_run
 /// use std::path::Path;
-/// use nos_testkit::bench::lancer_commande;
+/// use nos_testkit::bench::launch_command;
 /// # async fn f() {
-/// let sortie = lancer_commande(&["--petit".to_string()], Path::new("."), None).await;
-/// assert_eq!(sortie.code, 0);
+/// let output = launch_command(&["--small".to_string()], Path::new("."), None).await;
+/// assert_eq!(output.code, 0);
 /// # }
 /// ```
-pub async fn lancer_commande(
+pub async fn launch_command(
     args: &[String],
-    racine: &Path,
+    root: &Path,
     variable_machine: Option<String>,
-) -> SortieCommande {
-    if args.first().is_some_and(|a| a == "--verifier") {
-        return verifier_commande(args, racine);
+) -> CommandOutput {
+    if args.first().is_some_and(|a| a == "--verify") {
+        return verify_command(args, root);
     }
     if args.iter().any(|a| a == "--resultats") {
-        return juger_fichier_resultats(args, racine);
+        return judge_file_results(args, root);
     }
-    let (args_mesure, objectifs_option, jalon_option) = extraire_options_objectifs(args);
-    let options = match analyser_arguments(&args_mesure) {
+    let (args_mesure, objectifs_option, jalon_option) = extract_objective_options(args);
+    let options = match parse_arguments(&args_mesure) {
         Ok(options) => options,
-        Err(message) => return SortieCommande::erreur(2, format!("{message}\n{USAGE}")),
+        Err(message) => return CommandOutput::error(2, format!("{message}\n{USAGE}")),
     };
-    let nom_hote = std::fs::read_to_string("/etc/hostname").ok();
-    let machine = choisir_machine(
+    let host_name = std::fs::read_to_string("/etc/hostname").ok();
+    let machine = choose_machine(
         options.machine.as_deref(),
         variable_machine.as_deref(),
-        nom_hote.as_deref(),
+        host_name.as_deref(),
     );
     let commit = options
         .commit
         .clone()
-        .unwrap_or_else(|| commit_courant(racine));
-    let nom = nom_profil(options.profil);
-    let chemin_scenario = racine.join(
+        .unwrap_or_else(|| commit_current(root));
+    let name = profile_name(options.profile);
+    let scenario_path = root.join(
         options
             .scenarios
             .clone()
-            .unwrap_or_else(|| PathBuf::from(format!("bench/scenarios/{nom}.yaml"))),
+            .unwrap_or_else(|| PathBuf::from(format!("bench/scenarios/{name}.yaml"))),
     );
-    let chemin_sortie = racine.join(
+    let output_path = root.join(
         options
-            .sortie
+            .output
             .clone()
-            .unwrap_or_else(|| PathBuf::from(format!("bench/resultats/local/{nom}.yaml"))),
+            .unwrap_or_else(|| PathBuf::from(format!("bench/resultats/local/{name}.yaml"))),
     );
 
-    let scenario = match ScenarioMesures::charger(&chemin_scenario) {
+    let scenario = match MeasureScenario::do_load(&scenario_path) {
         Ok(s) => s,
-        Err(e) => return SortieCommande::erreur(2, e.to_string()),
+        Err(e) => return CommandOutput::error(2, e.to_string()),
     };
     let reference = match &options.reference {
-        Some(chemin) => Some(racine.join(chemin)),
-        None => reference_par_defaut(racine, options.profil),
+        Some(path) => Some(root.join(path)),
+        None => reference_default(root, options.profile),
     };
     let reference = match reference {
-        Some(chemin) => match ResultatsMesures::charger(&chemin) {
+        Some(path) => match MeasureResults::do_load(&path) {
             Ok(r) => Some(r),
-            Err(e) => return SortieCommande::erreur(2, e.to_string()),
+            Err(e) => return CommandOutput::error(2, e.to_string()),
         },
         None => None,
     };
-    // Une référence d'un autre profil, d'une autre machine ou avec des unités incompatibles
-    // est refusée avant de mesurer (rien n'est écrit).
+    // A reference from another profile, another machine or with incompatible
+    // units is refused before measuring (nothing is written).
     if let Some(r) = &reference {
-        if let Err(e) = verifier_compatibilite(r, options.profil, &machine) {
-            return SortieCommande::erreur(3, e.to_string());
+        if let Err(e) = verify_compatibility(r, options.profile, &machine) {
+            return CommandOutput::error(3, e.to_string());
         }
-        for d in &scenario.mesures {
-            let Ok(genre) = preparer_mesure(d) else {
+        for d in &scenario.measures {
+            let Ok(kind) = prepare_measure(d) else {
                 continue;
             };
-            if let Some(ancienne) = r.mesures.iter().find(|m| m.id == d.id)
-                && ancienne.unite != genre.unite()
+            if let Some(former) = r.measures.iter().find(|m| m.id == d.id)
+                && former.unit != kind.unit()
             {
-                let e = ErreurBench::ReferenceIncompatible {
-                    raison: format!(
+                let e = BenchError::ReferenceIncompatible {
+                    reason: format!(
                         "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
                         d.id,
-                        ancienne.unite,
-                        genre.unite()
+                        former.unit,
+                        kind.unit()
                     ),
                 };
-                return SortieCommande::erreur(3, e.to_string());
+                return CommandOutput::error(3, e.to_string());
             }
         }
     }
 
-    let mut resultats = match executer_mesures(&scenario, options.profil).await {
+    let mut results = match execute_measures(&scenario, options.profile).await {
         Ok(r) => r,
-        Err(e) => return SortieCommande::erreur(2, e.to_string()),
+        Err(e) => return CommandOutput::error(2, e.to_string()),
     };
-    resultats.machine = machine;
-    resultats.commit = commit;
-    if let Some(parent) = chemin_sortie.parent()
+    results.machine = machine;
+    results.commit = commit;
+    if let Some(parent) = output_path.parent()
         && let Err(e) = std::fs::create_dir_all(parent)
     {
-        return SortieCommande::erreur(
+        return CommandOutput::error(
             2,
             format!("création de {} impossible : {e}", parent.display()),
         );
     }
-    if let Err(e) = resultats.ecrire(&chemin_sortie) {
-        return SortieCommande::erreur(2, e.to_string());
+    if let Err(e) = results.write(&output_path) {
+        return CommandOutput::error(2, e.to_string());
     }
 
     let mut standard = format!(
-        "nos-bench : profil {nom}, machine {}, commit {}\n",
-        resultats.machine, resultats.commit
+        "nos-bench : profil {name}, machine {}, commit {}\n",
+        results.machine, results.commit
     );
-    for m in &resultats.mesures {
-        let mediane = m.mediane().unwrap_or(f64::NAN);
+    for m in &results.measures {
+        let median = m.median().unwrap_or(f64::NAN);
         standard.push_str(&format!(
-            "  {} : médiane {mediane:.3} {} ({} échantillons)\n",
+            "  {} : médiane {median:.3} {} ({} échantillons)\n",
             m.id,
-            m.unite,
-            m.echantillons.len()
+            m.unit,
+            m.samples.len()
         ));
     }
     standard.push_str(&format!(
         "résultats écrits dans {}\n",
-        chemin_sortie.display()
+        output_path.display()
     ));
 
-    let resultat_objectifs = objectifs_option.map(|chemin| {
-        charger_objectifs(&racine.join(chemin))
-            .map(|objectifs| juger_objectifs(&resultats, &objectifs, jalon_option.as_deref()))
+    let objectives_result = objectifs_option.map(|path| {
+        load_objectives(&root.join(path))
+            .map(|objectives| judge_objectives(&results, &objectives, jalon_option.as_deref()))
     });
-    let resultat_objectifs = match resultat_objectifs {
+    let objectives_result = match objectives_result {
         Some(Ok(r)) => Some(r),
-        Some(Err(e)) => return SortieCommande::erreur(2, e.to_string()),
+        Some(Err(e)) => return CommandOutput::error(2, e.to_string()),
         None => None,
     };
     let Some(reference) = reference else {
         standard.push_str("aucune référence : pas de comparaison\n");
-        if let Some((code, lignes)) = resultat_objectifs {
-            standard.push_str(&lignes);
-            return SortieCommande {
+        if let Some((code, lines)) = objectives_result {
+            standard.push_str(&lines);
+            return CommandOutput {
                 code,
                 standard,
-                erreur: String::new(),
+                error: String::new(),
             };
         }
-        return SortieCommande {
+        return CommandOutput {
             code: 0,
             standard,
-            erreur: String::new(),
+            error: String::new(),
         };
     };
-    match detecter_reculs(&reference, &resultats, SEUIL_RECUL) {
-        Err(e) => SortieCommande {
+    match detect_regressions(&reference, &results, REGRESSION_THRESHOLD) {
+        Err(e) => CommandOutput {
             code: 3,
             standard,
-            erreur: format!("nos-bench : {e}\n"),
+            error: format!("nos-bench : {e}\n"),
         },
-        Ok(reculs) if reculs.is_empty() => {
+        Ok(regressions) if regressions.is_empty() => {
             standard.push_str("aucun recul de plus de 5 % par rapport à la référence\n");
-            if let Some((code, lignes)) = resultat_objectifs {
-                standard.push_str(&lignes);
-                return SortieCommande {
+            if let Some((code, lines)) = objectives_result {
+                standard.push_str(&lines);
+                return CommandOutput {
                     code,
                     standard,
-                    erreur: String::new(),
+                    error: String::new(),
                 };
             }
-            SortieCommande {
+            CommandOutput {
                 code: 0,
                 standard,
-                erreur: String::new(),
+                error: String::new(),
             }
         }
-        Ok(reculs) => {
-            let mut erreur = String::new();
-            for r in &reculs {
-                erreur.push_str(&decrire_recul(r));
+        Ok(regressions) => {
+            let mut error = String::new();
+            for r in &regressions {
+                error.push_str(&describe_regression(r));
             }
-            SortieCommande {
+            CommandOutput {
                 code: 1,
                 standard,
-                erreur,
+                error,
             }
         }
     }
 }
 
-fn extraire_options_objectifs(args: &[String]) -> (Vec<String>, Option<PathBuf>, Option<String>) {
-    let mut gardes = Vec::new();
-    let mut objectifs = None;
-    let mut jalon = None;
+fn extract_objective_options(args: &[String]) -> (Vec<String>, Option<PathBuf>, Option<String>) {
+    let mut guards = Vec::new();
+    let mut objectives = None;
+    let mut milestone = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--objectifs" => objectifs = it.next().map(PathBuf::from),
-            "--jalon" => jalon = it.next().cloned(),
-            _ => gardes.push(arg.clone()),
+            "--objectifs" => objectives = it.next().map(PathBuf::from),
+            "--jalon" => milestone = it.next().cloned(),
+            _ => guards.push(arg.clone()),
         }
     }
-    (gardes, objectifs, jalon)
+    (guards, objectives, milestone)
 }
 
-fn juger_objectifs(
-    resultats: &ResultatsMesures,
-    objectifs: &[Objectif],
-    jalon: Option<&str>,
+fn judge_objectives(
+    results: &MeasureResults,
+    objectives: &[Objective],
+    milestone: Option<&str>,
 ) -> (u8, String) {
-    let filtres: Vec<Objectif> = objectifs
+    let filters: Vec<Objective> = objectives
         .iter()
-        .filter(|o| jalon.is_none_or(|j| o.jalon == j))
+        .filter(|o| milestone.is_none_or(|j| o.milestone == j))
         .cloned()
         .collect();
-    let etats = etat_objectifs(resultats, &filtres);
+    let states = objectives_state(results, &filters);
     let mut code = 0;
-    let mut lignes = String::new();
-    for (id, etat) in etats {
-        let objectif = filtres.iter().find(|o| o.mesure == id);
-        let seuil = objectif.map(|o| o.seuil).unwrap_or(f64::NAN);
-        match etat {
-            EtatObjectif::Atteint { valeur } => {
-                lignes.push_str(&format!("{id} : atteint ({valeur}, {seuil})\n"))
+    let mut lines = String::new();
+    for (id, state) in states {
+        let objective = filters.iter().find(|o| o.measure == id);
+        let threshold = objective.map(|o| o.threshold).unwrap_or(f64::NAN);
+        match state {
+            ObjectiveState::Reached { value } => {
+                lines.push_str(&format!("{id} : atteint ({value}, {threshold})\n"))
             }
-            EtatObjectif::NonAtteint { valeur } => {
+            ObjectiveState::NotReached { value } => {
                 code = 4;
-                lignes.push_str(&format!("{id} : non atteint ({valeur}, {seuil})\n"));
+                lines.push_str(&format!("{id} : non atteint ({value}, {threshold})\n"));
             }
-            EtatObjectif::NonMesure => {
+            ObjectiveState::NotMeasured => {
                 if code == 0 {
                     code = 5;
                 }
-                lignes.push_str(&format!("{id} : non mesure (non mesuré, {seuil})\n"));
+                lines.push_str(&format!("{id} : non mesure (non mesuré, {threshold})\n"));
             }
         }
     }
-    (code, lignes)
+    (code, lines)
 }
 
-fn verifier_commande(args: &[String], racine: &Path) -> SortieCommande {
+fn verify_command(args: &[String], root: &Path) -> CommandOutput {
     if args.len() < 2 {
-        return SortieCommande::erreur(2, "--verifier demande au moins un fichier".into());
+        return CommandOutput::error(2, "--verify demande au moins un fichier".into());
     }
-    let paths: Vec<PathBuf> = args[1..].iter().map(|p| racine.join(p)).collect();
-    match verifier_scenarios(&paths) {
-        Ok(()) => SortieCommande {
+    let paths: Vec<PathBuf> = args[1..].iter().map(|p| root.join(p)).collect();
+    match verify_scenarios(&paths) {
+        Ok(()) => CommandOutput {
             code: 0,
             standard: paths
                 .iter()
                 .map(|p| format!("VALIDE {}\n", p.display()))
                 .collect(),
-            erreur: String::new(),
+            error: String::new(),
         },
-        Err(e) => SortieCommande::erreur(2, e.to_string()),
+        Err(e) => CommandOutput::error(2, e.to_string()),
     }
 }
 
-/// Valide les scénarios J8 (schéma, types, identifiants, objectifs et secrets) avant exécution.
-pub fn verifier_scenarios(chemins: &[PathBuf]) -> Result<(), ErreurBench> {
-    const MAX_FICHIER: u64 = 4_194_304;
-    let mut gros_contient = false;
-    for chemin in chemins {
-        let texte = lire_texte_borne(chemin, MAX_FICHIER)?;
-        if scenario_contient_secret(&texte) {
-            return Err(erreur_yaml(chemin, "secret en clair refusé".into()));
+/// Validates the J8 scenarios (schema, types, identifiers, objectives and secrets) before execution.
+pub fn verify_scenarios(paths: &[PathBuf]) -> Result<(), BenchError> {
+    const MAX_FILE: u64 = 4_194_304;
+    let mut bulk_contains = false;
+    for path in paths {
+        let text = read_bounded_text(path, MAX_FILE)?;
+        if scenario_contains_secret(&text) {
+            return Err(yaml_error(path, "secret en clair refusé".into()));
         }
-        let scenario = ScenarioMesures::charger(chemin)?;
-        for mesure in &scenario.mesures {
-            preparer_mesure(mesure)?;
+        let scenario = MeasureScenario::do_load(path)?;
+        for measure in &scenario.measures {
+            prepare_measure(measure)?;
         }
-        if chemin
+        if path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == "gros.yaml")
         {
-            gros_contient = true;
-            let objectifs = charger_objectifs(Path::new("bench/objectifs.yaml"))?;
-            verifier_objectifs_scenario(&scenario, &objectifs)
-                .map_err(|message| erreur_yaml(chemin, message))?;
+            bulk_contains = true;
+            let objectives = load_objectives(Path::new("bench/objectifs.yaml"))?;
+            verify_scenario_objectives(&scenario, &objectives)
+                .map_err(|message| yaml_error(path, message))?;
         }
     }
-    if !gros_contient {
-        return Err(ErreurBench::Execution {
-            mesure: "--verifier".into(),
-            raison: "aucun fichier gros.yaml fourni".into(),
+    if !bulk_contains {
+        return Err(BenchError::Execution {
+            measure: "--verify".into(),
+            reason: "aucun fichier gros.yaml fourni".into(),
         });
     }
     Ok(())
 }
 
-fn scenario_contient_secret(texte: &str) -> bool {
-    texte.lines().any(|ligne| {
-        let ligne = ligne.trim();
-        let minuscule = ligne.to_ascii_lowercase();
-        if minuscule.starts_with("-----begin ") && minuscule.contains("private key-----") {
+fn scenario_contains_secret(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        let tiny = line.to_ascii_lowercase();
+        if tiny.starts_with("-----begin ") && tiny.contains("private key-----") {
             return true;
         }
-        let Some((nom, valeur)) = minuscule.split_once(':') else {
+        let Some((name, value)) = tiny.split_once(':') else {
             return false;
         };
-        let nom = nom.trim().trim_matches(['\'', '"']);
-        let valeur = valeur.trim().trim_matches(['\'', '"']);
+        let name = name.trim().trim_matches(['\'', '"']);
+        let value = value.trim().trim_matches(['\'', '"']);
         let secret =
-            nom.ends_with("password") || nom.ends_with("mot_de_passe") || nom.ends_with("secret");
+            name.ends_with("password") || name.ends_with("mot_de_passe") || name.ends_with("secret");
         secret
-            && !valeur.is_empty()
-            && !valeur.starts_with("${")
-            && !valeur.starts_with('$')
-            && !valeur.starts_with('<')
+            && !value.is_empty()
+            && !value.starts_with("${")
+            && !value.starts_with('$')
+            && !value.starts_with('<')
     })
 }
 
-fn verifier_objectifs_scenario(
-    scenario: &ScenarioMesures,
-    objectifs: &[Objectif],
+fn verify_scenario_objectives(
+    scenario: &MeasureScenario,
+    objectives: &[Objective],
 ) -> Result<(), String> {
-    for objectif in objectifs.iter().filter(|o| o.jalon == "J8") {
-        if !scenario.mesures.iter().any(|m| m.id == objectif.mesure) {
-            return Err(format!("objectif « {} » sans mesure", objectif.mesure));
+    for objective in objectives.iter().filter(|o| o.milestone == "J8") {
+        if !scenario.measures.iter().any(|m| m.id == objective.measure) {
+            return Err(format!("objectif « {} » sans mesure", objective.measure));
         }
     }
     Ok(())
 }
 
-fn juger_fichier_resultats(args: &[String], racine: &Path) -> SortieCommande {
-    let mut resultats = None;
-    let mut objectifs = None;
-    let mut jalon = None;
+fn judge_file_results(args: &[String], root: &Path) -> CommandOutput {
+    let mut results = None;
+    let mut objectives = None;
+    let mut milestone = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--resultats" => resultats = it.next().map(PathBuf::from),
-            "--objectifs" => objectifs = it.next().map(PathBuf::from),
-            "--jalon" => jalon = it.next().cloned(),
+            "--resultats" => results = it.next().map(PathBuf::from),
+            "--objectifs" => objectives = it.next().map(PathBuf::from),
+            "--jalon" => milestone = it.next().cloned(),
             _ => {
-                return SortieCommande::erreur(
+                return CommandOutput::error(
                     2,
                     format!("option inconnue en mode --resultats : {arg}"),
                 );
             }
         }
     }
-    let (Some(resultats), Some(objectifs)) = (resultats, objectifs) else {
-        return SortieCommande::erreur(2, "--resultats et --objectifs sont requis".into());
+    let (Some(results), Some(objectives)) = (results, objectives) else {
+        return CommandOutput::error(2, "--resultats et --objectifs sont requis".into());
     };
-    let r = ResultatsMesures::charger(&racine.join(resultats));
-    let o = charger_objectifs(&racine.join(objectifs));
+    let r = MeasureResults::do_load(&root.join(results));
+    let o = load_objectives(&root.join(objectives));
     match (r, o) {
         (Ok(r), Ok(o)) => {
-            let (code, lignes) = juger_objectifs(&r, &o, jalon.as_deref());
-            SortieCommande {
+            let (code, lines) = judge_objectives(&r, &o, milestone.as_deref());
+            CommandOutput {
                 code,
-                standard: lignes,
-                erreur: String::new(),
+                standard: lines,
+                error: String::new(),
             }
         }
-        (Err(e), _) | (_, Err(e)) => SortieCommande::erreur(2, e.to_string()),
+        (Err(e), _) | (_, Err(e)) => CommandOutput::error(2, e.to_string()),
     }
 }
 
-fn decrire_recul(r: &Recul) -> String {
-    match (r.nouvelle, r.ecart_relatif) {
-        (Some(nouvelle), Some(ecart)) => format!(
-            "RECUL {} : référence {:.3}, nouvelle {nouvelle:.3} ({:+.2} %)\n",
-            r.mesure,
+fn describe_regression(r: &Regression) -> String {
+    match (r.new_value, r.relative_drift) {
+        (Some(new_value), Some(drift)) => format!(
+            "RECUL {} : référence {:.3}, nouvelle {new_value:.3} ({:+.2} %)\n",
+            r.measure,
             r.reference,
-            ecart * 100.0
+            drift * 100.0
         ),
         _ => format!(
             "RECUL {} : mesure absente de la campagne (référence {:.3})\n",
-            r.mesure, r.reference
+            r.measure, r.reference
         ),
     }
 }
@@ -2289,84 +2289,84 @@ mod tests {
 
     type Res = Result<(), Box<dyn std::error::Error>>;
 
-    fn dossier(nom: &str) -> Result<PathBuf, std::io::Error> {
-        let d = std::env::temp_dir().join(format!("nos-bench-unit-{}-{nom}", std::process::id()));
+    fn folder(name: &str) -> Result<PathBuf, std::io::Error> {
+        let d = std::env::temp_dir().join(format!("nos-bench-unit-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d)?;
         Ok(d)
     }
 
-    fn args(liste: &[&str]) -> Vec<String> {
-        liste.iter().map(|s| (*s).to_string()).collect()
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
     }
 
     // exigence: BRIEF-PERF-10
     #[test]
-    fn reference_par_defaut_compare_les_numeros_comme_des_nombres() -> Res {
-        let racine = dossier("ref_defaut")?;
-        let resultats = racine.join("bench").join("resultats");
-        for nom in ["j2", "j9", "j10", "jx", "local"] {
-            std::fs::create_dir_all(resultats.join(nom))?;
-            std::fs::write(resultats.join(nom).join("petit.yaml"), "")?;
+    fn reference_default_compares_numbers_as_numbers() -> Res {
+        let root = folder("ref_defaut")?;
+        let results = root.join("bench").join("resultats");
+        for name in ["j2", "j9", "j10", "jx", "local"] {
+            std::fs::create_dir_all(results.join(name))?;
+            std::fs::write(results.join(name).join("petit.yaml"), "")?;
         }
-        std::fs::create_dir_all(resultats.join("j11"))?;
-        std::fs::write(resultats.join("j11").join("petit.yaml"), "")?;
-        std::fs::write(resultats.join("j10").join("gros.yaml"), "")?;
-        std::fs::write(resultats.join("j9").join("gros.yaml"), "")?;
+        std::fs::create_dir_all(results.join("j11"))?;
+        std::fs::write(results.join("j11").join("petit.yaml"), "")?;
+        std::fs::write(results.join("j10").join("gros.yaml"), "")?;
+        std::fs::write(results.join("j9").join("gros.yaml"), "")?;
         assert_eq!(
-            reference_par_defaut(&racine, Profil::Petit),
-            Some(resultats.join("j11").join("petit.yaml"))
+            reference_default(&root, Profile::Small),
+            Some(results.join("j11").join("petit.yaml"))
         );
         assert_eq!(
-            reference_par_defaut(&racine, Profil::Gros),
-            Some(resultats.join("j10").join("gros.yaml"))
+            reference_default(&root, Profile::Big),
+            Some(results.join("j10").join("gros.yaml"))
         );
-        assert_eq!(reference_par_defaut(&dossier("vide")?, Profil::Petit), None);
+        assert_eq!(reference_default(&folder("vide")?, Profile::Small), None);
         Ok(())
     }
 
     // exigence: BRIEF-SIG-5
     #[test]
-    fn mesure_sans_echantillons_erreur_claire() -> Res {
-        let d = dossier("sans_echantillons")?;
+    fn measure_without_samples_clear_error() -> Res {
+        let d = folder("sans_echantillons")?;
         let f = d.join("r.yaml");
-        let entete = "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: lente\n    unite: ms\n    sens: plus_petit_meilleur\n";
-        std::fs::write(&f, entete)?;
-        match ResultatsMesures::charger(&f) {
-            Err(ErreurBench::Yaml { message, .. }) => {
+        let header = "profile: petit\nmachine: m\ncommit: c\nmesures:\n  - id: lente\n    unite: ms\n    direction: plus_petit_meilleur\n";
+        std::fs::write(&f, header)?;
+        match MeasureResults::do_load(&f) {
+            Err(BenchError::Yaml { message, .. }) => {
                 assert!(message.contains("lente"), "{message}");
                 assert!(message.contains("echantillons"), "{message}");
             }
-            autre => return Err(format!("erreur attendue, obtenu {autre:?}").into()),
+            other => return Err(format!("erreur attendue, obtenu {other:?}").into()),
         }
-        std::fs::write(&f, format!("{entete}    echantillons: 3\n"))?;
+        std::fs::write(&f, format!("{header}    echantillons: 3\n"))?;
         assert!(matches!(
-            ResultatsMesures::charger(&f),
-            Err(ErreurBench::Yaml { .. })
+            MeasureResults::do_load(&f),
+            Err(BenchError::Yaml { .. })
         ));
-        std::fs::write(&f, format!("{entete}    echantillons: [1, x]\n"))?;
+        std::fs::write(&f, format!("{header}    echantillons: [1, x]\n"))?;
         assert!(matches!(
-            ResultatsMesures::charger(&f),
-            Err(ErreurBench::Yaml { .. })
+            MeasureResults::do_load(&f),
+            Err(BenchError::Yaml { .. })
         ));
         Ok(())
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
-    fn machine_par_defaut() {
-        assert_eq!(choisir_machine(Some("a"), Some("b"), Some("c")), "a");
-        assert_eq!(choisir_machine(None, Some("b"), Some("c")), "b");
-        assert_eq!(choisir_machine(None, None, Some("c\n")), "c");
-        assert_eq!(choisir_machine(Some(" "), Some(""), Some("c")), "c");
-        assert_eq!(choisir_machine(None, None, None), "inconnue");
-        assert_eq!(choisir_machine(None, None, Some("  \n")), "inconnue");
+    fn default_machine() {
+        assert_eq!(choose_machine(Some("a"), Some("b"), Some("c")), "a");
+        assert_eq!(choose_machine(None, Some("b"), Some("c")), "b");
+        assert_eq!(choose_machine(None, None, Some("c\n")), "c");
+        assert_eq!(choose_machine(Some(" "), Some(""), Some("c")), "c");
+        assert_eq!(choose_machine(None, None, None), "inconnue");
+        assert_eq!(choose_machine(None, None, Some("  \n")), "inconnue");
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
     fn arguments() {
-        let o = analyser_arguments(&args(&[
+        let o = parse_arguments(&args(&[
             "--gros",
             "--scenarios",
             "s.yaml",
@@ -2382,57 +2382,57 @@ mod tests {
         assert_eq!(
             o,
             Ok(Options {
-                profil: Profil::Gros,
+                profile: Profile::Big,
                 scenarios: Some("s.yaml".into()),
-                sortie: Some("o.yaml".into()),
+                output: Some("o.yaml".into()),
                 reference: Some("r.yaml".into()),
                 machine: Some("m".into()),
                 commit: Some("c".into()),
             })
         );
         assert_eq!(
-            analyser_arguments(&args(&["--petit"])).map(|o| o.profil),
-            Ok(Profil::Petit)
+            parse_arguments(&args(&["--petit"])).map(|o| o.profile),
+            Ok(Profile::Small)
         );
-        assert!(analyser_arguments(&args(&["--petit", "--gros"])).is_err());
-        assert!(analyser_arguments(&args(&[])).is_err());
-        assert!(analyser_arguments(&args(&["--petit", "--commit"])).is_err());
-        assert!(analyser_arguments(&args(&["--petit", "x"])).is_err());
+        assert!(parse_arguments(&args(&["--petit", "--gros"])).is_err());
+        assert!(parse_arguments(&args(&[])).is_err());
+        assert!(parse_arguments(&args(&["--petit", "--commit"])).is_err());
+        assert!(parse_arguments(&args(&["--petit", "x"])).is_err());
     }
 
     // exigence: BRIEF-SIG-5
     #[test]
-    fn scalaires_et_flottants() -> Res {
-        assert_eq!(scalaire("banc-1"), "banc-1");
-        assert_eq!(flottant(5.0), "5.0");
-        assert_eq!(flottant(f64::NAN), ".nan");
-        assert_eq!(flottant(f64::INFINITY), ".inf");
-        assert_eq!(flottant(f64::NEG_INFINITY), "-.inf");
-        let d = dossier("scalaires")?;
+    fn scalars_and_floats() -> Res {
+        assert_eq!(scalar("banc-1"), "banc-1");
+        assert_eq!(floating(5.0), "5.0");
+        assert_eq!(floating(f64::NAN), ".nan");
+        assert_eq!(floating(f64::INFINITY), ".inf");
+        assert_eq!(floating(f64::NEG_INFINITY), "-.inf");
+        let d = folder("scalaires")?;
         let f = d.join("r.yaml");
-        let r = ResultatsMesures {
-            profil: Profil::Petit,
+        let r = MeasureResults {
+            profile: Profile::Small,
             machine: "oui".into(),
             commit: "a\nb: c".into(),
-            mesures: vec![Mesure {
+            measures: vec![Measure {
                 id: "123".into(),
-                unite: "%".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![f64::INFINITY, 1e-9, 1e21, -0.5],
+                unit: "%".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![f64::INFINITY, 1e-9, 1e21, -0.5],
             }],
         };
-        r.ecrire(&f)?;
-        assert_eq!(ResultatsMesures::charger(&f)?, r);
+        r.write(&f)?;
+        assert_eq!(MeasureResults::do_load(&f)?, r);
         Ok(())
     }
 
     // exigence: BRIEF-PERF-11
     #[tokio::test]
-    async fn parametres_invalides() {
-        let def = |type_mesure: &str, p: &[(&str, u64)], repetitions: u32| DefinitionMesure {
+    async fn parameters_invalid() {
+        let def = |measure_type: &str, p: &[(&str, u64)], repetitions: u32| MeasureDefinition {
             id: "m".into(),
-            type_mesure: type_mesure.into(),
-            parametres: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+            measure_type: measure_type.into(),
+            parameters: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
             repetitions,
         };
         for d in [
@@ -2442,9 +2442,9 @@ mod tests {
             def("demarrage_flotte", &[("nombre", 0), ("lignes", 10)], 1),
             def("memoire_flotte", &[("nombre", 1)], 1),
         ] {
-            let r = executer_mesures(&ScenarioMesures { mesures: vec![d] }, Profil::Petit).await;
+            let r = execute_measures(&MeasureScenario { measures: vec![d] }, Profile::Small).await;
             assert!(
-                matches!(&r, Err(ErreurBench::Execution { mesure, .. }) if mesure == "m"),
+                matches!(&r, Err(BenchError::Execution { measure, .. }) if measure == "m"),
                 "{r:?}"
             );
         }
@@ -2452,8 +2452,8 @@ mod tests {
 
     // exigence: BRIEF-PERF-11
     #[tokio::test]
-    async fn commande_complete() -> Res {
-        let d = dossier("commande")?;
+    async fn command_complete() -> Res {
+        let d = folder("command")?;
         std::fs::write(
             d.join("s.yaml"),
             "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 20\n    repetitions: 2\n",
@@ -2467,119 +2467,119 @@ mod tests {
             "--commit",
             "c",
         ]);
-        let sortie = lancer_commande(&base, &d, None).await;
-        assert_eq!(sortie.code, 0, "{sortie:?}");
-        assert!(sortie.standard.contains("aucune référence"));
-        let ecrit = d.join("bench/resultats/local/petit.yaml");
-        assert_eq!(ResultatsMesures::charger(&ecrit)?.commit, "c");
+        let output = launch_command(&base, &d, None).await;
+        assert_eq!(output.code, 0, "{output:?}");
+        assert!(output.standard.contains("aucune référence"));
+        let written = d.join("bench/resultats/local/petit.yaml");
+        assert_eq!(MeasureResults::do_load(&written)?.commit, "c");
 
-        // Référence fabriquée 10 fois meilleure : recul nommé, code 1.
-        let mut r = ResultatsMesures::charger(&ecrit)?;
-        for m in &mut r.mesures {
-            for v in &mut m.echantillons {
+        // Fabricated reference 10 times better: named regression, code 1.
+        let mut r = MeasureResults::do_load(&written)?;
+        for m in &mut r.measures {
+            for v in &mut m.samples {
                 *v *= 0.1;
             }
         }
-        r.ecrire(&d.join("ref.yaml"))?;
-        let mut avec_ref = base.clone();
-        avec_ref.extend(args(&["--reference", "ref.yaml"]));
-        let sortie = lancer_commande(&avec_ref, &d, None).await;
-        assert_eq!(sortie.code, 1, "{sortie:?}");
-        assert!(sortie.erreur.contains("RECUL g"), "{sortie:?}");
+        r.write(&d.join("ref.yaml"))?;
+        let mut with_ref = base.clone();
+        with_ref.extend(args(&["--reference", "ref.yaml"]));
+        let output = launch_command(&with_ref, &d, None).await;
+        assert_eq!(output.code, 1, "{output:?}");
+        assert!(output.error.contains("RECUL g"), "{output:?}");
 
-        // Référence beaucoup moins bonne : aucun recul.
-        for m in &mut r.mesures {
-            for v in &mut m.echantillons {
+        // Much worse reference: no regression.
+        for m in &mut r.measures {
+            for v in &mut m.samples {
                 *v *= 1.0e4;
             }
         }
-        r.ecrire(&d.join("ref.yaml"))?;
-        let sortie = lancer_commande(&avec_ref, &d, None).await;
-        assert_eq!(sortie.code, 0, "{sortie:?}");
-        assert!(sortie.standard.contains("aucun recul"));
+        r.write(&d.join("ref.yaml"))?;
+        let output = launch_command(&with_ref, &d, None).await;
+        assert_eq!(output.code, 0, "{output:?}");
+        assert!(output.standard.contains("aucun recul"));
 
-        // Autre machine (variable d'environnement) : code 3.
-        let autre = args(&[
+        // Other machine (environment variable): code 3.
+        let other = args(&[
             "--petit",
             "--scenarios",
             "s.yaml",
             "--reference",
             "ref.yaml",
         ]);
-        let sortie = lancer_commande(&autre, &d, Some("autre".into())).await;
-        assert_eq!(sortie.code, 3, "{sortie:?}");
-        assert_eq!(lancer_commande(&args(&[]), &d, None).await.code, 2);
+        let output = launch_command(&other, &d, Some("autre".into())).await;
+        assert_eq!(output.code, 3, "{output:?}");
+        assert_eq!(launch_command(&args(&[]), &d, None).await.code, 2);
         Ok(())
     }
 
     // exigence: BRIEF-PERF-10
     #[test]
-    fn description_des_reculs() {
-        let absent = Recul {
-            mesure: "a".into(),
+    fn description_of_regressions() {
+        let absent = Regression {
+            measure: "a".into(),
             reference: 2.0,
-            nouvelle: None,
-            ecart_relatif: None,
+            new_value: None,
+            relative_drift: None,
         };
-        assert!(decrire_recul(&absent).contains("absente"));
-        let present = Recul {
-            mesure: "b".into(),
+        assert!(describe_regression(&absent).contains("absente"));
+        let present = Regression {
+            measure: "b".into(),
             reference: 2.0,
-            nouvelle: Some(3.0),
-            ecart_relatif: Some(0.5),
+            new_value: Some(3.0),
+            relative_drift: Some(0.5),
         };
-        assert!(decrire_recul(&present).contains("+50.00 %"));
+        assert!(describe_regression(&present).contains("+50.00 %"));
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
-    fn unites_et_durees() {
-        let flotte = Genre::MemoireFlotte {
-            nombre: 1,
-            lignes: 1,
+    fn units_and_durations() {
+        let fleet = Kind::FleetMemory {
+            count: 1,
+            lines: 1,
         };
-        assert_eq!(flotte.unite(), "Kio");
-        assert_eq!(Genre::GetConfig { lignes: 1 }.unite(), "ms");
-        assert_eq!(Genre::EditConfig { lignes: 1 }.unite(), "ms");
-        assert_eq!(Genre::AllerRetourGnmi { lignes: 1 }.unite(), "ms");
-        assert_eq!(Genre::AllerRetourNetconf { lignes: 1 }.unite(), "ms");
-        assert!((en_millisecondes(Duration::from_millis(1500)) - 1500.0).abs() < 1e-6);
+        assert_eq!(fleet.unit(), "Kio");
+        assert_eq!(Kind::GetConfig { lines: 1 }.unit(), "ms");
+        assert_eq!(Kind::EditConfig { lines: 1 }.unit(), "ms");
+        assert_eq!(Kind::GnmiRoundTrip { lines: 1 }.unit(), "ms");
+        assert_eq!(Kind::NetconfRoundTrip { lines: 1 }.unit(), "ms");
+        assert!((in_milliseconds(Duration::from_millis(1500)) - 1500.0).abs() < 1e-6);
     }
 
-    fn definition_transport(type_mesure: &str, lignes: u64) -> DefinitionMesure {
-        DefinitionMesure {
-            id: format!("test-{type_mesure}"),
-            type_mesure: type_mesure.into(),
-            parametres: BTreeMap::from([("lignes".into(), lignes)]),
+    fn definition_transport(measure_type: &str, lines: u64) -> MeasureDefinition {
+        MeasureDefinition {
+            id: format!("test-{measure_type}"),
+            measure_type: measure_type.into(),
+            parameters: BTreeMap::from([("lignes".into(), lines)]),
             repetitions: 1,
         }
     }
 
     #[tokio::test]
-    async fn aller_retour_gnmi_mesure_le_transport_et_arrete_le_simulateur() -> Res {
+    async fn round_trip_gnmi_measures_transport_and_stops_simulator() -> Res {
         let d = definition_transport("aller_retour_gnmi", 2);
-        let resultat = mesurer_une_fois(&d, preparer_mesure(&d)?).await?;
-        assert!(resultat > 0.0, "durée mesurée : {resultat}");
+        let outcome = measure_once(&d, prepare_measure(&d)?).await?;
+        assert!(outcome > 0.0, "durée mesurée : {outcome}");
         Ok(())
     }
 
     #[tokio::test]
-    async fn aller_retour_netconf_mesure_le_transport_et_arrete_le_simulateur() -> Res {
+    async fn round_trip_netconf_measures_transport_and_stops_simulator() -> Res {
         let d = definition_transport("aller_retour_netconf", 2);
-        let resultat = mesurer_une_fois(&d, preparer_mesure(&d)?).await?;
-        assert!(resultat > 0.0, "durée mesurée : {resultat}");
+        let outcome = measure_once(&d, prepare_measure(&d)?).await?;
+        assert!(outcome > 0.0, "durée mesurée : {outcome}");
         Ok(())
     }
 
     #[test]
-    fn mesure_transport_refuse_un_nombre_de_lignes_hors_bornes() -> Res {
-        for type_mesure in ["aller_retour_gnmi", "aller_retour_netconf"] {
-            let d = definition_transport(type_mesure, (LIGNES_TRANSPORT_MAX as u64) + 1);
-            match preparer_mesure(&d) {
-                Err(ErreurBench::Execution { raison, .. }) => {
-                    assert!(raison.contains("entre 1 et 1000"), "{raison}");
+    fn measure_transport_refuses_line_count_out_of_bounds() -> Res {
+        for measure_type in ["aller_retour_gnmi", "aller_retour_netconf"] {
+            let d = definition_transport(measure_type, (LINES_TRANSPORT_MAX as u64) + 1);
+            match prepare_measure(&d) {
+                Err(BenchError::Execution { reason, .. }) => {
+                    assert!(reason.contains("entre 1 et 1000"), "{reason}");
                 }
-                autre => return Err(format!("refus clair attendu, obtenu {autre:?}").into()),
+                other => return Err(format!("refus clair attendu, obtenu {other:?}").into()),
             }
         }
         Ok(())
@@ -2587,181 +2587,181 @@ mod tests {
 
     // exigence: BRIEF-SIG-5
     #[test]
-    fn scalaire_sur_une_seule_ligne() {
-        for texte in [
+    fn scalar_on_single_line() {
+        for text in [
             "a\nb",
             "a\nb\n",
             "ligne un\nligne deux\nligne trois",
             "x: y\n- z",
         ] {
-            let ecrit = scalaire(texte);
-            assert!(!ecrit.contains('\n'), "{ecrit:?}");
-            let valeur: Value = yaml_serde::from_str(&ecrit).unwrap_or(Value::Null);
-            assert_eq!(valeur.as_str(), Some(texte));
+            let written = scalar(text);
+            assert!(!written.contains('\n'), "{written:?}");
+            let value: Value = yaml_serde::from_str(&written).unwrap_or(Value::Null);
+            assert_eq!(value.as_str(), Some(text));
         }
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
-    fn commit_courant_dans_et_hors_depot() -> Res {
-        let hors = dossier("hors_depot")?;
-        let sha = commit_courant(&hors);
-        // Hors dépôt : `inconnu`. Dans un dépôt : 40 caractères hexadécimaux.
+    fn commit_current_in_and_out_of_repository() -> Res {
+        let out = folder("hors_depot")?;
+        let sha = commit_current(&out);
+        // Outside a repository: `unknown`. Inside a repository: 40 hexadecimal characters.
         assert!(
             sha == "inconnu" || (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())),
             "{sha}"
         );
-        let racine = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let sha = commit_courant(racine);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sha = commit_current(root);
         assert!(sha == "inconnu" || sha.len() == 40, "{sha}");
-        assert_ne!(commit_courant(&hors).len(), 0);
+        assert_ne!(commit_current(&out).len(), 0);
         Ok(())
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
-    fn reponse_inattendue_refusee() -> Res {
-        let d = DefinitionMesure {
+    fn unexpected_response_refused() -> Res {
+        let d = MeasureDefinition {
             id: "m".into(),
-            type_mesure: "traitement_get_config".into(),
-            parametres: BTreeMap::new(),
+            measure_type: "traitement_get_config".into(),
+            parameters: BTreeMap::new(),
             repetitions: 1,
         };
-        let p = processeur(&d, 10)?;
-        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<data").is_ok());
-        assert!(traiter(&d, &p, RPC_GET_CONFIG, "<absent-de-la-reponse").is_err());
-        assert!(traiter(&d, &p, "<pas-un-rpc/>", "<data").is_err());
+        let p = processor(&d, 10)?;
+        assert!(process(&d, &p, RPC_GET_CONFIG, "<data").is_ok());
+        assert!(process(&d, &p, RPC_GET_CONFIG, "<absent-de-la-reponse").is_err());
+        assert!(process(&d, &p, "<pas-un-rpc/>", "<data").is_err());
         Ok(())
     }
 
     // exigence: BRIEF-PERF-10
     #[test]
-    fn mesure_de_reference_vide_ignoree() -> Res {
-        let vide = ResultatsMesures {
-            profil: Profil::Petit,
+    fn measure_empty_reference_ignored() -> Res {
+        let empty = MeasureResults {
+            profile: Profile::Small,
             machine: "m".into(),
             commit: "c".into(),
-            mesures: vec![Mesure {
+            measures: vec![Measure {
                 id: "a".into(),
-                unite: "ms".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![],
+                unit: "ms".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![],
             }],
         };
-        let nouveau = ResultatsMesures {
-            mesures: vec![],
-            ..vide.clone()
+        let new = MeasureResults {
+            measures: vec![],
+            ..empty.clone()
         };
-        assert!(detecter_reculs(&vide, &nouveau, SEUIL_RECUL)?.is_empty());
+        assert!(detect_regressions(&empty, &new, REGRESSION_THRESHOLD)?.is_empty());
         Ok(())
     }
 
-    fn resultats(profil: Profil, machine: &str, mesures: Vec<Mesure>) -> ResultatsMesures {
-        ResultatsMesures {
-            profil,
+    fn results(profile: Profile, machine: &str, measures: Vec<Measure>) -> MeasureResults {
+        MeasureResults {
+            profile,
             machine: machine.to_string(),
             commit: "commit-test".to_string(),
-            mesures,
+            measures,
         }
     }
 
     // exigence: BRIEF-PERF-10
     #[test]
-    fn unites_differentes_refusees_dans_detecter_reculs() {
-        let ref_mio = resultats(
-            Profil::Petit,
+    fn units_different_refused_in_detect_regressions() {
+        let ref_mib = results(
+            Profile::Small,
             "m",
-            vec![Mesure {
+            vec![Measure {
                 id: "memoire".into(),
-                unite: "Mio".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![0.25],
+                unit: "Mio".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![0.25],
             }],
         );
-        let nouv_kio = resultats(
-            Profil::Petit,
+        let new_kio = results(
+            Profile::Small,
             "m",
-            vec![Mesure {
+            vec![Measure {
                 id: "memoire".into(),
-                unite: "Kio".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![250.0],
+                unit: "Kio".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![250.0],
             }],
         );
-        let err = detecter_reculs(&ref_mio, &nouv_kio, SEUIL_RECUL).unwrap_err();
+        let err = detect_regressions(&ref_mib, &new_kio, REGRESSION_THRESHOLD).unwrap_err();
         match err {
-            ErreurBench::ReferenceIncompatible { raison } => {
-                assert!(raison.contains("memoire"), "nomme la mesure : {raison}");
-                assert!(raison.contains("Mio"), "nomme la première unité : {raison}");
-                assert!(raison.contains("Kio"), "nomme la seconde unité : {raison}");
+            BenchError::ReferenceIncompatible { reason } => {
+                assert!(reason.contains("memoire"), "nomme la mesure : {reason}");
+                assert!(reason.contains("Mio"), "nomme la première unité : {reason}");
+                assert!(reason.contains("Kio"), "nomme la seconde unité : {reason}");
             }
-            autre => panic!("ReferenceIncompatible attendue, obtenu {autre:?}"),
+            other => panic!("ReferenceIncompatible attendue, obtenu {other:?}"),
         }
     }
 
     // exigence: BRIEF-PERF-10
     #[test]
-    fn meme_unite_comparee_normalement() -> Res {
-        let ref_kio = resultats(
-            Profil::Petit,
+    fn same_unit_compared_normally() -> Res {
+        let ref_kio = results(
+            Profile::Small,
             "m",
-            vec![Mesure {
+            vec![Measure {
                 id: "memoire".into(),
-                unite: "Kio".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![250.0],
+                unit: "Kio".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![250.0],
             }],
         );
-        // Sans recul (255.0 <= 250.0 * 1.05 = 262.5)
-        let nouv_ok = resultats(
-            Profil::Petit,
+        // Without regression (255.0 <= 250.0 * 1.05 = 262.5)
+        let new_ok = results(
+            Profile::Small,
             "m",
-            vec![Mesure {
+            vec![Measure {
                 id: "memoire".into(),
-                unite: "Kio".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![255.0],
+                unit: "Kio".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![255.0],
             }],
         );
-        let reculs = detecter_reculs(&ref_kio, &nouv_ok, SEUIL_RECUL)?;
-        assert!(reculs.is_empty(), "pas de recul pour 255 vs 250 Kio");
+        let regressions = detect_regressions(&ref_kio, &new_ok, REGRESSION_THRESHOLD)?;
+        assert!(regressions.is_empty(), "pas de recul pour 255 vs 250 Kio");
 
-        // Avec recul (> 5%)
-        let nouv_recul = resultats(
-            Profil::Petit,
+        // With regression (> 5%)
+        let new_regression = results(
+            Profile::Small,
             "m",
-            vec![Mesure {
+            vec![Measure {
                 id: "memoire".into(),
-                unite: "Kio".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![270.0],
+                unit: "Kio".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![270.0],
             }],
         );
-        let reculs = detecter_reculs(&ref_kio, &nouv_recul, SEUIL_RECUL)?;
-        assert_eq!(reculs.len(), 1, "recul détecté");
-        assert_eq!(reculs[0].mesure, "memoire");
-        assert_eq!(reculs[0].reference, 250.0);
-        assert_eq!(reculs[0].nouvelle, Some(270.0));
+        let regressions = detect_regressions(&ref_kio, &new_regression, REGRESSION_THRESHOLD)?;
+        assert_eq!(regressions.len(), 1, "recul détecté");
+        assert_eq!(regressions[0].measure, "memoire");
+        assert_eq!(regressions[0].reference, 250.0);
+        assert_eq!(regressions[0].new_value, Some(270.0));
         Ok(())
     }
 
     // exigence: BRIEF-PERF-10
     #[tokio::test]
-    async fn unites_differentes_refusees_dans_lancer_commande_rien_ecrit() -> Res {
-        let d = dossier("unites_diff_cmd")?;
-        // Scénario qui produit "ms" pour traitement_get_config
+    async fn units_different_refused_in_launch_command_nothing_written() -> Res {
+        let d = folder("unites_diff_cmd")?;
+        // Scenario that produces "ms" for processing_get_config
         std::fs::write(
             d.join("s.yaml"),
             "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
         )?;
-        // Référence avec la même mesure "g" mais unité "s" au lieu de "ms"
-        let ref_fichier = d.join("ref.yaml");
+        // Reference with the same measurement "g" but unit "s" instead of "ms"
+        let ref_file = d.join("ref.yaml");
         std::fs::write(
-            &ref_fichier,
-            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: s\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n",
+            &ref_file,
+            "profile: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: s\n    direction: plus_petit_meilleur\n    echantillons: [1.0]\n",
         )?;
-        let sortie_fichier = d.join("sortie.yaml");
-        let commande = args(&[
+        let file_output = d.join("sortie.yaml");
+        let command = args(&[
             "--petit",
             "--scenarios",
             "s.yaml",
@@ -2772,25 +2772,25 @@ mod tests {
             "--machine",
             "m",
         ]);
-        let sortie = lancer_commande(&commande, &d, None).await;
-        assert_eq!(sortie.code, 3, "code de sortie 3 attendu : {sortie:?}");
+        let output = launch_command(&command, &d, None).await;
+        assert_eq!(output.code, 3, "code de sortie 3 attendu : {output:?}");
         assert!(
-            sortie.erreur.contains("mesure « g »"),
+            output.error.contains("mesure « g »"),
             "nomme la mesure : {}",
-            sortie.erreur
+            output.error
         );
         assert!(
-            sortie.erreur.contains("« s »"),
+            output.error.contains("« s »"),
             "nomme l'unité s : {}",
-            sortie.erreur
+            output.error
         );
         assert!(
-            sortie.erreur.contains("ms"),
+            output.error.contains("ms"),
             "nomme l'unité ms : {}",
-            sortie.erreur
+            output.error
         );
         assert!(
-            !sortie_fichier.exists(),
+            !file_output.exists(),
             "aucun fichier de sortie ne doit être écrit lors d'un refus de compatibilité"
         );
         Ok(())
@@ -2798,64 +2798,64 @@ mod tests {
 
     // exigence: BRIEF-SIG-5
     #[test]
-    fn identifiant_en_double_resultats_refuse_a_la_lecture() -> Res {
-        let d = dossier("doublon_resultats")?;
+    fn identifier_duplicate_results_refused_on_read() -> Res {
+        let d = folder("doublon_resultats")?;
         let f = d.join("r.yaml");
         std::fs::write(
             &f,
-            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: m_dup\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+            "profile: petit\nmachine: m\ncommit: c\nmesures:\n  - id: m_dup\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: m_dup\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [2.0]\n",
         )?;
-        let err = ResultatsMesures::charger(&f).unwrap_err();
+        let err = MeasureResults::do_load(&f).unwrap_err();
         let message = err.to_string();
         match err {
-            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+            BenchError::DuplicateIdentifier { path, id } => {
                 assert_eq!(id, "m_dup");
-                assert_eq!(chemin, f);
+                assert_eq!(path, f);
                 assert!(message.contains("m_dup"), "{message}");
                 assert!(message.contains("double"), "{message}");
             }
-            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+            other => panic!("IdentifiantEnDouble attendu, obtenu {other:?}"),
         }
         Ok(())
     }
 
     // exigence: BRIEF-PERF-11
     #[test]
-    fn identifiant_en_double_scenario_refuse_a_la_lecture() -> Res {
-        let d = dossier("doublon_scenario")?;
+    fn identifier_duplicate_scenario_refused_on_read() -> Res {
+        let d = folder("doublon_scenario")?;
         let f = d.join("s.yaml");
         std::fs::write(
             &f,
             "mesures:\n  - id: m_sc_dup\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n  - id: m_sc_dup\n    type: traitement_edit_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
         )?;
-        let err = ScenarioMesures::charger(&f).unwrap_err();
+        let err = MeasureScenario::do_load(&f).unwrap_err();
         let message = err.to_string();
         match err {
-            ErreurBench::IdentifiantEnDouble { chemin, id } => {
+            BenchError::DuplicateIdentifier { path, id } => {
                 assert_eq!(id, "m_sc_dup");
-                assert_eq!(chemin, f);
+                assert_eq!(path, f);
                 assert!(message.contains("m_sc_dup"), "{message}");
                 assert!(message.contains("double"), "{message}");
             }
-            autre => panic!("IdentifiantEnDouble attendu, obtenu {autre:?}"),
+            other => panic!("IdentifiantEnDouble attendu, obtenu {other:?}"),
         }
         Ok(())
     }
 
     // exigence: BRIEF-PERF-10
     #[tokio::test]
-    async fn reference_avec_identifiant_en_double_code_2() -> Res {
-        let d = dossier("doublon_ref_cmd")?;
+    async fn reference_with_duplicate_identifier_code_2() -> Res {
+        let d = folder("doublon_ref_cmd")?;
         std::fs::write(
             d.join("s.yaml"),
             "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 10\n    repetitions: 1\n",
         )?;
-        let ref_fichier = d.join("ref.yaml");
+        let ref_file = d.join("ref.yaml");
         std::fs::write(
-            &ref_fichier,
-            "profil: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: g\n    unite: ms\n    sens: plus_petit_meilleur\n    echantillons: [2.0]\n",
+            &ref_file,
+            "profile: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: g\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [2.0]\n",
         )?;
-        let commande = args(&[
+        let command = args(&[
             "--petit",
             "--scenarios",
             "s.yaml",
@@ -2864,20 +2864,20 @@ mod tests {
             "--machine",
             "m",
         ]);
-        let sortie = lancer_commande(&commande, &d, None).await;
+        let output = launch_command(&command, &d, None).await;
         assert_eq!(
-            sortie.code, 2,
-            "même code que référence illisible (2) : {sortie:?}"
+            output.code, 2,
+            "même code que référence illisible (2) : {output:?}"
         );
         assert!(
-            sortie.erreur.contains("identifiant « g » en double"),
+            output.error.contains("identifiant « g » en double"),
             "nomme l'id : {}",
-            sortie.erreur
+            output.error
         );
         assert!(
-            sortie.erreur.contains("ref.yaml"),
+            output.error.contains("ref.yaml"),
             "nomme le fichier : {}",
-            sortie.erreur
+            output.error
         );
         assert!(
             !d.join("bench/resultats/local/petit.yaml").exists(),
@@ -2886,63 +2886,63 @@ mod tests {
         Ok(())
     }
 
-    fn def(type_mesure: &str, p: &[(&str, u64)]) -> DefinitionMesure {
-        DefinitionMesure {
+    fn def(measure_type: &str, p: &[(&str, u64)]) -> MeasureDefinition {
+        MeasureDefinition {
             id: "t".into(),
-            type_mesure: type_mesure.into(),
-            parametres: p.iter().map(|(k, v)| ((*k).into(), *v)).collect(),
+            measure_type: measure_type.into(),
+            parameters: p.iter().map(|(k, v)| ((*k).into(), *v)).collect(),
             repetitions: 5,
         }
     }
 
     #[test]
-    fn bench_type_ecarts_flotte_analyse() {
+    fn bench_type_fleet_drift_analysis() {
         assert!(
-            preparer_mesure(&def(
+            prepare_measure(&def(
                 "ecarts_flotte",
-                &[("cible", 0), ("nombre", 200), ("lignes", 20)]
+                &[("target", 0), ("nombre", 200), ("lignes", 20)]
             ))
             .is_ok()
         );
     }
     #[test]
-    fn bench_type_synchro_flotte_analyse() {
+    fn bench_type_fleet_sync_analysis() {
         assert!(
-            preparer_mesure(&def(
+            prepare_measure(&def(
                 "synchro_flotte",
-                &[("cible", 1), ("nombre", 1000), ("lignes", 50000)]
+                &[("target", 1), ("nombre", 1000), ("lignes", 50000)]
             ))
             .is_ok()
         );
     }
     #[test]
-    fn bench_type_transaction_petite_analyse() {
+    fn bench_type_small_transaction_analysis() {
         assert!(
-            preparer_mesure(&def(
+            prepare_measure(&def(
                 "transaction_petite",
-                &[("cible", 0), ("repetitions_internes", 100)]
+                &[("target", 0), ("repetitions_internes", 100)]
             ))
             .is_ok()
         );
     }
     #[test]
-    fn bench_type_service_analyse() {
+    fn bench_type_service_analysis() {
         assert!(
-            preparer_mesure(&def(
+            prepare_measure(&def(
                 "service_deploiement",
-                &[("cible", 0), ("equipements", 500), ("file", 1)]
+                &[("target", 0), ("devices", 500), ("file", 1)]
             ))
             .is_ok()
         );
     }
     #[test]
-    fn bench_type_demarrage_serveur_analyse() {
-        assert!(preparer_mesure(&def("demarrage_serveur", &[("nombre", 10000)])).is_ok());
+    fn bench_type_server_startup_analysis() {
+        assert!(prepare_measure(&def("demarrage_serveur", &[("nombre", 10000)])).is_ok());
     }
     #[test]
-    fn bench_type_memoire_serveur_analyse() {
+    fn bench_type_server_memory_analysis() {
         assert!(
-            preparer_mesure(&def(
+            prepare_measure(&def(
                 "memoire_serveur",
                 &[("nombre", 10000), ("plafond_octets", 536870912)]
             ))
@@ -2950,131 +2950,131 @@ mod tests {
         );
     }
     #[test]
-    fn bench_type_rapport_calcule() {
-        let d = DefinitionMesure {
+    fn bench_type_computed_report() {
+        let d = MeasureDefinition {
             id: "nso_ratio_ecarts".into(),
-            type_mesure: "rapport".into(),
-            parametres: BTreeMap::from([("numerateur".into(), 1), ("denominateur".into(), 2)]),
+            measure_type: "rapport".into(),
+            parameters: BTreeMap::from([("numerateur".into(), 1), ("denominateur".into(), 2)]),
             repetitions: 5,
         };
         let m = vec![
-            Mesure {
+            Measure {
                 id: "nso_ecarts".into(),
-                unite: "s".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![10.0],
+                unit: "s".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![10.0],
             },
-            Mesure {
+            Measure {
                 id: "ecarts_10000_inchanges".into(),
-                unite: "s".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![2.0],
+                unit: "s".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![2.0],
             },
         ];
         assert_eq!(
-            calculer_rapport(&d, false, &m).map(|x| x.echantillons),
+            compute_report(&d, false, &m).map(|x| x.samples),
             Ok(vec![5.0])
         );
-        let minimum = DefinitionMesure {
+        let minimum = MeasureDefinition {
             id: "nso_ratio_minimum_autres".into(),
-            type_mesure: "rapport_minimum".into(),
-            parametres: BTreeMap::from([("mesures".into(), 4)]),
+            measure_type: "rapport_minimum".into(),
+            parameters: BTreeMap::from([("mesures".into(), 4)]),
             repetitions: 5,
         };
-        assert!(preparer_mesure(&minimum).is_ok());
+        assert!(prepare_measure(&minimum).is_ok());
     }
     #[test]
-    fn bench_surcout_formule() {
-        let valeur = surcout_outil(100.0, 90.0);
-        assert_eq!(valeur, Some(10.0));
-        assert_eq!(surcout_outil(0.0, 1.0), None);
-        assert_eq!(surcout_outil(10.0, 11.0), None);
+    fn bench_overhead_formula() {
+        let value = tool_overhead(100.0, 90.0);
+        assert_eq!(value, Some(10.0));
+        assert_eq!(tool_overhead(0.0, 1.0), None);
+        assert_eq!(tool_overhead(10.0, 11.0), None);
     }
-    fn surcout_outil(duree: f64, reference: f64) -> Option<f64> {
-        (duree.is_finite()
+    fn tool_overhead(duration: f64, reference: f64) -> Option<f64> {
+        (duration.is_finite()
             && reference.is_finite()
-            && duree > 0.0
+            && duration > 0.0
             && reference >= 0.0
-            && reference <= duree)
-            .then_some(100.0 * (duree - reference) / duree)
+            && reference <= duration)
+            .then_some(100.0 * (duration - reference) / duration)
     }
     #[test]
-    fn bench_equivalence_refus_si_configs_differentes() {
+    fn bench_equivalence_denial_if_configs_different() {
         use sha2::Digest;
         let a = b"<config><x>1</x></config>";
         let b = b"<config><x>2</x></config>";
         assert_ne!(sha2::Sha256::digest(a), sha2::Sha256::digest(b));
     }
     #[test]
-    fn bench_secrets_lus_dans_l_environnement() {
-        let err = variable_absente("NOS_BENCH_NOS_MOT_DE_PASSE").to_string();
+    fn bench_secrets_read_from_environment() {
+        let err = variable_absent("NOS_BENCH_NOS_MOT_DE_PASSE").to_string();
         assert!(err.contains("NOS_BENCH_NOS_MOT_DE_PASSE"));
         assert!(!err.contains("secret-value"));
     }
     #[test]
-    fn bench_verifier_refuse_type_inconnu() {
-        assert!(preparer_mesure(&def("type_inconnu", &[])).is_err());
+    fn bench_verify_refuses_unknown_type() {
+        assert!(prepare_measure(&def("type_inconnu", &[])).is_err());
     }
     #[test]
-    fn bench_verifier_refuse_objectif_sans_mesure() {
-        let scenario = ScenarioMesures {
-            mesures: vec![def(
+    fn bench_verify_refuses_objective_without_measure() {
+        let scenario = MeasureScenario {
+            measures: vec![def(
                 "ecarts_flotte",
-                &[("cible", 0), ("nombre", 2), ("lignes", 1)],
+                &[("target", 0), ("nombre", 2), ("lignes", 1)],
             )],
         };
-        let objectifs = [Objectif {
+        let objectives = [Objective {
             id: "BRIEF-PERF-1".into(),
             description: "objectif".into(),
-            mesure: "absente".into(),
-            seuil: 1.0,
-            unite: "s".into(),
-            sens: SensMesure::PlusPetitMeilleur,
-            jalon: "J8".into(),
+            measure: "absente".into(),
+            threshold: 1.0,
+            unit: "s".into(),
+            direction: MeasureDirection::SmallerIsBetter,
+            milestone: "J8".into(),
         }];
-        assert!(verifier_objectifs_scenario(&scenario, &objectifs).is_err());
+        assert!(verify_scenario_objectives(&scenario, &objectives).is_err());
     }
     #[test]
-    fn bench_cible_nso_refusee_sans_variables() {
-        let erreur = variable_nso_manquante([None, None, None])
+    fn bench_nso_target_refused_without_variables() {
+        let error = missing_nso_variable([None, None, None])
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
-        assert!(est_cible_nso(Genre::ServiceJ8 {
-            equipements: 1,
-            cible_nso: true,
+        assert!(is_nso_target(Kind::ServiceJ8 {
+            devices: 1,
+            nso_target: true,
             file: false,
             modification: false
         }));
     }
     #[test]
-    fn bench_option_objectifs_codes_4_et_5() {
-        let o = Objectif {
+    fn bench_option_objectives_codes_4_and_5() {
+        let o = Objective {
             id: "BRIEF-PERF-1".into(),
             description: "objectif".into(),
-            mesure: "m".into(),
-            seuil: 1.0,
-            unite: "s".into(),
-            sens: SensMesure::PlusPetitMeilleur,
-            jalon: "J8".into(),
+            measure: "m".into(),
+            threshold: 1.0,
+            unit: "s".into(),
+            direction: MeasureDirection::SmallerIsBetter,
+            milestone: "J8".into(),
         };
-        let r = ResultatsMesures {
-            profil: Profil::Petit,
+        let r = MeasureResults {
+            profile: Profile::Small,
             machine: "m".into(),
             commit: "c".into(),
-            mesures: vec![Mesure {
+            measures: vec![Measure {
                 id: "m".into(),
-                unite: "s".into(),
-                sens: SensMesure::PlusPetitMeilleur,
-                echantillons: vec![2.0],
+                unit: "s".into(),
+                direction: MeasureDirection::SmallerIsBetter,
+                samples: vec![2.0],
             }],
         };
-        assert_eq!(juger_objectifs(&r, std::slice::from_ref(&o), None).0, 4);
-        let mut sans = r.clone();
-        sans.mesures.clear();
-        assert_eq!(juger_objectifs(&sans, std::slice::from_ref(&o), None).0, 5);
-        let mut atteint = r;
-        atteint.mesures[0].echantillons[0] = 1.0;
-        assert_eq!(juger_objectifs(&atteint, &[o], None).0, 0);
+        assert_eq!(judge_objectives(&r, std::slice::from_ref(&o), None).0, 4);
+        let mut without = r.clone();
+        without.measures.clear();
+        assert_eq!(judge_objectives(&without, std::slice::from_ref(&o), None).0, 5);
+        let mut reached = r;
+        reached.measures[0].samples[0] = 1.0;
+        assert_eq!(judge_objectives(&reached, &[o], None).0, 0);
     }
 }

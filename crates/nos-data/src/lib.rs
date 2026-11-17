@@ -1,13 +1,13 @@
-//! Arbre de données, chemins, fusion, diff, validation, XPath, codecs XML et JSON.
+//! Data tree, paths, merge, diff, validation, XPath, XML and JSON codecs.
 
-pub mod arbre;
-pub mod chemin;
+pub mod tree;
+pub mod path;
 pub mod codec_json;
 pub mod codec_xml;
-pub mod defauts;
+pub mod defaults;
 pub mod diff;
-pub mod erreurs;
-pub mod fusion;
-pub mod valeur;
+pub mod errors;
+pub mod merge;
+pub mod value;
 pub mod validation;
 pub mod xpath;

@@ -1,4 +1,4 @@
-//! Cycle de vie du nœud serveur membre d'une grappe Raft.
+//! Lifecycle of the server node that is a member of a Raft cluster.
 
 use std::{
     collections::HashSet,
@@ -10,401 +10,401 @@ use std::{
 };
 
 use nos_store::{
-    erreurs::ErreurStockage,
-    moteur::{Magasin, NumeroCommit},
-    replication::{ConfigGrappe, EvenementGrappe, Grappe, Role, StatutGrappe},
+    errors::StorageError,
+    engine::{Store, CommitNumber},
+    replication::{ConfigCluster, ClusterEvent, Cluster, Role, ClusterStatus},
 };
 
-/// Configuration de la grappe et version maximale de protocole annoncée localement.
+/// Cluster configuration and maximum protocol version announced locally.
 #[derive(Debug, Clone)]
-pub struct ConfigNoeud {
-    /// Paramètres du nœud Raft local.
-    pub grappe: ConfigGrappe,
-    /// Version maximale annoncée par ce binaire.
-    pub protocole_max: u16,
-    /// Crée une nouvelle grappe au démarrage si vrai.
-    pub creer: bool,
+pub struct ConfigNode {
+    /// Parameters of the local Raft node.
+    pub cluster: ConfigCluster,
+    /// Maximum version announced by this binary.
+    pub max_protocol: u16,
+    /// Creates a new cluster at startup if true.
+    pub create: bool,
 }
 
-/// Résumé de la reprise des intentions de transactions après élection.
+/// Summary of the resumption of transaction intents after election.
 #[derive(Debug, Clone, Default)]
-pub struct RapportReprise {
-    /// Nombre de transactions inachevées ramenées à la copie de référence.
-    pub transactions_reprises: u32,
-    /// Nombre d'éléments de file vérifiés pendant la reprise.
-    pub elements_file_verifies: u32,
+pub struct ResumptionReport {
+    /// Number of unfinished transactions brought back to the reference copy.
+    pub transactions_resumed: u32,
+    /// Number of queue items checked during resumption.
+    pub elements_queue_verified: u32,
 }
 
-/// Catégories sûres retournées par les tâches de meneur; aucun texte libre n'est propagé.
+/// Safe categories returned by leader tasks; no free text is propagated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CategorieErreurTache {
-    /// La reprise d'une intention a échoué.
-    Reprise,
-    /// La vérification de file a échoué.
+pub enum TaskErrorCategory {
+    /// Resuming an intent failed.
+    Resumption,
+    /// The queue check failed.
     File,
-    /// Le démarrage des tâches a échoué.
-    Demarrage,
+    /// Starting the tasks failed.
+    Startup,
 }
 
-/// Tâches applicatives qui suivent l'état de meneur.
-pub trait TachesMeneur: Send + Sync {
-    /// Termine les intentions laissées par l'ancien meneur sans renvoi aveugle.
-    fn conclure_intentions(
+/// Application tasks that follow the leader state.
+pub trait LeaderTasks: Send + Sync {
+    /// Ends the intents left by the former leader without blind resend.
+    fn conclude_intentions(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<RapportReprise, CategorieErreurTache>> + Send + '_>>;
-    /// Démarre les tâches réservées au meneur pour le mandat donné.
-    fn demarrer(
+    ) -> Pin<Box<dyn Future<Output = Result<ResumptionReport, TaskErrorCategory>> + Send + '_>>;
+    /// Starts the tasks reserved for the leader for the given term.
+    fn start(
         &self,
-        terme: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), CategorieErreurTache>> + Send + '_>>;
-    /// Arrête les tâches réservées au meneur.
-    fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+        term: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), TaskErrorCategory>> + Send + '_>>;
+    /// Stops the tasks reserved for the leader.
+    fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
-/// Interface d'émission et d'effacement des alarmes de grappe.
-pub trait SignalAlarmeGrappe: Send + Sync {
-    /// Lève une alarme avec son type, le membre optionnel et un texte sans secret.
-    fn lever(&self, type_alarme: &'static str, noeud: Option<u64>, texte: &str);
-    /// Efface l'alarme de ce type pour le membre optionnel.
-    fn effacer(&self, type_alarme: &'static str, noeud: Option<u64>);
+/// Interface for raising and clearing cluster alarms.
+pub trait ClusterAlarmSignal: Send + Sync {
+    /// Raises an alarm with its type, the optional member and a text without secrets.
+    fn raise(&self, alarm_type: &'static str, node: Option<u64>, text: &str);
+    /// Clears the alarm of this type for the optional member.
+    fn erase(&self, alarm_type: &'static str, node: Option<u64>);
 }
 
-/// Identité d'alarme lorsque le nœud est perdu.
-pub const ALARME_NOEUD_PERDU: &str = "nos-grappe-noeud-perdu";
-/// Identité d'alarme lorsque la majorité est perdue.
-pub const ALARME_QUORUM_PERDU: &str = "nos-grappe-quorum-perdu";
-/// Identité d'alarme lorsque le journal d'un membre est en retard.
-pub const ALARME_NOEUD_EN_RETARD: &str = "nos-grappe-noeud-en-retard";
-/// Identité d'alarme lorsque l'admission d'un membre est refusée.
-pub const ALARME_NOEUD_REFUSE: &str = "nos-grappe-noeud-refuse";
+/// Alarm identity when the node is lost.
+pub const NODE_ALARM_LOST: &str = "nos-grappe-noeud-perdu";
+/// Alarm identity when the majority is lost.
+pub const QUORUM_ALARM_LOST: &str = "nos-grappe-quorum-perdu";
+/// Alarm identity when the log of a member is lagging.
+pub const NODE_ALARM_LATE: &str = "nos-grappe-noeud-en-retard";
+/// Alarm identity when the admission of a member is refused.
+pub const NODE_ALARM_REFUSED: &str = "nos-grappe-noeud-refuse";
 
-/// Erreur exposée par la gestion de grappe du serveur.
+/// Error exposed by the server cluster management.
 #[derive(Debug)]
-pub enum ErreurCluster {
-    /// Le nœud local n'est pas meneur; l'adresse connue est donnée si possible.
-    PasMeneur {
-        /// Adresse du meneur connue localement.
-        meneur_connu: Option<String>,
+pub enum ClusterError {
+    /// The local node is not the leader; the known address is given if possible.
+    LeaderStep {
+        /// Address of the leader known locally.
+        known_leader: Option<String>,
     },
-    /// La majorité des membres n'est pas disponible.
-    QuorumPerdu,
-    /// Un ou plusieurs membres sont injoignables pendant une mise à jour.
-    GrappeIncomplete {
-        /// Identifiants des membres injoignables.
-        injoignables: Vec<u64>,
+    /// The majority of members is not available.
+    QuorumLost,
+    /// One or more members are unreachable during an update.
+    IncompleteCluster {
+        /// Identifiers of the unreachable members.
+        unreachable: Vec<u64>,
     },
-    /// Le membre redémarré n'est pas revenu synchronisé dans le délai prévu.
-    NoeudNonRevenu {
-        /// Identifiant du membre qui n'est pas revenu.
+    /// The restarted member did not come back synchronized within the expected delay.
+    NodeNotReturned {
+        /// Identifier of the member that did not come back.
         id: u64,
     },
-    /// Une orchestration a été annulée avant l'activation du protocole cible.
-    Annulee,
-    /// L'activation est déjà validée et ne peut plus être annulée.
-    DejaActivee,
-    /// Une tâche applicative de transition de meneur a échoué.
-    Taches(CategorieErreurTache),
-    /// Une opération du magasin ou de Raft a échoué.
-    Stockage(ErreurStockage),
+    /// An orchestration was cancelled before activation of the target protocol.
+    WasCancelled,
+    /// The activation is already confirmed and can no longer be cancelled.
+    AlreadyActivated,
+    /// An application task for the leader transition failed.
+    Tasks(TaskErrorCategory),
+    /// A store or Raft operation failed.
+    Storage(StorageError),
 }
 
-impl fmt::Display for ErreurCluster {
-    /// Formate l'erreur avec son contexte utile à l'opérateur.
+impl fmt::Display for ClusterError {
+    /// Formats the error with its context useful to the operator.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PasMeneur { meneur_connu } => write!(
+            Self::LeaderStep { known_leader } => write!(
                 f,
-                "ce nœud n'est pas meneur (meneur connu : {meneur_connu:?})"
+                "ce nœud n'est pas meneur (meneur connu : {known_leader:?})"
             ),
-            Self::QuorumPerdu => f.write_str("quorum de grappe perdu"),
-            Self::GrappeIncomplete { injoignables } => write!(
+            Self::QuorumLost => f.write_str("quorum de grappe perdu"),
+            Self::IncompleteCluster { unreachable } => write!(
                 f,
-                "grappe incomplète, membres injoignables : {injoignables:?}"
+                "grappe incomplète, membres injoignables : {unreachable:?}"
             ),
-            Self::NoeudNonRevenu { id } => write!(f, "le nœud {id} n'est pas revenu synchronisé"),
-            Self::Annulee => f.write_str("mise à jour annulée"),
-            Self::DejaActivee => f.write_str("la version de protocole est déjà activée"),
-            Self::Taches(_) => f.write_str("échec des tâches de meneur (détail expurgé)"),
-            Self::Stockage(erreur) => write!(f, "{erreur}"),
+            Self::NodeNotReturned { id } => write!(f, "le nœud {id} n'est pas revenu synchronisé"),
+            Self::WasCancelled => f.write_str("mise à jour annulée"),
+            Self::AlreadyActivated => f.write_str("la version de protocole est déjà activée"),
+            Self::Tasks(_) => f.write_str("échec des tâches de meneur (détail expurgé)"),
+            Self::Storage(error) => write!(f, "{error}"),
         }
     }
 }
 
-impl std::error::Error for ErreurCluster {}
+impl std::error::Error for ClusterError {}
 
-impl From<ErreurStockage> for ErreurCluster {
-    /// Enveloppe une erreur du magasin sans perdre sa variante typée.
-    fn from(erreur: ErreurStockage) -> Self {
-        Self::Stockage(erreur)
+impl From<StorageError> for ClusterError {
+    /// Wraps a store error without losing its typed variant.
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
     }
 }
 
-/// Jeton opaque associé au mandat de meneur courant.
+/// Opaque token associated with the current leader term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JetonMeneur {
-    /// Mandat Raft au moment de l'émission du jeton.
-    pub terme: u64,
+pub struct LeaderToken {
+    /// Raft term at the time the token was issued.
+    pub term: u64,
 }
 
-/// Serveur local qui relie les tâches d'application à la grappe Raft.
-struct EtatNoeud {
-    grappe: Mutex<Option<Arc<Grappe>>>,
-    magasin: Arc<Magasin>,
-    taches: Arc<dyn TachesMeneur>,
-    alarmes: Arc<dyn SignalAlarmeGrappe>,
-    delai: Duration,
-    alarmes_actives: Mutex<HashSet<(&'static str, Option<u64>)>>,
-    arrete: std::sync::atomic::AtomicBool,
-    meneur_actif: std::sync::atomic::AtomicBool,
+/// Local server that links the application tasks to the Raft cluster.
+struct NodeState {
+    cluster: Mutex<Option<Arc<Cluster>>>,
+    store: Arc<Store>,
+    tasks: Arc<dyn LeaderTasks>,
+    alarms: Arc<dyn ClusterAlarmSignal>,
+    timeout: Duration,
+    active_alarms: Mutex<HashSet<(&'static str, Option<u64>)>>,
+    stopped: std::sync::atomic::AtomicBool,
+    active_leader: std::sync::atomic::AtomicBool,
     transition: tokio::sync::Mutex<()>,
 }
 
-/// Serveur local qui relie les tâches d'application à la grappe Raft.
-pub struct NoeudGrappe {
-    etat: Arc<EtatNoeud>,
-    surveillant: Mutex<Option<tokio::task::JoinHandle<()>>>,
+/// Local server that links the application tasks to the Raft cluster.
+pub struct ClusterNode {
+    state: Arc<NodeState>,
+    watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-impl fmt::Debug for NoeudGrappe {
+impl fmt::Debug for ClusterNode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NoeudGrappe")
-            .field("statut", &self.statut())
+            .field("statut", &self.status())
             .finish_non_exhaustive()
     }
 }
 
-impl NoeudGrappe {
-    /// Démarre le nœud, branche les écritures sur Raft et traite les changements de rôle.
-    pub async fn demarrer(
-        mut config: ConfigNoeud,
-        magasin: Arc<Magasin>,
-        taches: Arc<dyn TachesMeneur>,
-        alarmes: Arc<dyn SignalAlarmeGrappe>,
-    ) -> Result<Self, ErreurCluster> {
-        let delai = config.grappe.delais.delai_reseau;
-        // L'API du magasin décrit dans `pairs` les autres votants. Certains
-        // appelants fournissent la liste complète, nœud local inclus.
-        config.grappe.pairs.retain(|pair| {
-            pair.id != config.grappe.id_noeud && pair.adresse != config.grappe.adresse
+impl ClusterNode {
+    /// Starts the node, wires the writes to Raft and handles role changes.
+    pub async fn start(
+        mut config: ConfigNode,
+        store: Arc<Store>,
+        tasks: Arc<dyn LeaderTasks>,
+        alarms: Arc<dyn ClusterAlarmSignal>,
+    ) -> Result<Self, ClusterError> {
+        let timeout = config.cluster.timeouts.network_timeout;
+        // The store API described in `pairs` the other voters. Some
+        // callers provide the full list, local node included.
+        config.cluster.pairs.retain(|pair| {
+            pair.id != config.cluster.node_id && pair.address != config.cluster.address
         });
-        let moteur = if config.creer {
+        let engine = if config.create {
             match tokio::time::timeout(
-                delai,
-                Grappe::creer(config.grappe.clone(), Arc::clone(&magasin)),
+                timeout,
+                Cluster::create(config.cluster.clone(), Arc::clone(&store)),
             )
             .await
-            .map_err(|_| ErreurCluster::QuorumPerdu)?
+            .map_err(|_| ClusterError::QuorumLost)?
             {
-                Ok(grappe) => grappe,
-                Err(ErreurStockage::GrappeExistante) => tokio::time::timeout(
-                    delai,
-                    Grappe::demarrer(config.grappe, Arc::clone(&magasin)),
+                Ok(cluster) => cluster,
+                Err(StorageError::ExistingCluster) => tokio::time::timeout(
+                    timeout,
+                    Cluster::start(config.cluster, Arc::clone(&store)),
                 )
                 .await
-                .map_err(|_| ErreurCluster::QuorumPerdu)??,
-                Err(erreur) => return Err(erreur.into()),
+                .map_err(|_| ClusterError::QuorumLost)??,
+                Err(error) => return Err(error.into()),
             }
         } else {
-            tokio::time::timeout(delai, Grappe::demarrer(config.grappe, Arc::clone(&magasin)))
+            tokio::time::timeout(timeout, Cluster::start(config.cluster, Arc::clone(&store)))
                 .await
-                .map_err(|_| ErreurCluster::QuorumPerdu)??
+                .map_err(|_| ClusterError::QuorumLost)??
         };
-        let etat = Arc::new(EtatNoeud {
-            grappe: Mutex::new(Some(Arc::new(moteur))),
-            magasin,
-            taches,
-            alarmes,
-            delai,
-            alarmes_actives: Mutex::new(HashSet::new()),
-            arrete: std::sync::atomic::AtomicBool::new(false),
-            meneur_actif: std::sync::atomic::AtomicBool::new(false),
+        let state = Arc::new(NodeState {
+            cluster: Mutex::new(Some(Arc::new(engine))),
+            store,
+            tasks,
+            alarms,
+            timeout,
+            active_alarms: Mutex::new(HashSet::new()),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+            active_leader: std::sync::atomic::AtomicBool::new(false),
             transition: tokio::sync::Mutex::new(()),
         });
-        let mut recepteur = {
-            let garde = etat.grappe.lock().map_err(|_| ErreurCluster::QuorumPerdu)?;
-            garde.as_ref().ok_or(ErreurCluster::QuorumPerdu)?.abonner()
+        let mut receiver = {
+            let guard = state.cluster.lock().map_err(|_| ClusterError::QuorumLost)?;
+            guard.as_ref().ok_or(ClusterError::QuorumLost)?.subscribe()
         };
-        let etat_tache = Arc::clone(&etat);
-        let surveillant = tokio::spawn(async move {
+        let task_state = Arc::clone(&state);
+        let watcher = tokio::spawn(async move {
             loop {
-                match recepteur.recv().await {
-                    Ok(EvenementGrappe::DevientMeneur { terme }) => {
-                        transition_meneur(&etat_tache, terme).await;
+                match receiver.recv().await {
+                    Ok(ClusterEvent::BecomesLeader { term }) => {
+                        transition_leader(&task_state, term).await;
                     }
-                    Ok(EvenementGrappe::DevientSuiveur { meneur, .. }) => {
-                        transition_suiveur(
-                            &etat_tache,
-                            meneur.as_ref().map(|p| p.adresse.as_str()),
+                    Ok(ClusterEvent::BecomesFollower { leader, .. }) => {
+                        transition_follower(
+                            &task_state,
+                            leader.as_ref().map(|p| p.address.as_str()),
                         )
                         .await;
                     }
-                    Ok(EvenementGrappe::QuorumPerdu) => alarme(
-                        &etat_tache,
-                        ALARME_QUORUM_PERDU,
+                    Ok(ClusterEvent::QuorumLost) => alarm(
+                        &task_state,
+                        QUORUM_ALARM_LOST,
                         None,
                         true,
                         "la majorité de la grappe est perdue",
                     ),
-                    Ok(EvenementGrappe::QuorumRetrouve) => {
-                        alarme(&etat_tache, ALARME_QUORUM_PERDU, None, false, "")
+                    Ok(ClusterEvent::QuorumFound) => {
+                        alarm(&task_state, QUORUM_ALARM_LOST, None, false, "")
                     }
-                    Ok(EvenementGrappe::NoeudPerdu { id }) => alarme(
-                        &etat_tache,
-                        ALARME_NOEUD_PERDU,
+                    Ok(ClusterEvent::NodeLost { id }) => alarm(
+                        &task_state,
+                        NODE_ALARM_LOST,
                         Some(id),
                         true,
                         "un membre de la grappe ne répond plus",
                     ),
-                    Ok(EvenementGrappe::NoeudRetrouve { id }) => {
-                        alarme(&etat_tache, ALARME_NOEUD_PERDU, Some(id), false, "")
+                    Ok(ClusterEvent::NodeFound { id }) => {
+                        alarm(&task_state, NODE_ALARM_LOST, Some(id), false, "")
                     }
-                    Ok(EvenementGrappe::MembresChanges) => maj_alarmes_retard(&etat_tache),
-                    Ok(EvenementGrappe::NoeudDesactive { .. }) => alarme(
-                        &etat_tache,
-                        ALARME_NOEUD_REFUSE,
+                    Ok(ClusterEvent::ChangedMembers) => update_alarm_delay(&task_state),
+                    Ok(ClusterEvent::NodeDeactivated { .. }) => alarm(
+                        &task_state,
+                        NODE_ALARM_REFUSED,
                         None,
                         true,
                         "ce nœud est désactivé par la grappe",
                     ),
-                    Ok(EvenementGrappe::ProtocoleActive(_) | EvenementGrappe::LectureSeule(_)) => {}
+                    Ok(ClusterEvent::ActiveProtocol(_) | ClusterEvent::ReadOnly(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        maj_alarmes_retard(&etat_tache)
+                        update_alarm_delay(&task_state)
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                if etat_tache.arrete.load(std::sync::atomic::Ordering::Acquire) {
+                if task_state.stopped.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
             }
         });
-        let noeud = Self {
-            etat,
-            surveillant: Mutex::new(Some(surveillant)),
+        let node = Self {
+            state,
+            watcher: Mutex::new(Some(watcher)),
         };
-        let statut = noeud.statut();
-        if statut.role == Role::Meneur {
-            transition_meneur(&noeud.etat, statut.terme).await;
+        let status = node.status();
+        if status.role == Role::Leader {
+            transition_leader(&node.state, status.term).await;
         }
-        Ok(noeud)
+        Ok(node)
     }
-    /// Rend un jeton seulement si le nœud est meneur et détient le quorum.
-    pub fn jeton(&self) -> Result<JetonMeneur, ErreurCluster> {
-        let statut = self.statut();
-        if statut.role != Role::Meneur {
-            return Err(ErreurCluster::PasMeneur {
-                meneur_connu: statut.meneur.map(|m| m.adresse),
+    /// Returns a token only if the node is leader and holds the quorum.
+    pub fn token(&self) -> Result<LeaderToken, ClusterError> {
+        let status = self.status();
+        if status.role != Role::Leader {
+            return Err(ClusterError::LeaderStep {
+                known_leader: status.leader.map(|m| m.address),
             });
         }
-        if statut.connectes.len() <= statut.membres.len() / 2 {
-            return Err(ErreurCluster::QuorumPerdu);
+        if status.connected.len() <= status.members.len() / 2 {
+            return Err(ClusterError::QuorumLost);
         }
-        Ok(JetonMeneur {
-            terme: statut.terme,
+        Ok(LeaderToken {
+            term: status.term,
         })
     }
-    /// Refuse une écriture sur un suiveur avant tout travail applicatif.
-    pub fn refuser_si_suiveur(&self) -> Result<(), ErreurCluster> {
-        self.jeton().map(|_| ())
+    /// Refuses a write on a follower before any application work.
+    pub fn refuse_if_follower(&self) -> Result<(), ClusterError> {
+        self.token().map(|_| ())
     }
-    /// Rend le statut des membres et du journal local.
-    pub fn statut(&self) -> StatutGrappe {
-        match self.etat.grappe.lock() {
-            Ok(garde) => garde
+    /// Returns the status of the members and of the local log.
+    pub fn status(&self) -> ClusterStatus {
+        match self.state.cluster.lock() {
+            Ok(guard) => guard
                 .as_ref()
-                .map(|grappe| grappe.statut())
-                .unwrap_or_else(|| StatutGrappe {
-                    id_noeud: 0,
-                    role: Role::Desactive,
-                    meneur: None,
-                    terme: 0,
-                    membres: Vec::new(),
-                    connectes: Vec::new(),
-                    dernier_applique: NumeroCommit(0),
-                    protocole_actif: 0,
-                    lecture_seule: true,
+                .map(|cluster| cluster.status())
+                .unwrap_or_else(|| ClusterStatus {
+                    node_id: 0,
+                    role: Role::Deactivated,
+                    leader: None,
+                    term: 0,
+                    members: Vec::new(),
+                    connected: Vec::new(),
+                    last_applied: CommitNumber(0),
+                    active_protocol: 0,
+                    read_only: true,
                 }),
-            Err(_) => StatutGrappe {
-                id_noeud: 0,
-                role: Role::Desactive,
-                meneur: None,
-                terme: 0,
-                membres: Vec::new(),
-                connectes: Vec::new(),
-                dernier_applique: NumeroCommit(0),
-                protocole_actif: 0,
-                lecture_seule: true,
+            Err(_) => ClusterStatus {
+                node_id: 0,
+                role: Role::Deactivated,
+                leader: None,
+                term: 0,
+                members: Vec::new(),
+                connected: Vec::new(),
+                last_applied: CommitNumber(0),
+                active_protocol: 0,
+                read_only: true,
             },
         }
     }
-    pub(crate) async fn activer_version(&self, version: u16) -> Result<(), ErreurCluster> {
-        let moteur = {
-            let garde = self
-                .etat
-                .grappe
+    pub(crate) async fn activate_version(&self, version: u16) -> Result<(), ClusterError> {
+        let engine = {
+            let guard = self
+                .state
+                .cluster
                 .lock()
-                .map_err(|_| ErreurCluster::QuorumPerdu)?;
-            Arc::clone(garde.as_ref().ok_or(ErreurCluster::QuorumPerdu)?)
+                .map_err(|_| ClusterError::QuorumLost)?;
+            Arc::clone(guard.as_ref().ok_or(ClusterError::QuorumLost)?)
         };
-        tokio::time::timeout(self.etat.delai, async move {
-            moteur.activer_version_protocole(version).await
+        tokio::time::timeout(self.state.timeout, async move {
+            engine.activate_protocol_version(version).await
         })
         .await
-        .map_err(|_| ErreurCluster::QuorumPerdu)??;
+        .map_err(|_| ClusterError::QuorumLost)??;
         Ok(())
     }
-    /// Attend une lecture confirmée par le quorum et rend le numéro de commit courant.
-    pub async fn lecture_a_jour(&self) -> Result<NumeroCommit, ErreurCluster> {
-        let moteur = {
-            let garde = self
-                .etat
-                .grappe
+    /// Waits for a read confirmed by the quorum and returns the current commit number.
+    pub async fn reading_up_to_date(&self) -> Result<CommitNumber, ClusterError> {
+        let engine = {
+            let guard = self
+                .state
+                .cluster
                 .lock()
-                .map_err(|_| ErreurCluster::QuorumPerdu)?;
-            Arc::clone(garde.as_ref().ok_or(ErreurCluster::QuorumPerdu)?)
+                .map_err(|_| ClusterError::QuorumLost)?;
+            Arc::clone(guard.as_ref().ok_or(ClusterError::QuorumLost)?)
         };
         tokio::time::timeout(
-            self.etat.delai,
-            async move { moteur.lecture_lineaire().await },
+            self.state.timeout,
+            async move { engine.reading_linear().await },
         )
         .await
-        .map_err(|_| ErreurCluster::QuorumPerdu)?
+        .map_err(|_| ClusterError::QuorumLost)?
         .map_err(Into::into)
     }
-    /// Arrête les tâches de meneur puis le moteur Raft.
-    pub async fn arreter(self) -> Result<(), ErreurCluster> {
-        self.etat
-            .arrete
+    /// Stops the leader tasks then the Raft engine.
+    pub async fn stop(self) -> Result<(), ClusterError> {
+        self.state
+            .stopped
             .store(true, std::sync::atomic::Ordering::Release);
-        transition_suiveur(&self.etat, None).await;
-        self.etat.magasin.debrancher_replication();
-        let moteur = self
-            .etat
-            .grappe
+        transition_follower(&self.state, None).await;
+        self.state.store.disconnect_replication();
+        let engine = self
+            .state
+            .cluster
             .lock()
-            .map_err(|_| ErreurCluster::QuorumPerdu)?
+            .map_err(|_| ClusterError::QuorumLost)?
             .take();
-        if let Some(moteur) = moteur {
-            let moteur = Arc::try_unwrap(moteur).map_err(|_| ErreurCluster::QuorumPerdu)?;
-            tokio::time::timeout(self.etat.delai, moteur.arreter())
+        if let Some(engine) = engine {
+            let engine = Arc::try_unwrap(engine).map_err(|_| ClusterError::QuorumLost)?;
+            tokio::time::timeout(self.state.timeout, engine.stop())
                 .await
-                .map_err(|_| ErreurCluster::QuorumPerdu)??;
+                .map_err(|_| ClusterError::QuorumLost)??;
         }
-        if let Ok(mut garde) = self.surveillant.lock()
-            && let Some(tache) = garde.take()
+        if let Ok(mut guard) = self.watcher.lock()
+            && let Some(task) = guard.take()
         {
-            tache.abort();
+            task.abort();
         }
         Ok(())
     }
 }
 
-async fn transition_meneur(etat: &Arc<EtatNoeud>, terme: u64) {
-    let _transition = etat.transition.lock().await;
-    if etat.arrete.load(std::sync::atomic::Ordering::Acquire) {
+async fn transition_leader(state: &Arc<NodeState>, term: u64) {
+    let _transition = state.transition.lock().await;
+    if state.stopped.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
-    if etat
-        .meneur_actif
+    if state
+        .active_leader
         .compare_exchange(
             false,
             true,
@@ -415,86 +415,86 @@ async fn transition_meneur(etat: &Arc<EtatNoeud>, terme: u64) {
     {
         return;
     }
-    if tokio::time::timeout(etat.delai, etat.taches.conclure_intentions())
+    if tokio::time::timeout(state.timeout, state.tasks.conclude_intentions())
         .await
         .ok()
         .and_then(Result::ok)
         .is_none()
     {
-        etat.meneur_actif
+        state.active_leader
             .store(false, std::sync::atomic::Ordering::Release);
-        alarme(
-            etat,
-            ALARME_NOEUD_REFUSE,
+        alarm(
+            state,
+            NODE_ALARM_REFUSED,
             None,
             true,
             "la reprise des intentions a échoué",
         );
         return;
     }
-    if tokio::time::timeout(etat.delai, etat.taches.demarrer(terme))
+    if tokio::time::timeout(state.timeout, state.tasks.start(term))
         .await
         .ok()
         .and_then(Result::ok)
         .is_none()
     {
-        etat.meneur_actif
+        state.active_leader
             .store(false, std::sync::atomic::Ordering::Release);
-        let _ = tokio::time::timeout(etat.delai, etat.taches.arreter()).await;
-        alarme(
-            etat,
-            ALARME_NOEUD_REFUSE,
+        let _ = tokio::time::timeout(state.timeout, state.tasks.stop()).await;
+        alarm(
+            state,
+            NODE_ALARM_REFUSED,
             None,
             true,
             "le démarrage des tâches de meneur a échoué",
         );
-        let grappe = etat
-            .grappe
+        let cluster = state
+            .cluster
             .lock()
             .ok()
-            .and_then(|garde| garde.as_ref().map(Arc::clone));
-        if let Some(grappe) = grappe {
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
+        if let Some(cluster) = cluster {
             let _ =
                 tokio::time::timeout(
-                    etat.delai,
-                    async move { grappe.transferer_meneur(None).await },
+                    state.timeout,
+                    async move { cluster.transfer_leader(None).await },
                 )
                 .await;
         }
     } else {
-        alarme(etat, ALARME_NOEUD_REFUSE, None, false, "");
+        alarm(state, NODE_ALARM_REFUSED, None, false, "");
     }
 }
 
-async fn transition_suiveur(etat: &Arc<EtatNoeud>, _meneur: Option<&str>) {
-    let _transition = etat.transition.lock().await;
-    etat.meneur_actif
+async fn transition_follower(state: &Arc<NodeState>, _leader: Option<&str>) {
+    let _transition = state.transition.lock().await;
+    state.active_leader
         .store(false, std::sync::atomic::Ordering::Release);
-    etat.taches.arreter().await;
+    state.tasks.stop().await;
 }
 
-fn alarme(etat: &EtatNoeud, nom: &'static str, noeud: Option<u64>, active: bool, texte: &str) {
-    if let Ok(mut actives) = etat.alarmes_actives.lock() {
+fn alarm(state: &NodeState, name: &'static str, node: Option<u64>, active: bool, text: &str) {
+    if let Ok(mut active_set) = state.active_alarms.lock() {
         if active {
-            if actives.insert((nom, noeud)) {
-                etat.alarmes.lever(nom, noeud, texte);
+            if active_set.insert((name, node)) {
+                state.alarms.raise(name, node, text);
             }
-        } else if actives.remove(&(nom, noeud)) {
-            etat.alarmes.effacer(nom, noeud);
+        } else if active_set.remove(&(name, node)) {
+            state.alarms.erase(name, node);
         }
     }
 }
 
-fn maj_alarmes_retard(etat: &EtatNoeud) {
-    if let Ok(garde) = etat.grappe.lock()
-        && let Some(grappe) = garde.as_ref()
+fn update_alarm_delay(state: &NodeState) {
+    if let Ok(guard) = state.cluster.lock()
+        && let Some(cluster) = guard.as_ref()
     {
-        for membre in grappe.statut().membres {
-            alarme(
-                etat,
-                ALARME_NOEUD_EN_RETARD,
-                Some(membre.id),
-                membre.etat_journal != nos_store::replication::EtatJournal::ASynchronise,
+        for member in cluster.status().members {
+            alarm(
+                state,
+                NODE_ALARM_LATE,
+                Some(member.id),
+                member.log_state != nos_store::replication::LogState::ToSynced,
                 "le journal du membre est en retard",
             );
         }
@@ -507,11 +507,11 @@ mod tests {
 
     // exigence: NSO-HA-REPLICATION-02
     #[test]
-    fn refus_suiveur_indique_une_erreur_typable() {
-        let erreur = ErreurCluster::PasMeneur {
-            meneur_connu: Some("127.0.0.1:9000".to_owned()),
+    fn follower_denial_indicates_typed_error() {
+        let error = ClusterError::LeaderStep {
+            known_leader: Some("127.0.0.1:9000".to_owned()),
         };
-        assert!(erreur.to_string().contains("127.0.0.1:9000"));
-        assert!(matches!(erreur, ErreurCluster::PasMeneur { .. }));
+        assert!(error.to_string().contains("127.0.0.1:9000"));
+        assert!(matches!(error, ClusterError::LeaderStep { .. }));
     }
 }

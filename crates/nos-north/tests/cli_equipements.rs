@@ -1,38 +1,38 @@
-//! Tests d'acceptation verrouillés (WP829T) : gérer les équipements depuis la CLI interactive pendant
-//! que le serveur tourne (ajouter, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
+//! Locked acceptance tests (WP829T): manage the devices from the
+//! interactive CLI while the server runs (add, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
 //!
-//! Écrits contre la façade `Coeur` (méthode `gerer_equipement`, types `DemandeEquipement`,
-//! `FicheEquipementNord`, `ResultatEquipement` de `nos_north::tls`) et contre `SessionCli`. Le cœur est une
-//! **doublure** écrite dans ce fichier : elle note chaque appel (identité, porte, demande), garde la liste
-//! des équipements connus, refuse les droits à la demande et simule un suiveur de grappe.
+//! Written against the facade `Core` (method `manage_device`, types `DeviceRequest`,
+//! `NorthDeviceRecord`, `DeviceResult` of `nos_north::tls`) and against `SessionCli`. The core is a
+//! **test double** written in this file: it records each call (identity, listener, request), keeps the list
+//! of known devices, refuses permissions on request and simulates a cluster follower.
 //!
-//! Chaque test contient au moins une attente qui échoue tant que WP829 n'est pas fait (un appel au cœur
-//! après `commit`, ou une action qui doit atteindre le cœur) : `rouge.sh` exige que tous les tests soient
-//! rouges.
+//! Each test contains at least one expectation that fails as long as WP829 is not done (a call to the core
+//! after `commit`, or an action that must reach the core): `rouge.sh` requires that all tests be
+//! red.
 //!
-//! Aucun secret n'est employé : les identifiants sont des **noms** de variables d'environnement.
+//! No secret is used: the credentials are **names** of environment variables.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::codec_json::ArbreOperation;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::codec_json::OperationTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-use nos_north::netconf_serveur::session::ParametresTerminal;
+use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore, DemandeEquipement,
-    EtatConfirmationNord, FicheEquipementNord, FuturCoeur, Identite, InfoSession, LimitesPortes,
-    Methode, ModificationNord, OptionsCommitNord, PlanNord, Porte, ResultatCommitNord,
-    ResultatEquipement, VerrouNord, VersionLue,
+    AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, DeviceRequest,
+    NorthConfirmationState, NorthDeviceRecord, FutureCore, Identity, InfoSession, ListenerLimits,
+    Method, NorthboundModification, NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult,
+    DeviceResult, NorthboundLock, ReadVersion,
 };
-use nos_store::historique::ResumeCommit;
-use nos_store::moteur::{Horodatage, IdEquipement};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_store::history_log::CommitSummary;
+use nos_store::engine::{Timestamp, DeviceId};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
-// ---------------------------------------------------------------------------------- modèle YANG
+// ---------------------------------------------------------------------------------- YANG model
 
 const YANG: &str = r#"
 module ex-eq {
@@ -47,14 +47,14 @@ module ex-eq {
 }
 "#;
 
-fn schema() -> Arc<ContexteYang> {
-    static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn schema() -> Arc<YangContext> {
+    static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
     SCHEMA
         .get_or_init(|| {
-            let contexte = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(YANG, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler);
-            match contexte {
+            let context = ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
+                .and_then(ContextBuilder::compile);
+            match context {
                 Ok(c) => Arc::new(c),
                 Err(e) => panic!("modèle d'exemple invalide : {e}"),
             }
@@ -62,133 +62,133 @@ fn schema() -> Arc<ContexteYang> {
         .clone()
 }
 
-fn config_equipement() -> ArbreDonnees {
-    let mut arbre = ArbreDonnees::nouveau(schema());
-    let chemin = match CheminDonnees::analyser("/ex-eq:ex/top/name") {
+fn config_device() -> DataTree {
+    let mut tree = DataTree::new(schema());
+    let path = match DataPath::parse("/ex-eq:ex/top/name") {
         Ok(c) => c,
         Err(e) => panic!("chemin de test invalide : {e}"),
     };
-    if let Err(e) = arbre.definir_texte(&chemin, "ROUTEUR-SIM") {
+    if let Err(e) = tree.define_text(&path, "ROUTEUR-SIM") {
         panic!("préparation impossible : {e}");
     }
-    arbre
+    tree
 }
 
-fn id(nom: &str) -> IdEquipement {
-    match IdEquipement::nouveau(nom) {
+fn id(name: &str) -> DeviceId {
+    match DeviceId::new(name) {
         Ok(i) => i,
-        Err(e) => panic!("identifiant de test invalide {nom} : {e}"),
+        Err(e) => panic!("identifiant de test invalide {name} : {e}"),
     }
 }
 
-// ---------------------------------------------------------------------------------- doublure du cœur
+// ---------------------------------------------------------------------------------- core test double
 
-const EMPREINTE_TEST: &str = "SHA256:EMPREINTE-DE-TEST-0123456789ABCDEFGHIJKLMNOP";
-const ADRESSE_MENEUR: &str = "10.77.0.2:4571";
+const TEST_FINGERPRINT: &str = "SHA256:EMPREINTE-DE-TEST-0123456789ABCDEFGHIJKLMNOP";
+const LEADER_ADDRESS: &str = "10.77.0.2:4571";
 
-/// Un appel reçu par `gerer_equipement`.
+/// A call received by `manage_device`.
 #[derive(Debug, Clone)]
-struct Appel {
-    nom: String,
-    porte: Porte,
+struct Call {
+    name: String,
+    listener: Listener,
     session: Option<u32>,
-    demande: DemandeEquipement,
+    request: DeviceRequest,
 }
 
-struct CoeurEquipements {
-    appels: Mutex<Vec<Appel>>,
-    existants: Mutex<BTreeSet<String>>,
-    synchronises: Mutex<BTreeSet<String>>,
-    /// Droits refusés pour cette action et cet utilisateur (nom, action).
-    refus: Mutex<Vec<(String, ActionAcces)>>,
-    suiveur: Mutex<bool>,
-    candidate_appels: AtomicU32,
+struct DeviceCore {
+    calls: Mutex<Vec<Call>>,
+    existing_nodes: Mutex<BTreeSet<String>>,
+    synchronized: Mutex<BTreeSet<String>>,
+    /// Permissions denied for this action and this user (name, action).
+    denial: Mutex<Vec<(String, AccessAction)>>,
+    follower: Mutex<bool>,
+    candidate_calls: AtomicU32,
 }
 
-fn erreur_protocole(
-    etiquette: EtiquetteErreur,
+fn protocol_error(
+    label: ErrorLabel,
     message: &str,
     app_tag: Option<&str>,
-) -> ErreurNord {
-    ErreurNord::Protocole {
-        type_erreur: TypeErreur::Application,
-        etiquette,
-        chemin: None,
+) -> NorthError {
+    NorthError::Protocol {
+        error_type: ErrorType::Application,
+        label,
+        path: None,
         message: message.to_owned(),
         app_tag: app_tag.map(str::to_owned),
         info: Vec::new(),
     }
 }
 
-fn non_raccorde<T: Send + 'static>() -> FuturCoeur<'static, T> {
+fn not_connected<T: Send + 'static>() -> FutureCore<'static, T> {
     Box::pin(async {
-        Err(erreur_protocole(
-            EtiquetteErreur::OperationNotSupported,
+        Err(protocol_error(
+            ErrorLabel::OperationNotSupported,
             "doublure : opération non utilisée par ces tests",
             None,
         ))
     })
 }
 
-impl CoeurEquipements {
-    fn nouveau() -> Arc<CoeurEquipements> {
-        Arc::new(CoeurEquipements {
-            appels: Mutex::new(Vec::new()),
-            existants: Mutex::new(BTreeSet::new()),
-            synchronises: Mutex::new(BTreeSet::new()),
-            refus: Mutex::new(Vec::new()),
-            suiveur: Mutex::new(false),
-            candidate_appels: AtomicU32::new(0),
+impl DeviceCore {
+    fn new() -> Arc<DeviceCore> {
+        Arc::new(DeviceCore {
+            calls: Mutex::new(Vec::new()),
+            existing_nodes: Mutex::new(BTreeSet::new()),
+            synchronized: Mutex::new(BTreeSet::new()),
+            denial: Mutex::new(Vec::new()),
+            follower: Mutex::new(false),
+            candidate_calls: AtomicU32::new(0),
         })
     }
 
-    fn appels(&self) -> Vec<Appel> {
-        self.appels
+    fn calls(&self) -> Vec<Call> {
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn demandes(&self) -> Vec<DemandeEquipement> {
-        self.appels().into_iter().map(|a| a.demande).collect()
+    fn requests(&self) -> Vec<DeviceRequest> {
+        self.calls().into_iter().map(|a| a.request).collect()
     }
 
-    fn connaitre(&self, nom: &str) {
-        self.existants
+    fn know(&self, name: &str) {
+        self.existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(nom.to_owned());
+            .insert(name.to_owned());
     }
 
-    fn refuser(&self, nom: &str, action: ActionAcces) {
-        self.refus
+    fn refuse(&self, name: &str, action: AccessAction) {
+        self.denial
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((nom.to_owned(), action));
+            .push((name.to_owned(), action));
     }
 
-    fn devenir_suiveur(&self) {
-        *self.suiveur.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    fn become_follower(&self) {
+        *self.follower.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }
 
-impl Coeur for CoeurEquipements {
-    fn schema_serveur(&self) -> Arc<ContexteYang> {
+impl Core for DeviceCore {
+    fn schema_server(&self) -> Arc<YangContext> {
         schema()
     }
 
-    fn schema_equipement(&self, id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-        let connu = self
-            .synchronises
+    fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+        let known = self
+            .synchronized
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(id.as_str());
         Box::pin(async move {
-            if connu {
+            if known {
                 Ok(schema())
             } else {
-                Err(erreur_protocole(
-                    EtiquetteErreur::DataMissing,
+                Err(protocol_error(
+                    ErrorLabel::DataMissing,
                     "modèles de l'équipement absents : lancer sync-from",
                     None,
                 ))
@@ -196,153 +196,153 @@ impl Coeur for CoeurEquipements {
         })
     }
 
-    fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
-        let noms: Vec<String> = self
-            .existants
+    fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+        let names: Vec<String> = self
+            .existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .cloned()
             .collect();
-        Box::pin(async move { Ok(noms.iter().map(|n| id(n)).collect()) })
+        Box::pin(async move { Ok(names.iter().map(|n| id(n)).collect()) })
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _datastore: Datastore,
-        cible: &CibleNord,
-        _version: VersionLue,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-        let resultat = match cible {
-            CibleNord::Equipement { id, .. }
+        target: &NorthboundTarget,
+        _version: ReadVersion,
+    ) -> FutureCore<'_, Option<DataTree>> {
+        let outcome = match target {
+            NorthboundTarget::Device { id, .. }
                 if self
-                    .synchronises
+                    .synchronized
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .contains(id.as_str()) =>
             {
-                Ok(Some(config_equipement()))
+                Ok(Some(config_device()))
             }
             _ => Ok(None),
         };
-        Box::pin(async move { resultat })
+        Box::pin(async move { outcome })
     }
 
-    fn lire_etat(
+    fn read_state(
         &self,
-        _identite: &Identite,
-        _cible: &CibleNord,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+        _identity: &Identity,
+        _target: &NorthboundTarget,
+    ) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn preparer_plan(
+    fn prepare_plan(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, PlanNord> {
-        non_raccorde()
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, NorthPlan> {
+        not_connected()
     }
 
-    fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-        self.candidate_appels.fetch_add(1, Ordering::SeqCst);
-        non_raccorde()
+    fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+        self.candidate_calls.fetch_add(1, Ordering::SeqCst);
+        not_connected()
     }
 
-    fn appliquer_plan(
+    fn apply_plan(
         &self,
-        _identite: &Identite,
-        _plan: &PlanNord,
-        _options: &OptionsCommitNord,
-    ) -> FuturCoeur<'_, ResultatCommitNord> {
-        non_raccorde()
+        _identity: &Identity,
+        _plan: &NorthPlan,
+        _options: &NorthCommitOptions,
+    ) -> FutureCore<'_, NorthboundCommitResult> {
+        not_connected()
     }
 
-    fn modifier_candidate(
+    fn modify_candidate(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, ()> {
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+    fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
+    fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn poser_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn liberer_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn session_terminee(&self, _session: u32) -> FuturCoeur<'_, ()> {
+    fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn tenant_verrou(&self, _datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+    fn holding_lock(&self, _datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+    fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn annuler_confirmation(
+    fn cancel_confirmation(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _persist_id: Option<&str>,
-    ) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    ) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn executer_operation(
+    fn execute_operation(
         &self,
-        _identite: &Identite,
-        _equipement: Option<&IdEquipement>,
-        _entree: ArbreOperation,
-    ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-        non_raccorde()
+        _identity: &Identity,
+        _device: Option<&DeviceId>,
+        _entry: OperationTree,
+    ) -> FutureCore<'_, Option<OperationTree>> {
+        not_connected()
     }
 
-    fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-        non_raccorde()
+    fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+        not_connected()
     }
 
-    fn historique(
+    fn history_log(
         &self,
-        _identite: &Identite,
-        _limite: usize,
-    ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+        _identity: &Identity,
+        _limit: usize,
+    ) -> FutureCore<'_, Vec<CommitSummary>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn autoriser(
+    fn authorize(
         &self,
-        identite: &Identite,
-        action: ActionAcces,
-        _cible: &CibleNord,
-    ) -> Result<(), ErreurNord> {
-        let refuse = self
-            .refus
+        identity: &Identity,
+        action: AccessAction,
+        _target: &NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        let refused = self
+            .denial
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|(nom, a)| *nom == identite.nom && *a == action);
-        if refuse {
-            Err(erreur_protocole(
-                EtiquetteErreur::AccessDenied,
+            .any(|(name, a)| *name == identity.name && *a == action);
+        if refused {
+            Err(protocol_error(
+                ErrorLabel::AccessDenied,
                 "accès refusé",
                 None,
             ))
@@ -351,76 +351,76 @@ impl Coeur for CoeurEquipements {
         }
     }
 
-    fn gerer_equipement(
+    fn manage_device(
         &self,
-        identite: &Identite,
-        demande: DemandeEquipement,
-    ) -> FuturCoeur<'_, ResultatEquipement> {
-        self.appels
+        identity: &Identity,
+        request: DeviceRequest,
+    ) -> FutureCore<'_, DeviceResult> {
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Appel {
-                nom: identite.nom.clone(),
-                porte: identite.porte,
-                session: identite.session,
-                demande: demande.clone(),
+            .push(Call {
+                name: identity.name.clone(),
+                listener: identity.listener,
+                session: identity.session,
+                request: request.clone(),
             });
-        let suiveur = *self.suiveur.lock().unwrap_or_else(PoisonError::into_inner);
-        let resultat = if suiveur {
-            Err(erreur_protocole(
-                EtiquetteErreur::OperationFailed,
-                &format!("opération impossible, ressource indisponible; meneur : {ADRESSE_MENEUR}"),
+        let follower = *self.follower.lock().unwrap_or_else(PoisonError::into_inner);
+        let outcome = if follower {
+            Err(protocol_error(
+                ErrorLabel::OperationFailed,
+                &format!("opération impossible, ressource indisponible; meneur : {LEADER_ADDRESS}"),
                 Some("pas-meneur"),
             ))
         } else {
-            self.traiter(demande)
+            self.process(request)
         };
-        Box::pin(async move { resultat })
+        Box::pin(async move { outcome })
     }
 }
 
-impl CoeurEquipements {
-    fn traiter(&self, demande: DemandeEquipement) -> Result<ResultatEquipement, ErreurNord> {
-        let mut existants = self
-            .existants
+impl DeviceCore {
+    fn process(&self, request: DeviceRequest) -> Result<DeviceResult, NorthError> {
+        let mut existing_nodes = self
+            .existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let ok = |texte: String| {
-            Ok(ResultatEquipement {
-                texte,
-                reussi: true,
+        let ok = |text: String| {
+            Ok(DeviceResult {
+                text,
+                succeeded: true,
             })
         };
-        match demande {
-            DemandeEquipement::Declarer(fiche) => {
-                let nom = fiche.id.as_str().to_owned();
-                let nouveau = !existants.contains(&nom);
-                if nouveau
-                    && (fiche.adresse.is_none()
-                        || fiche.profil.is_none()
-                        || fiche.identifiants.is_none())
+        match request {
+            DeviceRequest::Declare(record) => {
+                let name = record.id.as_str().to_owned();
+                let new = !existing_nodes.contains(&name);
+                if new
+                    && (record.address.is_none()
+                        || record.profile.is_none()
+                        || record.identifiers.is_none())
                 {
-                    return Err(erreur_protocole(
-                        EtiquetteErreur::MissingElement,
-                        &format!("{nom} : adresse, profil et identifiants sont obligatoires"),
+                    return Err(protocol_error(
+                        ErrorLabel::MissingElement,
+                        &format!("{name} : adresse, profil et identifiants sont obligatoires"),
                         None,
                     ));
                 }
-                existants.insert(nom.clone());
+                existing_nodes.insert(name.clone());
                 ok(format!(
-                    "{nom} : {}\n",
-                    if nouveau { "ajouté" } else { "modifié" }
+                    "{name} : {}\n",
+                    if new { "ajouté" } else { "modifié" }
                 ))
             }
-            DemandeEquipement::Retirer(i) => {
-                existants.remove(i.as_str());
+            DeviceRequest::Remove(i) => {
+                existing_nodes.remove(i.as_str());
                 ok(format!("{i} : retiré\n"))
             }
-            DemandeEquipement::RecupererClesHote(i) => {
-                ok(format!("{i} : clé d'hôte enregistrée {EMPREINTE_TEST}\n"))
+            DeviceRequest::RecoverHostKeys(i) => {
+                ok(format!("{i} : clé d'hôte enregistrée {TEST_FINGERPRINT}\n"))
             }
-            DemandeEquipement::SyncFrom(i) => {
-                self.synchronises
+            DeviceRequest::SyncFrom(i) => {
+                self.synchronized
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(i.as_str().to_owned());
@@ -428,113 +428,113 @@ impl CoeurEquipements {
                     "{i} : synchronisé (version 7 : 3 créé(s), 0 supprimé(s), 0 modifié(s), 0 déplacé(s) ; 3 nœud(s))\n"
                 ))
             }
-            DemandeEquipement::CheckSync(i) => ok(format!("{i} : en phase\n")),
-            DemandeEquipement::CompareConfig(i) => Ok(ResultatEquipement {
-                texte: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
-                reussi: false,
+            DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
+            DeviceRequest::CompareConfig(i) => Ok(DeviceResult {
+                text: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
+                succeeded: false,
             }),
         }
     }
 }
 
-// ---------------------------------------------------------------------------------- banc de session
+// ---------------------------------------------------------------------------------- session bench
 
-struct AuthRefusee;
+struct AuthDenied;
 
-impl Authentificateur for AuthRefusee {
-    fn verifier_mot_de_passe(
+impl Authenticator for AuthDenied {
+    fn verify_password(
         &self,
-        _nom: &str,
-        _mot_de_passe: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _password: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn verifier_cle_publique(
+    fn verify_public_key(
         &self,
-        _nom: &str,
-        _cle_openssh: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _openssh_key: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn identite_depuis_certificat(
+    fn identity_from_certificate(
         &self,
         _der: &[u8],
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 }
 
-static PROCHAINE_SESSION: AtomicU32 = AtomicU32::new(500);
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(500);
 
-struct Banc {
-    coeur: Arc<CoeurEquipements>,
-    ctx: Arc<ContextePortes>,
+struct Bench {
+    core: Arc<DeviceCore>,
+    ctx: Arc<ListenersContext>,
 }
 
-impl Banc {
-    fn nouveau() -> Banc {
-        let coeur = CoeurEquipements::nouveau();
-        let ctx = Arc::new(ContextePortes::nouveau(
-            coeur.clone(),
-            Arc::new(AuthRefusee),
-            LimitesPortes::default(),
+impl Bench {
+    fn new() -> Bench {
+        let core = DeviceCore::new();
+        let ctx = Arc::new(ListenersContext::new(
+            core.clone(),
+            Arc::new(AuthDenied),
+            ListenerLimits::default(),
         ));
-        Banc { coeur, ctx }
+        Bench { core, ctx }
     }
 
-    fn terminal(&self, nom: &str) -> Terminal {
-        let numero = PROCHAINE_SESSION.fetch_add(1, Ordering::SeqCst);
+    fn terminal(&self, name: &str) -> Terminal {
+        let number_value = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
         let info = InfoSession {
-            id: numero,
-            identite: Identite::nouvelle(
-                nom,
-                Methode::MotDePasse,
+            id: number_value,
+            identity: Identity::new_value(
+                name,
+                Method::Password,
                 std::net::IpAddr::from([127, 0, 0, 1]),
-                Porte::Cli,
+                Listener::Cli,
             )
-            .avec_session(numero),
-            ouverte_le: Horodatage(0),
-            rpc_recus: 0,
-            rpc_en_erreur: 0,
+            .with_session(number_value),
+            opened_at: Timestamp(0),
+            rpc_received: 0,
+            rpc_in_error: 0,
         };
         let mut session =
-            SessionCli::nouvelle(self.ctx.clone(), info, ParametresTerminal::par_defaut());
-        let _ = session.ouverture_octets();
-        Terminal { session, numero }
+            SessionCli::new_value(self.ctx.clone(), info, TerminalParameters::by_default());
+        let _ = session.opening_bytes();
+        Terminal { session, number_value }
     }
 
-    /// Terminal déjà en mode configuration.
-    async fn configuration(&self, nom: &str) -> Terminal {
-        let mut t = self.terminal(nom);
-        t.ligne("configure").await;
+    /// Terminal already in configuration mode.
+    async fn configuration(&self, name: &str) -> Terminal {
+        let mut t = self.terminal(name);
+        t.line("configure").await;
         t
     }
 }
 
 struct Terminal {
     session: SessionCli,
-    numero: u32,
+    number_value: u32,
 }
 
-/// Texte lisible : séquences d'échappement et retours chariot retirés.
-fn nettoyer(octets: &[u8]) -> String {
-    let texte = String::from_utf8_lossy(octets);
+/// Readable text: escape sequences and carriage returns removed.
+fn clean(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
     let mut s = String::new();
-    let mut it = texte.chars().peekable();
+    let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         if c == '\u{1b}' {
             if it.peek() == Some(&'[') {
@@ -555,60 +555,60 @@ fn nettoyer(octets: &[u8]) -> String {
     s
 }
 
-/// Le corps d'une réponse : sans la ligne d'écho de la commande ni l'invite finale.
-fn corps(sortie: &str) -> String {
-    let apres = match sortie.find('\n') {
-        Some(i) => &sortie[i + 1..],
+/// The body of a response: without the echo line of the command nor the final prompt.
+fn body(output: &str) -> String {
+    let after = match output.find('\n') {
+        Some(i) => &output[i + 1..],
         None => "",
     };
-    match apres.rfind('\n') {
-        Some(i) => apres[..=i].to_owned(),
+    match after.rfind('\n') {
+        Some(i) => after[..=i].to_owned(),
         None => String::new(),
     }
 }
 
 impl Terminal {
-    async fn ligne(&mut self, texte: &str) -> String {
-        let sortie = self
+    async fn line(&mut self, text: &str) -> String {
+        let output = self
             .session
-            .recevoir_octets(format!("{texte}\r").as_bytes())
+            .receive_bytes(format!("{text}\r").as_bytes())
             .await;
-        nettoyer(&sortie.octets)
+        clean(&output.bytes)
     }
 
-    async fn commande(&mut self, texte: &str) -> String {
-        let s = self.ligne(texte).await;
-        corps(&s)
+    async fn command(&mut self, text: &str) -> String {
+        let s = self.line(text).await;
+        body(&s)
     }
 }
 
-fn fiche(
-    nom: &str,
-    adresse: Option<&str>,
+fn record(
+    name: &str,
+    address: Option<&str>,
     port: Option<u16>,
-    profil: Option<&str>,
-    identifiants: Option<(&str, &str)>,
-) -> DemandeEquipement {
-    DemandeEquipement::Declarer(FicheEquipementNord {
-        id: id(nom),
-        adresse: adresse.map(str::to_owned),
+    profile: Option<&str>,
+    identifiers: Option<(&str, &str)>,
+) -> DeviceRequest {
+    DeviceRequest::Declare(NorthDeviceRecord {
+        id: id(name),
+        address: address.map(str::to_owned),
         port,
-        profil: profil.map(str::to_owned),
-        identifiants: identifiants.map(|(u, m)| (u.to_owned(), m.to_owned())),
+        profile: profile.map(str::to_owned),
+        identifiers: identifiers.map(|(u, m)| (u.to_owned(), m.to_owned())),
     })
 }
 
-/// Les quatre lignes qui décrivent `sros1`, comme dans la documentation de NSO.
-async fn decrire_sros1(t: &mut Terminal) {
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    t.ligne("devices device sros1 port 830").await;
-    t.ligne("devices device sros1 profil nokia-sros").await;
-    t.ligne("devices device sros1 identifiants SROS_USER SROS_MDP")
+/// The four lines that describe `sros1`, as in the NSO documentation.
+async fn describe_sros1(t: &mut Terminal) {
+    t.line("devices device sros1 address 10.77.140.10").await;
+    t.line("devices device sros1 port 830").await;
+    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
         .await;
 }
 
-fn sros1_complet() -> DemandeEquipement {
-    fiche(
+fn sros1_complete() -> DeviceRequest {
+    record(
         "sros1",
         Some("10.77.140.10"),
         Some(830),
@@ -623,20 +623,20 @@ fn sros1_complet() -> DemandeEquipement {
 // exigence: NSO-DEVICE-ARBRE-03
 // exigence: NSO-DEVICE-SCHEMAS-08
 #[tokio::test]
-async fn ceq_creer_equipement_puis_commit_envoie_une_declaration_complete() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    decrire_sros1(&mut t).await;
-    let sortie = t.commande("commit").await;
+async fn ceq_create_device_then_commit_sends_complete_declaration() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    describe_sros1(&mut t).await;
+    let output = t.command("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![sros1_complet()],
+        bench.core.requests(),
+        vec![sros1_complete()],
         "le commit envoie une seule déclaration complète au cœur"
     );
-    assert!(sortie.contains("sros1 : ajouté"), "sortie : {sortie:?}");
-    assert!(sortie.contains("Commit terminé"), "sortie : {sortie:?}");
+    assert!(output.contains("sros1 : ajouté"), "sortie : {output:?}");
+    assert!(output.contains("Commit terminé"), "sortie : {output:?}");
     assert_eq!(
-        banc.coeur.candidate_appels.load(Ordering::SeqCst),
+        bench.core.candidate_calls.load(Ordering::SeqCst),
         0,
         "rien n'a changé dans candidate : le commit ne touche pas à candidate"
     );
@@ -644,18 +644,18 @@ async fn ceq_creer_equipement_puis_commit_envoie_une_declaration_complete() {
 
 // exigence: NSO-DEVICE-ARBRE-04
 #[tokio::test]
-async fn ceq_port_non_saisi_reste_vide_pour_que_le_coeur_prenne_830() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address sros1.exemple.test")
+async fn ceq_unentered_port_remains_empty_for_core_to_take_830() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address sros1.exemple.test")
         .await;
-    t.ligne("devices device sros1 profil nokia-sros").await;
-    t.ligne("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
         .await;
-    t.ligne("commit").await;
+    t.line("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![fiche(
+        bench.core.requests(),
+        vec![record(
             "sros1",
             Some("sros1.exemple.test"),
             None,
@@ -667,37 +667,37 @@ async fn ceq_port_non_saisi_reste_vide_pour_que_le_coeur_prenne_830() {
 
 // exigence: NSO-CLI-MODE-04
 #[tokio::test]
-async fn ceq_rien_n_est_envoye_avant_le_commit() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    decrire_sros1(&mut t).await;
+async fn ceq_nothing_is_sent_before_commit() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    describe_sros1(&mut t).await;
     assert!(
-        banc.coeur.appels().is_empty(),
+        bench.core.calls().is_empty(),
         "aucun appel avant le commit : {:?}",
-        banc.coeur.appels()
+        bench.core.calls()
     );
-    t.ligne("commit").await;
-    assert_eq!(banc.coeur.appels().len(), 1, "un appel au commit");
+    t.line("commit").await;
+    assert_eq!(bench.core.calls().len(), 1, "un appel au commit");
 }
 
 // exigence: NSO-CLI-CONFIG-08
 #[tokio::test]
-async fn ceq_abort_efface_les_changements_en_attente() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    t.ligne("abort").await;
-    t.ligne("configure").await;
-    t.ligne("devices device sros2 address 10.77.140.11").await;
-    t.ligne("devices device sros2 profil nokia-sros").await;
-    t.ligne("devices device sros2 identifiants SROS_USER SROS_MDP")
+async fn ceq_abort_erases_pending_changes() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address 10.77.140.10").await;
+    t.line("abort").await;
+    t.line("configure").await;
+    t.line("devices device sros2 address 10.77.140.11").await;
+    t.line("devices device sros2 profil nokia-sros").await;
+    t.line("devices device sros2 identifiants SROS_USER SROS_MDP")
         .await;
-    t.ligne("commit").await;
-    let demandes = banc.coeur.demandes();
-    assert_eq!(demandes.len(), 1, "seul sros2 est envoyé : {demandes:?}");
+    t.line("commit").await;
+    let requests = bench.core.requests();
+    assert_eq!(requests.len(), 1, "seul sros2 est envoyé : {requests:?}");
     assert_eq!(
-        demandes[0],
-        fiche(
+        requests[0],
+        record(
             "sros2",
             Some("10.77.140.11"),
             None,
@@ -710,61 +710,61 @@ async fn ceq_abort_efface_les_changements_en_attente() {
 
 // exigence: NSO-CLI-CONFIG-03
 #[tokio::test]
-async fn ceq_commit_dry_run_n_envoie_rien_et_garde_les_changements() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    decrire_sros1(&mut t).await;
-    let essai = t.commande("commit dry-run").await;
-    assert!(essai.contains("sros1"), "le plan cite sros1 : {essai:?}");
+async fn ceq_commit_dry_run_sends_nothing_and_keeps_changes() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    describe_sros1(&mut t).await;
+    let attempt = t.command("commit dry-run").await;
+    assert!(attempt.contains("sros1"), "le plan cite sros1 : {attempt:?}");
     assert!(
-        banc.coeur.appels().is_empty(),
+        bench.core.calls().is_empty(),
         "dry-run n'appelle pas le cœur"
     );
-    t.ligne("commit").await;
+    t.line("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![sros1_complet()],
+        bench.core.requests(),
+        vec![sros1_complete()],
         "les changements étaient encore en attente après dry-run"
     );
 }
 
 // exigence: NSO-DEVICE-ARBRE-08
 #[tokio::test]
-async fn ceq_modifier_un_equipement_existant_n_envoie_que_les_champs_saisis() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address 10.77.140.99").await;
-    let sortie = t.commande("commit").await;
+async fn ceq_modify_existing_device_sends_only_entered_fields() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address 10.77.140.99").await;
+    let output = t.command("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![fiche("sros1", Some("10.77.140.99"), None, None, None)]
+        bench.core.requests(),
+        vec![record("sros1", Some("10.77.140.99"), None, None, None)]
     );
-    assert!(sortie.contains("sros1 : modifié"), "sortie : {sortie:?}");
+    assert!(output.contains("sros1 : modifié"), "sortie : {output:?}");
 }
 
 // exigence: NSO-CLI-CONFIG-04
 #[tokio::test]
-async fn ceq_commit_refuse_par_le_coeur_garde_les_changements_en_attente() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    let refus = t.commande("commit").await;
-    assert!(refus.contains("Erreur"), "le refus est affiché : {refus:?}");
+async fn ceq_commit_refused_by_core_keeps_pending_changes() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address 10.77.140.10").await;
+    let denial = t.command("commit").await;
+    assert!(denial.contains("Erreur"), "le refus est affiché : {denial:?}");
     assert!(
-        refus.contains("obligatoires"),
-        "le message du cœur est repris : {refus:?}"
+        denial.contains("obligatoires"),
+        "le message du cœur est repris : {denial:?}"
     );
-    t.ligne("devices device sros1 profil nokia-sros").await;
-    t.ligne("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
         .await;
-    let sortie = t.commande("commit").await;
-    assert!(sortie.contains("sros1 : ajouté"), "sortie : {sortie:?}");
-    let demandes = banc.coeur.demandes();
-    assert_eq!(demandes.len(), 2, "deux essais : {demandes:?}");
+    let output = t.command("commit").await;
+    assert!(output.contains("sros1 : ajouté"), "sortie : {output:?}");
+    let requests = bench.core.requests();
+    assert_eq!(requests.len(), 2, "deux essais : {requests:?}");
     assert_eq!(
-        demandes[1],
-        fiche(
+        requests[1],
+        record(
             "sros1",
             Some("10.77.140.10"),
             None,
@@ -777,54 +777,54 @@ async fn ceq_commit_refuse_par_le_coeur_garde_les_changements_en_attente() {
 
 // exigence: NSO-DEVICE-ARBRE-08
 #[tokio::test]
-async fn ceq_supprimer_un_equipement_puis_commit() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.configuration("alice").await;
-    t.ligne("no devices device sros1").await;
-    let sortie = t.commande("commit").await;
+async fn ceq_delete_device_then_commit() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.configuration("alice").await;
+    t.line("no devices device sros1").await;
+    let output = t.command("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![DemandeEquipement::Retirer(id("sros1"))]
+        bench.core.requests(),
+        vec![DeviceRequest::Remove(id("sros1"))]
     );
-    assert!(sortie.contains("sros1 : retiré"), "sortie : {sortie:?}");
+    assert!(output.contains("sros1 : retiré"), "sortie : {output:?}");
 }
 
 // exigence: BRIEF-SEC-1
 // exigence: BRIEF-SEC-5
 #[tokio::test]
-async fn ceq_un_secret_tape_a_la_place_d_un_nom_de_variable_est_refuse_sans_echo_ni_historique() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    t.ligne("devices device sros1 profil nokia-sros").await;
-    let refus = t
-        .commande("devices device sros1 identifiants SROS_USER hunter2-mdp!")
+async fn ceq_secret_typed_instead_of_variable_name_refused_without_echo_or_history() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address 10.77.140.10").await;
+    t.line("devices device sros1 profil nokia-sros").await;
+    let denial = t
+        .command("devices device sros1 identifiants SROS_USER hunter2-mdp!")
         .await;
-    assert!(refus.contains("Erreur"), "refus affiché : {refus:?}");
+    assert!(denial.contains("Erreur"), "refus affiché : {denial:?}");
     assert!(
-        !refus.contains("hunter2"),
-        "le secret n'est pas répété dans la réponse : {refus:?}"
+        !denial.contains("hunter2"),
+        "le secret n'est pas répété dans la réponse : {denial:?}"
     );
-    let historique = t.commande("show history").await;
+    let history_log = t.command("show history").await;
     assert!(
-        !historique.contains("hunter2"),
-        "le secret n'entre pas dans l'historique : {historique:?}"
+        !history_log.contains("hunter2"),
+        "le secret n'entre pas dans l'historique : {history_log:?}"
     );
     assert!(
-        historique.contains("profil nokia-sros"),
-        "l'historique garde les autres lignes : {historique:?}"
+        history_log.contains("profil nokia-sros"),
+        "l'historique garde les autres lignes : {history_log:?}"
     );
-    t.ligne("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
         .await;
-    t.ligne("commit").await;
-    let appels = format!("{:?}", banc.coeur.appels());
+    t.line("commit").await;
+    let calls = format!("{:?}", bench.core.calls());
     assert!(
-        !appels.contains("hunter2"),
-        "le cœur ne reçoit pas le secret : {appels}"
+        !calls.contains("hunter2"),
+        "le cœur ne reçoit pas le secret : {calls}"
     );
     assert_eq!(
-        banc.coeur.demandes().len(),
+        bench.core.requests().len(),
         1,
         "le commit réussit avec les noms de variables valides"
     );
@@ -832,142 +832,142 @@ async fn ceq_un_secret_tape_a_la_place_d_un_nom_de_variable_est_refuse_sans_echo
 
 // exigence: BRIEF-SEC-5
 #[tokio::test]
-async fn ceq_les_noms_de_variables_valides_restent_dans_l_historique() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 identifiants SROS_USER SROS_MDP")
+async fn ceq_valid_variable_names_remain_in_history() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
         .await;
-    let historique = t.commande("show history").await;
+    let history_log = t.command("show history").await;
     assert!(
-        historique.contains("identifiants SROS_USER SROS_MDP"),
-        "historique : {historique:?}"
+        history_log.contains("identifiants SROS_USER SROS_MDP"),
+        "historique : {history_log:?}"
     );
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    t.ligne("devices device sros1 profil nokia-sros").await;
-    t.ligne("commit").await;
-    assert_eq!(banc.coeur.demandes().len(), 1);
+    t.line("devices device sros1 address 10.77.140.10").await;
+    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("commit").await;
+    assert_eq!(bench.core.requests().len(), 1);
 }
 
 // exigence: NSO-DEVICE-HOSTKEY-01
 // exigence: NSO-DEVICE-HOSTKEY-03
 #[tokio::test]
-async fn ceq_ssh_fetch_host_keys_demande_l_empreinte_au_coeur() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.terminal("alice");
-    let sortie = t
-        .commande("devices device sros1 ssh fetch-host-keys")
+async fn ceq_ssh_fetch_host_keys_requests_fingerprint_from_core() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.terminal("alice");
+    let output = t
+        .command("devices device sros1 ssh fetch-host-keys")
         .await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![DemandeEquipement::RecupererClesHote(id("sros1"))]
+        bench.core.requests(),
+        vec![DeviceRequest::RecoverHostKeys(id("sros1"))]
     );
-    assert!(sortie.contains(EMPREINTE_TEST), "sortie : {sortie:?}");
+    assert!(output.contains(TEST_FINGERPRINT), "sortie : {output:?}");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-02
 // exigence: NSO-CLI-COMMANDE-14
 #[tokio::test]
-async fn ceq_sync_from_check_sync_et_compare_config_passent_par_le_coeur() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.terminal("alice");
-    let sync = t.commande("devices device sros1 sync-from").await;
-    let check = t.commande("devices device sros1 check-sync").await;
-    let ecart = t.commande("devices device sros1 compare-config").await;
+async fn ceq_sync_from_check_sync_and_compare_config_go_through_core() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.terminal("alice");
+    let sync = t.command("devices device sros1 sync-from").await;
+    let check = t.command("devices device sros1 check-sync").await;
+    let drift = t.command("devices device sros1 compare-config").await;
     assert_eq!(
-        banc.coeur.demandes(),
+        bench.core.requests(),
         vec![
-            DemandeEquipement::SyncFrom(id("sros1")),
-            DemandeEquipement::CheckSync(id("sros1")),
-            DemandeEquipement::CompareConfig(id("sros1")),
+            DeviceRequest::SyncFrom(id("sros1")),
+            DeviceRequest::CheckSync(id("sros1")),
+            DeviceRequest::CompareConfig(id("sros1")),
         ]
     );
     assert!(sync.contains("sros1 : synchronisé"), "sync : {sync:?}");
     assert!(check.contains("sros1 : en phase"), "check : {check:?}");
     assert!(
-        ecart.contains("- ex top name ANCIEN") && ecart.contains("+ ex top name ROUTEUR-SIM"),
-        "écart : {ecart:?}"
+        drift.contains("- ex top name ANCIEN") && drift.contains("+ ex top name ROUTEUR-SIM"),
+        "écart : {drift:?}"
     );
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test]
-async fn ceq_les_lignes_du_coeur_sont_rendues_avec_des_retours_de_ligne_de_terminal() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.terminal("alice");
-    let brut = t
+async fn ceq_core_lines_are_rendered_with_terminal_line_returns() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.terminal("alice");
+    let raw = t
         .session
-        .recevoir_octets(b"devices device sros1 compare-config\r")
+        .receive_bytes(b"devices device sros1 compare-config\r")
         .await
-        .octets;
-    let texte = String::from_utf8_lossy(&brut).into_owned();
+        .bytes;
+    let text = String::from_utf8_lossy(&raw).into_owned();
     assert!(
-        texte.contains("sros1 : écart\r\n- ex top name ANCIEN\r\n"),
-        "chaque ligne finit par CR LF : {texte:?}"
+        text.contains("sros1 : écart\r\n- ex top name ANCIEN\r\n"),
+        "chaque ligne finit par CR LF : {text:?}"
     );
-    assert!(!texte.contains("écart\n-"), "pas de LF seul : {texte:?}");
+    assert!(!text.contains("écart\n-"), "pas de LF seul : {text:?}");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-08
 #[tokio::test]
-async fn ceq_scenario_complet_declarer_cles_sync_puis_afficher_la_config() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    decrire_sros1(&mut t).await;
-    t.ligne("commit").await;
-    t.ligne("end").await;
-    t.commande("devices device sros1 ssh fetch-host-keys")
+async fn ceq_full_scenario_declare_keys_sync_then_display_config() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    describe_sros1(&mut t).await;
+    t.line("commit").await;
+    t.line("end").await;
+    t.command("devices device sros1 ssh fetch-host-keys")
         .await;
-    let avant = t.commande("show devices device sros1 config ex top").await;
+    let prior = t.command("show devices device sros1 config ex top").await;
     assert!(
-        !avant.contains("ROUTEUR-SIM"),
-        "avant sync-from, pas de config : {avant:?}"
+        !prior.contains("ROUTEUR-SIM"),
+        "avant sync-from, pas de config : {prior:?}"
     );
-    t.commande("devices device sros1 sync-from").await;
-    t.commande("devices device sros1 check-sync").await;
-    t.commande("devices device sros1 compare-config").await;
-    let apres = t.commande("show devices device sros1 config ex top").await;
+    t.command("devices device sros1 sync-from").await;
+    t.command("devices device sros1 check-sync").await;
+    t.command("devices device sros1 compare-config").await;
+    let after = t.command("show devices device sros1 config ex top").await;
     assert!(
-        apres.contains("ROUTEUR-SIM"),
-        "après sync-from, la config copiée est affichée : {apres:?}"
+        after.contains("ROUTEUR-SIM"),
+        "après sync-from, la config copiée est affichée : {after:?}"
     );
-    let demandes = banc.coeur.demandes();
-    assert_eq!(demandes.len(), 5, "demandes : {demandes:?}");
-    assert_eq!(demandes[0], sros1_complet());
+    let requests = bench.core.requests();
+    assert_eq!(requests.len(), 5, "demandes : {requests:?}");
+    assert_eq!(requests[0], sros1_complete());
     assert_eq!(
-        demandes[1],
-        DemandeEquipement::RecupererClesHote(id("sros1"))
+        requests[1],
+        DeviceRequest::RecoverHostKeys(id("sros1"))
     );
-    assert_eq!(demandes[2], DemandeEquipement::SyncFrom(id("sros1")));
+    assert_eq!(requests[2], DeviceRequest::SyncFrom(id("sros1")));
 }
 
 // exigence: NSO-OPS-NACM-01
 #[tokio::test]
-async fn ceq_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    banc.coeur.refuser("stagiaire", ActionAcces::Ecriture);
-    let mut stagiaire = banc.terminal("stagiaire");
-    let refus = stagiaire.commande("devices device sros1 sync-from").await;
-    assert!(refus.contains("refusé"), "refus affiché : {refus:?}");
-    let refus_cle = stagiaire
-        .commande("devices device sros1 ssh fetch-host-keys")
+async fn ceq_write_permission_denied_no_call_to_core() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    bench.core.refuse("stagiaire", AccessAction::Write);
+    let mut intern = bench.terminal("stagiaire");
+    let denial = intern.command("devices device sros1 sync-from").await;
+    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    let key_denial = intern
+        .command("devices device sros1 ssh fetch-host-keys")
         .await;
     assert!(
-        refus_cle.contains("refusé"),
-        "refus affiché : {refus_cle:?}"
+        key_denial.contains("refusé"),
+        "refus affiché : {key_denial:?}"
     );
     assert!(
-        banc.coeur.appels().is_empty(),
+        bench.core.calls().is_empty(),
         "un refus ne doit pas atteindre le cœur : {:?}",
-        banc.coeur.appels()
+        bench.core.calls()
     );
-    let mut alice = banc.terminal("alice");
-    alice.commande("devices device sros1 sync-from").await;
+    let mut alice = bench.terminal("alice");
+    alice.command("devices device sros1 sync-from").await;
     assert_eq!(
-        banc.coeur.appels().len(),
+        bench.core.calls().len(),
         1,
         "un autre utilisateur, autorisé, atteint le cœur"
     );
@@ -975,82 +975,82 @@ async fn ceq_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
 
 // exigence: NSO-OPS-NACM-01
 #[tokio::test]
-async fn ceq_droit_d_ecriture_refuse_bloque_aussi_le_commit_d_inventaire() {
-    let banc = Banc::nouveau();
-    banc.coeur.refuser("stagiaire", ActionAcces::Ecriture);
-    let mut t = banc.configuration("stagiaire").await;
-    decrire_sros1(&mut t).await;
-    let refus = t.commande("commit").await;
-    assert!(refus.contains("refusé"), "refus affiché : {refus:?}");
-    assert!(banc.coeur.appels().is_empty(), "le cœur n'est pas appelé");
-    let mut alice = banc.configuration("alice").await;
-    decrire_sros1(&mut alice).await;
-    alice.ligne("commit").await;
-    assert_eq!(banc.coeur.demandes(), vec![sros1_complet()]);
+async fn ceq_write_permission_denied_also_blocks_inventory_commit() {
+    let bench = Bench::new();
+    bench.core.refuse("stagiaire", AccessAction::Write);
+    let mut t = bench.configuration("stagiaire").await;
+    describe_sros1(&mut t).await;
+    let denial = t.command("commit").await;
+    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    assert!(bench.core.calls().is_empty(), "le cœur n'est pas appelé");
+    let mut alice = bench.configuration("alice").await;
+    describe_sros1(&mut alice).await;
+    alice.line("commit").await;
+    assert_eq!(bench.core.requests(), vec![sros1_complete()]);
 }
 
 // exigence: NSO-OPS-NACM-06
 #[tokio::test]
-async fn ceq_lecture_seule_permet_check_sync_mais_pas_sync_from() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    banc.coeur.refuser("lecteur", ActionAcces::Ecriture);
-    let mut t = banc.terminal("lecteur");
-    let sync = t.commande("devices device sros1 sync-from").await;
-    let check = t.commande("devices device sros1 check-sync").await;
-    let ecart = t.commande("devices device sros1 compare-config").await;
+async fn ceq_read_only_allows_check_sync_but_not_sync_from() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    bench.core.refuse("lecteur", AccessAction::Write);
+    let mut t = bench.terminal("lecteur");
+    let sync = t.command("devices device sros1 sync-from").await;
+    let check = t.command("devices device sros1 check-sync").await;
+    let drift = t.command("devices device sros1 compare-config").await;
     assert!(sync.contains("refusé"), "sync-from refusé : {sync:?}");
     assert!(check.contains("en phase"), "check-sync permis : {check:?}");
-    assert!(ecart.contains("écart"), "compare-config permis : {ecart:?}");
+    assert!(drift.contains("écart"), "compare-config permis : {drift:?}");
     assert_eq!(
-        banc.coeur.demandes(),
+        bench.core.requests(),
         vec![
-            DemandeEquipement::CheckSync(id("sros1")),
-            DemandeEquipement::CompareConfig(id("sros1")),
+            DeviceRequest::CheckSync(id("sros1")),
+            DeviceRequest::CompareConfig(id("sros1")),
         ]
     );
 }
 
 // exigence: NSO-HA-REPLICATION-02
 #[tokio::test]
-async fn ceq_ecriture_sur_un_suiveur_affiche_l_adresse_du_meneur() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    banc.coeur.devenir_suiveur();
-    let mut t = banc.terminal("alice");
-    let sortie = t.commande("devices device sros1 sync-from").await;
+async fn ceq_write_on_follower_displays_leader_address() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    bench.core.become_follower();
+    let mut t = bench.terminal("alice");
+    let output = t.command("devices device sros1 sync-from").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![DemandeEquipement::SyncFrom(id("sros1"))],
+        bench.core.requests(),
+        vec![DeviceRequest::SyncFrom(id("sros1"))],
         "la demande atteint le cœur, qui décide du refus"
     );
-    assert!(sortie.contains("Erreur"), "erreur affichée : {sortie:?}");
+    assert!(output.contains("Erreur"), "erreur affichée : {output:?}");
     assert!(
-        sortie.contains(ADRESSE_MENEUR),
-        "l'adresse du meneur est dite : {sortie:?}"
+        output.contains(LEADER_ADDRESS),
+        "l'adresse du meneur est dite : {output:?}"
     );
 }
 
 // exigence: BRIEF-TRACE-1
 #[tokio::test]
-async fn ceq_l_identite_et_la_porte_sont_transmises_au_coeur() {
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut t = banc.terminal("alice");
-    t.commande("devices device sros1 check-sync").await;
-    let appels = banc.coeur.appels();
-    assert_eq!(appels.len(), 1, "appels : {appels:?}");
-    assert_eq!(appels[0].nom, "alice");
-    assert_eq!(appels[0].porte, Porte::Cli);
-    assert_eq!(appels[0].session, Some(t.numero));
+async fn ceq_identity_and_listener_are_transmitted_to_core() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut t = bench.terminal("alice");
+    t.command("devices device sros1 check-sync").await;
+    let calls = bench.core.calls();
+    assert_eq!(calls.len(), 1, "appels : {calls:?}");
+    assert_eq!(calls[0].name, "alice");
+    assert_eq!(calls[0].listener, Listener::Cli);
+    assert_eq!(calls[0].session, Some(t.number_value));
 }
 
 // exigence: NSO-CLI-CONFIG-01
 #[tokio::test]
-async fn ceq_commandes_incompletes_donnent_une_erreur_d_usage_sans_appel() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    for ligne in [
+async fn ceq_incomplete_commands_give_usage_error_without_call() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    for line in [
         "devices device sros1 address",
         "devices device sros1 port",
         "devices device sros1 port abc",
@@ -1060,48 +1060,48 @@ async fn ceq_commandes_incompletes_donnent_une_erreur_d_usage_sans_appel() {
         "devices device sros1 ssh",
         "devices device sros1 ssh inconnue",
     ] {
-        let r = t.commande(ligne).await;
-        assert!(r.contains("Erreur"), "« {ligne} » doit échouer : {r:?}");
+        let r = t.command(line).await;
+        assert!(r.contains("Erreur"), "« {line} » doit échouer : {r:?}");
     }
-    assert!(banc.coeur.appels().is_empty(), "aucun appel au cœur");
-    decrire_sros1(&mut t).await;
-    t.ligne("commit").await;
+    assert!(bench.core.calls().is_empty(), "aucun appel au cœur");
+    describe_sros1(&mut t).await;
+    t.line("commit").await;
     assert_eq!(
-        banc.coeur.demandes(),
-        vec![sros1_complet()],
+        bench.core.requests(),
+        vec![sros1_complete()],
         "les lignes en erreur n'ont rien laissé en attente"
     );
 }
 
 // exigence: NSO-DEVICE-ARBRE-02
 #[tokio::test]
-async fn ceq_nom_d_equipement_invalide_est_refuse() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    let refus = t.commande("devices device sr/sim1 address 10.0.0.1").await;
-    assert!(refus.contains("Erreur"), "refus affiché : {refus:?}");
-    let refus_action = t.commande("devices device sr/sim1 sync-from").await;
+async fn ceq_invalid_device_name_refused() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    let denial = t.command("devices device sr/sim1 address 10.0.0.1").await;
+    assert!(denial.contains("Erreur"), "refus affiché : {denial:?}");
+    let action_denial = t.command("devices device sr/sim1 sync-from").await;
     assert!(
-        refus_action.contains("Erreur"),
-        "refus affiché : {refus_action:?}"
+        action_denial.contains("Erreur"),
+        "refus affiché : {action_denial:?}"
     );
-    assert!(banc.coeur.appels().is_empty());
-    decrire_sros1(&mut t).await;
-    t.ligne("commit").await;
-    assert_eq!(banc.coeur.demandes(), vec![sros1_complet()]);
+    assert!(bench.core.calls().is_empty());
+    describe_sros1(&mut t).await;
+    t.line("commit").await;
+    assert_eq!(bench.core.requests(), vec![sros1_complete()]);
 }
 
 // exigence: NSO-CLI-MODE-04
 #[tokio::test]
-async fn ceq_la_fermeture_signale_les_changements_d_inventaire_non_commites() {
-    let banc = Banc::nouveau();
-    let mut t = banc.configuration("alice").await;
-    t.ligne("devices device sros1 address 10.77.140.10").await;
-    t.ligne("end").await;
-    let sortie = t.ligne("exit").await;
+async fn ceq_close_signals_uncommitted_inventory_changes() {
+    let bench = Bench::new();
+    let mut t = bench.configuration("alice").await;
+    t.line("devices device sros1 address 10.77.140.10").await;
+    t.line("end").await;
+    let output = t.line("exit").await;
     assert!(
-        sortie.contains("inventaire") && sortie.contains("non commit"),
-        "la fermeture dit que l'inventaire n'a pas été commité : {sortie:?}"
+        output.contains("inventaire") && output.contains("non commit"),
+        "la fermeture dit que l'inventaire n'a pas été commité : {output:?}"
     );
-    assert!(banc.coeur.appels().is_empty());
+    assert!(bench.core.calls().is_empty());
 }

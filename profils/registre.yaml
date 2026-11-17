@@ -1,8 +1,8 @@
 version_format: 1
-profils:
+profiles:
   juniper-junos:
-    niveau: communautaire
+    level: communautaire
   arista-eos:
-    niveau: communautaire
+    level: communautaire
   nokia-sros:
-    niveau: communautaire
+    level: communautaire

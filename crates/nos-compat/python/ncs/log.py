@@ -106,7 +106,7 @@ def init_logging(vmid, log_file, log_level):
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `init_logging`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.init_logging")
+    raise _pont.unsupported("ncs.log.init_logging")
 
 
 def set_log_level(vmid, log_level):
@@ -114,7 +114,7 @@ def set_log_level(vmid, log_level):
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `set_log_level`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.set_log_level")
+    raise _pont.unsupported("ncs.log.set_log_level")
 
 
 def reopen_logs():
@@ -122,7 +122,7 @@ def reopen_logs():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `reopen_logs`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.reopen_logs")
+    raise _pont.unsupported("ncs.log.reopen_logs")
 
 
 def log_file():
@@ -130,7 +130,7 @@ def log_file():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_file`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.log_file")
+    raise _pont.unsupported("ncs.log.log_file")
 
 
 def log_format():
@@ -138,7 +138,7 @@ def log_format():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_format`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.log_format")
+    raise _pont.unsupported("ncs.log.log_format")
 
 
 def log_datefmt():
@@ -146,7 +146,7 @@ def log_datefmt():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_datefmt`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.log_datefmt")
+    raise _pont.unsupported("ncs.log.log_datefmt")
 
 
 def log_handler():
@@ -154,7 +154,7 @@ def log_handler():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `log_handler`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.log_handler")
+    raise _pont.unsupported("ncs.log.log_handler")
 
 
 def mk_log_formatter():
@@ -162,4 +162,4 @@ def mk_log_formatter():
 
     Statut : squelette. Exigence : NSO-PYAPI-LOG-04. Voir fiche `ncs.log`, fonction `mk_log_formatter`.
     """
-    raise _pont.non_pris_en_charge("ncs.log.mk_log_formatter")
+    raise _pont.unsupported("ncs.log.mk_log_formatter")

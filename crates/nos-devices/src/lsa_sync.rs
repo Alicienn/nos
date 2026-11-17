@@ -15,15 +15,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use nos_data::defauts::ModeDefauts;
-use nos_data::diff::ResumeDifference;
-use nos_store::erreurs::ErreurStockage;
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
-use nos_yang::contexte::ContexteYang;
+use nos_data::defaults::DefaultMode;
+use nos_data::diff::DiffSummary;
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
+use nos_store::errors::StorageError;
+use nos_yang::context::YangContext;
 use thiserror::Error;
 
-use crate::ecarts::EtatSynchro;
-use crate::erreurs::ErreurEquipement;
+use crate::drifts::SyncState;
+use crate::errors::DeviceError;
 use crate::lsa::{LowerNodeId, LsaError};
 
 /// Maximum sanitized byte length for remote reason strings stored or displayed in sync reports.
@@ -63,13 +63,13 @@ impl LowerSyncStatus {
     }
 }
 
-impl From<EtatSynchro> for LowerSyncStatus {
-    /// Maps a J1 [`EtatSynchro`] value into [`LowerSyncStatus`].
-    fn from(value: EtatSynchro) -> Self {
+impl From<SyncState> for LowerSyncStatus {
+    /// Maps a J1 [`SyncState`] value into [`LowerSyncStatus`].
+    fn from(value: SyncState) -> Self {
         match value {
-            EtatSynchro::EnPhase => Self::InSync,
-            EtatSynchro::Ecart => Self::OutOfSync,
-            EtatSynchro::JamaisSynchronise => Self::Unknown,
+            SyncState::InPhase => Self::InSync,
+            SyncState::Drift => Self::OutOfSync,
+            SyncState::NeverSynced => Self::Unknown,
         }
     }
 }
@@ -121,13 +121,13 @@ pub struct LowerSyncTarget {
     /// Logical lower node identifier.
     pub lower_node: LowerNodeId,
     /// Top inventory device identifier corresponding to this lower node.
-    pub device_id: IdEquipement,
+    pub device_id: DeviceId,
     /// Compiled YANG schema context of the lower node's service models.
-    pub schema: Arc<ContexteYang>,
+    pub schema: Arc<YangContext>,
     /// Subtree XML filter covering the lower node's service models.
     pub service_filter_xml: String,
     /// Effective `with-defaults` comparison mode.
-    pub default_mode: ModeDefauts,
+    pub default_mode: DefaultMode,
     /// Whether this lower node is currently locked by an operator or stopped queue item.
     pub locked: bool,
 }
@@ -174,7 +174,7 @@ pub struct SyncOptions {
     /// Caller identity recorded as the commit author in the top store.
     pub author: String,
     /// Timestamp recorded on top store commits.
-    pub timestamp: Horodatage,
+    pub timestamp: Timestamp,
     /// Optional per-node device subset for deep actions (absent or empty = all devices on node).
     pub lower_devices: BTreeMap<LowerNodeId, Vec<String>>,
     /// `true` when operating on all lower nodes (locked nodes are skipped with `Locked` status).
@@ -188,7 +188,7 @@ impl Default for SyncOptions {
             deep: false,
             dry_run: false,
             author: "system".to_owned(),
-            timestamp: Horodatage(0),
+            timestamp: Timestamp(0),
             lower_devices: BTreeMap::new(),
             selection_all: false,
         }
@@ -203,11 +203,11 @@ pub struct NodeSyncResult {
     /// Status of the lower node itself (`InSync`, `OutOfSync`, `Unknown`, or `Locked`).
     pub status: LowerSyncStatus,
     /// Top store commit written by `sync-from`, if any (`None` for dry-run or unchanged).
-    pub commit: Option<NumeroCommit>,
+    pub commit: Option<CommitNumber>,
     /// `true` when the top copy already matched the lower node's service configuration.
     pub unchanged: bool,
     /// Counters of created, deleted, modified, and moved nodes.
-    pub summary: ResumeDifference,
+    pub summary: DiffSummary,
     /// Optional sanitized reason when `status` is `Unknown` or `Locked`.
     pub reason: Option<String>,
 }
@@ -309,25 +309,25 @@ impl DeepCompareReport {
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_devices::lsa_sync::LsaSync;
-/// use nos_store::moteur::Magasin;
+/// use nos_store::engine::Store;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let store = Arc::new(Magasin::en_memoire()?);
+/// let store = Arc::new(Store::en_memoire()?);
 /// let _sync = LsaSync::new(store);
 /// # Ok(()) }
 /// ```
 pub struct LsaSync {
-    store: Arc<Magasin>,
+    store: Arc<Store>,
 }
 
 impl LsaSync {
     /// Creates an [`LsaSync`] backed by the top node's configuration store.
-    pub fn new(store: Arc<Magasin>) -> Self {
+    pub fn new(store: Arc<Store>) -> Self {
         Self { store }
     }
 
     /// Returns a reference to the backing configuration store.
-    pub fn store(&self) -> &Arc<Magasin> {
+    pub fn store(&self) -> &Arc<Store> {
         &self.store
     }
 
@@ -425,7 +425,7 @@ pub enum LsaSyncError {
         node: LowerNodeId,
         /// Underlying store error.
         #[source]
-        source: ErreurStockage,
+        source: StorageError,
     },
 
     /// Existing M5 device error wrapper.
@@ -433,7 +433,7 @@ pub enum LsaSyncError {
     Device {
         /// Underlying M5 error.
         #[source]
-        source: Box<ErreurEquipement>,
+        source: Box<DeviceError>,
     },
 
     /// Placement or LSA map error wrapper.

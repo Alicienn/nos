@@ -1,4 +1,4 @@
-//! Point d'entrée du binaire `nos-server` pour les commandes J1.
+//! Entry point of the `nos-server` binary for the J1 commands.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -6,221 +6,221 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context;
-use nos_north::commandes::{
-    aide_j2, aide_paquets, aide_services, est_commande_paquets, est_commande_service,
-    est_commande_utilisateur, executer_j2, executer_paquets, executer_services,
-    executer_utilisateurs,
+use nos_north::commands::{
+    help_j2, help_packages, help_services, is_packages_command, is_service_command,
+    is_user_command, execute_j2, execute_packages, execute_services,
+    execute_users,
 };
 use nos_north::tls::ConfigTls;
-use nos_server::{assemblage::Serveur, config, observabilite};
+use nos_server::{assembly::Server, config, observability};
 
-struct TachesMeneurServeur {
-    serveur: Arc<Serveur>,
+struct LeaderTasksServer {
+    server: Arc<Server>,
 }
 
-impl nos_server::cluster::TachesMeneur for TachesMeneurServeur {
-    fn conclure_intentions(
+impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
+    fn conclude_intentions(
         &self,
     ) -> Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        nos_server::cluster::RapportReprise,
-                        nos_server::cluster::CategorieErreurTache,
+                        nos_server::cluster::ResumptionReport,
+                        nos_server::cluster::TaskErrorCategory,
                     >,
                 > + Send
                 + '_,
         >,
     > {
         Box::pin(async move {
-            self.serveur
-                .reprendre_au_demarrage()
+            self.server
+                .resume_at_startup()
                 .await
-                .map(|_| nos_server::cluster::RapportReprise::default())
-                .map_err(|_| nos_server::cluster::CategorieErreurTache::Reprise)
+                .map(|_| nos_server::cluster::ResumptionReport::default())
+                .map_err(|_| nos_server::cluster::TaskErrorCategory::Resumption)
         })
     }
 
-    fn demarrer(
+    fn start(
         &self,
-        _terme: u64,
+        _term: u64,
     ) -> Pin<
-        Box<dyn Future<Output = Result<(), nos_server::cluster::CategorieErreurTache>> + Send + '_>,
+        Box<dyn Future<Output = Result<(), nos_server::cluster::TaskErrorCategory>> + Send + '_>,
     > {
         Box::pin(async { Ok(()) })
     }
 
-    fn arreter(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn stop(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
     }
 }
 
-struct AlarmesGrappeServeur;
+struct ClusterServerAlarms;
 
-impl nos_server::cluster::SignalAlarmeGrappe for AlarmesGrappeServeur {
-    fn lever(&self, type_alarme: &'static str, noeud: Option<u64>, _texte: &str) {
-        tracing::warn!(alarme = type_alarme, noeud, "alarme de grappe active");
+impl nos_server::cluster::ClusterAlarmSignal for ClusterServerAlarms {
+    fn raise(&self, alarm_type: &'static str, node: Option<u64>, _text: &str) {
+        tracing::warn!(alarm = alarm_type, node, "alarme de grappe active");
     }
 
-    fn effacer(&self, type_alarme: &'static str, noeud: Option<u64>) {
-        tracing::info!(alarme = type_alarme, noeud, "alarme de grappe effacée");
+    fn erase(&self, alarm_type: &'static str, node: Option<u64>) {
+        tracing::info!(alarm = alarm_type, node, "alarme de grappe effacée");
     }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let resultat = lancer().await;
-    if let Err(erreur) = observabilite::otlp_vidage_avant_sortie() {
-        tracing::warn!(erreur = %erreur, "vidage OTLP avant arrêt impossible");
+    let outcome = launch().await;
+    if let Err(error) = observability::otlp_flush_before_output() {
+        tracing::warn!(error = %error, "vidage OTLP avant arrêt impossible");
     }
-    ExitCode::from(code_sortie(resultat))
+    ExitCode::from(exit_code(outcome))
 }
 
-fn code_sortie(resultat: anyhow::Result<u8>) -> u8 {
-    match resultat {
+fn exit_code(outcome: anyhow::Result<u8>) -> u8 {
+    match outcome {
         Ok(code) => code,
-        Err(erreur) => {
-            eprintln!("erreur : {erreur:#}");
+        Err(error) => {
+            eprintln!("erreur : {error:#}");
             2
         }
     }
 }
 
-async fn lancer() -> anyhow::Result<u8> {
+async fn launch() -> anyhow::Result<u8> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let endpoint_cli = arguments
         .windows(2)
-        .find_map(|paire| (paire[0] == "--otlp").then(|| paire[1].as_str()));
+        .find_map(|pair| (pair[0] == "--otlp").then(|| pair[1].as_str()));
     let endpoint_env = std::env::var("NOS_OTLP_ENDPOINT").ok();
-    observabilite::installer_avec_otlp(endpoint_cli.or(endpoint_env.as_deref()))?;
-    lancer_avec(arguments).await
+    observability::install_with_otlp(endpoint_cli.or(endpoint_env.as_deref()))?;
+    launch_with(arguments).await
 }
 
-async fn lancer_avec(arguments: Vec<String>) -> anyhow::Result<u8> {
+async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
     if arguments.as_slice() == ["--version"] || arguments.as_slice() == ["-V"] {
         println!("nos-server {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
-    if arguments.first().is_some_and(|a| a == "--verifier-config") {
-        let Some(chemin) = arguments.get(1) else {
-            anyhow::bail!("--verifier-config attend un fichier YAML");
+    if arguments.first().is_some_and(|a| a == "--verify-config") {
+        let Some(path) = arguments.get(1) else {
+            anyhow::bail!("--verify-config attend un fichier YAML");
         };
         if arguments.len() != 2 {
-            anyhow::bail!("--verifier-config accepte un seul fichier YAML");
+            anyhow::bail!("--verify-config accepte un seul fichier YAML");
         }
-        verifier_configuration_j4(std::path::Path::new(chemin))?;
-        let jalon = if std::path::Path::new(chemin)
+        verify_configuration_j4(std::path::Path::new(path))?;
+        let milestone = if std::path::Path::new(path)
             .file_name()
-            .is_some_and(|nom| nom == "j8.yaml")
+            .is_some_and(|name| name == "j8.yaml")
         {
             "J8"
-        } else if std::path::Path::new(chemin)
+        } else if std::path::Path::new(path)
             .file_name()
-            .is_some_and(|nom| nom == "j5.yaml")
+            .is_some_and(|name| name == "j5.yaml")
         {
             "J5"
-        } else if std::path::Path::new(chemin)
+        } else if std::path::Path::new(path)
             .file_name()
-            .is_some_and(|nom| nom == "j7.yaml")
+            .is_some_and(|name| name == "j7.yaml")
         {
             "J7"
         } else {
-            if std::path::Path::new(chemin)
+            if std::path::Path::new(path)
                 .file_name()
-                .is_some_and(|nom| nom == "j6.yaml" || nom == "j6-pannes.yaml")
+                .is_some_and(|name| name == "j6.yaml" || name == "j6-pannes.yaml")
             {
                 "J6"
             } else {
                 "J4"
             }
         };
-        println!("configuration {jalon} valide : {chemin}");
+        println!("configuration {milestone} valide : {path}");
         return Ok(0);
     }
     if arguments.iter().any(|a| a == "servir") {
-        servir_j4(&arguments).await?;
+        serve_j4(&arguments).await?;
         return Ok(0);
     }
-    let Some((configuration, commande)) = preparer_commande(&arguments)? else {
-        println!("{}{}{}", aide_j2(), aide_j3(), aide_paquets());
+    let Some((configuration, command)) = prepare_command(&arguments)? else {
+        println!("{}{}{}", help_j2(), help_j3(), help_packages());
         return Ok(0);
     };
-    let j6 = est_commande_paquets(&commande);
-    let service = est_commande_service(&commande);
-    let configuration_serveur = configuration_pour_serveur(&configuration, service);
-    let serveur = Serveur::ouvrir(&configuration_serveur)?;
+    let j6 = is_packages_command(&command);
+    let service = is_service_command(&command);
+    let server_configuration = configuration_for_server(&configuration, service);
+    let server = Server::open(&server_configuration)?;
     if j6
-        && let (Ok(paquets), Ok(etat)) = (
+        && let (Ok(packages), Ok(state)) = (
             std::env::var("NOS_J6_PAQUETS"),
             std::env::var("NOS_J6_ETAT"),
         )
     {
-        let chargeur = std::sync::Arc::new(nos_compat::chargeur::Chargeur::nouveau(
-            nos_compat::chargeur::ConfigChargeur {
-                repertoire_etat: std::path::PathBuf::from(etat),
+        let loader = std::sync::Arc::new(nos_compat::loader::Loader::new(
+            nos_compat::loader::ConfigLoader {
+                state_directory: std::path::PathBuf::from(state),
                 ..Default::default()
             },
         ));
-        let mut chemins = vec![std::path::PathBuf::from(paquets)];
+        let mut paths = vec![std::path::PathBuf::from(packages)];
         if let Ok(racine_test) = std::env::var("NOS_J6_PAQUETS_TEST") {
-            chemins.push(std::path::PathBuf::from(racine_test).join("base"));
+            paths.push(std::path::PathBuf::from(racine_test).join("base"));
         }
-        chargeur
-            .charger(&chemins)
+        loader
+            .do_load(&paths)
             .await
             .map_err(|e| anyhow::anyhow!("chargement des paquets : {e}"))?;
-        serveur.attacher_chargeur_j6(chargeur);
+        server.attach_loader_j6(loader);
     }
-    let _serveur_metriques = if let Some(adresse) = configuration.metriques {
-        Some(observabilite::servir_metriques(adresse).await?)
+    let _metrics_server = if let Some(address) = configuration.metrics {
+        Some(observability::serve_metrics(address).await?)
     } else {
         None
     };
-    let mut sortie = std::io::stdout().lock();
-    let mut erreurs = std::io::stderr().lock();
-    let debut_commande = std::time::Instant::now();
+    let mut output = std::io::stdout().lock();
+    let mut errors = std::io::stderr().lock();
+    let command_start = std::time::Instant::now();
     let code = tokio::select! {
         code = async {
             if j6 {
                 let stdin = std::io::stdin();
-                let mut entree = stdin.lock();
-                executer_paquets(&commande, &serveur, &mut entree, &mut sortie, &mut erreurs).await.valeur()
+                let mut entry = stdin.lock();
+                execute_packages(&command, &server, &mut entry, &mut output, &mut errors).await.value()
             } else {
-                executer_commande(&commande, &serveur, &mut sortie, &mut erreurs).await
+                execute_command(&command, &server, &mut output, &mut errors).await
             }
         } => code,
-        signal = attendre_termination() => {
+        signal = wait_termination() => {
             signal?;
             eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction reprendre`");
             130
         }
     };
-    if est_transaction_mesuree(&commande) {
-        observabilite::observer_transaction_j2(code == 0, debut_commande.elapsed());
+    if is_measured_transaction(&command) {
+        observability::observer_transaction_j2(code == 0, command_start.elapsed());
     }
-    if let Some(chemin) = configuration.metriques_fichier.as_ref() {
+    if let Some(path) = configuration.file_metrics.as_ref() {
         let instances = if service {
-            match serveur.instances_services_actives() {
+            match server.active_service_instances() {
                 Ok(instances) => instances,
-                Err(erreur) => {
-                    tracing::warn!(erreur = %erreur, "impossible de calculer les métriques des instances de service");
+                Err(error) => {
+                    tracing::warn!(error = %error, "impossible de calculer les métriques des instances de service");
                     Default::default()
                 }
             }
         } else {
             Default::default()
         };
-        if let Err(erreur) = observabilite::ecrire_metriques_services(chemin, &instances) {
-            tracing::warn!(erreur = %erreur, "impossible d'écrire le fichier de métriques");
+        if let Err(error) = observability::write_service_metrics(path, &instances) {
+            tracing::warn!(error = %error, "impossible d'écrire le fichier de métriques");
         }
     }
     Ok(code)
 }
 
-async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
-    use nos_north::netconf_serveur::session::{CleHote, ConfigSsh};
-    use nos_north::restconf::ConfigPortes;
-    use nos_north::tls::{Authentificateur, ContextePortes, LimitesPortes};
+async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
+    use nos_north::netconf_server::session::{HostKey, ConfigSsh};
+    use nos_north::restconf::ConfigListeners;
+    use nos_north::tls::{Authenticator, ListenersContext, ListenerLimits};
     use std::sync::{Arc, RwLock};
 
     #[cfg(unix)]
@@ -242,11 +242,11 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let debut_demarrage = std::time::Instant::now();
-    let mut chemin = None;
-    let mut donnees = None;
+    let startup_start = std::time::Instant::now();
+    let mut path = None;
+    let mut data = None;
     let mut cache_schemas = None;
-    let mut profils = None;
+    let mut profiles = None;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -260,19 +260,19 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
             "--config" | "--donnees" | "--cache-schemas" | "--profils" => {
                 let option = arguments[index].as_str();
-                let valeur = arguments
+                let value = arguments
                     .get(index + 1)
                     .ok_or_else(|| anyhow::anyhow!("{option} attend une valeur"))?;
-                if valeur.starts_with("--") {
+                if value.starts_with("--") {
                     anyhow::bail!("{option} attend une valeur");
                 }
-                let cible = match option {
-                    "--config" => &mut chemin,
-                    "--donnees" => &mut donnees,
+                let target = match option {
+                    "--config" => &mut path,
+                    "--donnees" => &mut data,
                     "--cache-schemas" => &mut cache_schemas,
-                    _ => &mut profils,
+                    _ => &mut profiles,
                 };
-                if cible.replace(std::path::PathBuf::from(valeur)).is_some() {
+                if target.replace(std::path::PathBuf::from(value)).is_some() {
                     anyhow::bail!("{option} est donné deux fois");
                 }
                 index += 2;
@@ -280,7 +280,7 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
             option => anyhow::bail!("option inconnue pour servir : {option}"),
         }
     }
-    let chemin = chemin.ok_or_else(|| anyhow::anyhow!("servir exige --config <fichier.yaml>"))?;
+    let path = path.ok_or_else(|| anyhow::anyhow!("servir exige --config <fichier.yaml>"))?;
     match std::env::var("NCS_RELOAD_PACKAGES").as_deref() {
         Ok("true" | "force" | "false") => tracing::info!(
             "NCS_RELOAD_PACKAGES accepté ; les chemins de paquets sont relus à chaque démarrage"
@@ -291,18 +291,18 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
             tracing::warn!("NCS_RELOAD_PACKAGES n'est pas une valeur UTF-8 ; ignorée")
         }
     }
-    verifier_configuration_j4(&chemin)?;
-    let mut j4 = config::charger_j4(&chemin)?;
-    if let Some(path) = donnees {
-        j4.base.donnees = path;
+    verify_configuration_j4(&path)?;
+    let mut j4 = config::load_j4(&path)?;
+    if let Some(path) = data {
+        j4.base.data = path;
     }
     if let Some(path) = cache_schemas {
         j4.base.cache_schemas = path;
     }
-    if let Some(path) = profils {
-        j4.base.profils = path;
+    if let Some(path) = profiles {
+        j4.base.profiles = path;
     }
-    config::verifier_cache_hors_depot(&j4.base.cache_schemas)?;
+    config::verify_cache_outside_repository(&j4.base.cache_schemas)?;
     let restconf = j4
         .restconf
         .as_ref()
@@ -315,181 +315,187 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         .cli
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("portes.cli absente"))?;
-    let metriques = match j4.metriques_j4.as_ref() {
-        Some(m) if m.adresse.ip().is_loopback() => {
-            Some(observabilite::servir_metriques(m.adresse).await?)
+    let metrics = match j4.metrics_j4.as_ref() {
+        Some(m) if m.address.ip().is_loopback() => {
+            Some(observability::serve_metrics(m.address).await?)
         }
         Some(_) => anyhow::bail!(
             "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
         ),
         None => None,
     };
-    let base = std::sync::Arc::new(Serveur::ouvrir_avec_registre(
+    let base = std::sync::Arc::new(Server::open_with_registry(
         &j4.base,
-        j4.admettre_profils_communautaires,
-        &j4.niveaux_support_profils,
+        j4.admit_community_profiles,
+        &j4.profile_support_levels,
     )?);
-    let noeud_grappe = if let Some(grappe) = &j4.j8.grappe {
-        let autorite = lire_pem_j8(&grappe.autorite)?;
-        let certificat = lire_pem_j8(&grappe.certificat)?;
-        let cle = lire_pem_j8(&grappe.cle)?;
-        let certificats = nos_store::replication::reseau::CertificatsNoeud::depuis_pem(
-            &autorite,
-            &certificat,
-            &cle,
+    let cluster_node = if let Some(cluster) = &j4.j8.cluster {
+        let authority = read_pem_j8(&cluster.authority)?;
+        let certificate = read_pem_j8(&cluster.certificate)?;
+        let key = read_pem_j8(&cluster.key)?;
+        let certificates = nos_store::replication::network::NodeCertificates::from_pem(
+            &authority,
+            &certificate,
+            &key,
         )?;
-        let dossier_raft = j4.base.donnees.join("raft");
-        let config_grappe = nos_store::replication::ConfigGrappe {
-            nom_grappe: grappe.nom.clone(),
-            id_noeud: grappe.id_noeud,
-            adresse: grappe.adresse.to_string(),
-            pairs: grappe
+        let folder_raft = j4.base.data.join("raft");
+        let config_cluster = nos_store::replication::ConfigCluster {
+            cluster_name: cluster.name.clone(),
+            node_id: cluster.node_id,
+            address: cluster.address.to_string(),
+            pairs: cluster
                 .pairs
                 .iter()
                 .map(|pair| nos_store::replication::PairConfigure {
                     id: pair.id,
-                    adresse: pair.adresse.to_string(),
-                    nom: grappe.nom.clone(),
+                    address: pair.address.to_string(),
+                    name: cluster.name.clone(),
                 })
                 .collect(),
-            certificats,
-            dossier_raft: Some(dossier_raft.clone()),
-            delais: nos_store::replication::DelaisRaft {
-                battement: std::time::Duration::from_millis(grappe.delais.battement_ms),
-                election_min: std::time::Duration::from_millis(grappe.delais.election_min_ms),
-                election_max: std::time::Duration::from_millis(grappe.delais.election_max_ms),
-                delai_ecriture: std::time::Duration::from_secs(grappe.delais.ecriture_s),
+            certificates,
+            folder_raft: Some(folder_raft.clone()),
+            timeouts: nos_store::replication::RaftTimeouts {
+                heartbeat: std::time::Duration::from_millis(cluster.timeouts.heartbeat_ms),
+                election_min: std::time::Duration::from_millis(cluster.timeouts.election_min_ms),
+                election_max: std::time::Duration::from_millis(cluster.timeouts.election_max_ms),
+                write_timeout: std::time::Duration::from_secs(cluster.timeouts.write_s),
                 ..Default::default()
             },
-            plafond_journal_octets: None,
+            log_bytes_cap: None,
         };
         Some(Arc::new(
-            nos_server::cluster::NoeudGrappe::demarrer(
-                nos_server::cluster::ConfigNoeud {
-                    grappe: config_grappe,
-                    protocole_max: nos_store::replication::reseau::PROTOCOLE_MAX,
-                    creer: grappe.creer && !dossier_raft.exists(),
+            nos_server::cluster::ClusterNode::start(
+                nos_server::cluster::ConfigNode {
+                    cluster: config_cluster,
+                    max_protocol: nos_store::replication::network::PROTOCOL_MAX,
+                    create: cluster.create && !folder_raft.exists(),
                 },
-                base.magasin_partage(),
-                Arc::new(TachesMeneurServeur {
-                    serveur: Arc::clone(&base),
+                base.shared_store(),
+                Arc::new(LeaderTasksServer {
+                    server: Arc::clone(&base),
                 }),
-                Arc::new(AlarmesGrappeServeur),
+                Arc::new(ClusterServerAlarms),
             )
             .await?,
         ))
     } else {
-        base.reprendre_au_demarrage().await?;
+        base.resume_at_startup().await?;
         None
     };
-    if let Some(noeud) = &noeud_grappe {
-        let statut = noeud.statut();
-        let role = match statut.role {
-            nos_store::replication::Role::Meneur => "meneur",
-            nos_store::replication::Role::Suiveur => "suiveur",
-            nos_store::replication::Role::Candidat => "candidat",
-            nos_store::replication::Role::Apprenant => "apprenant",
-            nos_store::replication::Role::Desactive => "desactive",
+    if let Some(node) = &cluster_node {
+        let status = node.status();
+        let role = match status.role {
+            nos_store::replication::Role::Leader => "meneur",
+            nos_store::replication::Role::Follower => "suiveur",
+            nos_store::replication::Role::Candidate => "candidat",
+            nos_store::replication::Role::Learner => "apprenant",
+            nos_store::replication::Role::Deactivated => "desactive",
         };
-        observabilite::observer_grappe_role(&statut.id_noeud.to_string(), role);
-        for membre in &statut.membres {
-            observabilite::observer_grappe_retard(&membre.id.to_string(), membre.retard);
+        observability::observe_cluster_role(&status.node_id.to_string(), role);
+        for member in &status.members {
+            observability::observe_cluster_delay(&member.id.to_string(), member.delay);
         }
     }
-    let base_persistance = std::sync::Arc::clone(&base);
-    let tache_persistance_alarmes = tokio::spawn(async move {
-        let mut intervalle = tokio::time::interval(std::time::Duration::from_millis(250));
+    let base_persistence = std::sync::Arc::clone(&base);
+    let task_alarm_persistence = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
         loop {
-            intervalle.tick().await;
-            if base_persistance.persister_alarmes_j7().is_err() {
+            interval.tick().await;
+            if base_persistence.persist_alarms_j7().is_err() {
                 tracing::warn!("échec de persistance des alarmes J7; nouvelle tentative planifiée");
             }
         }
     });
-    let pont_python = if let Some(compat) = j4.compat.as_ref() {
-        Some(demarrer_compat_j6(compat, &base).await?)
+    let python_bridge = if let Some(compat) = j4.compat.as_ref() {
+        Some(start_compat_j6(compat, &base).await?)
     } else {
         None
     };
-    let suivi_relances = pont_python
+    let tracked_relaunches = python_bridge
         .as_ref()
-        .map(|pont| surveiller_relances_python(std::sync::Arc::clone(pont)));
-    let base_utilisateurs = nos_north::utilisateurs::BaseUtilisateurs::ouvrir(
-        &j4.base.donnees.join("utilisateurs.json"),
+        .map(|bridge| monitor_python_relaunches(std::sync::Arc::clone(bridge)));
+    let base_users = nos_north::users::UserBase::open(
+        &j4.base.data.join("utilisateurs.json"),
     )?;
-    let authentificateur = nos_north::utilisateurs::AuthentificateurLocal::try_nouveau(
-        Arc::new(RwLock::new(base_utilisateurs)),
-        restconf.regles_certificat.clone(),
-        std::time::Duration::from_secs(j4.duree_cache_s),
+    let authenticator = nos_north::users::LocalAuthenticator::try_new(
+        Arc::new(RwLock::new(base_users)),
+        restconf.certificate_rules.clone(),
+        std::time::Duration::from_secs(j4.cache_duration_s),
         4,
     )?;
-    let authentificateur: Arc<dyn Authentificateur> = Arc::new(authentificateur);
-    let mut constructeur_schema = nos_yang::contexte::ConstructeurContexte::nouveau();
-    let source_ncs = nos_compat::modeles_ncs::SourceModelesNcs::depuis_environnement()?;
+    let authenticator: Arc<dyn Authenticator> = Arc::new(authenticator);
+    let mut builder_schema = nos_yang::context::ContextBuilder::new();
+    let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
-        constructeur_schema = source_ncs
+        builder_schema = source_ncs
             .clone()
-            .ajouter_au_constructeur(constructeur_schema)?;
-        for (nom, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
-            let chemin = source_ncs.dossier().join(format!("{nom}.yang"));
-            let metadonnees = std::fs::metadata(&chemin)
-                .with_context(|| format!("lecture du fichier YANG {}", chemin.display()))?;
-            if metadonnees.len() > 16 * 1024 * 1024 {
-                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", chemin.display());
+            .add_to_builder(builder_schema)?;
+        for (name, revision) in [("tailf-common", None), ("tailf-ncs", None)] {
+            let path = source_ncs.folder().join(format!("{name}.yang"));
+            let metadata = std::fs::metadata(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            if metadata.len() > 16 * 1024 * 1024 {
+                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
             }
-            let texte = std::fs::read_to_string(&chemin)
-                .with_context(|| format!("lecture du fichier YANG {}", chemin.display()))?;
-            sources_yang.insert((nom.to_owned(), revision.map(str::to_owned)), texte);
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
+            sources_yang.insert((name.to_owned(), revision.map(str::to_owned)), text);
         }
     }
-    let schema = constructeur_schema
-        .ajouter_module_texte(
+    let schema = builder_schema
+        .add_module_text(
             "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } leaf pending-confirmed-commits { type uint32; } } }",
-            nos_yang::contexte::FormatSource::Yang,
+            nos_yang::context::FormatSource::Yang,
         )?
-        .compiler()?;
-    let coeur = Arc::new(nos_server::assemblage::CoeurServeur::avec_sources(
+        .compile()?;
+    let mut core = nos_server::assembly::ServerCore::with_sources(
         Arc::clone(&base),
         Arc::new(schema),
         sources_yang,
-    ));
-    if let Some(noeud) = &noeud_grappe {
-        coeur.attacher_grappe(Arc::clone(noeud));
+    );
+    if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
+        let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
+            .map_err(|error| anyhow::anyhow!("configuration NACM invalide : {error}"))?;
+        core = core.avec_nacm_equipements(nacm);
     }
-    let mut limites = LimitesPortes::default();
-    limites.taille_message_max = j4.limites.taille_max_mio.saturating_mul(1024 * 1024);
-    limites.sessions_max = j4.limites.sessions_max;
-    limites.requetes_par_session_max = j4.limites.requetes_par_session_jsonrpc;
-    limites.inactivite_jsonrpc = std::time::Duration::from_secs(restconf.delai_session_jsonrpc_s);
-    let coeur_trait: Arc<dyn nos_north::tls::Coeur> = coeur.clone();
-    let contexte = Arc::new(ContextePortes::nouveau(
-        coeur_trait,
-        authentificateur,
-        limites,
+    let core = Arc::new(core);
+    if let Some(node) = &cluster_node {
+        core.attach_cluster(Arc::clone(node));
+    }
+    let mut limits = ListenerLimits::default();
+    limits.message_max_size = j4.limits.max_size_mib.saturating_mul(1024 * 1024);
+    limits.sessions_max = j4.limits.sessions_max;
+    limits.max_requests_per_session = j4.limits.jsonrpc_requests_per_session;
+    limits.inactivity_jsonrpc = std::time::Duration::from_secs(restconf.jsonrpc_session_timeout_s);
+    let core_trait: Arc<dyn nos_north::tls::Core> = core.clone();
+    let context = Arc::new(ListenersContext::new(
+        core_trait,
+        authenticator,
+        limits,
     ));
-    let cles_ssh = |c: &config::SshJ4| {
-        vec![CleHote {
-            algorithme: "ssh-ed25519".to_owned(),
-            chemin: c.cle_hote.clone(),
+    let ssh_keys = |c: &config::SshJ4| {
+        vec![HostKey {
+            algorithm: "ssh-ed25519".to_owned(),
+            path: c.host_key.clone(),
         }]
     };
-    let configuration_portes = ConfigPortes {
-        adresse_https: restconf.adresse,
+    let listeners_configuration = ConfigListeners {
+        https_address: restconf.address,
         tls: {
-            let mut t = ConfigTls::nouvelle(restconf.certificat.clone(), restconf.cle.clone());
-            t.autorites_clients = restconf.autorite_clients.clone();
-            t.exiger_certificat_client = restconf.certificat_client == "exiger";
-            t.regles_nom = restconf.regles_certificat.clone();
-            t.duree_cache = std::time::Duration::from_secs(j4.duree_cache_s);
+            let mut t = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
+            t.client_authorities = restconf.client_authority.clone();
+            t.require_client_certificate = restconf.client_certificate == "exiger";
+            t.name_rules = restconf.certificate_rules.clone();
+            t.cache_duration = std::time::Duration::from_secs(j4.cache_duration_s);
             t
         },
-        netconf: ConfigSsh::nouvelle(netconf.adresse, cles_ssh(netconf)),
-        cli: ConfigSsh::nouvelle(cli.adresse, cles_ssh(cli)),
+        netconf: ConfigSsh::new_value(netconf.address, ssh_keys(netconf)),
+        cli: ConfigSsh::new_value(cli.address, ssh_keys(cli)),
     };
-    let portes = nos_north::restconf::demarrer_portes(&configuration_portes, contexte).await?;
-    observabilite::observer_demarrage(debut_demarrage.elapsed());
-    tracing::info!(https = %portes.adresse_https(), netconf = %portes.adresse_netconf(), cli = %portes.adresse_cli(), "portes J4 prêtes");
+    let listeners = nos_north::restconf::start_listeners(&listeners_configuration, context).await?;
+    observability::observe_startup(startup_start.elapsed());
+    tracing::info!(https = %listeners.https_address(), netconf = %listeners.netconf_address(), cli = %listeners.cli_address(), "portes J4 prêtes");
     #[cfg(unix)]
     loop {
         tokio::select! {
@@ -497,10 +503,10 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
             _ = signal_terminate.recv() => break,
             _ = signal_hangup.recv() => {
                 if j4.compat.is_some() {
-                    use nos_north::commandes::MoteurPaquets;
-                    match base.recharger_paquets(false).await {
-                        Ok(rapport) => tracing::info!(ajoutes = rapport.ajoutes, retires = rapport.retires, modifies = rapport.modifies, "rechargement des paquets demandé par SIGHUP"),
-                        Err(erreur) => tracing::warn!(erreur = %erreur, "rechargement des paquets refusé"),
+                    use nos_north::commands::PackagesEngine;
+                    match base.reload_packages(false).await {
+                        Ok(report) => tracing::info!(added_items = report.added_items, removed_entries = report.removed_entries, modifies = report.modifies, "rechargement des paquets demandé par SIGHUP"),
+                        Err(error) => tracing::warn!(error = %error, "rechargement des paquets refusé"),
                     }
                 } else {
                     tracing::info!("SIGHUP reçu ; aucun chargeur de paquets J6 n'est configuré");
@@ -509,190 +515,190 @@ async fn servir_j4(arguments: &[String]) -> anyhow::Result<()> {
         }
     }
     #[cfg(not(unix))]
-    attendre_termination().await?;
-    if let Some(tache) = suivi_relances {
-        tache.abort();
-        let _ = tache.await;
+    wait_termination().await?;
+    if let Some(task) = tracked_relaunches {
+        task.abort();
+        let _ = task.await;
     }
-    coeur.marquer_arret();
-    if let Some(tache) = metriques {
-        observabilite::arreter_metriques();
-        let _ = tache.await;
+    core.mark_stop();
+    if let Some(task) = metrics {
+        observability::stop_metrics();
+        let _ = task.await;
     }
-    portes.arreter().await;
-    drop(coeur);
-    tache_persistance_alarmes.abort();
-    let _ = tache_persistance_alarmes.await;
-    if base.persister_alarmes_j7().is_err() {
+    listeners.stop().await;
+    drop(core);
+    task_alarm_persistence.abort();
+    let _ = task_alarm_persistence.await;
+    if base.persist_alarms_j7().is_err() {
         tracing::warn!("vidage final des alarmes J7 impossible");
     }
-    if let Some(pont) = pont_python {
-        pont.arreter().await;
+    if let Some(bridge) = python_bridge {
+        bridge.stop().await;
     }
-    if let Some(noeud) = noeud_grappe {
-        Arc::try_unwrap(noeud)
+    if let Some(node) = cluster_node {
+        Arc::try_unwrap(node)
             .map_err(|_| anyhow::anyhow!("le nœud Raft est encore référencé à l'arrêt"))?
-            .arreter()
+            .stop()
             .await?;
     }
     Ok(())
 }
 
-fn lire_pem_j8(chemin: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+fn read_pem_j8(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     use std::io::Read as _;
-    const LIMITE: u64 = 1_048_576;
-    let fichier = std::fs::File::open(chemin)?;
-    if fichier.metadata()?.len() > LIMITE {
+    const LIMIT: u64 = 1_048_576;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > LIMIT {
         anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
     }
-    let mut octets = Vec::new();
-    fichier.take(LIMITE + 1).read_to_end(&mut octets)?;
-    if octets.len() as u64 > LIMITE {
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
         anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
     }
-    Ok(octets)
+    Ok(bytes)
 }
 
-fn surveiller_relances_python(
-    pont: std::sync::Arc<nos_compat::python_pont::PontPython>,
+fn monitor_python_relaunches(
+    bridge: std::sync::Arc<nos_compat::python_bridge::PythonBridge>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut intervalle = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            intervalle.tick().await;
-            for vm in pont.etat_vms() {
-                observabilite::observer_relances_python(vm.id.nom(), u64::from(vm.relances));
+            interval.tick().await;
+            for vm in bridge.vms_state() {
+                observability::observe_python_relaunches(vm.id.name(), u64::from(vm.relaunches));
             }
         }
     })
 }
 
-async fn demarrer_compat_j6(
+async fn start_compat_j6(
     compat: &config::CompatJ6,
-    serveur: &Serveur,
-) -> anyhow::Result<std::sync::Arc<nos_compat::python_pont::PontPython>> {
-    use nos_compat::chargeur::{Chargeur, ConfigChargeur};
-    use nos_compat::python_pont::{ConfigPont, PontPython};
-    let chargeur = std::sync::Arc::new(Chargeur::nouveau(ConfigChargeur {
-        version_ncs_emulee: compat.version_ncs_emulee.clone(),
-        repertoire_etat: compat.repertoire_etat.clone(),
-        ..ConfigChargeur::default()
+    server: &Server,
+) -> anyhow::Result<std::sync::Arc<nos_compat::python_bridge::PythonBridge>> {
+    use nos_compat::loader::{Loader, ConfigLoader};
+    use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
+    let loader = std::sync::Arc::new(Loader::new(ConfigLoader {
+        emulated_ncs_version: compat.emulated_ncs_version.clone(),
+        state_directory: compat.state_directory.clone(),
+        ..ConfigLoader::default()
     }));
-    for (identite, profil) in &compat.ned_id_profils {
-        if let Some((espace, nom)) = identite.rsplit_once(':') {
-            chargeur.associer_ned_id(
-                nos_compat::meta_paquet::IdentiteNed::nouveau(espace, nom),
-                profil,
+    for (identity, profile) in &compat.ned_id_profiles {
+        if let Some((space, name)) = identity.rsplit_once(':') {
+            loader.associate_ned_id(
+                nos_compat::meta_package::NedIdentity::new(space, name),
+                profile,
             );
         }
     }
-    chargeur
-        .charger(&compat.chemins_paquets)
+    loader
+        .do_load(&compat.package_paths)
         .await
         .map_err(|e| anyhow::anyhow!("chargement des paquets J6 : {e}"))?;
-    let site = std::process::Command::new(&compat.commande)
+    let site = std::process::Command::new(&compat.command)
         .args([
             "-c",
             "import site, sys; print(sys.executable); print(site.getusersitepackages())",
         ])
         .output()
-        .with_context(|| format!("recherche des dépendances Python avec {}", compat.commande))?;
-    let mut configuration = ConfigPont {
-        repertoire_etat: compat.repertoire_etat.clone(),
-        version_ncs_emulee: compat.version_ncs_emulee.clone(),
-        programme_python: compat.commande.clone(),
-        delai_connexion: std::time::Duration::from_secs(compat.delais_s.connexion),
-        delai_nouvelle_session: std::time::Duration::from_secs(compat.delais_s.nouvelle_session),
-        delai_requete: std::time::Duration::from_secs(compat.delais_s.requete),
-        delai_action: std::time::Duration::from_secs(compat.delais_s.action),
-        delai_arret: std::time::Duration::from_secs(compat.delais_s.arret),
-        memoire_max_mio: Some(compat.limite_memoire_mio),
-        rappels_simultanes_max: compat.rappels_simultanes,
-        attente_relance_initiale: std::time::Duration::from_secs(compat.relance.initiale_s),
-        attente_relance_max: std::time::Duration::from_secs(compat.relance.plafond_s),
-        echecs_avant_en_echec: compat.relance.echecs_avant_en_echec,
-        ..ConfigPont::default()
+        .with_context(|| format!("recherche des dépendances Python avec {}", compat.command))?;
+    let mut configuration = ConfigBridge {
+        state_directory: compat.state_directory.clone(),
+        emulated_ncs_version: compat.emulated_ncs_version.clone(),
+        program_python: compat.command.clone(),
+        connection_timeout: std::time::Duration::from_secs(compat.timeouts_s.connection),
+        new_session_timeout: std::time::Duration::from_secs(compat.timeouts_s.new_session),
+        request_timeout: std::time::Duration::from_secs(compat.timeouts_s.request),
+        action_timeout: std::time::Duration::from_secs(compat.timeouts_s.action),
+        stop_timeout: std::time::Duration::from_secs(compat.timeouts_s.stopping),
+        max_memory_mib: Some(compat.memory_limit_mib),
+        max_simultaneous_callbacks: compat.simultaneous_callbacks,
+        waiting_relaunch_initial: std::time::Duration::from_secs(compat.relaunch.initial_s),
+        waiting_relaunch_max: std::time::Duration::from_secs(compat.relaunch.cap_s),
+        failures_before_failed: compat.relaunch.failures_before_failed,
+        ..ConfigBridge::default()
     };
     if site.status.success()
-        && let Ok(sortie) = String::from_utf8(site.stdout.clone())
-        && let Some(executable) = sortie.lines().next()
+        && let Ok(output) = String::from_utf8(site.stdout.clone())
+        && let Some(executable) = output.lines().next()
     {
         let executable = std::path::PathBuf::from(executable.trim());
         if executable.is_absolute() && executable.is_file() {
-            configuration.programme_python = executable.to_string_lossy().into_owned();
+            configuration.program_python = executable.to_string_lossy().into_owned();
         }
     }
-    let bibliotheque_projet =
+    let project_library =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nos-compat/python");
-    if let Ok(chemin) = std::fs::canonicalize(bibliotheque_projet)
-        && chemin.is_dir()
+    if let Ok(path) = std::fs::canonicalize(project_library)
+        && path.is_dir()
     {
-        configuration.chemins_python_pont.push(chemin);
+        configuration.python_bridge_paths.push(path);
     }
     if site.status.success()
-        && let Ok(sortie) = String::from_utf8(site.stdout)
-        && let Some(chemin) = sortie.lines().nth(1)
+        && let Ok(output) = String::from_utf8(site.stdout)
+        && let Some(path) = output.lines().nth(1)
     {
-        let chemin = std::path::PathBuf::from(chemin.trim());
-        if chemin.is_absolute() && chemin.is_dir() {
-            configuration.chemins_python_pont.push(chemin);
+        let path = std::path::PathBuf::from(path.trim());
+        if path.is_absolute() && path.is_dir() {
+            configuration.python_bridge_paths.push(path);
         }
     }
-    let dependances = std::process::Command::new(&compat.commande)
+    let dependencies = std::process::Command::new(&compat.command)
         .args([
             "-c",
             "import pathlib, grpc, google.protobuf; print(pathlib.Path(grpc.__file__).parent.parent); print(pathlib.Path(google.protobuf.__file__).parent.parent)",
         ])
         .output();
-    if let Ok(sortie) = dependances
-        && sortie.status.success()
-        && let Ok(chemins) = String::from_utf8(sortie.stdout)
+    if let Ok(output) = dependencies
+        && output.status.success()
+        && let Ok(paths) = String::from_utf8(output.stdout)
     {
-        for chemin in chemins.lines() {
-            let chemin = std::path::PathBuf::from(chemin.trim());
-            if chemin.is_absolute()
-                && chemin.is_dir()
-                && let Ok(chemin) = std::fs::canonicalize(chemin)
-                && !configuration.chemins_python_pont.contains(&chemin)
+        for path in paths.lines() {
+            let path = std::path::PathBuf::from(path.trim());
+            if path.is_absolute()
+                && path.is_dir()
+                && let Ok(path) = std::fs::canonicalize(path)
+                && !configuration.python_bridge_paths.contains(&path)
             {
-                configuration.chemins_python_pont.push(chemin);
+                configuration.python_bridge_paths.push(path);
             }
         }
     }
-    std::fs::create_dir_all(&compat.repertoire_etat).with_context(|| {
+    std::fs::create_dir_all(&compat.state_directory).with_context(|| {
         format!(
             "création du répertoire d'état J6 {}",
-            compat.repertoire_etat.display()
+            compat.state_directory.display()
         )
     })?;
-    let pont = std::sync::Arc::new(
-        PontPython::demarrer(configuration)
+    let bridge = std::sync::Arc::new(
+        PythonBridge::start(configuration)
             .await
             .map_err(|e| anyhow::anyhow!("démarrage du pont Python J6 : {e}"))?,
     );
-    for definition in chargeur.definitions_vm() {
-        pont.lancer_vm(definition)
+    for definition in loader.definitions_vm() {
+        bridge.launch_vm(definition)
             .await
             .map_err(|e| anyhow::anyhow!("démarrage d'une VM Python : {e}"))?;
     }
-    for point in pont.points_enregistres() {
-        let rappel = pont.rappel_pour(&point.point);
-        serveur.enregistrer_rappel_externe(&point.point, rappel)?;
+    for point in bridge.points_recorded() {
+        let callback = bridge.callback_for(&point.point);
+        server.record_external_callback(&point.point, callback)?;
     }
-    for etat in chargeur.etat() {
-        observabilite::observer_paquet_etat(&etat.nom, etat.statut.texte());
+    for state in loader.state() {
+        observability::observe_package_state(&state.name, state.status.text());
     }
-    serveur.attacher_j6(chargeur, std::sync::Arc::clone(&pont));
+    server.attach_j6(loader, std::sync::Arc::clone(&bridge));
     tracing::info!("paquets J6 chargés et VM Python démarrées");
-    Ok(pont)
+    Ok(bridge)
 }
 
-fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
-    let configuration = config::charger_j4(chemin)?;
+fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
+    let configuration = config::load_j4(path)?;
     if configuration
-        .metriques_j4
+        .metrics_j4
         .as_ref()
-        .is_some_and(|m| !m.adresse.ip().is_loopback())
+        .is_some_and(|m| !m.address.ip().is_loopback())
     {
         anyhow::bail!(
             "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
@@ -701,162 +707,162 @@ fn verifier_configuration_j4(chemin: &std::path::Path) -> anyhow::Result<()> {
     let restconf = configuration.restconf.as_ref().ok_or_else(|| {
         anyhow::anyhow!("portes.restconf est obligatoire pour valider le serveur J4")
     })?;
-    let mut tls = ConfigTls::nouvelle(restconf.certificat.clone(), restconf.cle.clone());
-    tls.autorites_clients = restconf.autorite_clients.clone();
-    tls.exiger_certificat_client = restconf.certificat_client == "exiger";
-    tls.regles_nom = restconf.regles_certificat.clone();
-    tls.duree_cache = std::time::Duration::from_secs(configuration.duree_cache_s);
-    if restconf.certificat_client != "non" && tls.autorites_clients.is_none() {
+    let mut tls = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
+    tls.client_authorities = restconf.client_authority.clone();
+    tls.require_client_certificate = restconf.client_certificate == "exiger";
+    tls.name_rules = restconf.certificate_rules.clone();
+    tls.cache_duration = std::time::Duration::from_secs(configuration.cache_duration_s);
+    if restconf.client_certificate != "non" && tls.client_authorities.is_none() {
         anyhow::bail!(
             "portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés"
         );
     }
-    nos_north::tls::config_serveur(&tls)
+    nos_north::tls::config_server(&tls)
         .map_err(|e| anyhow::anyhow!("validation TLS HTTPS : {e}"))?;
-    for (nom, porte) in [
+    for (name, listener) in [
         ("netconf", configuration.netconf.as_ref()),
         ("cli", configuration.cli.as_ref()),
     ] {
-        let Some(porte) = porte else {
-            anyhow::bail!("portes.{nom} est obligatoire pour le serveur J4");
+        let Some(listener) = listener else {
+            anyhow::bail!("portes.{name} est obligatoire pour le serveur J4");
         };
-        if !porte.cle_hote.is_file() {
+        if !listener.host_key.is_file() {
             anyhow::bail!(
-                "portes.{nom}.cle_hote introuvable : {}",
-                porte.cle_hote.display()
+                "portes.{name}.cle_hote introuvable : {}",
+                listener.host_key.display()
             );
         }
     }
     if let Some(compat) = &configuration.compat {
-        for chemin in &compat.chemins_paquets {
-            if !chemin.exists() {
-                anyhow::bail!("compat.chemins_paquets introuvable : {}", chemin.display());
+        for path in &compat.package_paths {
+            if !path.exists() {
+                anyhow::bail!("compat.chemins_paquets introuvable : {}", path.display());
             }
         }
     }
-    if let Some(grappe) = &configuration.j8.grappe {
-        for (nom, fichier) in [
-            ("grappe.certificat", &grappe.certificat),
-            ("grappe.cle", &grappe.cle),
-            ("grappe.autorite", &grappe.autorite),
+    if let Some(cluster) = &configuration.j8.cluster {
+        for (name, file) in [
+            ("grappe.certificat", &cluster.certificate),
+            ("grappe.cle", &cluster.key),
+            ("grappe.autorite", &cluster.authority),
         ] {
-            if !fichier.is_file() {
-                anyhow::bail!("{nom} introuvable : {}", fichier.display());
+            if !file.is_file() {
+                anyhow::bail!("{name} introuvable : {}", file.display());
             }
         }
-        let autorite = lire_fichier_tls_borne(&grappe.autorite, "autorité")?;
-        let certificat = lire_fichier_tls_borne(&grappe.certificat, "certificat")?;
-        let cle = lire_fichier_tls_borne(&grappe.cle, "clé")?;
-        nos_store::replication::reseau::CertificatsNoeud::depuis_pem(&autorite, &certificat, &cle)
+        let authority = read_bounded_tls_file(&cluster.authority, "autorité")?;
+        let certificate = read_bounded_tls_file(&cluster.certificate, "certificat")?;
+        let key = read_bounded_tls_file(&cluster.key, "clé")?;
+        nos_store::replication::network::NodeCertificates::from_pem(&authority, &certificate, &key)
             .map_err(|_| anyhow::anyhow!("certificat, clé ou autorité TLS de grappe invalide"))?;
     }
     Ok(())
 }
 
-fn lire_fichier_tls_borne(chemin: &std::path::Path, nature: &str) -> anyhow::Result<Vec<u8>> {
+fn read_bounded_tls_file(path: &std::path::Path, nature: &str) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
-    const LIMITE: u64 = 1_048_576;
-    let fichier = std::fs::File::open(chemin)
+    const LIMIT: u64 = 1_048_576;
+    let file = std::fs::File::open(path)
         .map_err(|_| anyhow::anyhow!("ouverture du {nature} TLS de grappe impossible"))?;
-    if fichier.metadata()?.len() > LIMITE {
+    if file.metadata()?.len() > LIMIT {
         anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
     }
-    let mut contenu = Vec::new();
-    fichier.take(LIMITE + 1).read_to_end(&mut contenu)?;
-    if contenu.len() as u64 > LIMITE {
+    let mut content = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut content)?;
+    if content.len() as u64 > LIMIT {
         anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
     }
-    Ok(contenu)
+    Ok(content)
 }
 
-fn preparer_commande(
+fn prepare_command(
     arguments: &[String],
 ) -> anyhow::Result<Option<(config::Configuration, Vec<String>)>> {
-    if aide_seule(arguments) {
+    if help_only(arguments) {
         return Ok(None);
     }
-    let (configuration, commande) = config::charger_j2(arguments)?;
-    if configuration.otlp.is_some() && aide_seule(&commande) {
+    let (configuration, command) = config::load_j2(arguments)?;
+    if configuration.otlp.is_some() && help_only(&command) {
         anyhow::bail!("--otlp ne s'applique pas à une commande d'aide");
     }
-    if aide_seule(&commande) {
+    if help_only(&command) {
         return Ok(None);
     }
-    Ok(Some((configuration, commande)))
+    Ok(Some((configuration, command)))
 }
 
-fn aide_seule(arguments: &[String]) -> bool {
+fn help_only(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
         Some("--help" | "-h" | "aide")
     ) && arguments.len() == 1
 }
 
-fn configuration_pour_serveur(
+fn configuration_for_server(
     configuration: &config::Configuration,
     service: bool,
 ) -> config::Configuration {
-    let mut resultat = configuration.clone();
+    let mut outcome = configuration.clone();
     if !service {
-        resultat.paquets = None;
-        resultat.substitut = None;
+        outcome.packages = None;
+        outcome.substitute = None;
     }
-    resultat
+    outcome
 }
 
-fn est_transaction_mesuree(commande: &[String]) -> bool {
-    matches!(commande.first().map(String::as_str), Some("transaction"))
+fn is_measured_transaction(command: &[String]) -> bool {
+    matches!(command.first().map(String::as_str), Some("transaction"))
         && matches!(
-            commande.get(1).map(String::as_str),
+            command.get(1).map(String::as_str),
             Some("plan" | "appliquer")
         )
 }
 
-async fn executer_commande(
-    commande: &[String],
-    serveur: &Serveur,
-    sortie: &mut impl std::io::Write,
-    erreurs: &mut impl std::io::Write,
+async fn execute_command(
+    command: &[String],
+    server: &Server,
+    output: &mut impl std::io::Write,
+    errors: &mut impl std::io::Write,
 ) -> u8 {
-    if est_commande_utilisateur(commande) {
+    if is_user_command(command) {
         let stdin = std::io::stdin();
-        let mut entree = stdin.lock();
-        executer_utilisateurs(commande, serveur, &mut entree, sortie, erreurs)
+        let mut entry = stdin.lock();
+        execute_users(command, server, &mut entry, output, errors)
             .await
-            .valeur()
-    } else if est_commande_service(commande) {
-        let operation = commande.get(1).map(String::as_str).unwrap_or("aide");
-        let point = commande.get(2).map(String::as_str).unwrap_or("-");
-        let span = observabilite::span_service(operation, point);
+            .value()
+    } else if is_service_command(command) {
+        let operation = command.get(1).map(String::as_str).unwrap_or("aide");
+        let point = command.get(2).map(String::as_str).unwrap_or("-");
+        let span = observability::span_service(operation, point);
         use tracing::Instrument;
         async {
-            executer_services(commande, serveur, sortie, erreurs)
+            execute_services(command, server, output, errors)
                 .await
-                .valeur()
+                .value()
         }
         .instrument(span)
         .await
     } else {
-        executer_j2(commande, serveur, sortie, erreurs)
+        execute_j2(command, server, output, errors)
             .await
-            .valeur()
+            .value()
     }
 }
 
-fn aide_j3() -> String {
+fn help_j3() -> String {
     format!(
         "\nOptions J3 :\n  --paquets <dossier>   Charger les paquets de services au démarrage\n  --substitut <fichier> Charger le substitut déclaratif de services\n\n{}",
-        aide_services()
+        help_services()
     )
 }
 
-async fn attendre_termination() -> anyhow::Result<()> {
+async fn wait_termination() -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
-            resultat = tokio::signal::ctrl_c() => resultat?,
+            outcome = tokio::signal::ctrl_c() => outcome?,
             _ = sigterm.recv() => {},
         }
     }
@@ -878,152 +884,152 @@ mod tests {
     }
 
     #[test]
-    fn aide_est_reconnue_seulement_seule() {
-        assert!(aide_seule(&args(&["--help"])));
-        assert!(aide_seule(&args(&["-h"])));
-        assert!(aide_seule(&args(&["aide"])));
-        assert!(!aide_seule(&args(&["--help", "service"])));
-        assert!(!aide_seule(&[]));
-        let texte = aide_j3();
-        assert!(texte.contains("--paquets"));
-        assert!(texte.contains("service re-deploy"));
+    fn help_is_recognized_only_alone() {
+        assert!(help_only(&args(&["--help"])));
+        assert!(help_only(&args(&["-h"])));
+        assert!(help_only(&args(&["aide"])));
+        assert!(!help_only(&args(&["--help", "service"])));
+        assert!(!help_only(&[]));
+        let text = help_j3();
+        assert!(text.contains("--paquets"));
+        assert!(text.contains("service re-deploy"));
     }
 
     #[test]
-    fn preparation_lit_les_options_et_propage_les_erreurs_de_configuration() {
-        let chemin = std::env::temp_dir().join(format!("nos-main-paquets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&chemin);
-        std::fs::create_dir_all(&chemin).expect("dossier temporaire créé");
+    fn preparation_reads_options_and_propagates_config_errors() {
+        let path = std::env::temp_dir().join(format!("nos-main-paquets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("dossier temporaire créé");
         let options = args(&[
             "--paquets",
-            chemin.to_str().expect("chemin UTF-8"),
+            path.to_str().expect("chemin UTF-8"),
             "--donnees",
             "/tmp/nos-main-data",
             "service",
             "lister",
         ]);
-        let Some((configuration, commande)) = preparer_commande(&options).expect("options valides")
+        let Some((configuration, command)) = prepare_command(&options).expect("options valides")
         else {
             panic!("une commande service doit continuer le démarrage");
         };
-        assert_eq!(configuration.paquets, Some(chemin.clone()));
-        assert_eq!(configuration.donnees, PathBuf::from("/tmp/nos-main-data"));
-        assert_eq!(commande, args(&["service", "lister"]));
-        assert!(preparer_commande(&args(&["--paquets"])).is_err());
+        assert_eq!(configuration.packages, Some(path.clone()));
+        assert_eq!(configuration.data, PathBuf::from("/tmp/nos-main-data"));
+        assert_eq!(command, args(&["service", "lister"]));
+        assert!(prepare_command(&args(&["--paquets"])).is_err());
         assert!(
-            preparer_commande(&args(&["--otlp", "https://collector.example", "aide"])).is_err()
+            prepare_command(&args(&["--otlp", "https://collector.example", "aide"])).is_err()
         );
         assert!(
-            preparer_commande(&args(&["--help"]))
+            prepare_command(&args(&["--help"]))
                 .expect("aide avant configuration")
                 .is_none()
         );
         assert!(
-            preparer_commande(&args(&["--donnees", "/tmp/nos-main-help", "aide"]))
+            prepare_command(&args(&["--donnees", "/tmp/nos-main-help", "aide"]))
                 .expect("aide après configuration")
                 .is_none()
         );
-        let _ = std::fs::remove_dir_all(chemin);
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]
-    fn choix_de_configuration_et_mesure_de_commande_respectent_le_type_de_commande() {
+    fn configuration_choice_and_command_measure_respect_command_type() {
         let configuration = config::Configuration {
-            paquets: Some(PathBuf::from("paquets")),
-            substitut: Some(PathBuf::from("substitut.yaml")),
+            packages: Some(PathBuf::from("paquets")),
+            substitute: Some(PathBuf::from("substitut.yaml")),
             ..config::Configuration::default()
         };
-        let services = configuration_pour_serveur(&configuration, true);
-        assert_eq!(services.paquets, configuration.paquets);
-        assert_eq!(services.substitut, configuration.substitut);
-        let j2 = configuration_pour_serveur(&configuration, false);
-        assert_eq!(j2.paquets, None);
-        assert_eq!(j2.substitut, None);
-        assert!(est_transaction_mesuree(&args(&["transaction", "plan"])));
-        assert!(est_transaction_mesuree(&args(&[
+        let services = configuration_for_server(&configuration, true);
+        assert_eq!(services.packages, configuration.packages);
+        assert_eq!(services.substitute, configuration.substitute);
+        let j2 = configuration_for_server(&configuration, false);
+        assert_eq!(j2.packages, None);
+        assert_eq!(j2.substitute, None);
+        assert!(is_measured_transaction(&args(&["transaction", "plan"])));
+        assert!(is_measured_transaction(&args(&[
             "transaction",
             "appliquer",
             "1"
         ])));
-        assert!(!est_transaction_mesuree(&args(&["transaction", "lister"])));
-        assert!(!est_transaction_mesuree(&args(&["service", "lister"])));
+        assert!(!is_measured_transaction(&args(&["transaction", "lister"])));
+        assert!(!is_measured_transaction(&args(&["service", "lister"])));
     }
 
     #[test]
-    fn resultat_de_lancement_devient_le_code_de_processus_attendu() {
-        assert_eq!(code_sortie(Ok(0)), 0);
-        assert_eq!(code_sortie(Ok(130)), 130);
-        assert_eq!(code_sortie(Err(anyhow::anyhow!("échec config"))), 2);
+    fn launch_result_becomes_expected_process_code() {
+        assert_eq!(exit_code(Ok(0)), 0);
+        assert_eq!(exit_code(Ok(130)), 130);
+        assert_eq!(exit_code(Err(anyhow::anyhow!("échec config"))), 2);
     }
 
     #[tokio::test]
-    async fn demarre_service_lister_sans_paquets() {
-        let racine = std::env::temp_dir().join(format!("nos-main-lister-{}", std::process::id()));
-        let paquets = racine.join("paquets");
-        let profils = racine.join("profils");
-        let _ = std::fs::remove_dir_all(&racine);
-        std::fs::create_dir_all(&paquets).expect("dossier de paquets vide créé");
-        std::fs::create_dir_all(&profils).expect("dossier de profils vide créé");
+    async fn starts_service_list_without_packages() {
+        let root = std::env::temp_dir().join(format!("nos-main-lister-{}", std::process::id()));
+        let packages = root.join("paquets");
+        let profiles = root.join("profils");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&packages).expect("dossier de paquets vide créé");
+        std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
         let arguments = args(&[
             "--donnees",
-            racine.join("donnees").to_str().expect("chemin UTF-8"),
+            root.join("donnees").to_str().expect("chemin UTF-8"),
             "--cache-schemas",
-            racine.join("cache").to_str().expect("chemin UTF-8"),
+            root.join("cache").to_str().expect("chemin UTF-8"),
             "--profils",
-            profils.to_str().expect("chemin UTF-8"),
+            profiles.to_str().expect("chemin UTF-8"),
             "--paquets",
-            paquets.to_str().expect("chemin UTF-8"),
+            packages.to_str().expect("chemin UTF-8"),
             "service",
             "lister",
         ]);
-        let resultat = lancer_avec(arguments).await;
-        assert_eq!(resultat.expect("le démarrage sans paquet réussit"), 0);
-        let _ = std::fs::remove_dir_all(racine);
+        let outcome = launch_with(arguments).await;
+        assert_eq!(outcome.expect("le démarrage sans paquet réussit"), 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
-    async fn commandes_ecrivent_les_metriques_et_routent_j2() {
-        let racine = std::env::temp_dir().join(format!("nos-main-metrics-{}", std::process::id()));
-        let profils = racine.join("profils");
-        let _ = std::fs::remove_dir_all(&racine);
-        std::fs::create_dir_all(&profils).expect("dossier de profils vide créé");
-        let metriques = racine.join("metrics.prom");
+    async fn commands_write_metrics_and_route_j2() {
+        let root = std::env::temp_dir().join(format!("nos-main-metrics-{}", std::process::id()));
+        let profiles = root.join("profils");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
+        let metrics = root.join("metrics.prom");
         let base = [
             "--donnees".to_owned(),
-            racine.join("donnees").to_string_lossy().into_owned(),
+            root.join("donnees").to_string_lossy().into_owned(),
             "--cache-schemas".to_owned(),
-            racine.join("cache").to_string_lossy().into_owned(),
+            root.join("cache").to_string_lossy().into_owned(),
             "--profils".to_owned(),
-            profils.to_string_lossy().into_owned(),
+            profiles.to_string_lossy().into_owned(),
             "--metriques-fichier".to_owned(),
-            metriques.to_string_lossy().into_owned(),
+            metrics.to_string_lossy().into_owned(),
         ];
         let mut service = base.to_vec();
         service.extend(args(&["--metriques", "127.0.0.1:0", "service", "lister"]));
         assert_eq!(
-            lancer_avec(service).await.expect("service lister exécuté"),
+            launch_with(service).await.expect("service lister exécuté"),
             0
         );
-        let texte = std::fs::read_to_string(&metriques).expect("fichier de métriques service créé");
-        assert!(texte.contains("nos_transactions_total"));
-        assert!(!texte.contains("nos_services_instances_actives"));
+        let text = std::fs::read_to_string(&metrics).expect("fichier de métriques service créé");
+        assert!(text.contains("nos_transactions_total"));
+        assert!(!text.contains("nos_services_instances_actives"));
 
         let mut transaction = base.to_vec();
         transaction.extend(args(&["transaction", "plan"]));
-        let code = lancer_avec(transaction)
+        let code = launch_with(transaction)
             .await
             .expect("une commande transaction invalide renvoie un code");
         assert_ne!(code, 0);
-        let texte = std::fs::read_to_string(&metriques).expect("fichier J2 réécrit");
-        assert!(texte.contains("nos_transactions_total"));
-        let _ = std::fs::remove_dir_all(racine);
+        let text = std::fs::read_to_string(&metrics).expect("fichier J2 réécrit");
+        assert!(text.contains("nos_transactions_total"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn sous_commandes_grappe_et_mise_a_jour_analysees() {
-        let statut = args(&["grappe", "statut"]);
-        let lancement = args(&["mise-a-jour", "lancer", "--version", "2"]);
-        assert!(nos_north::commandes::analyser_arguments_j8(&statut).is_ok());
-        assert!(nos_north::commandes::analyser_arguments_j8(&lancement).is_ok());
+    fn sub_commands_cluster_and_update_parsed() {
+        let status = args(&["grappe", "statut"]);
+        let launching = args(&["mise-a-jour", "lancer", "--version", "2"]);
+        assert!(nos_north::commands::parse_arguments_j8(&status).is_ok());
+        assert!(nos_north::commands::parse_arguments_j8(&launching).is_ok());
     }
 }

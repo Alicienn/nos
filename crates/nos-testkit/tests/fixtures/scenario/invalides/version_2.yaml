@@ -1,11 +1,11 @@
 version: 2
-nom: version_2
+name: version_2
 description: Version de format inconnue (défaut structurel)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}

@@ -1,14 +1,14 @@
-//! Compare les résultats avec ceux de NSO.
+//! Compares the results with those of NSO.
 //!
 //! `nos-compare <capture A> <capture B> [--regles <fichier.yaml>] [--aspects config,echanges,plan]
 //! [--rapport <fichier.yaml>]`
 //!
-//! Codes de sortie : 0 identique, 1 différences (hors ignorées), 2 erreur.
+//! Exit codes: 0 identical, 1 differences (excluding ignored ones), 2 error.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use nos_testkit::comparaison::{Aspect, Capture, ReglesComparaison, comparer_captures};
+use nos_testkit::comparison::{Aspect, Capture, ComparisonRules, compare_captures};
 
 const USAGE: &str = "usage : nos-compare <capture A> <capture B> [--regles <fichier.yaml>] \
 [--aspects config,echanges,plan] [--rapport <fichier.yaml>]";
@@ -16,19 +16,19 @@ const USAGE: &str = "usage : nos-compare <capture A> <capture B> [--regles <fich
 struct Arguments {
     a: String,
     b: String,
-    regles: Option<String>,
+    rules: Option<String>,
     aspects: Vec<Aspect>,
-    rapport: Option<String>,
+    report: Option<String>,
 }
 
-fn lire_aspects(texte: &str) -> Result<Vec<Aspect>, String> {
+fn read_aspects(text: &str) -> Result<Vec<Aspect>, String> {
     let mut aspects = Vec::new();
-    for nom in texte.split(',') {
-        let aspect = match nom.trim() {
+    for name in text.split(',') {
+        let aspect = match name.trim() {
             "config" => Aspect::Config,
-            "echanges" => Aspect::Echanges,
+            "echanges" => Aspect::Exchanges,
             "plan" => Aspect::Plan,
-            autre => return Err(format!("aspect inconnu : « {autre} »")),
+            other => return Err(format!("aspect inconnu : « {other} »")),
         };
         if !aspects.contains(&aspect) {
             aspects.push(aspect);
@@ -37,86 +37,86 @@ fn lire_aspects(texte: &str) -> Result<Vec<Aspect>, String> {
     Ok(aspects)
 }
 
-fn lire_arguments(arguments: &[String]) -> Result<Arguments, String> {
-    let mut positionnels: Vec<String> = Vec::new();
-    let mut regles = None;
-    let mut aspects = vec![Aspect::Config, Aspect::Echanges, Aspect::Plan];
-    let mut rapport = None;
-    let mut suivants = arguments.iter();
-    while let Some(argument) = suivants.next() {
-        let mut valeur = |option: &str| {
-            suivants
+fn read_arguments(arguments: &[String]) -> Result<Arguments, String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut rules = None;
+    let mut aspects = vec![Aspect::Config, Aspect::Exchanges, Aspect::Plan];
+    let mut report = None;
+    let mut next_items = arguments.iter();
+    while let Some(argument) = next_items.next() {
+        let mut value = |option: &str| {
+            next_items
                 .next()
                 .cloned()
                 .ok_or_else(|| format!("{option} attend une valeur"))
         };
         match argument.as_str() {
-            "--regles" => regles = Some(valeur("--regles")?),
-            "--aspects" => aspects = lire_aspects(&valeur("--aspects")?)?,
-            "--rapport" => rapport = Some(valeur("--rapport")?),
+            "--regles" => rules = Some(value("--regles")?),
+            "--aspects" => aspects = read_aspects(&value("--aspects")?)?,
+            "--rapport" => report = Some(value("--rapport")?),
             option if option.starts_with("--") => {
                 return Err(format!("option inconnue : {option}"));
             }
-            _ => positionnels.push(argument.clone()),
+            _ => positional.push(argument.clone()),
         }
     }
-    let mut dossiers = positionnels.into_iter();
-    match (dossiers.next(), dossiers.next(), dossiers.next()) {
+    let mut folders = positional.into_iter();
+    match (folders.next(), folders.next(), folders.next()) {
         (Some(a), Some(b), None) => Ok(Arguments {
             a,
             b,
-            regles,
+            rules,
             aspects,
-            rapport,
+            report,
         }),
         _ => Err("deux dossiers de capture sont attendus".to_string()),
     }
 }
 
-fn executer(arguments: &[String]) -> Result<bool, String> {
-    let arguments = lire_arguments(arguments)?;
-    let regles = match &arguments.regles {
-        Some(fichier) => {
-            let texte = std::fs::read_to_string(fichier)
-                .map_err(|e| format!("lecture de {fichier} impossible : {e}"))?;
-            ReglesComparaison::depuis_yaml(&texte).map_err(|e| e.to_string())?
+fn execute(arguments: &[String]) -> Result<bool, String> {
+    let arguments = read_arguments(arguments)?;
+    let rules = match &arguments.rules {
+        Some(file) => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|e| format!("lecture de {file} impossible : {e}"))?;
+            ComparisonRules::from_yaml(&text).map_err(|e| e.to_string())?
         }
-        None => ReglesComparaison::default(),
+        None => ComparisonRules::default(),
     };
-    let a = Capture::charger(Path::new(&arguments.a)).map_err(|e| e.to_string())?;
-    let b = Capture::charger(Path::new(&arguments.b)).map_err(|e| e.to_string())?;
-    let rapport = comparer_captures(&a, &b, &regles, &arguments.aspects);
-    print!("{}", rapport.texte());
-    // Les décisions qui justifient les règles appliquées sont rappelées dans le rapport.
-    let appliquees: Vec<_> = regles
-        .ignorer
+    let a = Capture::do_load(Path::new(&arguments.a)).map_err(|e| e.to_string())?;
+    let b = Capture::do_load(Path::new(&arguments.b)).map_err(|e| e.to_string())?;
+    let report = compare_captures(&a, &b, &rules, &arguments.aspects);
+    print!("{}", report.text());
+    // The decisions that justify the rules applied are recalled in the report.
+    let applied_all: Vec<_> = rules
+        .ignore
         .iter()
         .filter(|r| {
-            rapport
-                .ignorees
+            report
+                .ignored_entries
                 .iter()
-                .any(|(_, raison)| *raison == r.raison)
+                .any(|(_, reason)| *reason == r.reason)
         })
         .collect();
-    if !appliquees.is_empty() {
+    if !applied_all.is_empty() {
         println!("Décisions des règles appliquées :");
-        for regle in appliquees {
+        for rule in applied_all {
             println!(
                 "  {} : {} -- décision : {}",
-                regle.chemin, regle.raison, regle.decision
+                rule.path, rule.reason, rule.decision
             );
         }
     }
-    if let Some(fichier) = &arguments.rapport {
-        std::fs::write(fichier, rapport.vers_yaml())
-            .map_err(|e| format!("écriture de {fichier} impossible : {e}"))?;
+    if let Some(file) = &arguments.report {
+        std::fs::write(file, report.to_yaml())
+            .map_err(|e| format!("écriture de {file} impossible : {e}"))?;
     }
-    Ok(rapport.est_identique())
+    Ok(report.is_identical())
 }
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    match executer(&arguments) {
+    match execute(&arguments) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(message) => {

@@ -1,7 +1,7 @@
-//! Compatibilité NSO : paquets NSO, modèles compatibles, pont vers l'API Python.
+//! NSO compatibility: NSO packages, compatible models, bridge to the Python API.
 
-pub mod chargeur;
-pub mod erreurs;
-pub mod meta_paquet;
-pub mod modeles_ncs;
-pub mod python_pont;
+pub mod loader;
+pub mod errors;
+pub mod meta_package;
+pub mod ncs_models;
+pub mod python_bridge;

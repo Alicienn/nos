@@ -76,7 +76,7 @@ Règles :
 
 - **Remplacement, pas fusion** : après le commit, la copie est exactement la config lue (`appliquer(diff(a, b)) == b`).
 - Config lue **vide** alors que la copie est remplie : acceptée (la vérité de l'équipement prime, le journal garde l'ancienne copie) ; écrit et testé.
-- Pas de copie : commit toujours écrit, même pour une config vide. Précision ajoutée par l'orchestrateur au contrat `nos-store` : un `Config { base: None }` à différence vide sur un équipement sans config crée une config vide ; `lire_config` rend alors `Some` avec la version du commit, et `equipements()` contient l'identifiant. Test à ajouter à WP121T : `synchro_config_vide_premiere_fois`.
+- Pas de copie : commit toujours écrit, même pour une config vide. Précision ajoutée par l'orchestrateur au contrat `nos-store` : un `Config { base: None }` à différence vide sur un équipement sans config crée une config vide ; `lire_config` rend alors `Some` avec la version du commit, et `devices()` contient l'identifiant. Test à ajouter à WP121T : `synchro_config_vide_premiere_fois`.
 - Erreur à n'importe quelle étape : ni copie, ni version, ni fiche écrites. Test : « coupure en cours de lecture : dernier commit inchangé ».
 - `BaseObsolete` si une autre écriture a modifié la copie entre la lecture (étape 4) et le commit ; `SchemaIncompatible` si la copie a été écrite avec un autre jeu de modèles : **refus**, rien n'est converti ni remplacé ; seul remède en J1 : `retirer`, `ajouter`, `sync-from` (le journal reste) ; conversion par `revalider_dans` renvoyée à J2.
 - `RapportSynchro { version, inchange, changements, taille, duree, capacites }` : `capacites` = `Capacites::toutes` du `<hello>`, déjà écrites dans la fiche.

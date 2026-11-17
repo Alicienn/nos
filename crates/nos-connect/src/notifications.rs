@@ -1,36 +1,36 @@
-//! Réception des notifications des équipements (RFC 5277) et répartition locale bornée.
+//! Reception of device notifications (RFC 5277) and bounded local dispatch.
 //!
-//! Contrat J7 (WP702, section 3). Corps réalisés par WP712 ; simulateur de test : WP724.
+//! J7 contract (WP702, section 3). Bodies implemented by WP712; test simulator: WP724.
 //!
-//! L'orchestrateur est ici **client abonné** : il s'abonne aux flux d'événements que l'équipement
-//! annonce, les reçoit sur une session NETCONF **dédiée**, et les répartit à des consommateurs
-//! locaux (détecteur d'écarts de `nos-devices`, table d'alarmes, portes nord) par des files
-//! **bornées** (`BRIEF-PERF-8`).
+//! The orchestrator here is a **subscribing client**: it subscribes to the event streams that the device
+//! announces, receives them on a **dedicated** NETCONF session, and dispatches them to local consumers
+//! (drift detector of `nos-devices`, alarm table, northbound listeners) through
+//! **bounded** queues (`BRIEF-PERF-8`).
 //!
-//! Trois briques :
+//! Three building blocks:
 //!
-//! | Brique | Rôle |
+//! | Block | Role |
 //! |---|---|
-//! | [`SessionNotifications`] puis [`SessionAbonnee`] | une session NETCONF dédiée : `<hello>`, découverte des flux, `<create-subscription>`, lecture des `<notification>`, RPC entrelacées si `:interleave` |
-//! | [`RecepteurDurable`] | la même chose avec **reconnexion** (attente exponentielle) et reprise par rejeu **au moins une fois** ; les consommateurs sont idempotents |
-//! | [`FluxNotifications`] | répartiteur local : plusieurs consommateurs par flux, une file bornée par consommateur, historique de rejeu borné |
+//! | [`SessionNotifications`] then [`SubscriberSession`] | a dedicated NETCONF session: `<hello>`, stream discovery, `<create-subscription>`, reading of `<notification>`, interleaved RPCs if `:interleave` |
+//! | [`DurableReceiver`] | the same with **reconnection** (exponential backoff) and resume by replay **at least once**; consumers are idempotent |
+//! | [`NotificationsFlow`] | local dispatcher: several consumers per stream, one bounded queue per consumer, bounded replay history |
 //!
-//! Règles fixes (détail dans le contrat) :
+//! Fixed rules (details in the contract):
 //!
-//! - **Session dédiée** : on ne mélange jamais les notifications avec la session de configuration
-//!   de `ClientNetconf`. Sans `:interleave`, la session dédiée ne sert qu'aux notifications ; toute
-//!   autre RPC y est quand même envoyée (le refus `resource-denied` de l'équipement est rendu tel
-//!   quel), sauf `<close-session>` qui est toujours permis.
-//! - **Lecture bornée au transport** : le lecteur configure le plafond de trame avant chaque
-//!   accumulation et arrête la lecture dès son dépassement. La limite métier est aussi vérifiée
-//!   après réception et avant analyse XML.
-//! - **Débordement** : une file pleine ne bloque jamais la lecture du réseau. La notification est
-//!   comptée perdue pour ce consommateur ; il reçoit ensuite **un** événement
-//!   [`EvenementNotification::PerteNotifications`] avant la notification suivante, et son état passe
-//!   à [`EtatAbonnement::Perdu`] jusqu'à ce qu'il ait lu cet événement. Le consommateur doit alors
-//!   programmer une comparaison complète de l'état.
-//! - **Aucun secret** : `Debug` d'une notification montre l'équipement, le nom, l'heure et la
-//!   taille, jamais le contenu.
+//! - **Dedicated session**: notifications are never mixed with the configuration session
+//!   of `ClientNetconf`. Without `:interleave`, the dedicated session serves only notifications; any
+//!   other RPC is still sent there (the device's `resource-denied` refusal is returned as is),
+//!   except `<close-session>` which is always allowed.
+//! - **Transport-bounded reading**: the reader sets the frame cap before each
+//!   accumulation and stops reading as soon as it is exceeded. The business limit is also checked
+//!   after reception and before XML parsing.
+//! - **Overflow**: a full queue never blocks network reading. The notification is
+//!   counted as lost for this consumer; it then receives **one** event
+//!   [`NotificationEvent::NotificationLoss`] before the next notification, and its state changes
+//!   to [`SubscriptionState::Lost`] until it has read that event. The consumer must then
+//!   schedule a full state comparison.
+//! - **No secret**: `Debug` of a notification shows the device, the name, the time and the
+//!   size, never the content.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -43,181 +43,181 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::erreurs::{
-    ErreurConnexion, ErreurNotification, ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc,
+use crate::errors::{
+    ConnectionError, NotificationError, RpcError, RpcLabel, RpcSeverity, RpcErrorType,
 };
-use crate::netconf_client::{Capacites, Filtre};
+use crate::netconf_client::{Capabilities, Filter};
 use crate::netconf_transport::TransportNetconf;
 
-type FutConnexion<'a, T> = Pin<Box<dyn Future<Output = Result<T, ErreurConnexion>> + Send + 'a>>;
+type FutureConnection<'a, T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send + 'a>>;
 type FutTransport<'a> = Pin<
-    Box<dyn Future<Output = Result<Box<dyn TransportNotification>, ErreurConnexion>> + Send + 'a>,
+    Box<dyn Future<Output = Result<Box<dyn TransportNotification>, ConnectionError>> + Send + 'a>,
 >;
 
 trait TransportNotification: Send {
-    fn nom(&self) -> &str;
-    fn envoyer<'a>(&'a mut self, message: &'a [u8]) -> FutConnexion<'a, ()>;
-    fn recevoir<'a>(&'a mut self) -> FutConnexion<'a, Vec<u8>>;
-    fn passer_aux_morceaux(&mut self);
-    fn fermer(self: Box<Self>) -> FutConnexion<'static, ()>;
+    fn name(&self) -> &str;
+    fn send<'a>(&'a mut self, message: &'a [u8]) -> FutureConnection<'a, ()>;
+    fn receive<'a>(&'a mut self) -> FutureConnection<'a, Vec<u8>>;
+    fn pass_chunks(&mut self);
+    fn close(self: Box<Self>) -> FutureConnection<'static, ()>;
 }
 
 impl<F> TransportNotification for TransportNetconf<F>
 where
     F: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    fn nom(&self) -> &str {
-        TransportNetconf::nom(self)
+    fn name(&self) -> &str {
+        TransportNetconf::name(self)
     }
-    fn envoyer<'a>(&'a mut self, message: &'a [u8]) -> FutConnexion<'a, ()> {
-        Box::pin(async move { TransportNetconf::envoyer(self, message).await })
+    fn send<'a>(&'a mut self, message: &'a [u8]) -> FutureConnection<'a, ()> {
+        Box::pin(async move { TransportNetconf::send(self, message).await })
     }
-    fn recevoir<'a>(&'a mut self) -> FutConnexion<'a, Vec<u8>> {
-        Box::pin(async move { TransportNetconf::recevoir(self).await })
+    fn receive<'a>(&'a mut self) -> FutureConnection<'a, Vec<u8>> {
+        Box::pin(async move { TransportNetconf::receive(self).await })
     }
-    fn passer_aux_morceaux(&mut self) {
-        TransportNetconf::passer_aux_morceaux(self)
+    fn pass_chunks(&mut self) {
+        TransportNetconf::pass_chunks(self)
     }
-    fn fermer(self: Box<Self>) -> FutConnexion<'static, ()> {
-        Box::pin(async move { (*self).fermer().await })
+    fn close(self: Box<Self>) -> FutureConnection<'static, ()> {
+        Box::pin(async move { (*self).close().await })
     }
 }
 
-trait OuvreurNotification: Send + Sync {
-    fn ouvrir_boxe(&self) -> FutTransport<'_>;
+trait NotificationOpener: Send + Sync {
+    fn open_box(&self) -> FutTransport<'_>;
 }
 
-impl<O: OuvreurSession> OuvreurNotification for O {
-    fn ouvrir_boxe(&self) -> FutTransport<'_> {
+impl<O: SessionOpener> NotificationOpener for O {
+    fn open_box(&self) -> FutTransport<'_> {
         Box::pin(async move {
-            self.ouvrir()
+            self.open()
                 .await
                 .map(|t| Box::new(t) as Box<dyn TransportNotification>)
         })
     }
 }
 
-/// Capacité NETCONF des notifications (RFC 5277 §3.1).
+/// NETCONF notifications capability (RFC 5277 §3.1).
 ///
 /// ```
 /// assert!(nos_connect::notifications::CAP_NOTIFICATION.ends_with("notification:1.0"));
 /// ```
 pub const CAP_NOTIFICATION: &str = "urn:ietf:params:netconf:capability:notification:1.0";
 
-/// Plafond effectif J5 des messages gNMI reçus, partagé par toutes les API gNMI de J7.
-pub const TAILLE_GNMI_RECUE_MAX_OCTETS: usize = 4 * 1024 * 1024;
+/// Effective J5 cap on received gNMI messages, shared by all J7 gNMI APIs.
+pub const GNMI_RECEIVED_SIZE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// Capacité NETCONF d'entrelacement des RPC et des notifications (RFC 5277 §6).
+/// NETCONF capability for interleaving RPCs and notifications (RFC 5277 §6).
 ///
 /// ```
 /// assert!(nos_connect::notifications::CAP_INTERLEAVE.ends_with("interleave:1.0"));
 /// ```
 pub const CAP_INTERLEAVE: &str = "urn:ietf:params:netconf:capability:interleave:1.0";
 
-/// Espace de noms de `<notification>` et `<create-subscription>` (RFC 5277 §4).
+/// Namespace of `<notification>` and `<create-subscription>` (RFC 5277 §4).
 ///
 /// ```
-/// assert!(nos_connect::notifications::ESPACE_NOTIFICATION.starts_with("urn:ietf"));
+/// assert!(nos_connect::notifications::NOTIFICATION_SPACE.starts_with("urn:ietf"));
 /// ```
-pub const ESPACE_NOTIFICATION: &str = "urn:ietf:params:xml:ns:netconf:notification:1.0";
+pub const NOTIFICATION_SPACE: &str = "urn:ietf:params:xml:ns:netconf:notification:1.0";
 
-/// Espace de noms de `<replayComplete/>`, `<notificationComplete/>` et `/netconf/streams`
-/// (RFC 5277 §3.4 et §4).
+/// Namespace of `<replayComplete/>`, `<notificationComplete/>` and `/netconf/streams`
+/// (RFC 5277 §3.4 and §4).
 ///
 /// ```
-/// assert!(nos_connect::notifications::ESPACE_NETMOD_NOTIFICATION.ends_with("netmod:notification"));
+/// assert!(nos_connect::notifications::NETMOD_NOTIFICATION_SPACE.ends_with("netmod:notification"));
 /// ```
-pub const ESPACE_NETMOD_NOTIFICATION: &str = "urn:ietf:params:xml:ns:netmod:notification";
+pub const NETMOD_NOTIFICATION_SPACE: &str = "urn:ietf:params:xml:ns:netmod:notification";
 
-/// Flux par défaut, toujours présent chez un équipement qui annonce les notifications
-/// (RFC 5277 §3.2.3) ; c'est celui qu'on obtient sans `<stream>`.
+/// Default stream, always present on a device that announces notifications
+/// (RFC 5277 §3.2.3); it is the one obtained without `<stream>`.
 ///
 /// ```
-/// assert_eq!(nos_connect::notifications::FLUX_NETCONF, "NETCONF");
+/// assert_eq!(nos_connect::notifications::NETCONF_FLOW, "NETCONF");
 /// ```
-pub const FLUX_NETCONF: &str = "NETCONF";
+pub const NETCONF_FLOW: &str = "NETCONF";
 
-/// Longueur maximale d'un nom de flux, en octets.
+/// Maximum length of a stream name, in bytes.
 ///
 /// ```
-/// assert_eq!(nos_connect::notifications::LONGUEUR_NOM_FLUX_MAX, 256);
+/// assert_eq!(nos_connect::notifications::FLOW_NAME_LENGTH_MAX, 256);
 /// ```
-pub const LONGUEUR_NOM_FLUX_MAX: usize = 256;
+pub const FLOW_NAME_LENGTH_MAX: usize = 256;
 
-/// Instant absolu en UTC, à la nanoseconde (type `date-and-time` de YANG, RFC 3339).
+/// Absolute instant in UTC, to the nanosecond (`date-and-time` type of YANG, RFC 3339).
 ///
-/// Représentation : nanosecondes depuis 1970-01-01T00:00:00Z (`i64`, de 1677 à 2262). Le décalage
-/// horaire du texte reçu est appliqué puis oublié ; `Display` écrit toujours en UTC avec `Z` et
-/// 9 chiffres de fraction quand elle n'est pas nulle. Les fractions de plus de 9 chiffres sont
-/// **tronquées**. Une seconde intercalaire (`:60`) est lue comme `:59.999999999` (ordre conservé).
+/// Representation: nanoseconds since 1970-01-01T00:00:00Z (`i64`, from 1677 to 2262). The offset
+/// of the received text is applied then discarded; `Display` always writes in UTC with `Z` and
+/// 9 fractional digits when it is not zero. Fractions of more than 9 digits are
+/// **truncated**. A leap second (`:60`) is read as `:59.999999999` (order preserved).
 ///
 /// ```
-/// use nos_connect::notifications::DateHeure;
-/// let d = DateHeure::depuis_nanos(0);
+/// use nos_connect::notifications::DateTime;
+/// let d = DateTime::from_nanos(0);
 /// assert_eq!(d.nanos(), 0);
-/// assert!(DateHeure::depuis_nanos(1) > d);
+/// assert!(DateTime::from_nanos(1) > d);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DateHeure {
+pub struct DateTime {
     nanos_utc: i64,
 }
 
-impl DateHeure {
-    /// Construit depuis des nanosecondes UTC depuis l'époque Unix.
+impl DateTime {
+    /// Builds from UTC nanoseconds since the Unix epoch.
     ///
     /// ```
-    /// use nos_connect::notifications::DateHeure;
-    /// assert_eq!(DateHeure::depuis_nanos(42).nanos(), 42);
+    /// use nos_connect::notifications::DateTime;
+    /// assert_eq!(DateTime::from_nanos(42).nanos(), 42);
     /// ```
-    pub fn depuis_nanos(nanos_utc: i64) -> DateHeure {
-        DateHeure { nanos_utc }
+    pub fn from_nanos(nanos_utc: i64) -> DateTime {
+        DateTime { nanos_utc }
     }
 
-    /// Nanosecondes UTC depuis l'époque Unix.
+    /// UTC nanoseconds since the Unix epoch.
     ///
     /// ```
-    /// use nos_connect::notifications::DateHeure;
-    /// assert_eq!(DateHeure::depuis_nanos(-5).nanos(), -5);
+    /// use nos_connect::notifications::DateTime;
+    /// assert_eq!(DateTime::from_nanos(-5).nanos(), -5);
     /// ```
     pub fn nanos(&self) -> i64 {
         self.nanos_utc
     }
 
-    /// Lit un texte RFC 3339 complet (`2026-11-14T10:00:00Z`, `...T10:00:00.5+02:00`). Refuse :
-    /// date sans heure, sans décalage, champs hors plage, plus de 64 octets, hors de la plage
-    /// `i64`. Ne panique jamais.
+    /// Reads a complete RFC 3339 text (`2026-11-14T10:00:00Z`, `...T10:00:00.5+02:00`). Rejects:
+    /// date without time, without offset, out-of-range fields, more than 64 bytes, outside the range
+    /// `i64`. Never panics.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurNotification::DateInvalide`] avec le texte nettoyé et borné.
+    /// [`NotificationError::InvalidDate`] with the text cleaned and bounded.
     ///
     /// ```no_run
-    /// use nos_connect::notifications::DateHeure;
-    /// # fn exemple() -> Result<(), nos_connect::erreurs::ErreurNotification> {
-    /// let d = DateHeure::analyser("1970-01-01T00:00:01Z")?;
+    /// use nos_connect::notifications::DateTime;
+    /// # fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+    /// let d = DateTime::parse("1970-01-01T00:00:01Z")?;
     /// assert_eq!(d.nanos(), 1_000_000_000);
     /// # Ok(()) }
     /// ```
-    pub fn analyser(texte: &str) -> Result<DateHeure, ErreurNotification> {
-        analyser_date(texte)
+    pub fn parse(text: &str) -> Result<DateTime, NotificationError> {
+        parse_date(text)
     }
 
-    /// Heure courante de l'horloge système (UTC).
+    /// Current system clock time (UTC).
     ///
     /// ```no_run
-    /// let _maintenant = nos_connect::notifications::DateHeure::maintenant();
+    /// let _now = nos_connect::notifications::DateTime::now();
     /// ```
-    pub fn maintenant() -> DateHeure {
-        let duree = std::time::SystemTime::now()
+    pub fn now() -> DateTime {
+        let duration = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let nanos = i128::from(duree.as_secs()) * 1_000_000_000 + i128::from(duree.subsec_nanos());
-        DateHeure::depuis_nanos(i64::try_from(nanos).unwrap_or(i64::MAX))
+        let nanos = i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos());
+        DateTime::from_nanos(i64::try_from(nanos).unwrap_or(i64::MAX))
     }
 }
 
-impl fmt::Display for DateHeure {
-    /// Texte RFC 3339 en UTC (`Z`), réciproque de [`DateHeure::analyser`] à la nanoseconde près.
+impl fmt::Display for DateTime {
+    /// RFC 3339 text in UTC (`Z`), the inverse of [`DateTime::parse`] to the nanosecond.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seconds = self.nanos_utc.div_euclid(1_000_000_000);
         let nanos = self.nanos_utc.rem_euclid(1_000_000_000);
@@ -248,166 +248,166 @@ impl fmt::Display for DateHeure {
     }
 }
 
-/// Ce que l'équipement annonce pour les notifications, lu dans son `<hello>`.
+/// What the device announces for notifications, read from its `<hello>`.
 ///
 /// ```
-/// use nos_connect::notifications::CapacitesNotification;
-/// let c = CapacitesNotification { notification: true, interleave: false };
+/// use nos_connect::notifications::NotificationCapabilities;
+/// let c = NotificationCapabilities { notification: true, interleave: false };
 /// assert!(c.notification && !c.interleave);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CapacitesNotification {
-    /// [`CAP_NOTIFICATION`] annoncée.
+pub struct NotificationCapabilities {
+    /// [`CAP_NOTIFICATION`] announced.
     pub notification: bool,
-    /// [`CAP_INTERLEAVE`] annoncée.
+    /// [`CAP_INTERLEAVE`] announced.
     pub interleave: bool,
 }
 
-impl CapacitesNotification {
-    /// Lit les deux capacités dans les capacités négociées (comparaison exacte de l'URI, sans
-    /// paramètre).
+impl NotificationCapabilities {
+    /// Reads both capabilities from the negotiated
+    /// capabilities (exact URI comparison, no parameter).
     ///
     /// ```no_run
-    /// use nos_connect::netconf_client::Capacites;
-    /// use nos_connect::notifications::CapacitesNotification;
-    /// # fn exemple(c: &Capacites) {
-    /// let n = CapacitesNotification::depuis_capacites(c);
+    /// use nos_connect::netconf_client::Capabilities;
+    /// use nos_connect::notifications::NotificationCapabilities;
+    /// # fn exemple(c: &Capabilities) {
+    /// let n = NotificationCapabilities::from_capabilities(c);
     /// println!("{}", n.notification);
     /// # }
     /// ```
-    pub fn depuis_capacites(capacites: &Capacites) -> CapacitesNotification {
-        CapacitesNotification {
-            notification: capacites.annonce(CAP_NOTIFICATION),
-            interleave: capacites.annonce(CAP_INTERLEAVE),
+    pub fn from_capabilities(capabilities: &Capabilities) -> NotificationCapabilities {
+        NotificationCapabilities {
+            notification: capabilities.announcement(CAP_NOTIFICATION),
+            interleave: capabilities.announcement(CAP_INTERLEAVE),
         }
     }
 }
 
-/// Un flux annoncé par l'équipement dans `/netconf/streams` (RFC 5277 §3.4).
+/// A stream announced by the device in `/netconf/streams` (RFC 5277 §3.4).
 ///
 /// ```
-/// use nos_connect::notifications::DescriptionFlux;
-/// let f = DescriptionFlux { nom: "NETCONF".to_owned(), description: None, rejeu_possible: false, debut_journal: None };
-/// assert_eq!(f.nom, "NETCONF");
+/// use nos_connect::notifications::FlowDescription;
+/// let f = FlowDescription { name: "NETCONF".to_owned(), description: None, replay_possible: false, log_start: None };
+/// assert_eq!(f.name, "NETCONF");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptionFlux {
-    /// Nom du flux (`<name>`), au plus [`LONGUEUR_NOM_FLUX_MAX`] octets.
-    pub nom: String,
-    /// `<description>`, bornée à 512 caractères.
+pub struct FlowDescription {
+    /// Stream name (`<name>`), at most [`FLOW_NAME_LENGTH_MAX`] bytes.
+    pub name: String,
+    /// `<description>`, bounded to 512 characters.
     pub description: Option<String>,
-    /// `<replaySupport>` vaut `true`.
-    pub rejeu_possible: bool,
-    /// `<replayLogCreationTime>` : plus ancien instant rejouable, s'il est annoncé.
-    pub debut_journal: Option<DateHeure>,
+    /// `<replaySupport>` is `true`.
+    pub replay_possible: bool,
+    /// `<replayLogCreationTime>`: earliest replayable instant, if announced.
+    pub log_start: Option<DateTime>,
 }
 
-/// Demande `<create-subscription>` (RFC 5277 §2.1.1).
+/// `<create-subscription>` request (RFC 5277 §2.1.1).
 ///
-/// Invariants vérifiés par [`DemandeAbonnement5277::verifier`] **avant tout envoi** :
-/// `fin` exige `debut` ; `fin` est strictement après `debut` ; le nom de flux, s'il est donné,
-/// n'est pas vide et fait au plus [`LONGUEUR_NOM_FLUX_MAX`] octets. Sans `flux`, aucun élément
-/// `<stream>` n'est écrit et l'équipement utilise `NETCONF`.
+/// Invariants checked by [`SubscriptionRequest5277::verify`] **before any send**: `end` requires
+/// `start`; `end` is strictly after `start`; the stream name, if given,
+/// is not empty and is at most [`FLOW_NAME_LENGTH_MAX`] bytes. Without `flow`, no `<stream>`
+/// element is written and the device uses `NETCONF`.
 ///
 /// ```
-/// use nos_connect::notifications::DemandeAbonnement5277;
-/// let d = DemandeAbonnement5277::defaut();
-/// assert!(d.flux.is_none() && d.debut.is_none());
+/// use nos_connect::notifications::SubscriptionRequest5277;
+/// let d = SubscriptionRequest5277::default_value();
+/// assert!(d.flow.is_none() && d.start.is_none());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DemandeAbonnement5277 {
-    /// Flux (`<stream>`) ; `None` : flux par défaut [`FLUX_NETCONF`].
-    pub flux: Option<String>,
-    /// Filtre (`<filter>` sous-arbre, ou XPath si `:xpath` est annoncée).
-    pub filtre: Option<Filtre>,
-    /// `<startTime>` : demande un rejeu depuis cet instant.
-    pub debut: Option<DateHeure>,
-    /// `<stopTime>` : fin de l'abonnement (exige `debut`).
-    pub fin: Option<DateHeure>,
+pub struct SubscriptionRequest5277 {
+    /// Stream (`<stream>`); `None`: default stream [`NETCONF_FLOW`].
+    pub flow: Option<String>,
+    /// Filter (`<filter>` subtree, or XPath if `:xpath` is announced).
+    pub filter: Option<Filter>,
+    /// `<startTime>`: requests a replay from this instant.
+    pub start: Option<DateTime>,
+    /// `<stopTime>`: end of the subscription (requires `start`).
+    pub end: Option<DateTime>,
 }
 
-impl DemandeAbonnement5277 {
-    /// Demande sur le flux par défaut, sans filtre ni rejeu.
+impl SubscriptionRequest5277 {
+    /// Request on the default stream, without filter or replay.
     ///
     /// ```
-    /// let d = nos_connect::notifications::DemandeAbonnement5277::defaut();
-    /// assert!(d.filtre.is_none());
+    /// let d = nos_connect::notifications::SubscriptionRequest5277::default_value();
+    /// assert!(d.filter.is_none());
     /// ```
-    pub fn defaut() -> DemandeAbonnement5277 {
-        DemandeAbonnement5277::default()
+    pub fn default_value() -> SubscriptionRequest5277 {
+        SubscriptionRequest5277::default()
     }
 
-    /// Vérifie les invariants sans réseau.
+    /// Checks the invariants without network.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurNotification::DemandeInvalide`] (par exemple `stopTime` sans `startTime`).
+    /// [`NotificationError::InvalidRequest`] (for example `stopTime` without `startTime`).
     ///
     /// ```no_run
-    /// use nos_connect::notifications::{DateHeure, DemandeAbonnement5277};
-    /// let d = DemandeAbonnement5277 { fin: Some(DateHeure::depuis_nanos(1)), ..DemandeAbonnement5277::defaut() };
-    /// assert!(d.verifier().is_err());
+    /// use nos_connect::notifications::{DateTime, SubscriptionRequest5277};
+    /// let d = SubscriptionRequest5277 { end: Some(DateTime::from_nanos(1)), ..SubscriptionRequest5277::default_value() };
+    /// assert!(d.verify().is_err());
     /// ```
-    pub fn verifier(&self) -> Result<(), ErreurNotification> {
+    pub fn verify(&self) -> Result<(), NotificationError> {
         if self
-            .fin
-            .is_some_and(|fin| self.debut.is_none_or(|debut| fin <= debut))
+            .end
+            .is_some_and(|end| self.start.is_none_or(|start| end <= start))
         {
-            return Err(ErreurNotification::DemandeInvalide {
-                raison: "stopTime exige un startTime antérieur".to_owned(),
+            return Err(NotificationError::InvalidRequest {
+                reason: "stopTime exige un startTime antérieur".to_owned(),
             });
         }
-        if let Some(flux) = &self.flux
-            && (flux.is_empty() || flux.len() > LONGUEUR_NOM_FLUX_MAX)
+        if let Some(flow) = &self.flow
+            && (flow.is_empty() || flow.len() > FLOW_NAME_LENGTH_MAX)
         {
-            return Err(ErreurNotification::DemandeInvalide {
-                raison: "nom de flux vide ou trop long".to_owned(),
+            return Err(NotificationError::InvalidRequest {
+                reason: "nom de flux vide ou trop long".to_owned(),
             });
         }
         Ok(())
     }
 
-    /// Corps XML de l'élément `<create-subscription>` (sans l'enveloppe `<rpc>`), après
-    /// [`DemandeAbonnement5277::verifier`].
+    /// Body XML of element `<create-subscription>` (without
+    /// the `<rpc>` envelope), after [`SubscriptionRequest5277::verify`].
     ///
     /// ```no_run
-    /// # fn exemple() -> Result<(), nos_connect::erreurs::ErreurNotification> {
-    /// let xml = nos_connect::notifications::DemandeAbonnement5277::defaut().vers_xml()?;
+    /// # fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+    /// let xml = nos_connect::notifications::SubscriptionRequest5277::default_value().to_xml()?;
     /// assert!(!xml.is_empty());
     /// # Ok(()) }
     /// ```
-    pub fn vers_xml(&self) -> Result<Vec<u8>, ErreurNotification> {
-        self.verifier()?;
+    pub fn to_xml(&self) -> Result<Vec<u8>, NotificationError> {
+        self.verify()?;
         let mut xml = String::from("<create-subscription xmlns=\"");
-        xml.push_str(ESPACE_NOTIFICATION);
+        xml.push_str(NOTIFICATION_SPACE);
         xml.push_str("\">");
-        if let Some(flux) = &self.flux {
+        if let Some(flow) = &self.flow {
             xml.push_str("<stream>");
-            xml.push_str(&xml_escape(flux));
+            xml.push_str(&xml_escape(flow));
             xml.push_str("</stream>");
         }
-        if let Some(filtre) = &self.filtre {
-            match filtre {
-                Filtre::SousArbre(bytes) => {
+        if let Some(filter) = &self.filter {
+            match filter {
+                Filter::Subtree(bytes) => {
                     xml.push_str("<filter type=\"subtree\">");
                     xml.push_str(&String::from_utf8_lossy(bytes));
                     xml.push_str("</filter>");
                 }
-                Filtre::XPath(path) => {
+                Filter::XPath(path) => {
                     xml.push_str("<filter type=\"xpath\" select=\"");
                     xml.push_str(&xml_escape(path));
                     xml.push_str("\"/>");
                 }
             }
         }
-        if let Some(debut) = self.debut {
+        if let Some(start) = self.start {
             xml.push_str("<startTime>");
-            xml.push_str(&debut.to_string());
+            xml.push_str(&start.to_string());
             xml.push_str("</startTime>");
         }
-        if let Some(fin) = self.fin {
+        if let Some(end) = self.end {
             xml.push_str("<stopTime>");
-            xml.push_str(&fin.to_string());
+            xml.push_str(&end.to_string());
             xml.push_str("</stopTime>");
         }
         xml.push_str("</create-subscription>");
@@ -415,178 +415,178 @@ impl DemandeAbonnement5277 {
     }
 }
 
-/// Bornes de la réception et de la répartition (`BRIEF-PERF-8`). Toutes sont appliquées
-/// **avant** allocation de la donnée concernée.
+/// Bounds of reception and dispatch (`BRIEF-PERF-8`). All are
+/// applied **before** allocating the data concerned.
 ///
 /// ```
-/// use nos_connect::notifications::LimitesNotifications;
-/// let l = LimitesNotifications::par_defaut();
-/// assert_eq!(l.capacite_file, 4096);
+/// use nos_connect::notifications::NotificationLimits;
+/// let l = NotificationLimits::by_default();
+/// assert_eq!(l.capability_queue, 4096);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LimitesNotifications {
-    /// Taille maximale d'une `<notification>` reçue, en octets (défaut 1 Mio).
-    pub taille_notification_max: usize,
-    /// Profondeur XML maximale d'une notification (défaut 64).
-    pub profondeur_xml_max: usize,
-    /// Capacité de chaque file de consommateur, en événements (défaut 4 096).
-    pub capacite_file: usize,
-    /// Octets XML cumulés au plus dans la file d'un consommateur (défaut 8 Mio).
-    pub octets_file_max: usize,
-    /// Notifications gardées pour le rejeu local, par flux (défaut 1 024 ; 0 : pas de rejeu).
-    pub historique_max: usize,
-    /// Octets XML cumulés au plus dans l'historique d'un flux (défaut 16 Mio).
-    pub octets_historique_max: usize,
-    /// Consommateurs simultanés par répartiteur (défaut 64).
-    pub abonnes_max: usize,
-    /// Flux déclarés par répartiteur (défaut 32).
-    pub flux_max: usize,
-    /// Budget total d'octets partagés par le répartiteur, files et historiques inclus (défaut
-    /// 256 Mio). Les notifications immuables comptent une fois par stockage physique. En plus de
-    /// cette limite locale, toute réservation passe par l'arbitre mémoire global J7 du serveur :
-    /// 570 425 344 octets au total, partagé entre toutes les connexions et tous les modules J7.
-    pub octets_repartiteur_max: usize,
+pub struct NotificationLimits {
+    /// Maximum size of a received `<notification>`, in bytes (default 1 MiB).
+    pub max_notification_size: usize,
+    /// Maximum XML depth of a notification (default 64).
+    pub xml_max_depth: usize,
+    /// Capacity of each consumer queue, in events (default 4,096).
+    pub capability_queue: usize,
+    /// Total XML bytes at most in a consumer's queue (default 8 MiB).
+    pub queue_max_bytes: usize,
+    /// Notifications kept for local replay, per stream (default 1,024; 0: no replay).
+    pub history_max: usize,
+    /// Total XML bytes at most in a stream's history (default 16 MiB).
+    pub history_max_bytes: usize,
+    /// Concurrent consumers per dispatcher (default 64).
+    pub max_subscribers: usize,
+    /// Streams declared per dispatcher (default 32).
+    pub flow_max: usize,
+    /// Total byte budget shared by the dispatcher, queues and histories included (default 256
+    /// MiB). Immutable notifications count once per physical storage. In addition to this
+    /// local limit, every reservation goes through the server's global J7 memory arbiter:
+    /// 570,425,344 bytes in total, shared across all connections and all J7 modules.
+    pub balancer_max_bytes: usize,
 }
 
-impl LimitesNotifications {
-    /// Valeurs par défaut : 1 Mio, profondeur 64, file 4 096 / 8 Mio, historique 1 024 / 16 Mio,
-    /// budget répartiteur 256 Mio, 64 abonnés et 32 flux.
+impl NotificationLimits {
+    /// Default values: 1 MiB, depth 64, queue 4,096 / 8 MiB, history 1,024
+    /// / 16 MiB, dispatcher budget 256 MiB, 64 subscribers and 32 streams.
     ///
     /// ```
-    /// let l = nos_connect::notifications::LimitesNotifications::par_defaut();
-    /// assert_eq!(l.taille_notification_max, 1024 * 1024);
+    /// let l = nos_connect::notifications::NotificationLimits::by_default();
+    /// assert_eq!(l.max_notification_size, 1024 * 1024);
     /// ```
-    pub fn par_defaut() -> LimitesNotifications {
-        LimitesNotifications {
-            taille_notification_max: 1024 * 1024,
-            profondeur_xml_max: 64,
-            capacite_file: 4096,
-            octets_file_max: 8 * 1024 * 1024,
-            historique_max: 1024,
-            octets_historique_max: 16 * 1024 * 1024,
-            abonnes_max: 64,
-            flux_max: 32,
-            octets_repartiteur_max: 256 * 1024 * 1024,
+    pub fn by_default() -> NotificationLimits {
+        NotificationLimits {
+            max_notification_size: 1024 * 1024,
+            xml_max_depth: 64,
+            capability_queue: 4096,
+            queue_max_bytes: 8 * 1024 * 1024,
+            history_max: 1024,
+            history_max_bytes: 16 * 1024 * 1024,
+            max_subscribers: 64,
+            flow_max: 32,
+            balancer_max_bytes: 256 * 1024 * 1024,
         }
     }
 
-    /// Vérifie que toutes les capacités sont non nulles, que la file et l'historique tiennent
-    /// dans le budget partagé et que chaque dimension est plafonnée avant usage.
-    /// `ErreurNotification::LimitesInvalides` si une règle échoue.
-    pub fn verifier(&self) -> Result<(), ErreurNotification> {
-        if self.taille_notification_max == 0
-            || self.taille_notification_max > 1024 * 1024
-            || self.profondeur_xml_max == 0
-            || self.profondeur_xml_max > 64
-            || self.capacite_file == 0
-            || self.capacite_file > 4096
-            || self.octets_file_max == 0
-            || self.octets_file_max > 8 * 1024 * 1024
-            || self.historique_max > 1024
-            || self.octets_historique_max > 16 * 1024 * 1024
-            || self.abonnes_max == 0
-            || self.abonnes_max > 64
-            || self.flux_max == 0
-            || self.flux_max > 32
-            || self.octets_repartiteur_max == 0
-            || self.octets_repartiteur_max > 256 * 1024 * 1024
+    /// Checks that all capacities are non-zero, that the queue
+    /// and history fit in the shared budget, and that each
+    /// dimension is capped before use. `NotificationError::InvalidLimits` if a rule fails.
+    pub fn verify(&self) -> Result<(), NotificationError> {
+        if self.max_notification_size == 0
+            || self.max_notification_size > 1024 * 1024
+            || self.xml_max_depth == 0
+            || self.xml_max_depth > 64
+            || self.capability_queue == 0
+            || self.capability_queue > 4096
+            || self.queue_max_bytes == 0
+            || self.queue_max_bytes > 8 * 1024 * 1024
+            || self.history_max > 1024
+            || self.history_max_bytes > 16 * 1024 * 1024
+            || self.max_subscribers == 0
+            || self.max_subscribers > 64
+            || self.flow_max == 0
+            || self.flow_max > 32
+            || self.balancer_max_bytes == 0
+            || self.balancer_max_bytes > 256 * 1024 * 1024
         {
-            return Err(ErreurNotification::LimitesInvalides);
+            return Err(NotificationError::InvalidLimits);
         }
         Ok(())
     }
 }
 
-impl Default for LimitesNotifications {
-    fn default() -> LimitesNotifications {
-        LimitesNotifications::par_defaut()
+impl Default for NotificationLimits {
+    fn default() -> NotificationLimits {
+        NotificationLimits::by_default()
     }
 }
 
-/// Une notification reçue (RFC 5277 §4) : `<eventTime>` et **un** élément de contenu.
+/// A received notification (RFC 5277 §4): `<eventTime>` and **one** content element.
 ///
-/// `contenu` est l'élément de contenu complet, octets XML tels que reçus (espaces de noms
-/// déclarés recopiés sur l'élément), au plus `taille_notification_max` octets. `Debug` ne montre
-/// **jamais** `contenu` (il peut porter de la configuration) : seulement sa taille.
+/// `content` is the complete content element, XML bytes as received (declared
+/// namespaces copied onto the element), at most `max_notification_size` bytes. `Debug`
+/// **never** shows `content` (it may carry configuration): only its size.
 ///
 /// ```
-/// use nos_connect::notifications::{DateHeure, NotificationNetconf};
+/// use nos_connect::notifications::{DateTime, NotificationNetconf};
 /// let n = NotificationNetconf {
-///     equipement: "pe1".to_owned(),
-///     flux: "NETCONF".to_owned(),
-///     heure_evenement: DateHeure::depuis_nanos(0),
-///     espace_noms: Some("urn:exemple".to_owned()),
-///     nom: "lien-coupe".to_owned(),
-///     contenu: b"<lien-coupe xmlns=\"urn:exemple\"/>".to_vec(),
+///     device: "pe1".to_owned(),
+///     flow: "NETCONF".to_owned(),
+///     event_time: DateTime::from_nanos(0),
+///     namespace_names: Some("urn:exemple".to_owned()),
+///     name: "lien-coupe".to_owned(),
+///     content: b"<lien-coupe xmlns=\"urn:exemple\"/>".to_vec(),
 /// };
 /// assert!(!format!("{n:?}").contains("<lien-coupe"));
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationNetconf {
-    /// Nom de l'équipement émetteur.
-    pub equipement: String,
-    /// Flux sur lequel elle est arrivée.
-    pub flux: String,
+    /// Name of the sending device.
+    pub device: String,
+    /// Stream on which it arrived.
+    pub flow: String,
     /// `<eventTime>`.
-    pub heure_evenement: DateHeure,
-    /// Espace de noms de l'élément de contenu.
-    pub espace_noms: Option<String>,
-    /// Nom local de l'élément de contenu.
-    pub nom: String,
-    /// Élément de contenu, octets XML.
-    pub contenu: Vec<u8>,
+    pub event_time: DateTime,
+    /// Namespace of the content element.
+    pub namespace_names: Option<String>,
+    /// Local name of the content element.
+    pub name: String,
+    /// Content element, XML bytes.
+    pub content: Vec<u8>,
 }
 
 impl fmt::Debug for NotificationNetconf {
-    /// Équipement, flux, heure, nom et taille ; jamais le contenu.
+    /// Device, stream, time, name and size; never the content.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NotificationNetconf")
-            .field("equipement", &self.equipement)
-            .field("flux", &self.flux)
-            .field("heure_evenement", &self.heure_evenement)
-            .field("espace_noms", &self.espace_noms)
-            .field("nom", &self.nom)
-            .field("taille", &self.contenu.len())
+            .field("equipement", &self.device)
+            .field("flux", &self.flow)
+            .field("heure_evenement", &self.event_time)
+            .field("espace_noms", &self.namespace_names)
+            .field("nom", &self.name)
+            .field("taille", &self.content.len())
             .finish()
     }
 }
 
 impl NotificationNetconf {
-    /// Lit une `<notification>` complète (un message NETCONF). Ordre des contrôles : taille
-    /// (avant toute analyse), XML bien formé et profondeur, racine `<notification>` dans
-    /// [`ESPACE_NOTIFICATION`], `<eventTime>` présent et valide, exactement un élément de contenu.
-    /// Ne panique jamais (entrée hostile : `BRIEF-TEST-7`). `RFC5277-7-MUST-1` impose une
-    /// autorisation au serveur éditeur ; ce lecteur client ne prétend pas vérifier ce droit.
+    /// Reads one complete `<notification>` (one NETCONF message). Order of checks: size
+    /// (before any parsing), well-formed XML and depth, root `<notification>` in [`NOTIFICATION_SPACE`], `<eventTime>`
+    /// present and valid, exactly one content element. Never panics (hostile
+    /// input: `BRIEF-TEST-7`). `RFC5277-7-MUST-1` requires an authorization from the publishing server;
+    /// this client reader does not claim to verify that right.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurNotification::NotificationTropGrande`], [`ErreurNotification::NotificationInvalide`].
+    /// [`NotificationError::NotificationTooBig`], [`NotificationError::InvalidNotification`].
     ///
     /// ```no_run
-    /// use nos_connect::notifications::{LimitesNotifications, NotificationNetconf};
-    /// # fn exemple(octets: &[u8]) -> Result<(), nos_connect::erreurs::ErreurNotification> {
-    /// let n = NotificationNetconf::analyser("pe1", "NETCONF", octets, &LimitesNotifications::par_defaut())?;
-    /// println!("{}", n.nom);
+    /// use nos_connect::notifications::{NotificationLimits, NotificationNetconf};
+    /// # fn exemple(bytes: &[u8]) -> Result<(), nos_connect::errors::NotificationError> {
+    /// let n = NotificationNetconf::parse("pe1", "NETCONF", bytes, &NotificationLimits::by_default())?;
+    /// println!("{}", n.name);
     /// # Ok(()) }
     /// ```
-    pub fn analyser(
-        equipement: &str,
-        flux: &str,
-        octets: &[u8],
-        limites: &LimitesNotifications,
-    ) -> Result<NotificationNetconf, ErreurNotification> {
-        limites.verifier()?;
-        if octets.len() > limites.taille_notification_max {
-            return Err(ErreurNotification::NotificationTropGrande {
-                equipement: borner(equipement, 128),
-                limite: limites.taille_notification_max,
+    pub fn parse(
+        device: &str,
+        flow: &str,
+        bytes: &[u8],
+        limits: &NotificationLimits,
+    ) -> Result<NotificationNetconf, NotificationError> {
+        limits.verify()?;
+        if bytes.len() > limits.max_notification_size {
+            return Err(NotificationError::NotificationTooBig {
+                device: cap(device, 128),
+                limit: limits.max_notification_size,
             });
         }
-        let invalid = |raison: &str| ErreurNotification::NotificationInvalide {
-            equipement: borner(equipement, 128),
-            raison: raison.to_owned(),
+        let invalid = |reason: &str| NotificationError::InvalidNotification {
+            device: cap(device, 128),
+            reason: reason.to_owned(),
         };
-        let mut reader = Reader::from_reader(octets);
+        let mut reader = Reader::from_reader(bytes);
         reader.config_mut().trim_text(true);
         let mut depth = 0usize;
         let mut event_time = String::new();
@@ -600,7 +600,7 @@ impl NotificationNetconf {
             match reader.read_event() {
                 Ok(Event::Start(e)) => {
                     depth += 1;
-                    if depth > limites.profondeur_xml_max {
+                    if depth > limits.xml_max_depth {
                         return Err(invalid("profondeur XML dépassée"));
                     }
                     let name = e.local_name();
@@ -612,7 +612,7 @@ impl NotificationNetconf {
                                 namespace = Some(a.value.as_ref().to_owned());
                             }
                         }
-                        root &= namespace.as_deref() == Some(ESPACE_NOTIFICATION);
+                        root &= namespace.as_deref() == Some(NOTIFICATION_SPACE);
                         if !root {
                             return Err(invalid("racine notification attendue"));
                         }
@@ -658,238 +658,238 @@ impl NotificationNetconf {
         if !root || event_time.is_empty() {
             return Err(invalid("eventTime absent"));
         }
-        let heure = DateHeure::analyser(&event_time)?;
+        let time = DateTime::parse(&event_time)?;
         if child_count != 2 || content_start.is_none() {
             return Err(invalid("un eventTime et un contenu sont requis"));
         }
         let start = content_start.ok_or_else(|| invalid("contenu absent"))?;
-        let end = content_end.unwrap_or(octets.len()).min(octets.len());
-        let payload = octets
+        let end = content_end.unwrap_or(bytes.len()).min(bytes.len());
+        let payload = bytes
             .get(start..end)
             .ok_or_else(|| invalid("contenu XML invalide"))?;
         let (ns, name) =
-            racine_payload(payload).ok_or_else(|| invalid("élément de contenu invalide"))?;
+            root_payload(payload).ok_or_else(|| invalid("élément de contenu invalide"))?;
         Ok(NotificationNetconf {
-            equipement: borner(equipement, 128),
-            flux: borner(flux, LONGUEUR_NOM_FLUX_MAX),
-            heure_evenement: heure,
-            espace_noms: ns,
-            nom: name,
-            contenu: payload.to_vec(),
+            device: cap(device, 128),
+            flow: cap(flow, FLOW_NAME_LENGTH_MAX),
+            event_time: time,
+            namespace_names: ns,
+            name: name,
+            content: payload.to_vec(),
         })
     }
 
-    /// Réécrit la `<notification>` complète (XML, RFC 5277 §4) : sert au rejeu nord et aux tests
-    /// d'aller-retour. `analyser(vers_xml(n)) == n`.
+    /// Rewrites the complete `<notification>` (XML, RFC 5277 §4): used
+    /// for northbound replay and round-trip tests. `parse(to_xml(n)) == n`.
     ///
     /// ```no_run
     /// # fn exemple(n: &nos_connect::notifications::NotificationNetconf) {
-    /// let xml = n.vers_xml();
+    /// let xml = n.to_xml();
     /// assert!(!xml.is_empty());
     /// # }
     /// ```
-    pub fn vers_xml(&self) -> Vec<u8> {
+    pub fn to_xml(&self) -> Vec<u8> {
         let mut x = String::from("<notification xmlns=\"");
-        x.push_str(ESPACE_NOTIFICATION);
+        x.push_str(NOTIFICATION_SPACE);
         x.push_str("\"><eventTime>");
-        x.push_str(&self.heure_evenement.to_string());
+        x.push_str(&self.event_time.to_string());
         x.push_str("</eventTime>");
-        x.push_str(&String::from_utf8_lossy(&self.contenu));
+        x.push_str(&String::from_utf8_lossy(&self.content));
         x.push_str("</notification>");
         x.into_bytes()
     }
 }
 
-/// Ce qu'un consommateur reçoit, dans l'ordre d'arrivée sur la session (aucun réordonnancement :
-/// `RFC8641-3.11.1-MUST-1` appliqué côté client).
+/// What a consumer receives, in arrival order on the session
+/// (no reordering: `RFC8641-3.11.1-MUST-1` is applied on the client side).
 ///
 /// ```
-/// use nos_connect::notifications::EvenementNotification;
-/// let e = EvenementNotification::PerteNotifications { perdues: 3 };
-/// assert!(matches!(e, EvenementNotification::PerteNotifications { perdues: 3 }));
+/// use nos_connect::notifications::NotificationEvent;
+/// let e = NotificationEvent::NotificationLoss { lost_items: 3 };
+/// assert!(matches!(e, NotificationEvent::NotificationLoss { lost_items: 3 }));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EvenementNotification {
-    /// Une notification valide.
+pub enum NotificationEvent {
+    /// A valid notification.
     Notification(NotificationNetconf),
-    /// `<replayComplete/>` : fin du rejeu demandé par `startTime` (RFC 5277 §3.4) ; les suivantes
-    /// sont en direct.
-    RejeuTermine,
-    /// `<notificationComplete/>` : `stopTime` atteint, l'abonnement est fini (RFC 5277 §2.2.1) ;
-    /// plus rien n'arrive ensuite.
-    FinNotifications,
-    /// Des notifications ont été perdues pour **ce** consommateur (file pleine). Il doit programmer
-    /// une vérification complète de l'équipement.
-    PerteNotifications {
-        /// Nombre perdu depuis le dernier événement de ce type.
-        perdues: u64,
+    /// `<replayComplete/>`: end of the replay requested by `startTime` (RFC
+    /// 5277 §3.4); the following ones are live.
+    ReplayTerminated,
+    /// `<notificationComplete/>`: `stopTime` reached, the subscription is finished
+    /// (RFC 5277 §2.2.1); nothing arrives afterwards.
+    NotificationsEnd,
+    /// Notifications were lost for **this** consumer (queue
+    /// full). It must schedule a complete check of the device.
+    NotificationLoss {
+        /// Number lost since the last event of this type.
+        lost_items: u64,
     },
-    /// Une notification reçue a été rejetée (malformée, trop grande) ; la session continue.
-    /// La table d'alarmes en tire `notification corrompue`.
-    NotificationRejetee {
-        /// Erreur de lecture (bornée, sans contenu).
-        erreur: ErreurNotification,
+    /// A received notification was rejected (malformed, too large);
+    /// the session continues. The alarm table raises `notification corrupted_entry` from it.
+    RejectedNotification {
+        /// Read error (bounded, without content).
+        error: NotificationError,
     },
-    /// La session est coupée (`RFC5277-1.3-MUST-1` côté client : signalé immédiatement).
-    FluxInterrompu {
-        /// Raison courte, bornée, sans secret.
-        raison: String,
+    /// The session is cut (`RFC5277-1.3-MUST-1` on the client side: signalled immediately).
+    InterruptedFlow {
+        /// Short, bounded reason, without secrets.
+        reason: String,
     },
-    /// [`RecepteurDurable`] seulement : la session est rouverte.
-    FluxRepris {
-        /// `true` uniquement si le pair apporte une preuve fiable de continuité ; sans curseur de
-        /// séquence fourni par le protocole, la valeur reste `false` et une comparaison complète
-        /// est demandée. Le rejeu peut livrer des doublons, traités de façon idempotente.
-        sans_trou: bool,
+    /// [`DurableReceiver`] only: the session is reopened.
+    ResumedFlow {
+        /// `true` only if the peer provides reliable proof of continuity; without a sequence
+        /// cursor provided by the protocol, the value remains `false` and a full comparison
+        /// is requested. Replay may deliver duplicates, handled idempotently.
+        without_gap: bool,
     },
-    /// [`RecepteurDurable`] seulement : nombre maximal d'essais atteint, plus rien n'arrive.
-    Abandonne {
-        /// Dernière erreur, bornée.
-        raison: String,
+    /// [`DurableReceiver`] only: maximum number of attempts reached, nothing arrives anymore.
+    Abandoned {
+        /// Last error, bounded.
+        reason: String,
     },
 }
 
-/// État d'un abonnement, vu par l'orchestrateur (répartiteur local, abonnements dynamiques).
+/// State of a subscription, as seen by the orchestrator (local dispatcher, dynamic subscriptions).
 ///
 /// ```
-/// use nos_connect::notifications::EtatAbonnement;
-/// assert_ne!(EtatAbonnement::Actif, EtatAbonnement::Perdu);
+/// use nos_connect::notifications::SubscriptionState;
+/// assert_ne!(SubscriptionState::Active, SubscriptionState::Lost);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EtatAbonnement {
-    /// Les données arrivent.
-    Actif,
-    /// Suspendu par l'équipement (`subscription-suspended`) ; rien n'arrive.
-    Suspendu,
-    /// Désynchronisé : perte de file, trou de séquence, mise à jour incomplète, coupure. Une
-    /// vérification complète est due.
-    Perdu,
-    /// Fini (fin demandée, `stopTime`, `subscription-terminated`) ; définitif.
-    Termine,
+pub enum SubscriptionState {
+    /// Data arrives.
+    Active,
+    /// Suspended by the device (`subscription-suspended`); nothing arrives.
+    Suspended,
+    /// Out of sync: queue loss, sequence gap,
+    /// incomplete update, cut. A complete check is due.
+    Lost,
+    /// Finished (end requested, `stopTime`, `subscription-terminated`); final.
+    Finished,
 }
 
-/// Session NETCONF **dédiée** aux notifications, ouverte mais pas encore abonnée.
+/// NETCONF session **dedicated** to notifications, open but not yet subscribed.
 ///
-/// Elle est construite directement sur un [`TransportNetconf`] (même SSH, mêmes identifiants et
-/// même vérification de clé d'hôte que la session de configuration, `NSO-DEVICE-AUTHGROUP-06`) :
-/// elle fait son propre `<hello>`. Un équipement `config-locked` peut quand même être écouté
-/// (`NSO-DEVICE-ADMINSTATE-09` : lecture et état en direct permis).
+/// It is built directly on a [`TransportNetconf`] (same SSH, same credentials
+/// and same host key verification as the configuration
+/// session, `NSO-DEVICE-AUTHGROUP-06`): it does its own `<hello>`. A `config-locked` device may still
+/// be listened to (`NSO-DEVICE-ADMINSTATE-09`: reading and live state allowed).
 ///
 /// ```no_run
-/// use nos_connect::notifications::{DemandeAbonnement5277, LimitesNotifications, SessionNotifications};
-/// # async fn exemple(transport: nos_connect::netconf_transport::TransportNetconf<nos_connect::netconf_transport::FluxSsh>)
-/// # -> Result<(), nos_connect::erreurs::ErreurNotification> {
-/// let session = SessionNotifications::ouvrir(transport, LimitesNotifications::par_defaut()).await?;
-/// let mut abonnee = session.abonner(DemandeAbonnement5277::defaut()).await?;
-/// while let Some(evenement) = abonnee.recevoir().await {
+/// use nos_connect::notifications::{SubscriptionRequest5277, NotificationLimits, SessionNotifications};
+/// # async fn exemple(transport: nos_connect::netconf_transport::TransportNetconf<nos_connect::netconf_transport::SshFlow>)
+/// # -> Result<(), nos_connect::errors::NotificationError> {
+/// let session = SessionNotifications::open(transport, NotificationLimits::by_default()).await?;
+/// let mut subscribed = session.subscribe(SubscriptionRequest5277::default_value()).await?;
+/// while let Some(event) = subscribed.receive().await {
 ///     println!("{evenement:?}");
 /// }
 /// # Ok(()) }
 /// ```
 pub struct SessionNotifications {
-    limites: LimitesNotifications,
-    capacites: CapacitesNotification,
-    nom: String,
+    limits: NotificationLimits,
+    capabilities: NotificationCapabilities,
+    name: String,
     transport: Option<Box<dyn TransportNotification>>,
     id_rpc: u64,
-    flux: Vec<DescriptionFlux>,
+    flow: Vec<FlowDescription>,
 }
 
 impl fmt::Debug for SessionNotifications {
-    /// Nom et capacités seulement.
+    /// Name and capabilities only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionNotifications")
-            .field("nom", &self.nom)
-            .field("capacites", &self.capacites)
+            .field("nom", &self.name)
+            .field("capacites", &self.capabilities)
             .finish_non_exhaustive()
     }
 }
 
 impl SessionNotifications {
-    /// Fait le `<hello>` (capacités client : `base:1.0`, `base:1.1`) et lit les capacités. Le
-    /// plafond de transport est posé avant toute lecture réseau. Les lectures ultérieures utilisent
-    /// [`SessionAbonnee::recevoir_message_borne`] avec le plafond applicable au message ; le
-    /// transport accumule par morceaux, refuse dès le premier octet au-delà et ne réserve jamais
-    /// selon une taille déclarée par le pair.
+    /// Performs the `<hello>` (client capabilities: `base:1.0`, `base:1.1`) and reads the
+    /// capabilities. The transport ceiling is set before any network read.
+    /// Later reads use [`SubscriberSession::receive_bounded_message`] with the ceiling applicable to the message; the
+    /// transport accumulates in chunks, refuses at the first byte beyond,
+    /// and never reserves based on a size declared by the peer.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurNotification::Connexion`] (hello invalide, délai), puis
-    /// [`ErreurNotification::CapaciteAbsente`] `notification` si l'équipement ne l'annonce pas
-    /// (la session est alors fermée proprement par `<close-session>`).
-    pub async fn ouvrir<F>(
+    /// [`NotificationError::Connection`] (invalid hello, timeout), then [`NotificationError::AbsentCapability`] `notification` if
+    /// the device does not announce it (the session
+    /// is then closed cleanly by `<close-session>`).
+    pub async fn open<F>(
         transport: TransportNetconf<F>,
-        limites: LimitesNotifications,
-    ) -> Result<SessionNotifications, ErreurNotification>
+        limits: NotificationLimits,
+    ) -> Result<SessionNotifications, NotificationError>
     where
         F: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        Self::ouvrir_transport(Box::new(transport), limites).await
+        Self::open_transport(Box::new(transport), limits).await
     }
 
-    async fn ouvrir_transport(
+    async fn open_transport(
         mut transport: Box<dyn TransportNotification>,
-        limites: LimitesNotifications,
-    ) -> Result<SessionNotifications, ErreurNotification> {
-        limites.verifier()?;
-        let nom = transport.nom().to_owned();
-        transport.envoyer(format!("<hello xmlns=\"{}\"><capabilities><capability>{}</capability><capability>{}</capability></capabilities></hello>",crate::netconf_client::ESPACE_NETCONF,crate::netconf_client::CAP_BASE_1_0,crate::netconf_client::CAP_BASE_1_1).as_bytes()).await?;
-        let hello = transport.recevoir().await?;
-        let caps = Capacites::depuis_hello_xml(&hello)?;
-        let nc = CapacitesNotification::depuis_capacites(&caps);
+        limits: NotificationLimits,
+    ) -> Result<SessionNotifications, NotificationError> {
+        limits.verify()?;
+        let name = transport.name().to_owned();
+        transport.send(format!("<hello xmlns=\"{}\"><capabilities><capability>{}</capability><capability>{}</capability></capabilities></hello>",crate::netconf_client::NETCONF_SPACE,crate::netconf_client::CAP_BASE_1_0,crate::netconf_client::CAP_BASE_1_1).as_bytes()).await?;
+        let hello = transport.receive().await?;
+        let caps = Capabilities::from_hello_xml(&hello)?;
+        let nc = NotificationCapabilities::from_capabilities(&caps);
         if !nc.notification {
             let _ = transport
-                .envoyer(
+                .send(
                     format!(
                         "<rpc xmlns=\"{}\" message-id=\"1\"><close-session/></rpc>",
-                        crate::netconf_client::ESPACE_NETCONF
+                        crate::netconf_client::NETCONF_SPACE
                     )
                     .as_bytes(),
                 )
                 .await;
-            return Err(ErreurNotification::CapaciteAbsente {
-                capacite: "notification".to_owned(),
+            return Err(NotificationError::AbsentCapability {
+                capability: "notification".to_owned(),
             });
         }
         if caps.base_1_0 && caps.base_1_1 {
-            transport.passer_aux_morceaux();
+            transport.pass_chunks();
         }
         Ok(SessionNotifications {
-            limites,
-            capacites: nc,
-            nom,
+            limits,
+            capabilities: nc,
+            name,
             transport: Some(transport),
             id_rpc: 1,
-            flux: Vec::new(),
+            flow: Vec::new(),
         })
     }
 
-    /// Nom de l'équipement (celui du transport).
-    pub fn nom(&self) -> &str {
-        &self.nom
+    /// Name of the device (that of the transport).
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    /// Capacités de notification annoncées.
-    pub fn capacites(&self) -> CapacitesNotification {
-        self.capacites
+    /// Announced notification capabilities.
+    pub fn capabilities(&self) -> NotificationCapabilities {
+        self.capabilities
     }
 
-    /// Lit `/netconf/streams` par `<get>` (RFC 5277 §3.2.4). Au plus `flux_max` flux gardés ;
-    /// au-delà : [`ErreurNotification::LimiteAtteinte`].
-    pub async fn flux_disponibles(&mut self) -> Result<Vec<DescriptionFlux>, ErreurNotification> {
+    /// Reads `/netconf/streams` by `<get>` (RFC 5277 §3.2.4). At
+    /// most `flow_max` streams kept; beyond: [`NotificationError::LimitReached`].
+    pub async fn flows_available(&mut self) -> Result<Vec<FlowDescription>, NotificationError> {
         let mut transport = self
             .transport
             .take()
-            .ok_or(ErreurNotification::SessionFermee)?;
+            .ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
         self.id_rpc = self.id_rpc.saturating_add(1);
         let req = format!(
             "<rpc xmlns=\"{}\" message-id=\"{id}\"><get><filter type=\"subtree\"><netconf xmlns=\"{}\"><streams/></netconf></filter></get></rpc>",
-            crate::netconf_client::ESPACE_NETCONF,
+            crate::netconf_client::NETCONF_SPACE,
             "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
         );
-        transport.envoyer(req.as_bytes()).await?;
-        let reply = transport.recevoir().await?;
+        transport.send(req.as_bytes()).await?;
+        let reply = transport.receive().await?;
         let text = String::from_utf8_lossy(&reply);
         let mut out = Vec::new();
         let mut rem = text.as_ref();
@@ -901,234 +901,234 @@ impl SessionNotifications {
             let block = &rem[..j];
             let name = tag_text(block, "name").unwrap_or_default();
             if !name.is_empty() {
-                if out.len() >= self.limites.flux_max {
-                    return Err(ErreurNotification::LimiteAtteinte {
-                        quoi: "flux".to_owned(),
-                        limite: self.limites.flux_max,
+                if out.len() >= self.limits.flow_max {
+                    return Err(NotificationError::LimitReached {
+                        what: "flux".to_owned(),
+                        limit: self.limits.flow_max,
                     });
                 }
                 let replay = block.contains("<replaySupport>true</replaySupport>");
-                let debut = tag_text(block, "replayLogCreationTime")
-                    .and_then(|v| DateHeure::analyser(&v).ok());
-                out.push(DescriptionFlux {
-                    nom: borner(&name, LONGUEUR_NOM_FLUX_MAX),
-                    description: tag_text(block, "description").map(|v| borner(&v, 512)),
-                    rejeu_possible: replay,
-                    debut_journal: debut,
+                let start = tag_text(block, "replayLogCreationTime")
+                    .and_then(|v| DateTime::parse(&v).ok());
+                out.push(FlowDescription {
+                    name: cap(&name, FLOW_NAME_LENGTH_MAX),
+                    description: tag_text(block, "description").map(|v| cap(&v, 512)),
+                    replay_possible: replay,
+                    log_start: start,
                 });
             }
             rem = &rem[j + 9..];
         }
-        if !out.iter().any(|f| f.nom == FLUX_NETCONF) {
-            out.push(DescriptionFlux {
-                nom: FLUX_NETCONF.to_owned(),
+        if !out.iter().any(|f| f.name == NETCONF_FLOW) {
+            out.push(FlowDescription {
+                name: NETCONF_FLOW.to_owned(),
                 description: None,
-                rejeu_possible: false,
-                debut_journal: None,
+                replay_possible: false,
+                log_start: None,
             });
         }
-        self.flux = out.clone();
+        self.flow = out.clone();
         self.transport = Some(transport);
         Ok(out)
     }
 
-    /// Envoie `<create-subscription>` puis, sur `<ok/>`, démarre la lecture en tâche de fond.
+    /// Sends `<create-subscription>` then, on `<ok/>`, starts reading in a background task.
     ///
-    /// Avant tout envoi : [`DemandeAbonnement5277::verifier`]. Si `debut` est donné et que le
-    /// flux n'annonce pas le rejeu (lu par [`SessionNotifications::flux_disponibles`] quand il ne
-    /// l'a pas déjà été) : [`ErreurNotification::RejeuNonDisponible`], rien n'est envoyé. Un refus
-    /// de l'équipement est rendu en [`ErreurNotification::Connexion`] (`Rpc`).
-    pub async fn abonner(
+    /// Before any send: [`SubscriptionRequest5277::verify`]. If `start` is given and the
+    /// stream does not announce replay (read by [`SessionNotifications::flows_available`] when
+    /// it has not already been): [`NotificationError::ReplayUnavailable`], nothing is sent. A
+    /// refusal from the device is returned as [`NotificationError::Connection`] (`Rpc`).
+    pub async fn subscribe(
         mut self,
-        demande: DemandeAbonnement5277,
-    ) -> Result<SessionAbonnee, ErreurNotification> {
-        demande.verifier()?;
-        let stream = demande.flux.as_deref().unwrap_or(FLUX_NETCONF);
-        if demande.debut.is_some()
+        request: SubscriptionRequest5277,
+    ) -> Result<SubscriberSession, NotificationError> {
+        request.verify()?;
+        let stream = request.flow.as_deref().unwrap_or(NETCONF_FLOW);
+        if request.start.is_some()
             && self
-                .flux
+                .flow
                 .iter()
-                .any(|f| f.nom == stream && !f.rejeu_possible)
+                .any(|f| f.name == stream && !f.replay_possible)
         {
-            return Err(ErreurNotification::RejeuNonDisponible {
-                flux: stream.to_owned(),
+            return Err(NotificationError::ReplayUnavailable {
+                flow: stream.to_owned(),
             });
         }
-        let xml = demande.vers_xml()?;
+        let xml = request.to_xml()?;
         let mut transport = self
             .transport
             .take()
-            .ok_or(ErreurNotification::SessionFermee)?;
+            .ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
         transport
-            .envoyer(
+            .send(
                 format!(
                     "<rpc xmlns=\"{}\" message-id=\"{id}\">{}</rpc>",
-                    crate::netconf_client::ESPACE_NETCONF,
+                    crate::netconf_client::NETCONF_SPACE,
                     String::from_utf8_lossy(&xml)
                 )
                 .as_bytes(),
             )
             .await?;
-        let reply = transport.recevoir().await?;
-        verifier_rpc(&reply, &self.nom)?;
-        Ok(SessionAbonnee {
-            nom: self.nom,
-            capacites: self.capacites,
+        let reply = transport.receive().await?;
+        verify_rpc(&reply, &self.name)?;
+        Ok(SubscriberSession {
+            name: self.name,
+            capabilities: self.capabilities,
             transport: Some(transport),
-            limites: self.limites,
+            limits: self.limits,
             buffer: VecDeque::new(),
-            perdues: 0,
-            fermee: false,
+            lost_items: 0,
+            is_closed: false,
             id_rpc: id.saturating_add(1),
         })
     }
 
-    /// Démarre la lecture **sans** `<create-subscription>` : sert aux abonnements dynamiques
-    /// RFC 8639 (`abonnements`), qui s'établissent par RPC sur la session. Exige `:interleave`
-    /// sinon [`ErreurNotification::CapaciteAbsente`].
-    pub fn demarrer_lecture(mut self) -> Result<SessionAbonnee, ErreurNotification> {
-        if !self.capacites.interleave {
-            return Err(ErreurNotification::CapaciteAbsente {
-                capacite: "interleave".to_owned(),
+    /// Starts reading **without** `<create-subscription>`: used for RFC 8639
+    /// dynamic subscriptions (`subscriptions`), which are established
+    /// by RPC on the session. Requires `:interleave`, otherwise [`NotificationError::AbsentCapability`].
+    pub fn start_read(mut self) -> Result<SubscriberSession, NotificationError> {
+        if !self.capabilities.interleave {
+            return Err(NotificationError::AbsentCapability {
+                capability: "interleave".to_owned(),
             });
         }
-        Ok(SessionAbonnee {
-            nom: self.nom,
-            capacites: self.capacites,
+        Ok(SubscriberSession {
+            name: self.name,
+            capabilities: self.capabilities,
             transport: self.transport.take(),
-            limites: self.limites,
+            limits: self.limits,
             buffer: VecDeque::new(),
-            perdues: 0,
-            fermee: false,
+            lost_items: 0,
+            is_closed: false,
             id_rpc: self.id_rpc,
         })
     }
 
-    /// `<close-session>` puis fermeture du transport.
-    pub async fn fermer(self) -> Result<(), ErreurNotification> {
-        let mut t = self.transport.ok_or(ErreurNotification::SessionFermee)?;
+    /// `<close-session>` then closing of the transport.
+    pub async fn close(self) -> Result<(), NotificationError> {
+        let mut t = self.transport.ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
-        t.envoyer(
+        t.send(
             format!(
                 "<rpc xmlns=\"{}\" message-id=\"{id}\"><close-session/></rpc>",
-                crate::netconf_client::ESPACE_NETCONF
+                crate::netconf_client::NETCONF_SPACE
             )
             .as_bytes(),
         )
         .await?;
-        let r = t.recevoir().await?;
-        verifier_rpc(&r, "session")?;
-        t.fermer().await?;
+        let r = t.receive().await?;
+        verify_rpc(&r, "session")?;
+        t.close().await?;
         Ok(())
     }
 }
 
-/// Session dédiée en cours de lecture : une tâche de fond lit le transport sans jamais attendre
-/// le consommateur et range les événements dans une file bornée
-/// (`LimitesNotifications::capacite_file`).
+/// Dedicated session being read: a background task reads
+/// the transport without ever waiting for the consumer
+/// and stores events in a bounded queue (`NotificationLimits::capability_queue`).
 ///
-/// `Send`, pas `Sync` : un seul consommateur par session (le répartiteur [`FluxNotifications`]
-/// sert à en avoir plusieurs). Abandonner la valeur ferme la session (sans `<close-session>`).
-pub struct SessionAbonnee {
-    nom: String,
-    capacites: CapacitesNotification,
+/// `Send`, not `Sync`: a single consumer per session (the dispatcher [`NotificationsFlow`] is used
+/// to have several). Dropping the value closes the session (without `<close-session>`).
+pub struct SubscriberSession {
+    name: String,
+    capabilities: NotificationCapabilities,
     transport: Option<Box<dyn TransportNotification>>,
-    limites: LimitesNotifications,
-    buffer: VecDeque<EvenementNotification>,
-    perdues: u64,
-    fermee: bool,
+    limits: NotificationLimits,
+    buffer: VecDeque<NotificationEvent>,
+    lost_items: u64,
+    is_closed: bool,
     id_rpc: u64,
 }
 
-impl fmt::Debug for SessionAbonnee {
-    /// Nom et capacités seulement.
+impl fmt::Debug for SubscriberSession {
+    /// Name and capabilities only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionAbonnee")
-            .field("nom", &self.nom)
-            .field("capacites", &self.capacites)
+            .field("nom", &self.name)
+            .field("capacites", &self.capabilities)
             .finish_non_exhaustive()
     }
 }
 
-impl SessionAbonnee {
-    /// Nom de l'équipement.
-    pub fn nom(&self) -> &str {
-        &self.nom
+impl SubscriberSession {
+    /// Name of the device.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    /// Capacités de notification annoncées.
-    pub fn capacites(&self) -> CapacitesNotification {
-        self.capacites
+    /// Announced notification capabilities.
+    pub fn capabilities(&self) -> NotificationCapabilities {
+        self.capabilities
     }
 
-    /// Primitive de lecture imposée à WP712 : fixe `limite_octets` dans le décodeur de transport
-    /// avant de commencer la trame. Une trame excédentaire rend `NotificationTropGrande` dès le
-    /// dépassement, sans accumuler le reste. Le plafond est au plus 1 Mio pour les notifications
-    /// RFC 5277 et 16 Mio pour les messages YANG-Push. Le gNMI passe par Tonic et a son propre
-    /// plafond effectif de [`TAILLE_GNMI_RECUE_MAX_OCTETS`] (4 Mio, identique à J5). L'implémentation
-    /// doit déléguer au lecteur par morceaux du transport, jamais lire une trame complète puis la
-    /// contrôler.
-    pub async fn recevoir_message_borne(
+    /// Read primitive imposed on WP712: sets `limit_bytes` in the transport decoder before
+    /// starting the frame. An excess frame returns `NotificationTooBig` as soon as the limit is
+    /// exceeded, without accumulating the rest. The ceiling is at most 1 MiB for
+    /// RFC 5277 notifications and 16 MiB for YANG-Push messages. gNMI goes
+    /// through Tonic and has its own effective ceiling of [`GNMI_RECEIVED_SIZE_MAX_BYTES`] (4 MiB, identical
+    /// to J5). The implementation must delegate to the transport's chunked
+    /// reader, never read a complete frame and then check it.
+    pub async fn receive_bounded_message(
         &mut self,
-        limite_octets: usize,
-    ) -> Result<Vec<u8>, ErreurNotification> {
-        let max = limite_octets.min(16 * 1024 * 1024);
+        limit_bytes: usize,
+    ) -> Result<Vec<u8>, NotificationError> {
+        let max = limit_bytes.min(16 * 1024 * 1024);
         let t = self
             .transport
             .as_mut()
-            .ok_or(ErreurNotification::SessionFermee)?;
-        let msg = t.recevoir().await?;
+            .ok_or(NotificationError::ClosedSession)?;
+        let msg = t.receive().await?;
         if msg.len() > max {
-            return Err(ErreurNotification::NotificationTropGrande {
-                equipement: borner(&self.nom, 128),
-                limite: max,
+            return Err(NotificationError::NotificationTooBig {
+                device: cap(&self.name, 128),
+                limit: max,
             });
         }
         Ok(msg)
     }
 
-    /// Prochain événement, dans l'ordre d'arrivée. `None` quand la session est finie et que tous
-    /// les événements ont été lus (le dernier est alors `FinNotifications` ou `FluxInterrompu`).
-    pub async fn recevoir(&mut self) -> Option<EvenementNotification> {
+    /// Next event, in arrival order. `None` when the session is finished
+    /// and all events have been read (the last one is then `NotificationsEnd` or `InterruptedFlow`).
+    pub async fn receive(&mut self) -> Option<NotificationEvent> {
         if let Some(e) = self.buffer.pop_front() {
             return Some(e);
         }
-        if self.fermee {
+        if self.is_closed {
             return None;
         }
         loop {
             let result = self
-                .recevoir_message_borne(self.limites.taille_notification_max)
+                .receive_bounded_message(self.limits.max_notification_size)
                 .await;
             match result {
                 Err(e) => {
-                    self.fermee = true;
-                    return Some(EvenementNotification::FluxInterrompu {
-                        raison: borner(&e.to_string(), 128),
+                    self.is_closed = true;
+                    return Some(NotificationEvent::InterruptedFlow {
+                        reason: cap(&e.to_string(), 128),
                     });
                 }
                 Ok(bytes) => {
                     let s = String::from_utf8_lossy(&bytes);
                     if s.contains("<replayComplete") {
-                        return Some(EvenementNotification::RejeuTermine);
+                        return Some(NotificationEvent::ReplayTerminated);
                     }
                     if s.contains("<notificationComplete") {
-                        self.fermee = true;
-                        return Some(EvenementNotification::FinNotifications);
+                        self.is_closed = true;
+                        return Some(NotificationEvent::NotificationsEnd);
                     }
                     if s.contains("<rpc-reply") {
                         continue;
                     }
-                    match NotificationNetconf::analyser(
-                        &self.nom,
-                        FLUX_NETCONF,
+                    match NotificationNetconf::parse(
+                        &self.name,
+                        NETCONF_FLOW,
                         &bytes,
-                        &self.limites,
+                        &self.limits,
                     ) {
-                        Ok(n) => return Some(EvenementNotification::Notification(n)),
+                        Ok(n) => return Some(NotificationEvent::Notification(n)),
                         Err(e) => {
-                            return Some(EvenementNotification::NotificationRejetee { erreur: e });
+                            return Some(NotificationEvent::RejectedNotification { error: e });
                         }
                     }
                 }
@@ -1136,311 +1136,311 @@ impl SessionAbonnee {
         }
     }
 
-    /// Envoie une RPC sur la session abonnée (`contenu` : l'intérieur de `<rpc>`) et rend
-    /// l'intérieur de `<rpc-reply>`. Les notifications qui arrivent pendant l'attente vont dans
-    /// la file, dans l'ordre (`RFC5277-6.1-MUST-1` avec `:interleave`). Sans `:interleave`, la RPC
-    /// part quand même et le refus `resource-denied` de l'équipement est rendu
-    /// (`RFC5277-1.3-MUST-2`) ; la session reste abonnée.
-    pub async fn rpc(&mut self, contenu: &[u8]) -> Result<Vec<u8>, ErreurNotification> {
+    /// Sends an RPC on the subscribed session (`content`: the inside of `<rpc>`)
+    /// and returns the inside of `<rpc-reply>`. Notifications that arrive while
+    /// waiting go into the queue, in order (`RFC5277-6.1-MUST-1` with `:interleave`). Without
+    /// `:interleave`, the RPC is sent anyway and the device's refusal `resource-denied` is
+    /// returned (`RFC5277-1.3-MUST-2`); the session remains subscribed.
+    pub async fn rpc(&mut self, content: &[u8]) -> Result<Vec<u8>, NotificationError> {
         let t = self
             .transport
             .as_mut()
-            .ok_or(ErreurNotification::SessionFermee)?;
+            .ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
         self.id_rpc = self.id_rpc.saturating_add(1);
-        t.envoyer(
+        t.send(
             format!(
                 "<rpc xmlns=\"{}\" message-id=\"{id}\">{}</rpc>",
-                crate::netconf_client::ESPACE_NETCONF,
-                String::from_utf8_lossy(contenu)
+                crate::netconf_client::NETCONF_SPACE,
+                String::from_utf8_lossy(content)
             )
             .as_bytes(),
         )
         .await?;
         loop {
-            let msg = t.recevoir().await?;
+            let msg = t.receive().await?;
             if String::from_utf8_lossy(&msg).contains("<notification") {
-                match NotificationNetconf::analyser(&self.nom, FLUX_NETCONF, &msg, &self.limites) {
+                match NotificationNetconf::parse(&self.name, NETCONF_FLOW, &msg, &self.limits) {
                     Ok(n) => self
                         .buffer
-                        .push_back(EvenementNotification::Notification(n)),
+                        .push_back(NotificationEvent::Notification(n)),
                     Err(e) => self
                         .buffer
-                        .push_back(EvenementNotification::NotificationRejetee { erreur: e }),
+                        .push_back(NotificationEvent::RejectedNotification { error: e }),
                 }
                 continue;
             }
-            return verifier_rpc(&msg, &self.nom);
+            return verify_rpc(&msg, &self.name);
         }
     }
 
-    /// Nombre total de notifications perdues par débordement de la file depuis l'ouverture.
-    pub fn perdues(&self) -> u64 {
-        self.perdues
+    /// Total number of notifications lost through queue overflow since opening.
+    pub fn lost_items(&self) -> u64 {
+        self.lost_items
     }
 
-    /// `<close-session>` (toujours permis, même abonné : `RFC5277-1.3-MUST-1`), attente de
-    /// `<ok/>` au plus `DelaisTransport::reponse`, puis fermeture du transport.
-    pub async fn fermer(mut self) -> Result<(), ErreurNotification> {
+    /// `<close-session>` (always allowed, even when subscribed: `RFC5277-1.3-MUST-1`), wait
+    /// for `<ok/>` at most `TransportTimeouts::response`, then closing of the transport.
+    pub async fn close(mut self) -> Result<(), NotificationError> {
         let mut t = self
             .transport
             .take()
-            .ok_or(ErreurNotification::SessionFermee)?;
+            .ok_or(NotificationError::ClosedSession)?;
         let id = self.id_rpc;
-        t.envoyer(
+        t.send(
             format!(
                 "<rpc xmlns=\"{}\" message-id=\"{id}\"><close-session/></rpc>",
-                crate::netconf_client::ESPACE_NETCONF
+                crate::netconf_client::NETCONF_SPACE
             )
             .as_bytes(),
         )
         .await?;
-        let r = t.recevoir().await?;
-        verifier_rpc(&r, &self.nom)?;
-        t.fermer().await?;
+        let r = t.receive().await?;
+        verify_rpc(&r, &self.name)?;
+        t.close().await?;
         Ok(())
     }
 }
 
-/// Ouvre un transport NETCONF neuf vers un équipement : sert à la reconnexion de
-/// [`RecepteurDurable`]. Implémenté par `nos-devices` (inventaire, identifiants) et par les tests
-/// (simulateur).
+/// Opens a new NETCONF transport to a device: used for
+/// reconnection of [`DurableReceiver`]. Implemented by `nos-devices` (inventory,
+/// credentials) and by the tests (simulator).
 ///
 /// ```
-/// use nos_connect::notifications::OuvreurSession;
-/// fn exige<O: OuvreurSession>() {}
+/// use nos_connect::notifications::SessionOpener;
+/// fn requires<O: SessionOpener>() {}
 /// ```
-pub trait OuvreurSession: Send + Sync + 'static {
-    /// Flux du transport rendu.
-    type Flux: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+pub trait SessionOpener: Send + Sync + 'static {
+    /// Stream of the returned transport.
+    type Flow: AsyncRead + AsyncWrite + Unpin + Send + 'static;
 
-    /// Ouvre la connexion (TCP, SSH, vérification de clé d'hôte, authentification) sans `<hello>`.
-    fn ouvrir(
+    /// Opens the connection (TCP, SSH, host key verification, authentication) without `<hello>`.
+    fn open(
         &self,
-    ) -> impl Future<Output = Result<TransportNetconf<Self::Flux>, ErreurConnexion>> + Send;
+    ) -> impl Future<Output = Result<TransportNetconf<Self::Flow>, ConnectionError>> + Send;
 }
 
-/// Réglages de reconnexion de [`RecepteurDurable`] (attente exponentielle avec gigue).
+/// Reconnection settings of [`DurableReceiver`] (exponential backoff with jitter).
 ///
 /// ```
-/// use nos_connect::notifications::ReglagesReconnexion;
-/// let r = ReglagesReconnexion::par_defaut();
-/// assert!(r.attente_initiale < r.attente_max);
+/// use nos_connect::notifications::ReconnectionSettings;
+/// let r = ReconnectionSettings::by_default();
+/// assert!(r.waiting_initial < r.waiting_max);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReglagesReconnexion {
-    /// Première attente après une coupure (défaut 100 ms).
-    pub attente_initiale: Duration,
-    /// Attente maximale entre deux essais (défaut 10 s).
-    pub attente_max: Duration,
-    /// Facteur multiplicatif entre deux essais (défaut 2).
-    pub facteur: u32,
-    /// Essais consécutifs avant abandon ; `None` : jamais d'abandon (défaut `None`).
-    pub essais_max: Option<u32>,
+pub struct ReconnectionSettings {
+    /// First wait after a cut (default 100 ms).
+    pub waiting_initial: Duration,
+    /// Maximum wait between two attempts (default 10 s).
+    pub waiting_max: Duration,
+    /// Multiplicative factor between two attempts (default 2).
+    pub factor: u32,
+    /// Consecutive attempts before giving up; `None`: never give up (default `None`).
+    pub max_attempts: Option<u32>,
 }
 
-impl ReglagesReconnexion {
-    /// 100 ms, 10 s, facteur 2, sans abandon.
+impl ReconnectionSettings {
+    /// 100 ms, 10 s, factor 2, no give-up.
     ///
     /// ```
-    /// let r = nos_connect::notifications::ReglagesReconnexion::par_defaut();
-    /// assert_eq!(r.facteur, 2);
+    /// let r = nos_connect::notifications::ReconnectionSettings::by_default();
+    /// assert_eq!(r.factor, 2);
     /// ```
-    pub fn par_defaut() -> ReglagesReconnexion {
-        ReglagesReconnexion {
-            attente_initiale: Duration::from_millis(100),
-            attente_max: Duration::from_secs(10),
-            facteur: 2,
-            essais_max: None,
+    pub fn by_default() -> ReconnectionSettings {
+        ReconnectionSettings {
+            waiting_initial: Duration::from_millis(100),
+            waiting_max: Duration::from_secs(10),
+            factor: 2,
+            max_attempts: None,
         }
     }
 
-    /// Valide des délais non nuls, `attente_initiale <= attente_max <= 10 s`, un facteur de 2 à
-    /// 10 et un calcul exponentiel par `checked_mul` plafonné à `attente_max`.
-    pub fn verifier(&self) -> Result<(), ErreurNotification> {
-        if self.attente_initiale.is_zero()
-            || self.attente_max.is_zero()
-            || self.attente_initiale > self.attente_max
-            || self.attente_max > Duration::from_secs(10)
-            || !(2..=10).contains(&self.facteur)
-            || self.essais_max == Some(0)
+    /// Validates non-zero delays, `waiting_initial <= waiting_max <= 10 s`, a factor from 2 to 10
+    /// and an exponential calculation per `checked_mul` capped at `waiting_max`.
+    pub fn verify(&self) -> Result<(), NotificationError> {
+        if self.waiting_initial.is_zero()
+            || self.waiting_max.is_zero()
+            || self.waiting_initial > self.waiting_max
+            || self.waiting_max > Duration::from_secs(10)
+            || !(2..=10).contains(&self.factor)
+            || self.max_attempts == Some(0)
         {
-            return Err(ErreurNotification::LimitesInvalides);
+            return Err(NotificationError::InvalidLimits);
         }
         Ok(())
     }
 }
 
-/// Abonnement RFC 5277 qui survit aux coupures.
+/// RFC 5277 subscription that survives cuts.
 ///
-/// Après une coupure : [`EvenementNotification::FluxInterrompu`], attente, nouvelle session
-/// par [`OuvreurSession`], nouvelle demande avec `debut` = dernier `eventTime` reçu (si le flux
-/// permet le rejeu), puis [`EvenementNotification::FluxRepris`]. Livraison au moins une fois :
-/// aucun doublon n'est supprimé sur `(eventTime, contenu)`, car des notifications distinctes
-/// peuvent partager ces champs. Les traitements consommateurs sont idempotents. Un `stopTime`
-/// déjà passé termine sans reconnexion.
-pub struct RecepteurDurable {
-    nom: String,
-    ouvreur: Box<dyn OuvreurNotification>,
-    demande: DemandeAbonnement5277,
-    reconnexion: ReglagesReconnexion,
-    limites: LimitesNotifications,
-    session: Option<SessionAbonnee>,
-    dernier: Option<DateHeure>,
-    essais: u32,
-    coupe_vue: bool,
+/// After a cut: [`NotificationEvent::InterruptedFlow`], wait, new session through [`SessionOpener`], new request
+/// with `start` = last `eventTime` received (if the stream allows replay),
+/// then [`NotificationEvent::ResumedFlow`]. At-least-once delivery: no duplicate is removed on
+/// `(eventTime, content)`, because distinct notifications may share these fields.
+/// Consumer handling is idempotent. A `stopTime` already passed ends
+/// without reconnection.
+pub struct DurableReceiver {
+    name: String,
+    opener: Box<dyn NotificationOpener>,
+    request: SubscriptionRequest5277,
+    reconnection: ReconnectionSettings,
+    limits: NotificationLimits,
+    session: Option<SubscriberSession>,
+    last: Option<DateTime>,
+    attempts: u32,
+    cut_view: bool,
 }
 
-impl fmt::Debug for RecepteurDurable {
-    /// Nom seulement.
+impl fmt::Debug for DurableReceiver {
+    /// Name only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecepteurDurable")
-            .field("nom", &self.nom)
+            .field("nom", &self.name)
             .finish_non_exhaustive()
     }
 }
 
-impl RecepteurDurable {
-    /// Ouvre la première session, s'abonne, et démarre la tâche de fond. Une erreur de la
-    /// **première** ouverture est rendue (pas de reconnexion silencieuse au départ).
-    pub async fn demarrer<O: OuvreurSession>(
-        ouvreur: O,
-        demande: DemandeAbonnement5277,
-        reconnexion: ReglagesReconnexion,
-        limites: LimitesNotifications,
-    ) -> Result<RecepteurDurable, ErreurNotification> {
-        reconnexion.verifier()?;
-        demande.verifier()?;
-        let transport = ouvreur.ouvrir().await?;
-        let session = SessionNotifications::ouvrir(transport, limites).await?;
-        let nom = session.nom.clone();
-        let abonnee = session.abonner(demande.clone()).await?;
-        Ok(RecepteurDurable {
-            nom,
-            ouvreur: Box::new(ouvreur),
-            demande,
-            reconnexion,
-            limites,
-            session: Some(abonnee),
-            dernier: None,
-            essais: 0,
-            coupe_vue: false,
+impl DurableReceiver {
+    /// Opens the first session, subscribes, and starts the background task. An error
+    /// from the **first** open is returned (no silent reconnection at startup).
+    pub async fn start<O: SessionOpener>(
+        opener: O,
+        request: SubscriptionRequest5277,
+        reconnection: ReconnectionSettings,
+        limits: NotificationLimits,
+    ) -> Result<DurableReceiver, NotificationError> {
+        reconnection.verify()?;
+        request.verify()?;
+        let transport = opener.open().await?;
+        let session = SessionNotifications::open(transport, limits).await?;
+        let name = session.name.clone();
+        let subscribed = session.subscribe(request.clone()).await?;
+        Ok(DurableReceiver {
+            name,
+            opener: Box::new(opener),
+            request,
+            reconnection,
+            limits,
+            session: Some(subscribed),
+            last: None,
+            attempts: 0,
+            cut_view: false,
         })
     }
 
-    /// Prochain événement (même règle que [`SessionAbonnee::recevoir`]).
-    pub async fn recevoir(&mut self) -> Option<EvenementNotification> {
+    /// Next event (same rule as [`SubscriberSession::receive`]).
+    pub async fn receive(&mut self) -> Option<NotificationEvent> {
         loop {
             let result = match self.session.as_mut() {
-                Some(s) => s.recevoir().await,
+                Some(s) => s.receive().await,
                 None => return None,
             };
             if let Some(e) = result {
                 match &e {
-                    EvenementNotification::Notification(n) => {
-                        self.dernier = Some(n.heure_evenement)
+                    NotificationEvent::Notification(n) => {
+                        self.last = Some(n.event_time)
                     }
-                    EvenementNotification::FluxInterrompu { .. } => {
-                        self.coupe_vue = true;
+                    NotificationEvent::InterruptedFlow { .. } => {
+                        self.cut_view = true;
                         return Some(e);
                     }
                     _ => {}
                 }
                 return Some(e);
             }
-            self.essais = self.essais.saturating_add(1);
-            if self.reconnexion.essais_max.is_some_and(|m| self.essais > m) {
-                return Some(EvenementNotification::Abandonne {
-                    raison: "limite de tentatives atteinte".to_owned(),
+            self.attempts = self.attempts.saturating_add(1);
+            if self.reconnection.max_attempts.is_some_and(|m| self.attempts > m) {
+                return Some(NotificationEvent::Abandoned {
+                    reason: "limite de tentatives atteinte".to_owned(),
                 });
             }
             let mult = self
-                .reconnexion
-                .facteur
-                .saturating_pow(self.essais.saturating_sub(1));
+                .reconnection
+                .factor
+                .saturating_pow(self.attempts.saturating_sub(1));
             let delay = self
-                .reconnexion
-                .attente_initiale
+                .reconnection
+                .waiting_initial
                 .checked_mul(mult)
-                .unwrap_or(self.reconnexion.attente_max)
-                .min(self.reconnexion.attente_max);
+                .unwrap_or(self.reconnection.waiting_max)
+                .min(self.reconnection.waiting_max);
             tokio::time::sleep(delay).await;
-            let mut demand = self.demande.clone();
-            demand.debut = self.dernier;
-            let transport = match self.ouvreur.ouvrir_boxe().await {
+            let mut demand = self.request.clone();
+            demand.start = self.last;
+            let transport = match self.opener.open_box().await {
                 Ok(t) => t,
                 Err(e) => {
                     if self
-                        .reconnexion
-                        .essais_max
-                        .is_some_and(|m| self.essais >= m)
+                        .reconnection
+                        .max_attempts
+                        .is_some_and(|m| self.attempts >= m)
                     {
-                        return Some(EvenementNotification::Abandonne {
-                            raison: borner(&e.to_string(), 128),
+                        return Some(NotificationEvent::Abandoned {
+                            reason: cap(&e.to_string(), 128),
                         });
                     }
                     continue;
                 }
             };
             let session =
-                match SessionNotifications::ouvrir_transport(transport, self.limites).await {
+                match SessionNotifications::open_transport(transport, self.limits).await {
                     Ok(s) => s,
                     Err(e) => {
                         if self
-                            .reconnexion
-                            .essais_max
-                            .is_some_and(|m| self.essais >= m)
+                            .reconnection
+                            .max_attempts
+                            .is_some_and(|m| self.attempts >= m)
                         {
-                            return Some(EvenementNotification::Abandonne {
-                                raison: borner(&e.to_string(), 128),
+                            return Some(NotificationEvent::Abandoned {
+                                reason: cap(&e.to_string(), 128),
                             });
                         }
                         continue;
                     }
                 };
-            let mut demand = self.demande.clone();
-            demand.debut = self.dernier;
-            self.session = match session.abonner(demand).await {
+            let mut demand = self.request.clone();
+            demand.start = self.last;
+            self.session = match session.subscribe(demand).await {
                 Ok(s) => Some(s),
                 Err(e) => {
                     if self
-                        .reconnexion
-                        .essais_max
-                        .is_some_and(|m| self.essais >= m)
+                        .reconnection
+                        .max_attempts
+                        .is_some_and(|m| self.attempts >= m)
                     {
-                        return Some(EvenementNotification::Abandonne {
-                            raison: borner(&e.to_string(), 128),
+                        return Some(NotificationEvent::Abandoned {
+                            reason: cap(&e.to_string(), 128),
                         });
                     }
                     continue;
                 }
             };
-            if self.coupe_vue {
-                self.coupe_vue = false;
-                self.essais = 0;
-                return Some(EvenementNotification::FluxRepris { sans_trou: false });
+            if self.cut_view {
+                self.cut_view = false;
+                self.attempts = 0;
+                return Some(NotificationEvent::ResumedFlow { without_gap: false });
             }
         }
     }
 
-    /// Instant de la dernière notification remise, point de reprise du rejeu.
-    pub fn dernier_evenement(&self) -> Option<DateHeure> {
-        self.dernier
+    /// Instant of the last notification delivered, the resume point for replay.
+    pub fn last_event(&self) -> Option<DateTime> {
+        self.last
     }
 
-    /// Arrête la tâche de fond et ferme la session (`<close-session>`).
-    pub async fn arreter(mut self) -> Result<(), ErreurNotification> {
+    /// Stops the background task and closes the session (`<close-session>`).
+    pub async fn stop(mut self) -> Result<(), NotificationError> {
         if let Some(s) = self.session.take()
-            && !s.fermee
+            && !s.is_closed
         {
-            let _ = s.fermer().await;
+            let _ = s.close().await;
         }
         Ok(())
     }
 }
 
-/// Identité d'un consommateur **local** (tâche, session nord) : sert à refuser qu'un consommateur
-/// ferme ou modifie l'abonnement d'un autre.
+/// Identity of a **local** consumer (task, northbound session): used to
+/// refuse that one consumer closes or modifies another's subscription.
 ///
 /// ```
 /// use nos_connect::notifications::SessionId;
@@ -1449,386 +1449,386 @@ impl RecepteurDurable {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(pub u64);
 
-/// Identifiant d'un abonnement **local** (répartiteur, gestionnaire d'abonnements). Unique par
-/// répartiteur ou gestionnaire, jamais réutilisé pendant sa vie.
+/// Identifier of a **local** subscription (dispatcher, subscription manager).
+/// Unique per dispatcher or manager, never reused during its lifetime.
 ///
 /// ```
-/// use nos_connect::notifications::IdentifiantAbonnement;
-/// assert_eq!(IdentifiantAbonnement(7).0, 7);
+/// use nos_connect::notifications::SubscriptionIdentifier;
+/// assert_eq!(SubscriptionIdentifier(7).0, 7);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct IdentifiantAbonnement(pub u64);
+pub struct SubscriptionIdentifier(pub u64);
 
-/// Décide si un consommateur peut s'abonner à un flux du répartiteur. Sans contrôle installé,
-/// tout est permis (`RFC8639-2.1-MUST-1` : sans règle d'accès, le récepteur voit tout).
+/// Decides whether a consumer may subscribe to a dispatcher stream. Without an installed
+/// control, everything is allowed (`RFC8639-2.1-MUST-1`: without an access rule, the receiver sees everything).
 ///
 /// ```
-/// use nos_connect::notifications::{ControleAccesFlux, SessionId};
+/// use nos_connect::notifications::{FlowAccessControl, SessionId};
 /// struct ToutPermis;
-/// impl ControleAccesFlux for ToutPermis {
-///     fn peut_lire(&self, _session: SessionId, _flux: &str) -> bool { true }
+/// impl FlowAccessControl for ToutPermis {
+///     fn can_read(&self, _session: SessionId, _flow: &str) -> bool { true }
 /// }
 /// ```
-pub trait ControleAccesFlux: Send + Sync {
-    /// `true` si `session` peut lire le flux `flux`.
-    fn peut_lire(&self, session: SessionId, flux: &str) -> bool;
+pub trait FlowAccessControl: Send + Sync {
+    /// `true` if `session` may read stream `flow`.
+    fn can_read(&self, session: SessionId, flow: &str) -> bool;
 }
 
-/// Répartiteur local des notifications d'**un** équipement (ou d'un ensemble choisi par
-/// l'appelant) : plusieurs consommateurs par flux, une file bornée par consommateur, historique
-/// de rejeu borné par flux. `Send + Sync`, méthodes en `&self`.
+/// Local dispatcher of notifications of **one** device (or of a set chosen
+/// by the caller): several consumers per stream, a bounded queue per
+/// consumer, bounded replay history per stream. `Send + Sync`, methods in `&self`.
 ///
-/// Politique de débordement (fixe) : `publier` ne bloque jamais ; une file pleine fait compter
-/// la notification perdue **pour ce consommateur**, qui reçoit ensuite un
-/// [`EvenementNotification::PerteNotifications`] et passe à [`EtatAbonnement::Perdu`] jusqu'à
-/// sa lecture. Historique plein : la plus ancienne notification sort.
+/// Overflow policy (fixed): `publish` never blocks; a full queue
+/// makes the lost notification count **for this consumer**,
+/// who then receives a [`NotificationEvent::NotificationLoss`] and goes to [`SubscriptionState::Lost`] until it is read.
+/// Full history: the oldest notification leaves.
 ///
 /// ```no_run
-/// use nos_connect::notifications::{DemandeAbonnement5277, FluxNotifications, LimitesNotifications, SessionId};
-/// # async fn exemple() -> Result<(), nos_connect::erreurs::ErreurNotification> {
-/// let flux = FluxNotifications::nouveau(LimitesNotifications::par_defaut());
-/// flux.declarer_flux("NETCONF", true)?;
-/// let id = flux.abonner(DemandeAbonnement5277::defaut(), SessionId(1))?;
-/// let _evenement = flux.recevoir(id).await?;
-/// flux.fermer(id)?;
+/// use nos_connect::notifications::{SubscriptionRequest5277, NotificationsFlow, NotificationLimits, SessionId};
+/// # async fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+/// let flow = NotificationsFlow::new(NotificationLimits::by_default());
+/// flow.declare_flow("NETCONF", true)?;
+/// let id = flow.subscribe(SubscriptionRequest5277::default_value(), SessionId(1))?;
+/// let _evenement = flow.receive(id).await?;
+/// flow.close(id)?;
 /// # Ok(()) }
 /// ```
-pub struct FluxNotifications {
-    _limites: LimitesNotifications,
-    controle: Option<Arc<dyn ControleAccesFlux>>,
-    etat: Mutex<EtatFlux>,
+pub struct NotificationsFlow {
+    _limits: NotificationLimits,
+    control: Option<Arc<dyn FlowAccessControl>>,
+    state: Mutex<FlowState>,
 }
 
-struct EtatFlux {
-    flux: BTreeMap<String, (bool, VecDeque<NotificationNetconf>, usize, bool)>,
-    abonnes: BTreeMap<u64, AbonneLocal>,
-    prochain: u64,
+struct FlowState {
+    flow: BTreeMap<String, (bool, VecDeque<NotificationNetconf>, usize, bool)>,
+    subscribers: BTreeMap<u64, LocalSubscriber>,
+    next: u64,
 }
 
-struct AbonneLocal {
-    flux: String,
-    filtre: Option<Vec<u8>>,
-    file: VecDeque<EvenementNotification>,
-    octets: usize,
-    perdues: u64,
-    perte_en_attente: bool,
-    ferme: bool,
+struct LocalSubscriber {
+    flow: String,
+    filter: Option<Vec<u8>>,
+    file: VecDeque<NotificationEvent>,
+    bytes: usize,
+    lost_items: u64,
+    loss_pending: bool,
+    closed: bool,
     notify: Arc<tokio::sync::Notify>,
 }
 
-impl fmt::Debug for FluxNotifications {
-    /// Bornes seulement.
+impl fmt::Debug for NotificationsFlow {
+    /// Bounds only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FluxNotifications")
-            .field("limites", &self._limites)
+            .field("limites", &self._limits)
             .finish_non_exhaustive()
     }
 }
 
-impl FluxNotifications {
-    /// Répartiteur vide, sans flux déclaré, sans contrôle d'accès.
-    pub fn nouveau(limites: LimitesNotifications) -> FluxNotifications {
-        FluxNotifications {
-            _limites: limites,
-            controle: None,
-            etat: Mutex::new(EtatFlux {
-                flux: BTreeMap::new(),
-                abonnes: BTreeMap::new(),
-                prochain: 1,
+impl NotificationsFlow {
+    /// Empty dispatcher, no declared stream, no access control.
+    pub fn new(limits: NotificationLimits) -> NotificationsFlow {
+        NotificationsFlow {
+            _limits: limits,
+            control: None,
+            state: Mutex::new(FlowState {
+                flow: BTreeMap::new(),
+                subscribers: BTreeMap::new(),
+                next: 1,
             }),
         }
     }
 
-    /// Installe un contrôle d'accès (appelé avant toute publication).
-    pub fn avec_controle(
+    /// Installs an access control (called before any publication).
+    pub fn with_control(
         self,
-        controle: std::sync::Arc<dyn ControleAccesFlux>,
-    ) -> FluxNotifications {
-        FluxNotifications {
-            _limites: self._limites,
-            controle: Some(controle),
-            etat: self.etat,
+        control: std::sync::Arc<dyn FlowAccessControl>,
+    ) -> NotificationsFlow {
+        NotificationsFlow {
+            _limits: self._limits,
+            control: Some(control),
+            state: self.state,
         }
     }
 
-    /// Déclare un flux ; `rejeu` : garder un historique (`historique_max`). Redéclarer un flux
-    /// existant est sans effet.
+    /// Declares a stream; `replay`: keep a history (`history_max`).
+    /// Redeclaring an existing stream has no effect.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurNotification::DemandeInvalide`] (nom vide ou trop long),
-    /// [`ErreurNotification::LimiteAtteinte`] (`flux_max`).
-    pub fn declarer_flux(&self, nom: &str, rejeu: bool) -> Result<(), ErreurNotification> {
-        self._limites.verifier()?;
-        if nom.is_empty() || nom.len() > LONGUEUR_NOM_FLUX_MAX {
-            return Err(ErreurNotification::DemandeInvalide {
-                raison: "nom de flux vide ou trop long".to_owned(),
+    /// [`NotificationError::InvalidRequest`] (empty or too-long
+    /// name), [`NotificationError::LimitReached`] (`flow_max`).
+    pub fn declare_flow(&self, name: &str, replay: bool) -> Result<(), NotificationError> {
+        self._limits.verify()?;
+        if name.is_empty() || name.len() > FLOW_NAME_LENGTH_MAX {
+            return Err(NotificationError::InvalidRequest {
+                reason: "nom de flux vide ou trop long".to_owned(),
             });
         }
         let mut s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
-        if s.flux.contains_key(nom) {
+            .map_err(|_| NotificationError::ClosedSession)?;
+        if s.flow.contains_key(name) {
             return Ok(());
         }
-        if s.flux.len() >= self._limites.flux_max {
-            return Err(ErreurNotification::LimiteAtteinte {
-                quoi: "flux".to_owned(),
-                limite: self._limites.flux_max,
+        if s.flow.len() >= self._limits.flow_max {
+            return Err(NotificationError::LimitReached {
+                what: "flux".to_owned(),
+                limit: self._limits.flow_max,
             });
         }
-        s.flux
-            .insert(nom.to_owned(), (rejeu, VecDeque::new(), 0, false));
+        s.flow
+            .insert(name.to_owned(), (replay, VecDeque::new(), 0, false));
         Ok(())
     }
 
-    /// Abonne un consommateur. Le flux est `demande.flux` (défaut `NETCONF`). Avec `debut`, les
-    /// notifications de l'historique depuis `debut` sont mises dans la file d'abord, suivies de
-    /// [`EvenementNotification::RejeuTermine`]. Le filtre de la demande est appliqué à chaque
-    /// notification (sous-arbre : correspondance d'élément ; XPath : refusé en
-    /// `DemandeInvalide` dans ce répartiteur).
+    /// Subscribes a consumer. The stream is `request.flow` (default `NETCONF`).
+    /// With `start`, notifications from the history since `start` are put
+    /// in the queue first, followed by [`NotificationEvent::ReplayTerminated`]. The request's filter
+    /// is applied to each notification (subtree: element match;
+    /// XPath: refused with `InvalidRequest` in this dispatcher).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `FluxInconnu`, `AccesRefuse`, `LimiteAtteinte` (`abonnes_max`), `RejeuNonDisponible`,
-    /// `DemandeInvalide`.
-    pub fn abonner(
+    /// `UnknownFlow`, `AccessDenied`, `LimitReached` (`max_subscribers`), `ReplayUnavailable`,
+    /// `InvalidRequest`.
+    pub fn subscribe(
         &self,
-        demande: DemandeAbonnement5277,
+        request: SubscriptionRequest5277,
         session: SessionId,
-    ) -> Result<IdentifiantAbonnement, ErreurNotification> {
-        demande.verifier()?;
-        if matches!(demande.filtre, Some(Filtre::XPath(_))) {
-            return Err(ErreurNotification::DemandeInvalide {
-                raison: "XPath non pris en charge par le répartiteur local".to_owned(),
+    ) -> Result<SubscriptionIdentifier, NotificationError> {
+        request.verify()?;
+        if matches!(request.filter, Some(Filter::XPath(_))) {
+            return Err(NotificationError::InvalidRequest {
+                reason: "XPath non pris en charge par le répartiteur local".to_owned(),
             });
         }
-        let flux = demande.flux.unwrap_or_else(|| FLUX_NETCONF.to_owned());
+        let flow = request.flow.unwrap_or_else(|| NETCONF_FLOW.to_owned());
         let mut s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
-        let Some((rejeu, hist, _, evince)) = s.flux.get(&flux) else {
-            return Err(ErreurNotification::FluxInconnu { flux });
+            .map_err(|_| NotificationError::ClosedSession)?;
+        let Some((replay, history, _, evince)) = s.flow.get(&flow) else {
+            return Err(NotificationError::UnknownFlow { flow });
         };
-        if let Some(ctrl) = &self.controle
-            && !ctrl.peut_lire(session, &flux)
+        if let Some(ctrl) = &self.control
+            && !ctrl.can_read(session, &flow)
         {
-            return Err(ErreurNotification::AccesRefuse {
-                flux,
-                raison: "règle d'accès".to_owned(),
+            return Err(NotificationError::AccessDenied {
+                flow,
+                reason: "règle d'accès".to_owned(),
             });
         }
-        if s.abonnes.len() >= self._limites.abonnes_max {
-            return Err(ErreurNotification::LimiteAtteinte {
-                quoi: "abonnés".to_owned(),
-                limite: self._limites.abonnes_max,
+        if s.subscribers.len() >= self._limits.max_subscribers {
+            return Err(NotificationError::LimitReached {
+                what: "abonnés".to_owned(),
+                limit: self._limits.max_subscribers,
             });
         }
         let mut file = VecDeque::new();
-        let mut octets = 0usize;
-        if let Some(debut) = demande.debut {
-            if !*rejeu || (*evince && hist.front().is_some_and(|n| debut < n.heure_evenement)) {
-                return Err(ErreurNotification::RejeuNonDisponible { flux });
+        let mut bytes = 0usize;
+        if let Some(start) = request.start {
+            if !*replay || (*evince && history.front().is_some_and(|n| start < n.event_time)) {
+                return Err(NotificationError::ReplayUnavailable { flow });
             }
-            for n in hist.iter().filter(|n| n.heure_evenement >= debut) {
-                let size = n.contenu.len();
-                if file.len() >= self._limites.capacite_file
-                    || octets.saturating_add(size) > self._limites.octets_file_max
+            for n in history.iter().filter(|n| n.event_time >= start) {
+                let size = n.content.len();
+                if file.len() >= self._limits.capability_queue
+                    || bytes.saturating_add(size) > self._limits.queue_max_bytes
                 {
-                    return Err(ErreurNotification::LimiteAtteinte {
-                        quoi: "file de rejeu".to_owned(),
-                        limite: self._limites.capacite_file,
+                    return Err(NotificationError::LimitReached {
+                        what: "file de rejeu".to_owned(),
+                        limit: self._limits.capability_queue,
                     });
                 }
-                octets += size;
-                file.push_back(EvenementNotification::Notification(n.clone()));
+                bytes += size;
+                file.push_back(NotificationEvent::Notification(n.clone()));
             }
-            file.push_back(EvenementNotification::RejeuTermine);
+            file.push_back(NotificationEvent::ReplayTerminated);
         }
-        let id = s.prochain;
-        s.prochain = s.prochain.saturating_add(1);
-        s.abonnes.insert(
+        let id = s.next;
+        s.next = s.next.saturating_add(1);
+        s.subscribers.insert(
             id,
-            AbonneLocal {
-                flux: flux.clone(),
-                filtre: match demande.filtre {
-                    Some(Filtre::SousArbre(x)) => Some(x),
+            LocalSubscriber {
+                flow: flow.clone(),
+                filter: match request.filter {
+                    Some(Filter::Subtree(x)) => Some(x),
                     _ => None,
                 },
                 file,
-                octets,
-                perdues: 0,
-                perte_en_attente: false,
-                ferme: false,
+                bytes,
+                lost_items: 0,
+                loss_pending: false,
+                closed: false,
                 notify: Arc::new(tokio::sync::Notify::new()),
             },
         );
-        Ok(IdentifiantAbonnement(id))
+        Ok(SubscriptionIdentifier(id))
     }
 
-    /// Publie une notification sur `notification.flux` : historique (si rejeu), puis file de
-    /// chaque abonné dont le filtre correspond. Rend le nombre d'abonnés qui l'ont reçue.
+    /// Publishes a notification on `notification.flow`: history (if replay), then queue of each subscriber
+    /// whose filter matches. Returns the number of subscribers who received it.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `FluxInconnu` ; `TamponPlein` si au moins un abonné correspond et que **toutes** leurs
-    /// files sont pleines (la notification reste dans l'historique) ; `Encodage` si `contenu` est
-    /// vide ou dépasse `taille_notification_max`.
-    pub fn publier(&self, notification: NotificationNetconf) -> Result<usize, ErreurNotification> {
-        if notification.contenu.is_empty()
-            || notification.contenu.len() > self._limites.taille_notification_max
+    /// `UnknownFlow`; `FullBuffer` if at least one subscriber matches and **all**
+    /// their queues are full (the notification remains in the
+    /// history); `Encoding` if `content` is empty or exceeds `max_notification_size`.
+    pub fn publish(&self, notification: NotificationNetconf) -> Result<usize, NotificationError> {
+        if notification.content.is_empty()
+            || notification.content.len() > self._limits.max_notification_size
         {
-            return Err(ErreurNotification::Encodage {
-                raison: "contenu vide ou supérieur à la borne".to_owned(),
+            return Err(NotificationError::Encoding {
+                reason: "contenu vide ou supérieur à la borne".to_owned(),
             });
         }
         let mut s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
-        let Some((rejeu, hist, octets, evince)) = s.flux.get_mut(&notification.flux) else {
-            return Err(ErreurNotification::FluxInconnu {
-                flux: notification.flux.clone(),
+            .map_err(|_| NotificationError::ClosedSession)?;
+        let Some((replay, history, bytes, evince)) = s.flow.get_mut(&notification.flow) else {
+            return Err(NotificationError::UnknownFlow {
+                flow: notification.flow.clone(),
             });
         };
-        if *rejeu && self._limites.historique_max > 0 {
-            let size = notification.contenu.len();
-            while hist.len() >= self._limites.historique_max
-                || octets.saturating_add(size) > self._limites.octets_historique_max
+        if *replay && self._limits.history_max > 0 {
+            let size = notification.content.len();
+            while history.len() >= self._limits.history_max
+                || bytes.saturating_add(size) > self._limits.history_max_bytes
             {
-                if let Some(v) = hist.pop_front() {
-                    *octets = octets.saturating_sub(v.contenu.len());
+                if let Some(v) = history.pop_front() {
+                    *bytes = bytes.saturating_sub(v.content.len());
                     *evince = true;
                 } else {
                     break;
                 }
             }
-            if size <= self._limites.octets_historique_max {
-                hist.push_back(notification.clone());
-                *octets = octets.saturating_add(size);
+            if size <= self._limits.history_max_bytes {
+                history.push_back(notification.clone());
+                *bytes = bytes.saturating_add(size);
             }
         }
         let ids = s
-            .abonnes
+            .subscribers
             .iter()
-            .filter(|(_, a)| a.flux == notification.flux)
+            .filter(|(_, a)| a.flow == notification.flow)
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         let mut delivered = 0;
         let mut matching = 0;
         for id in ids {
-            if let Some(a) = s.abonnes.get_mut(&id) {
-                if a.filtre.as_ref().is_some_and(|f| {
-                    !String::from_utf8_lossy(&notification.contenu)
+            if let Some(a) = s.subscribers.get_mut(&id) {
+                if a.filter.as_ref().is_some_and(|f| {
+                    !String::from_utf8_lossy(&notification.content)
                         .contains(String::from_utf8_lossy(f).trim_matches(char::is_whitespace))
                 }) {
                     continue;
                 }
                 matching += 1;
-                let sz = notification.contenu.len();
-                if a.file.len() >= self._limites.capacite_file
-                    || a.octets.saturating_add(sz) > self._limites.octets_file_max
+                let sz = notification.content.len();
+                if a.file.len() >= self._limits.capability_queue
+                    || a.bytes.saturating_add(sz) > self._limits.queue_max_bytes
                 {
-                    a.perdues = a.perdues.saturating_add(1);
-                    a.perte_en_attente = true;
+                    a.lost_items = a.lost_items.saturating_add(1);
+                    a.loss_pending = true;
                     continue;
                 }
-                if a.perte_en_attente {
-                    a.file.push_back(EvenementNotification::PerteNotifications {
-                        perdues: a.perdues,
+                if a.loss_pending {
+                    a.file.push_back(NotificationEvent::NotificationLoss {
+                        lost_items: a.lost_items,
                     });
-                    a.perte_en_attente = false;
-                    a.perdues = 0;
+                    a.loss_pending = false;
+                    a.lost_items = 0;
                 }
-                a.octets = a.octets.saturating_add(sz);
+                a.bytes = a.bytes.saturating_add(sz);
                 a.file
-                    .push_back(EvenementNotification::Notification(notification.clone()));
+                    .push_back(NotificationEvent::Notification(notification.clone()));
                 a.notify.notify_one();
                 delivered += 1;
             }
         }
         if matching > 0 && delivered == 0 {
-            return Err(ErreurNotification::TamponPlein {
-                flux: notification.flux,
+            return Err(NotificationError::FullBuffer {
+                flow: notification.flow,
             });
         }
         Ok(delivered)
     }
 
-    /// Notifications de l'historique du flux de l'abonnement, d'`eventTime` supérieur ou égal à
-    /// `depuis`, dans l'ordre de publication.
+    /// Notifications from the subscription's stream history, of
+    /// `eventTime` greater than or equal to `since`, in publication order.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `AbonnementInconnu` ; `RejeuNonDisponible` si le flux n'a pas de rejeu ou si `depuis` est
-    /// antérieur à la plus ancienne notification gardée **et** que des notifications sont déjà
-    /// sorties de l'historique (trou possible).
-    pub fn rejouer(
+    /// `UnknownSubscription`; `ReplayUnavailable` if the stream has no replay or if `since` is earlier
+    /// than the oldest kept notification **and** notifications
+    /// have already left the history (possible gap).
+    pub fn replay(
         &self,
-        id: IdentifiantAbonnement,
-        depuis: DateHeure,
-    ) -> Result<Vec<NotificationNetconf>, ErreurNotification> {
+        id: SubscriptionIdentifier,
+        since: DateTime,
+    ) -> Result<Vec<NotificationNetconf>, NotificationError> {
         let s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
+            .map_err(|_| NotificationError::ClosedSession)?;
         let a = s
-            .abonnes
+            .subscribers
             .get(&id.0)
-            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
-        let (rejeu, hist, _, evince) =
-            s.flux
-                .get(&a.flux)
-                .ok_or_else(|| ErreurNotification::FluxInconnu {
-                    flux: a.flux.clone(),
+            .ok_or(NotificationError::UnknownSubscription { id: id.0 })?;
+        let (replay, history, _, evince) =
+            s.flow
+                .get(&a.flow)
+                .ok_or_else(|| NotificationError::UnknownFlow {
+                    flow: a.flow.clone(),
                 })?;
-        if !*rejeu || (*evince && hist.front().is_some_and(|n| depuis < n.heure_evenement)) {
-            return Err(ErreurNotification::RejeuNonDisponible {
-                flux: a.flux.clone(),
+        if !*replay || (*evince && history.front().is_some_and(|n| since < n.event_time)) {
+            return Err(NotificationError::ReplayUnavailable {
+                flow: a.flow.clone(),
             });
         }
-        Ok(hist
+        Ok(history
             .iter()
-            .filter(|n| n.heure_evenement >= depuis)
+            .filter(|n| n.event_time >= since)
             .cloned()
             .collect())
     }
 
-    /// Prochain événement de l'abonnement (attend s'il n'y en a pas).
+    /// Next event of the subscription (waits if there is none).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `AbonnementInconnu` ; `SessionFermee` si l'abonnement a été fermé pendant l'attente.
-    pub async fn recevoir(
+    /// `UnknownSubscription`; `ClosedSession` if the subscription was closed while waiting.
+    pub async fn receive(
         &self,
-        id: IdentifiantAbonnement,
-    ) -> Result<EvenementNotification, ErreurNotification> {
+        id: SubscriptionIdentifier,
+    ) -> Result<NotificationEvent, NotificationError> {
         loop {
             let notify = {
                 let mut s = self
-                    .etat
+                    .state
                     .lock()
-                    .map_err(|_| ErreurNotification::SessionFermee)?;
+                    .map_err(|_| NotificationError::ClosedSession)?;
                 let a = s
-                    .abonnes
+                    .subscribers
                     .get_mut(&id.0)
-                    .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
+                    .ok_or(NotificationError::UnknownSubscription { id: id.0 })?;
                 if let Some(e) = a.file.pop_front() {
-                    if let EvenementNotification::Notification(n) = &e {
-                        a.octets = a.octets.saturating_sub(n.contenu.len());
+                    if let NotificationEvent::Notification(n) = &e {
+                        a.bytes = a.bytes.saturating_sub(n.content.len());
                     }
                     return Ok(e);
                 }
-                if a.perte_en_attente {
-                    let perdues = a.perdues;
-                    a.perte_en_attente = false;
-                    a.perdues = 0;
-                    return Ok(EvenementNotification::PerteNotifications { perdues });
+                if a.loss_pending {
+                    let lost_items = a.lost_items;
+                    a.loss_pending = false;
+                    a.lost_items = 0;
+                    return Ok(NotificationEvent::NotificationLoss { lost_items });
                 }
-                if a.ferme {
-                    return Err(ErreurNotification::SessionFermee);
+                if a.closed {
+                    return Err(NotificationError::ClosedSession);
                 }
                 a.notify.clone()
             };
@@ -1836,44 +1836,44 @@ impl FluxNotifications {
         }
     }
 
-    /// État de l'abonnement.
-    pub fn etat(&self, id: IdentifiantAbonnement) -> Result<EtatAbonnement, ErreurNotification> {
+    /// State of the subscription.
+    pub fn state(&self, id: SubscriptionIdentifier) -> Result<SubscriptionState, NotificationError> {
         let s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
+            .map_err(|_| NotificationError::ClosedSession)?;
         let a = s
-            .abonnes
+            .subscribers
             .get(&id.0)
-            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
-        Ok(if a.perte_en_attente {
-            EtatAbonnement::Perdu
+            .ok_or(NotificationError::UnknownSubscription { id: id.0 })?;
+        Ok(if a.loss_pending {
+            SubscriptionState::Lost
         } else {
-            EtatAbonnement::Actif
+            SubscriptionState::Active
         })
     }
 
-    /// Ferme l'abonnement et libère sa file.
+    /// Closes the subscription and frees its queue.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// `AbonnementInconnu`.
-    pub fn fermer(&self, id: IdentifiantAbonnement) -> Result<(), ErreurNotification> {
+    /// `UnknownSubscription`.
+    pub fn close(&self, id: SubscriptionIdentifier) -> Result<(), NotificationError> {
         let mut s = self
-            .etat
+            .state
             .lock()
-            .map_err(|_| ErreurNotification::SessionFermee)?;
+            .map_err(|_| NotificationError::ClosedSession)?;
         let mut a = s
-            .abonnes
+            .subscribers
             .remove(&id.0)
-            .ok_or(ErreurNotification::AbonnementInconnu { id: id.0 })?;
-        a.ferme = true;
+            .ok_or(NotificationError::UnknownSubscription { id: id.0 })?;
+        a.closed = true;
         a.notify.notify_waiters();
         Ok(())
     }
 }
 
-fn borner(s: &str, max: usize) -> String {
+fn cap(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
@@ -1885,9 +1885,9 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn analyser_date(s: &str) -> Result<DateHeure, ErreurNotification> {
-    let err = || ErreurNotification::DateInvalide {
-        texte: borner(
+fn parse_date(s: &str) -> Result<DateTime, NotificationError> {
+    let err = || NotificationError::InvalidDate {
+        text: cap(
             &s.chars().filter(|c| !c.is_control()).collect::<String>(),
             64,
         ),
@@ -1975,7 +1975,7 @@ fn analyser_date(s: &str) -> Result<DateHeure, ErreurNotification> {
     let secs = i128::from(days) * 86400 + i128::from(hh * 3600 + mm * 60 + ss - offset);
     let total = secs * 1_000_000_000 + i128::from(frac);
     let nanos = i64::try_from(total).map_err(|_| err())?;
-    Ok(DateHeure::depuis_nanos(nanos))
+    Ok(DateTime::from_nanos(nanos))
 }
 
 fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
@@ -2001,7 +2001,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
-fn racine_payload(bytes: &[u8]) -> Option<(Option<String>, String)> {
+fn root_payload(bytes: &[u8]) -> Option<(Option<String>, String)> {
     let mut r = Reader::from_reader(bytes);
     loop {
         match r.read_event().ok()? {
@@ -2033,7 +2033,7 @@ fn xml_escape_decode(s: &str) -> String {
         .map(|v| v.into_owned())
         .unwrap_or_else(|_| String::new())
 }
-fn verifier_rpc(xml: &[u8], equipement: &str) -> Result<Vec<u8>, ErreurNotification> {
+fn verify_rpc(xml: &[u8], device: &str) -> Result<Vec<u8>, NotificationError> {
     let text = String::from_utf8_lossy(xml);
     if text.contains("<rpc-error") {
         let mut errs = Vec::new();
@@ -2050,32 +2050,32 @@ fn verifier_rpc(xml: &[u8], equipement: &str) -> Result<Vec<u8>, ErreurNotificat
             let sev = value("error-severity");
             let ty = value("error-type");
             if !tag.is_empty() {
-                errs.push(ErreurRpc {
-                    type_erreur: TypeErreurRpc::depuis_texte(&ty),
-                    etiquette: EtiquetteRpc::depuis_texte(&tag),
-                    severite: if sev == "warning" {
-                        SeveriteRpc::Warning
+                errs.push(RpcError {
+                    error_type: RpcErrorType::from_text(&ty),
+                    label: RpcLabel::from_text(&tag),
+                    severity: if sev == "warning" {
+                        RpcSeverity::Warning
                     } else {
-                        SeveriteRpc::Error
+                        RpcSeverity::Error
                     },
-                    etiquette_app: None,
-                    chemin: None,
+                    label_app: None,
+                    path: None,
                     message: tag_text(one, "error-message"),
                     info: Vec::new(),
                 });
             }
             rest = &rest[end..];
         }
-        return Err(ErreurNotification::Connexion(ErreurConnexion::Rpc {
-            equipement: borner(equipement, 128),
-            erreurs: errs,
+        return Err(NotificationError::Connection(ConnectionError::Rpc {
+            device: cap(device, 128),
+            errors: errs,
         }));
     }
     if text.contains("<ok") || text.contains("<rpc-reply") {
         Ok(xml.to_vec())
     } else {
-        Err(ErreurNotification::Connexion(
-            ErreurConnexion::SessionFermee,
+        Err(NotificationError::Connection(
+            ConnectionError::ClosedSession,
         ))
     }
 }
@@ -2085,128 +2085,128 @@ mod tests {
     use super::*;
 
     #[test]
-    fn date_event_time_invalide_ou_absent_est_rejetee() {
-        assert!(DateHeure::analyser("2026-02-30T12:00:00Z").is_err());
+    fn date_event_time_invalid_or_missing_is_rejected() {
+        assert!(DateTime::parse("2026-02-30T12:00:00Z").is_err());
         let xml=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><lien/></notification>";
         assert!(
-            NotificationNetconf::analyser(
+            NotificationNetconf::parse(
                 "pe1",
-                FLUX_NETCONF,
+                NETCONF_FLOW,
                 xml,
-                &LimitesNotifications::par_defaut()
+                &NotificationLimits::by_default()
             )
             .is_err()
         );
     }
 
     #[tokio::test]
-    async fn rejeu_conserve_deux_notifications_identiques() {
-        let flux = FluxNotifications::nouveau(LimitesNotifications::par_defaut());
-        assert!(flux.declarer_flux(FLUX_NETCONF, true).is_ok());
+    async fn replay_keeps_two_identical_notifications() {
+        let flow = NotificationsFlow::new(NotificationLimits::by_default());
+        assert!(flow.declare_flow(NETCONF_FLOW, true).is_ok());
         let n = NotificationNetconf {
-            equipement: "pe1".to_owned(),
-            flux: FLUX_NETCONF.to_owned(),
-            heure_evenement: DateHeure::depuis_nanos(1),
-            espace_noms: None,
-            nom: "x".to_owned(),
-            contenu: b"<x/>".to_vec(),
+            device: "pe1".to_owned(),
+            flow: NETCONF_FLOW.to_owned(),
+            event_time: DateTime::from_nanos(1),
+            namespace_names: None,
+            name: "x".to_owned(),
+            content: b"<x/>".to_vec(),
         };
-        assert!(flux.publier(n.clone()).is_ok());
-        assert!(flux.publier(n).is_ok());
-        let id = flux.abonner(
-            DemandeAbonnement5277 {
-                debut: Some(DateHeure::depuis_nanos(0)),
+        assert!(flow.publish(n.clone()).is_ok());
+        assert!(flow.publish(n).is_ok());
+        let id = flow.subscribe(
+            SubscriptionRequest5277 {
+                start: Some(DateTime::from_nanos(0)),
                 ..Default::default()
             },
             SessionId(1),
         );
         assert!(id.is_ok());
         if let Ok(id) = id {
-            let first = flux.recevoir(id).await;
-            let second = flux.recevoir(id).await;
+            let first = flow.receive(id).await;
+            let second = flow.receive(id).await;
             assert!(matches!(
                 (first, second),
                 (
-                    Ok(EvenementNotification::Notification(_)),
-                    Ok(EvenementNotification::Notification(_))
+                    Ok(NotificationEvent::Notification(_)),
+                    Ok(NotificationEvent::Notification(_))
                 )
             ));
         }
     }
 
     #[test]
-    fn date_utc_fraction_decalage_et_display_sont_reciproques() {
-        let d = DateHeure::analyser("2026-11-14T12:30:45.1234567899+02:00");
+    fn date_utc_fraction_offset_and_display_reciprocal() {
+        let d = DateTime::parse("2026-11-14T12:30:45.1234567899+02:00");
         assert_eq!(
             d.map(|v| v.to_string()).as_deref(),
             Ok("2026-11-14T10:30:45.123456789Z")
         );
-        assert!(DateHeure::analyser("2026-11-14T12:30:45").is_err());
+        assert!(DateTime::parse("2026-11-14T12:30:45").is_err());
     }
 
     #[test]
-    fn bornes_et_reconnexion_refusent_les_reglages_hors_contrat() {
-        let mut limites = LimitesNotifications::par_defaut();
-        limites.capacite_file = 4097;
+    fn bounds_and_reconnection_refuse_settings_outside_contract() {
+        let mut limits = NotificationLimits::by_default();
+        limits.capability_queue = 4097;
         assert_eq!(
-            limites.verifier(),
-            Err(ErreurNotification::LimitesInvalides)
+            limits.verify(),
+            Err(NotificationError::InvalidLimits)
         );
-        let mut r = ReglagesReconnexion::par_defaut();
-        r.attente_max = Duration::from_secs(11);
-        assert_eq!(r.verifier(), Err(ErreurNotification::LimitesInvalides));
-        assert!(ReglagesReconnexion::par_defaut().verifier().is_ok());
+        let mut r = ReconnectionSettings::by_default();
+        r.waiting_max = Duration::from_secs(11);
+        assert_eq!(r.verify(), Err(NotificationError::InvalidLimits));
+        assert!(ReconnectionSettings::by_default().verify().is_ok());
     }
 
     #[test]
-    fn demande_echappe_les_valeurs_et_refuse_un_nom_de_flux_trop_long() {
-        let mut d = DemandeAbonnement5277 {
-            flux: Some("alarme&<\"".to_owned()),
+    fn request_escaped_values_and_refuses_flow_name_too_long() {
+        let mut d = SubscriptionRequest5277 {
+            flow: Some("alarme&<\"".to_owned()),
             ..Default::default()
         };
         assert!(
-            String::from_utf8(d.vers_xml().unwrap_or_default())
+            String::from_utf8(d.to_xml().unwrap_or_default())
                 .is_ok_and(|x| x.contains("alarme&amp;&lt;&quot;"))
         );
-        d.flux = Some("x".repeat(LONGUEUR_NOM_FLUX_MAX + 1));
+        d.flow = Some("x".repeat(FLOW_NAME_LENGTH_MAX + 1));
         assert!(matches!(
-            d.verifier(),
-            Err(ErreurNotification::DemandeInvalide { .. })
+            d.verify(),
+            Err(NotificationError::InvalidRequest { .. })
         ));
     }
 
     #[test]
-    fn controle_acces_et_flux_invalide_sont_refuses() {
-        struct Refus;
-        impl ControleAccesFlux for Refus {
-            fn peut_lire(&self, _: SessionId, _: &str) -> bool {
+    fn control_access_and_invalid_flow_are_refused() {
+        struct Denial;
+        impl FlowAccessControl for Denial {
+            fn can_read(&self, _: SessionId, _: &str) -> bool {
                 false
             }
         }
-        let flux = FluxNotifications::nouveau(LimitesNotifications::par_defaut())
-            .avec_controle(Arc::new(Refus));
+        let flow = NotificationsFlow::new(NotificationLimits::by_default())
+            .with_control(Arc::new(Denial));
         assert!(matches!(
-            flux.declarer_flux("", false),
-            Err(ErreurNotification::DemandeInvalide { .. })
+            flow.declare_flow("", false),
+            Err(NotificationError::InvalidRequest { .. })
         ));
-        assert!(flux.declarer_flux(FLUX_NETCONF, false).is_ok());
+        assert!(flow.declare_flow(NETCONF_FLOW, false).is_ok());
         assert!(matches!(
-            flux.abonner(DemandeAbonnement5277::defaut(), SessionId(2)),
-            Err(ErreurNotification::AccesRefuse { .. })
+            flow.subscribe(SubscriptionRequest5277::default_value(), SessionId(2)),
+            Err(NotificationError::AccessDenied { .. })
         ));
     }
 
     #[test]
-    fn analyse_taille_maximale_reste_bornee_et_mesuree() {
-        let limites = LimitesNotifications::par_defaut();
-        let debut=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><eventTime>2026-11-14T12:30:45Z</eventTime><lien>";
-        let fin = b"</lien></notification>";
-        let mut xml = Vec::with_capacity(limites.taille_notification_max);
-        xml.extend_from_slice(debut);
-        xml.resize(limites.taille_notification_max - fin.len(), b'a');
-        xml.extend_from_slice(fin);
+    fn parse_maximum_size_remains_bounded_and_measured() {
+        let limits = NotificationLimits::by_default();
+        let start=b"<notification xmlns=\"urn:ietf:params:xml:ns:netconf:notification:1.0\"><eventTime>2026-11-14T12:30:45Z</eventTime><lien>";
+        let end = b"</lien></notification>";
+        let mut xml = Vec::with_capacity(limits.max_notification_size);
+        xml.extend_from_slice(start);
+        xml.resize(limits.max_notification_size - end.len(), b'a');
+        xml.extend_from_slice(end);
         let start = std::time::Instant::now();
-        let result = NotificationNetconf::analyser("pe1", FLUX_NETCONF, &xml, &limites);
+        let result = NotificationNetconf::parse("pe1", NETCONF_FLOW, &xml, &limits);
         let elapsed = start.elapsed();
         assert!(result.is_ok());
         eprintln!("WP712 analyse taille limite release: {:?}", elapsed);

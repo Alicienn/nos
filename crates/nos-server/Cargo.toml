@@ -1,6 +1,6 @@
 [package]
 name = "nos-server"
-description = "Serveur NOS : assemblage des modules, configuration, observabilité, cluster, mise à jour"
+description = "Serveur NOS : assembly des modules, configuration, observabilité, cluster, mise à jour"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

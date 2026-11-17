@@ -1,74 +1,74 @@
-//! Arbre de schéma YANG exposé sans type libyang (contrat de WP101).
+//! YANG schema tree exposed without libyang types (WP101 contract).
 //!
-//! Un [`NoeudSchema`] est une **poignée empruntée** (`Copy`) à un
-//! [`crate::contexte::ContexteYang`] ; son identité stockable est
-//! [`IdNoeudSchema`]. Le schéma est copié une fois pour toutes à la compilation du contexte dans
-//! une arène de données Rust (aucun pointeur libyang n'en sort).
+//! A [`NodeSchema`] is a **borrowed handle** (`Copy`) to a [`crate::context::YangContext`]; its
+//! storable identity is [`SchemaNodeId`]. The schema is copied once and
+//! for all when the context is compiled into a Rust data
+//! arena (no libyang pointer comes out of it).
 //!
-//! # Ordre des enfants (déterministe)
+//! # Child order (deterministic)
 //!
-//! `enfants()` et `enfants_donnees()` rendent, dans cet ordre :
-//! 1. les nœuds définis par le **module principal** du parent : ordre du texte, `uses` développés
-//!    sur place (le module d'un nœud venu d'un `grouping` est celui qui fait le `uses`, pas celui
-//!    qui définit le `grouping`) ;
-//! 2. puis ceux définis par ses **sous-modules**, dans l'ordre des `include` du module, chacun dans
-//!    l'ordre de son texte ;
-//! 3. puis ceux ajoutés par un `augment` **du même module** (module principal puis sous-modules,
-//!    dans l'ordre du texte) ;
-//! 4. puis ceux ajoutés par un `augment` d'**un autre module**, groupés par nom de module
-//!    (ordre croissant), et dans l'ordre précédent à l'intérieur d'un module.
+//! `children()` and `children_data()` return, in this order:
+//! 1. the nodes defined by the parent's **main module**: text order,
+//!    `uses` expanded in place (the module of a node coming from a `grouping` is
+//!    the one that makes the `uses`, not the one that defines the `grouping`);
+//! 2. then those defined by its **submodules**, in the
+//!    order of the module's `include`, each in its text order;
+//! 3. then those added by a `augment` **of the same module**
+//!    (main module then submodules, in text order);
+//! 4. then those added by a `augment` of **another module**, grouped by module
+//!    name (ascending), and in the previous order within a module.
 //!
-//! Dans chaque groupe, les `Action` puis les `Notification` imbriquées viennent **après** les
-//! nœuds de données. Cet ordre ne dépend jamais de l'ordre de chargement des modules ni du
-//! processus (WP110 le garantit, au besoin en retriant les enfants de libyang). C'est aussi
-//! l'ordre qui définit le rang des [`IdNoeudSchema`].
+//! Within each group, the `Action` then the nested `Notification` come **after** the
+//! data nodes. This order never depends on the module load order or on
+//! the process (WP110 guarantees it, re-sorting libyang's children if
+//! needed). It is also the order that defines the rank of the [`SchemaNodeId`].
 //!
-//! # Nœuds « de données »
+//! # "Data" nodes
 //!
-//! Tous les genres sont des nœuds de données **sauf** [`GenreNoeud::Choix`] et
-//! [`GenreNoeud::Cas`], qui sont transparents dans les chemins, dans `parent_donnees`,
-//! `enfants_donnees` et `enfant`. Les cas abrégés (`choice` dont un cas est un simple nœud) sont
-//! représentés par un nœud `Cas` implicite portant le nom du nœud qu'il contient (RFC 7950 §7.9.2).
+//! All kinds are data nodes **except** [`NodeKind::Choice`] and [`NodeKind::Case`], which are
+//! transparent in paths, in `parent_data`, `children_data` and `child`. Shorthand cases (`choice` of
+//! which one case is a simple node) are represented by an implicit `Case`
+//! node carrying the name of the node it contains (RFC 7950 §7.9.2).
 //!
-//! # Chemins
+//! # Paths
 //!
-//! `chemin_schema()` suit le format de [`ContexteYang::noeud`](crate::contexte::ContexteYang::noeud).
-//! L'aller-retour `ctx.noeud(&n.chemin_schema())` rend un nœud de même `id()` pour **tout nœud
-//! sauf `Choix` et `Cas`** ; pour ces deux genres, `chemin_schema()` rend le chemin de leur plus
-//! proche ancêtre de données (voir la méthode).
+//! `schema_path()` follows the format of [`YangContext::node`](crate::contexte::ContexteYang::noeud).
+//! The round trip `ctx.node(&n.schema_path())` returns a node with the same `id()` for **every node
+//! except `Choice` and `Case`**; for these two kinds, `schema_path()` returns the path of
+//! their nearest data ancestor (see the method).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use crate::contexte::{ContexteYang, IdNoeudSchema, Identite};
-use crate::erreurs::ErreurYang;
+use crate::context::{YangContext, SchemaNodeId, Identity};
+use crate::errors::YangError;
 use crate::extensions::{DefinitionExtension, UsageExtension};
 
-/// Genre d'un nœud de schéma.
+/// Kind of a schema node.
 ///
 /// ```
-/// use nos_yang::schema::GenreNoeud;
-/// assert!(GenreNoeud::Feuille.est_noeud_de_donnees());
-/// assert!(!GenreNoeud::Choix.est_noeud_de_donnees());
+/// use nos_yang::schema::NodeKind;
+/// assert!(NodeKind::Leaf.is_data_node());
+/// assert!(!NodeKind::Choice.is_data_node());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GenreNoeud {
-    /// `container`. `presence` vaut `true` si l'énoncé `presence` existe.
-    Conteneur {
-        /// Conteneur avec présence (RFC 7950 §7.5.1).
+pub enum NodeKind {
+    /// `container`. `presence` is `true` if the statement `presence` exists.
+    Container {
+        /// Container with presence (RFC 7950 §7.5.1).
         presence: bool,
     },
     /// `leaf`.
-    Feuille,
+    Leaf,
     /// `leaf-list`.
-    ListeFeuilles,
+    LeavesList,
     /// `list`.
-    Liste,
+    List,
     /// `choice`.
-    Choix,
-    /// `case` (explicite ou abrégé).
-    Cas,
+    Choice,
+    /// `case` (explicit or shorthand).
+    Case,
     /// `anydata`.
     Anydata,
     /// `anyxml`.
@@ -79,33 +79,33 @@ pub enum GenreNoeud {
     Action,
     /// `notification`.
     Notification,
-    /// `input` d'un `rpc` ou d'une `action` (nom `input`).
-    Entree,
-    /// `output` d'un `rpc` ou d'une `action` (nom `output`).
-    Sortie,
+    /// `input` of a `rpc` or of a `action` (name `input`).
+    Entry,
+    /// `output` of a `rpc` or of a `action` (name `output`).
+    Output,
 }
 
-impl GenreNoeud {
-    /// `false` pour `Choix` et `Cas`, `true` pour tous les autres genres.
+impl NodeKind {
+    /// `false` for `Choice` and `Case`, `true` for all other kinds.
     ///
     /// ```
-    /// use nos_yang::schema::GenreNoeud;
-    /// assert!(GenreNoeud::Rpc.est_noeud_de_donnees());
-    /// assert!(!GenreNoeud::Cas.est_noeud_de_donnees());
+    /// use nos_yang::schema::NodeKind;
+    /// assert!(NodeKind::Rpc.is_data_node());
+    /// assert!(!NodeKind::Case.is_data_node());
     /// ```
-    pub fn est_noeud_de_donnees(&self) -> bool {
-        !matches!(self, GenreNoeud::Choix | GenreNoeud::Cas)
+    pub fn is_data_node(&self) -> bool {
+        !matches!(self, NodeKind::Choice | NodeKind::Case)
     }
 }
 
-/// Type de base **effectif** d'une feuille (après résolution des `typedef`).
+/// **Effective** base type of a leaf (after resolution of the `typedef`).
 ///
 /// ```
-/// use nos_yang::schema::GenreType;
-/// assert_eq!(GenreType::Decimal64 { chiffres: 2 }, GenreType::Decimal64 { chiffres: 2 });
+/// use nos_yang::schema::TypeKind;
+/// assert_eq!(TypeKind::Decimal64 { digits: 2 }, TypeKind::Decimal64 { digits: 2 });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GenreType {
+pub enum TypeKind {
     /// `int8`.
     Int8,
     /// `int16`.
@@ -122,594 +122,594 @@ pub enum GenreType {
     Uint32,
     /// `uint64`.
     Uint64,
-    /// `decimal64` avec son `fraction-digits`.
+    /// `decimal64` with its `fraction-digits`.
     Decimal64 {
-        /// Nombre de chiffres après la virgule (1 à 18).
-        chiffres: u8,
+        /// Number of digits after the decimal point (1 to 18).
+        digits: u8,
     },
     /// `string`.
-    Chaine,
+    Chain,
     /// `boolean`.
-    Booleen,
+    Boolean,
     /// `enumeration`.
     Enumeration,
     /// `bits`.
     Bits,
     /// `binary`.
-    Binaire,
+    Binary,
     /// `leafref`.
     Leafref,
     /// `identityref`.
     Identityref,
     /// `empty`.
-    Vide,
+    Empty,
     /// `union`.
     Union,
     /// `instance-identifier`.
     InstanceIdentifier,
 }
 
-/// Borne d'une plage ou d'une longueur.
+/// Bound of a range or a length.
 ///
-/// - Types entiers, longueurs de `string` et de `binary` : toujours `Entier`. Les mots-clés `min`
-///   et `max` sont remplacés par les bornes réelles du type (`int8` : -128 et 127 ; longueur
-///   `max` : 18446744073709551615).
-/// - `decimal64` : toujours `Decimal`, avec `chiffres` égal au `fraction-digits` du type ; la
-///   valeur est `mantisse / 10^chiffres` (`0..10000` à 2 chiffres : mantisses 0 et 1000000).
+/// - Integer types, lengths of `string` and of `binary`: always `Integer`. The
+///   keywords `min` and `max` are replaced by the real bounds of the
+///   type (`int8`: -128 and 127; length `max`: 18446744073709551615).
+/// - `decimal64`: always `Decimal`, with `digits` equal to the `fraction-digits` of the type; the
+///   value is `mantissa / 10^digits` (`0..10000` with 2 digits: mantissas 0 and 1000000).
 ///
 /// ```
-/// use nos_yang::schema::Borne;
-/// assert_eq!(Borne::Entier(68), Borne::Entier(68));
+/// use nos_yang::schema::Bound;
+/// assert_eq!(Bound::Integer(68), Bound::Integer(68));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Borne {
-    /// Entier signé 128 bits (couvre `uint64`).
-    Entier(i128),
-    /// Décimal à virgule fixe.
+pub enum Bound {
+    /// Signed 128-bit integer (covers `uint64`).
+    Integer(i128),
+    /// Fixed-point decimal.
     Decimal {
-        /// Valeur multipliée par `10^chiffres`.
-        mantisse: i64,
-        /// Nombre de chiffres après la virgule.
-        chiffres: u8,
+        /// Value multiplied by `10^digits`.
+        mantissa: i64,
+        /// Number of digits after the decimal point.
+        digits: u8,
     },
 }
 
-/// Intervalle fermé `min..max` (bornes comprises).
+/// Closed interval `min..max` (bounds included).
 ///
 /// ```
-/// use nos_yang::schema::{Borne, Plage};
-/// assert_eq!(Plage::entiers(68, 9216), Plage { min: Borne::Entier(68), max: Borne::Entier(9216) });
+/// use nos_yang::schema::{Bound, Range};
+/// assert_eq!(Range::integers(68, 9216), Range { min: Bound::Integer(68), max: Bound::Integer(9216) });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Plage {
-    /// Borne basse.
-    pub min: Borne,
-    /// Borne haute.
-    pub max: Borne,
+pub struct Range {
+    /// Lower bound.
+    pub min: Bound,
+    /// Upper bound.
+    pub max: Bound,
 }
 
-impl Plage {
-    /// Plage d'entiers.
+impl Range {
+    /// Integer range.
     ///
     /// ```
-    /// use nos_yang::schema::Plage;
-    /// let p = Plage::entiers(1, 64);
-    /// assert_ne!(p, Plage::entiers(1, 65));
+    /// use nos_yang::schema::Range;
+    /// let p = Range::integers(1, 64);
+    /// assert_ne!(p, Range::integers(1, 65));
     /// ```
-    pub fn entiers(min: i128, max: i128) -> Plage {
-        Plage {
-            min: Borne::Entier(min),
-            max: Borne::Entier(max),
+    pub fn integers(min: i128, max: i128) -> Range {
+        Range {
+            min: Bound::Integer(min),
+            max: Bound::Integer(max),
         }
     }
 }
 
-/// Un énoncé `pattern`.
+/// A `pattern` statement.
 ///
 /// ```
-/// use nos_yang::schema::Motif;
-/// let m = Motif { expression: "[a-z]+".to_owned(), inverse: false };
+/// use nos_yang::schema::Pattern;
+/// let m = Pattern { expression: "[a-z]+".to_owned(), inverse: false };
 /// assert!(!m.inverse);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Motif {
-    /// Expression régulière XSD, **telle qu'écrite** dans le modèle. Elle est implicitement
-    /// ancrée au début et à la fin (RFC 7950 §9.4.5).
+pub struct Pattern {
+    /// XSD regular expression, **as written** in the model. It is
+    /// implicitly anchored at the start and end (RFC 7950 §9.4.5).
     pub expression: String,
-    /// `true` pour `modifier invert-match`.
+    /// `true` for `modify invert-match`.
     pub inverse: bool,
 }
 
-/// Valeur vérifiée et mise en forme canonique (RFC 7950 §9.1).
+/// Value checked and put in canonical form (RFC 7950 §9.1).
 ///
 /// ```
-/// use nos_yang::schema::{GenreType, ValeurCanonique};
-/// let v = ValeurCanonique { texte: "1500".to_owned(), genre: GenreType::Uint16, membre_union: None };
-/// assert_eq!(v.texte, "1500");
+/// use nos_yang::schema::{TypeKind, CanonicalValue};
+/// let v = CanonicalValue { text: "1500".to_owned(), kind: TypeKind::Uint16, union_member: None };
+/// assert_eq!(v.text, "1500");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValeurCanonique {
-    /// Forme canonique.
-    pub texte: String,
-    /// Genre du type **effectif** de la valeur : le membre retenu pour une `union` (récursivement),
-    /// le type de la cible pour un `leafref`. Ce n'est donc jamais `Union` ni `Leafref`.
-    pub genre: GenreType,
-    /// Rang (à partir de 0) du membre de l'`union` de premier niveau qui a accepté la valeur ;
-    /// `None` si le type de la feuille n'est pas une `union`.
-    pub membre_union: Option<usize>,
+pub struct CanonicalValue {
+    /// Canonical form.
+    pub text: String,
+    /// Kind of the **effective** type of the value: the member selected for a `union`
+    /// (recursively), the target type for a `leafref`. It is therefore never `Union` nor `Leafref`.
+    pub kind: TypeKind,
+    /// Rank (from 0) of the member of the first-level `union` that
+    /// accepted the value; `None` if the leaf's type is not a `union`.
+    pub union_member: Option<usize>,
 }
 
-/// Poignée sur un nœud du schéma compilé. `Copy`, `Send + Sync`.
+/// Handle to a node of the compiled schema. `Copy`, `Send + Sync`.
 ///
-/// Deux poignées sont `==` si et seulement si elles ont le même [`IdNoeudSchema`].
+/// Two handles are `==` if and only if they have the same [`SchemaNodeId`].
 ///
 /// ```no_run
-/// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
-/// # let ctx = nos_yang::contexte::ConstructeurContexte::nouveau().compiler()?;
-/// let n = ctx.noeud("/ex-reseau:reseau/interface")?;
-/// let copie = n;
-/// assert_eq!(n, copie);
+/// # fn main() -> Result<(), nos_yang::errors::YangError> {
+/// # let ctx = nos_yang::context::ContextBuilder::new().compile()?;
+/// let n = ctx.node("/ex-reseau:reseau/interface")?;
+/// let copy = n;
+/// assert_eq!(n, copy);
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Copy)]
-pub struct NoeudSchema<'c> {
-    ctx: &'c ContexteYang,
+pub struct NodeSchema<'c> {
+    ctx: &'c YangContext,
     idx: u32,
 }
 
-impl PartialEq for NoeudSchema<'_> {
-    fn eq(&self, autre: &Self) -> bool {
-        self.idx == autre.idx
+impl PartialEq for NodeSchema<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.idx == other.idx
     }
 }
 
-impl Eq for NoeudSchema<'_> {}
+impl Eq for NodeSchema<'_> {}
 
-impl Hash for NoeudSchema<'_> {
-    fn hash<H: Hasher>(&self, etat: &mut H) {
-        self.idx.hash(etat);
+impl Hash for NodeSchema<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.idx.hash(state);
     }
 }
 
-impl fmt::Debug for NoeudSchema<'_> {
+impl fmt::Debug for NodeSchema<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NoeudSchema")
             .field("id", &self.idx)
-            .field("chemin", &self.d().chemin)
+            .field("chemin", &self.d().path)
             .finish()
     }
 }
 
-impl<'c> NoeudSchema<'c> {
-    /// Identité stockable du nœud.
+impl<'c> NodeSchema<'c> {
+    /// Storable identity of the node.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _id = n.id(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _id = n.id(); }
     /// ```
-    pub fn id(&self) -> IdNoeudSchema {
-        IdNoeudSchema::nouveau(self.idx)
+    pub fn id(&self) -> SchemaNodeId {
+        SchemaNodeId::new(self.idx)
     }
 
-    /// Nom local du nœud (`input` / `output` pour `Entree` / `Sortie`).
+    /// Local name of the node (`input` / `output` for `Entry` / `Output`).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(n.nom(), "mtu"); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.name(), "mtu"); }
     /// ```
-    pub fn nom(&self) -> &'c str {
-        &self.d().nom
+    pub fn name(&self) -> &'c str {
+        &self.d().name
     }
 
-    /// Nom du module qui **définit** le nœud : celui de l'`augment` le cas échéant ; un sous-module
-    /// compte pour son module ; pour un nœud issu d'un `grouping`, le module qui fait le `uses`.
+    /// Name of the module that **defines** the node: that of the `augment` if applicable; a submodule
+    /// counts as its module; for a node coming from a `grouping`, the module that performs the `uses`.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
     /// ```
     pub fn module(&self) -> &'c str {
         &self.d().module
     }
 
-    /// Espace de noms XML du module de [`NoeudSchema::module`].
+    /// XML namespace of the module of [`NodeSchema::module`].
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _ns = n.espace_de_noms(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _ns = n.namespace(); }
     /// ```
-    pub fn espace_de_noms(&self) -> &'c str {
+    pub fn namespace(&self) -> &'c str {
         &self.d().ns
     }
 
-    /// Genre du nœud.
+    /// Kind of the node.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// use nos_yang::schema::GenreNoeud;
-    /// assert_eq!(n.genre(), GenreNoeud::Feuille);
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// use nos_yang::schema::NodeKind;
+    /// assert_eq!(n.kind(), NodeKind::Leaf);
     /// # }
     /// ```
-    pub fn genre(&self) -> GenreNoeud {
-        self.d().genre
+    pub fn kind(&self) -> NodeKind {
+        self.d().kind
     }
 
-    /// `true` pour une donnée de configuration (`config true`, valeur par défaut héritée du
-    /// parent). `false` sous `config false`, et toujours `false` pour `Rpc`, `Action`,
-    /// `Notification`, `Entree` et `Sortie`. `Choix` et `Cas` héritent du parent.
+    /// `true` for a configuration data node (`config true`, default value inherited
+    /// from the parent). `false` under `config false`, and always `false` for `Rpc`, `Action`,
+    /// `Notification`, `Entry` and `Output`. `Choice` and `Case` inherit from the parent.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert!(n.est_config()); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_config()); }
     /// ```
-    pub fn est_config(&self) -> bool {
+    pub fn is_config(&self) -> bool {
         self.d().config
     }
 
-    /// `true` si le nœud est une clé de sa liste (énoncé `key`).
+    /// `true` if the node is a key of its list (`key` statement).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert!(n.est_cle()); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_key()); }
     /// ```
-    pub fn est_cle(&self) -> bool {
-        self.d().cle
+    pub fn is_key(&self) -> bool {
+        self.d().key
     }
 
-    /// Parent direct dans le schéma, **sans sauter** les `Choix` et `Cas`. `None` pour un nœud de
-    /// premier niveau d'un module (donnée, `rpc` ou `notification`). Temps constant.
+    /// Direct parent in the schema, **without skipping** `Choice` and `Case`. `None`
+    /// for a top-level node of a module (data, `rpc` or `notification`). Constant time.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _p = n.parent(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent(); }
     /// ```
-    pub fn parent(&self) -> Option<NoeudSchema<'c>> {
-        self.d().parent.map(|p| self.voisin(p))
+    pub fn parent(&self) -> Option<NodeSchema<'c>> {
+        self.d().parent.map(|p| self.neighbor(p))
     }
 
-    /// Plus proche ancêtre qui n'est ni `Choix` ni `Cas`.
+    /// Nearest ancestor that is neither `Choice` nor `Case`.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _p = n.parent_donnees(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent_data(); }
     /// ```
-    pub fn parent_donnees(&self) -> Option<NoeudSchema<'c>> {
+    pub fn parent_data(&self) -> Option<NodeSchema<'c>> {
         self.schema()
-            .parent_donnees(self.idx)
-            .map(|p| self.voisin(p))
+            .parent_data(self.idx)
+            .map(|p| self.neighbor(p))
     }
 
-    /// Enfants directs dans l'ordre décrit en tête du module, `Choix` et `Cas` compris. Un `rpc`
-    /// ou une `action` a pour enfants `input` puis `output` quand ils existent ; une feuille n'en
-    /// a pas.
+    /// Direct children in the order described at the head of
+    /// the module, `Choice` and `Case` included. A `rpc` or a `action` has as
+    /// children `input` then `output` when they exist; a leaf has none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// let noms: Vec<&str> = n.enfants().iter().map(|e| e.nom()).collect();
-    /// # let _ = noms; }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// let names: Vec<&str> = n.children().iter().map(|e| e.name()).collect();
+    /// # let _ = names; }
     /// ```
-    pub fn enfants(&self) -> Vec<NoeudSchema<'c>> {
-        self.d().enfants.iter().map(|&e| self.voisin(e)).collect()
+    pub fn children(&self) -> Vec<NodeSchema<'c>> {
+        self.d().children.iter().map(|&e| self.neighbor(e)).collect()
     }
 
-    /// Enfants de données : comme [`NoeudSchema::enfants`] mais en traversant les `Choix` et `Cas`
-    /// (ils n'apparaissent pas ; leurs enfants oui, dans l'ordre du schéma).
+    /// Data children: like [`NodeSchema::children`] but traversing `Choice` and `Case`
+    /// (they do not appear; their children do, in schema order).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _e = n.enfants_donnees(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _e = n.children_data(); }
     /// ```
-    pub fn enfants_donnees(&self) -> Vec<NoeudSchema<'c>> {
+    pub fn children_data(&self) -> Vec<NodeSchema<'c>> {
         self.schema()
-            .enfants_donnees(self.idx)
+            .children_data(self.idx)
             .into_iter()
-            .map(|e| self.voisin(e))
+            .map(|e| self.neighbor(e))
             .collect()
     }
 
-    /// Enfant de données de nom `nom` (temps constant en moyenne : index par nom). `module: None` signifie « le même module que ce nœud » (règle
-    /// des chemins sans préfixe) ; `Some(m)` exige le module `m`. Les `Choix` et `Cas` ne sont
-    /// jamais rendus (les parcourir par [`NoeudSchema::enfants`]).
+    /// Data child named `name` (constant time on average: index by name). `module: None` means
+    /// "the same module as this node" (rule for unprefixed paths); `Some(m)` requires
+    /// module `m`. The `Choice` and `Case` are never rendered (traverse them via [`NodeSchema::children`]).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// let _local = n.enfant(None, "mtu");
-    /// let _augmente = n.enfant(Some("ex-augment"), "cout");
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// let _local = n.child(None, "mtu");
+    /// let _augmente = n.child(Some("ex-augment"), "cout");
     /// # }
     /// ```
-    pub fn enfant(&self, module: Option<&str>, nom: &str) -> Option<NoeudSchema<'c>> {
+    pub fn child(&self, module: Option<&str>, name: &str) -> Option<NodeSchema<'c>> {
         let module = module.unwrap_or(self.d().module.as_str());
         self.schema()
-            .trouver_enfant(Some(self.idx), module, nom)
-            .map(|e| self.voisin(e))
+            .lookup_child(Some(self.idx), module, name)
+            .map(|e| self.neighbor(e))
     }
 
-    /// Texte de la clause `description` du nœud, tel qu'écrit dans le module (`None` s'il n'en
-    /// a pas).
+    /// Text of the `description` clause of the node, as
+    /// written in the module (`None` if it has none).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// let aide = n.description().unwrap_or("");
-    /// # let _ = aide;
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// let help = n.description().unwrap_or("");
+    /// # let _ = help;
     /// # }
     /// ```
     pub fn description(&self) -> Option<&'c str> {
         self.d().description.as_deref()
     }
 
-    /// Chemin de schéma texte (format de `ContexteYang::noeud`). Pour un `Choix` ou un `Cas`, le
-    /// chemin de leur plus proche ancêtre de données ; s'ils sont de premier niveau, le chemin
-    /// `/module:` suivi du nom du nœud lui-même.
+    /// Textual schema path (format of `YangContext::node`). For a `Choice` or a `Case`, the
+    /// path of their nearest data ancestor; if they are top-level,
+    /// the path `/module:` followed by the name of the node itself.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// assert_eq!(n.chemin_schema(), "/ex-reseau:reseau/interface/mtu");
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// assert_eq!(n.schema_path(), "/ex-reseau:reseau/interface/mtu");
     /// # }
     /// ```
-    pub fn chemin_schema(&self) -> String {
-        self.d().chemin.clone()
+    pub fn schema_path(&self) -> String {
+        self.d().path.clone()
     }
 
-    /// Clés d'une `Liste`, **dans l'ordre de l'énoncé `key`** (pas dans l'ordre de définition des
-    /// feuilles). Vide pour tout autre genre et pour une liste sans clé (`config false`).
+    /// Keys of a `List`, **in the order of the `key` statement** (not in the definition
+    /// order of leaves). Empty for any other kind and for a list without key (`config false`).
     ///
     /// ```no_run
-    /// # fn exemple(voisin: nos_yang::schema::NoeudSchema<'_>) {
-    /// let noms: Vec<&str> = voisin.cles().iter().map(|c| c.nom()).collect();
-    /// assert_eq!(noms, ["adresse", "vrf"]);
+    /// # fn exemple(neighbor: nos_yang::schema::NodeSchema<'_>) {
+    /// let names: Vec<&str> = neighbor.keys().iter().map(|c| c.name()).collect();
+    /// assert_eq!(names, ["adresse", "vrf"]);
     /// # }
     /// ```
-    pub fn cles(&self) -> Vec<NoeudSchema<'c>> {
-        self.d().cles.iter().map(|&c| self.voisin(c)).collect()
+    pub fn keys(&self) -> Vec<NodeSchema<'c>> {
+        self.d().keys.iter().map(|&c| self.neighbor(c)).collect()
     }
 
-    /// `true` pour une `Liste` ou une `ListeFeuilles` `ordered-by user` ; `false` sinon.
+    /// `true` for a `List` or a `LeavesList` `ordered-by user`; `false` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(regle: nos_yang::schema::NoeudSchema<'_>) { assert!(regle.ordonne_par_utilisateur()); }
+    /// # fn exemple(rule: nos_yang::schema::NodeSchema<'_>) { assert!(rule.ordered_by_user()); }
     /// ```
-    pub fn ordonne_par_utilisateur(&self) -> bool {
-        self.d().ordonne
+    pub fn ordered_by_user(&self) -> bool {
+        self.d().ordered
     }
 
-    /// `true` si le nœud porte **explicitement** `mandatory true` (`Feuille`, `Choix`, `Anydata`,
-    /// `Anyxml`). Une clé de liste n'est pas `obligatoire()` pour autant (elle l'est par nature : utiliser
-    /// `est_cle`). Ne calcule pas l'obligation transitive d'un conteneur (c'est le travail de la
-    /// validation, M2, à partir de ceci et de `min_elements`).
+    /// `true` if the node **explicitly** carries `mandatory true` (`Leaf`, `Choice`, `Anydata`, `Anyxml`).
+    /// A list key is not `mandatory()` for all that (it is so by nature: use `is_key`).
+    /// Does not compute the transitive obligation of a container (that
+    /// is the job of validation, M2, from this and `min_elements`).
     ///
     /// ```no_run
-    /// # fn exemple(seuil: nos_yang::schema::NoeudSchema<'_>) { assert!(seuil.obligatoire()); }
+    /// # fn exemple(threshold: nos_yang::schema::NodeSchema<'_>) { assert!(threshold.mandatory()); }
     /// ```
-    pub fn obligatoire(&self) -> bool {
-        self.d().obligatoire
+    pub fn mandatory(&self) -> bool {
+        self.d().mandatory
     }
 
-    /// `min-elements` d'une `Liste` ou d'une `ListeFeuilles` ; 0 si absent et pour tous les autres
-    /// genres.
+    /// `min-elements` of a `List` or a `LeavesList`; 0 if absent
+    /// and for all other kinds.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(n.min_elements(), 0); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.min_elements(), 0); }
     /// ```
     pub fn min_elements(&self) -> u32 {
         self.d().min
     }
 
-    /// `max-elements` d'une `Liste` ou d'une `ListeFeuilles` ; `None` si `unbounded`, absent, ou
-    /// pour tout autre genre.
+    /// `max-elements` of a `List` or a `LeavesList`; `None` if `unbounded`, absent, or
+    /// for any other kind.
     ///
     /// ```no_run
-    /// # fn exemple(groupes: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(groupes.max_elements(), Some(8)); }
+    /// # fn exemple(groups: nos_yang::schema::NodeSchema<'_>) { assert_eq!(groups.max_elements(), Some(8)); }
     /// ```
     pub fn max_elements(&self) -> Option<u32> {
         self.d().max
     }
 
-    /// Valeurs par défaut **effectives**, en forme canonique, dans l'ordre des énoncés `default`.
+    /// **Effective** default values, in canonical form, in the order of the `default` statements.
     ///
-    /// - `Feuille` / `ListeFeuilles` avec des énoncés `default` : ces valeurs (après déviation).
-    /// - Sans énoncé `default`, **et** feuille non obligatoire (`obligatoire() == false`) : la
-    ///   valeur par défaut du `typedef` du type, s'il en a une (RFC 7950 §7.6.1, §7.7.2).
-    /// - Sinon, et pour tout autre genre (dont `Choix` : voir `cas_par_defaut`) : liste vide.
+    /// - `Leaf` / `LeavesList` with `default` statements: these values (after deviation).
+    /// - Without `default` statement, **and** non-mandatory leaf (`mandatory() == false`): the default
+    ///   value of the `typedef` type, if it has one (RFC 7950 §7.6.1, §7.7.2).
+    /// - Otherwise, and for any other kind (including `Choice`: see `case_default_value`): empty list.
     ///
     /// ```no_run
-    /// # fn exemple(mtu: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(mtu.defauts(), ["1500"]); }
+    /// # fn exemple(mtu: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mtu.defaults(), ["1500"]); }
     /// ```
-    pub fn defauts(&self) -> Vec<String> {
-        self.d().defauts.clone()
+    pub fn defaults(&self) -> Vec<String> {
+        self.d().defaults.clone()
     }
 
-    /// Pour un `Choix` : son cas par défaut (`default`), s'il existe. `None` sinon.
+    /// For a `Choice`: its default case (`default`), if it exists. `None` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(mode: nos_yang::schema::NoeudSchema<'_>) { assert_eq!(mode.cas_par_defaut().map(|c| c.nom()), Some("acces")); }
+    /// # fn exemple(mode: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mode.case_default_value().map(|c| c.name()), Some("acces")); }
     /// ```
-    pub fn cas_par_defaut(&self) -> Option<NoeudSchema<'c>> {
-        self.d().cas_defaut.map(|c| self.voisin(c))
+    pub fn case_default_value(&self) -> Option<NodeSchema<'c>> {
+        self.d().case_default.map(|c| self.neighbor(c))
     }
 
-    /// Le `(choix, cas)` qui contiennent **directement** ce nœud, le plus interne. Pour un `Cas` :
-    /// `(son choix, lui-même)`. `None` si le parent du nœud n'est pas un `Cas`.
+    /// The `(choice, case)` that **directly** contain this node, the innermost.
+    /// For a `Case`: `(son choice, lui-même)`. `None` if the parent of the node is not a `Case`.
     ///
     /// ```no_run
-    /// # fn exemple(vlan: nos_yang::schema::NoeudSchema<'_>) {
-    /// if let Some((choix, cas)) = vlan.choix_parent() { assert_eq!((choix.nom(), cas.nom()), ("mode", "acces")); }
+    /// # fn exemple(vlan: nos_yang::schema::NodeSchema<'_>) {
+    /// if let Some((choice, case)) = vlan.parent_choice() { assert_eq!((choice.name(), case.name()), ("mode", "acces")); }
     /// # }
     /// ```
-    pub fn choix_parent(&self) -> Option<(NoeudSchema<'c>, NoeudSchema<'c>)> {
+    pub fn parent_choice(&self) -> Option<(NodeSchema<'c>, NodeSchema<'c>)> {
         self.schema()
-            .choix_parent(self.idx)
-            .map(|(choix, cas)| (self.voisin(choix), self.voisin(cas)))
+            .parent_choice(self.idx)
+            .map(|(choice, case)| (self.neighbor(choice), self.neighbor(case)))
     }
 
-    /// `true` si le nœud lui-même porte une condition `when`, y compris celle d'un `uses`, d'un
-    /// `augment`, d'un `choice` ou d'un `case` qui s'applique à lui : un nœud sous un `case` ou un
-    /// `choice` qui a un `when` rend donc `true`. Le `when` d'un autre ancêtre ne compte pas. Vrai
-    /// si et seulement si [`conditions_when`](NoeudSchema::conditions_when) n'est pas vide ; le
-    /// texte des conditions y est exposé.
+    /// `true` if the node itself carries a `when` condition, including that of a `uses`,
+    /// a `augment`, a `choice` or a `case` that applies to it: a node under a `case` or a `choice`
+    /// that has a `when` therefore returns `true`. The `when` of another ancestor does
+    /// not count. True if and only if [`conditions_when`](NoeudSchema::conditions_when) is
+    /// not empty; the text of the conditions is exposed there.
     ///
     /// ```no_run
-    /// # fn exemple(role: nos_yang::schema::NoeudSchema<'_>) { assert!(role.a_condition_when()); }
+    /// # fn exemple(role: nos_yang::schema::NodeSchema<'_>) { assert!(role.a_condition_when()); }
     /// ```
     pub fn a_condition_when(&self) -> bool {
         !self.d().whens.is_empty()
     }
 
-    /// Type d'une `Feuille` ou d'une `ListeFeuilles` ; `None` pour tout autre genre. Temps
-    /// constant (poignée, aucune copie des restrictions).
+    /// Type of a `Leaf` or a `LeavesList`; `None` for any other kind.
+    /// Constant time (handle, no copy of the restrictions).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) { let _t = n.type_feuille(); }
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _t = n.leaf_type(); }
     /// ```
-    pub fn type_feuille(&self) -> Option<TypeFeuille<'c>> {
-        self.d().type_.map(|t| TypeFeuille {
+    pub fn leaf_type(&self) -> Option<LeafType<'c>> {
+        self.d().type_.map(|t| LeafType {
             ctx: self.ctx,
             idx: t,
-            noeud: Some(self.idx),
+            node: Some(self.idx),
         })
     }
 
-    /// Vérifie `texte` contre le type de la feuille et le rend en forme canonique. Aucune
-    /// normalisation d'espaces : le texte est pris tel quel.
+    /// Checks `text` against the leaf type and returns it in canonical
+    /// form. No whitespace normalization: the text is taken as is.
     ///
-    /// Forme lexicale **interne** (RFC 7951 pour les types dépendant du contexte XML) :
+    /// **Internal** lexical form (RFC 7951 for types depending on the XML context):
     ///
-    /// | Type | Accepté | Forme canonique |
+    /// | Type | Accepted | Canonical form |
     /// |---|---|---|
-    /// | entiers | `[+-]?[0-9]+` (décimal seulement : `0x10` est refusé), dans le type et les plages | décimal, sans `+` ni zéro de tête, `-0` devient `0` |
-    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?` ; au plus `fraction-digits` décimales **significatives** (zéros finaux en trop tolérés : `1.500` à 2 chiffres donne `1.5`, mais `1.234` à 2 chiffres est refusé) ; valeur dans les plages et dans les bornes de `i64` mis à l'échelle | voir la règle ci-dessous |
-    /// | `string` | longueur **en caractères** (pas en octets) dans les `length`, tous les `pattern` respectés (`invert-match` compris), uniquement des caractères autorisés par XML 1.0 (donc pas de NUL) | inchangée |
-    /// | `boolean` | `true` ou `false` exactement | inchangée |
-    /// | `enumeration` | un nom exact (casse comprise) | le nom |
-    /// | `bits` | noms séparés par des espaces ASCII (vide accepté), sans doublon, tous connus | noms triés par position croissante, séparés par un espace |
-    /// | `binary` | base64 standard (RFC 4648 §4) avec remplissage, espaces ASCII ignorés, bits de remplissage **à zéro** (sinon refusé), longueur décodée dans les `length` | base64 sans espace |
-    /// | `empty` | chaîne vide seulement | chaîne vide |
-    /// | `identityref` | `module:identite` dérivée strictement de **toutes** les bases (la base elle-même est refusée) ; sans préfixe, tolérée si l'identité est celle du module du nœud | `module:identite` |
-    /// | `leafref` | valide pour le type réel de la cible ; l'existence de la cible n'est **pas** vérifiée (J2) | celle du type réel |
-    /// | `union` | premier membre, dans l'ordre, qui accepte (un `leafref` vers une feuille `union` : le type effectif de la cible, `membre_union` rendu `None`) | celle de ce membre |
-    /// | `instance-identifier` | syntaxe RFC 7950 §9.13 avec des **noms de modules** comme préfixes, dont chaque pas désigne un nœud du schéma (l'existence de l'instance n'est pas vérifiée) | inchangée (M2 normalise via `CheminDonnees`) |
+    /// | integers | `[+-]?[0-9]+` (decimal only: `0x10` is rejected), within the type and the ranges | decimal, without `+` or leading zero, `-0` becomes `0` |
+    /// | `decimal64` | `[+-]?[0-9]+(\.[0-9]+)?`; at most `fraction-digits` **significant** decimals (trailing zeros in excess tolerated: `1.500` with 2 digits gives `1.5`, but `1.234` with 2 digits is rejected); value within the ranges and within the bounds of `i64` scaled | see the rule below |
+    /// | `string` | length **in characters** (not in bytes) within the `length`, all `pattern` respected (`invert-match` included), only characters allowed by XML 1.0 (so no NUL) | unchanged |
+    /// | `boolean` | `true` or `false` exactly | unchanged |
+    /// | `enumeration` | an exact name (case included) | the name |
+    /// | `bits` | names separated by ASCII spaces (empty accepted), no duplicate, all known | names sorted by increasing position, separated by a space |
+    /// | `binary` | standard base64 (RFC 4648 §4) with padding, ASCII spaces ignored, padding bits **zero** (otherwise rejected), decoded length within the `length` | base64 without spaces |
+    /// | `empty` | empty string only | empty string |
+    /// | `identityref` | `module:identity` strictly derived from **all** bases (the base itself is rejected); without prefix, tolerated if the identity is that of the module of the node | `module:identity` |
+    /// | `leafref` | valid for the actual type of the target; existence of the target is **not** checked (J2) | that of the actual type |
+    /// | `union` | first member, in order, that accepts (a `leafref` to a `union` leaf: the effective type of the target, `union_member` rendered `None`) | that of this member |
+    /// | `instance-identifier` | RFC 7950 §9.13 syntax with **module names** as prefixes, each step of which designates a schema node (existence of the instance is not checked) | unchanged (M2 normalizes via `DataPath`) |
     ///
-    /// **Forme canonique `decimal64`** (RFC 7950 §9.3.2) : partie entière sans zéro de tête (un seul
-    /// `0` si elle est nulle), sans `+`, signe `-` seulement si la valeur est non nulle, partie
-    /// décimale sans zéro final mais d'**au moins un** chiffre. Exemples : `007.50` donne `7.5` ;
-    /// `+1.5` donne `1.5` ; `00.5` donne `0.5` ; `-0.0` donne `0.0` ; `-0` donne `0.0` ; `7` donne
-    /// `7.0` ; `1.50` donne `1.5` ; `-12.340` donne `-12.34`. Le nombre de décimales est borné par
-    /// `fraction-digits` du type : à 2 chiffres, `1.234` est refusé, `1.20` et `1.200` sont
-    /// acceptés. Refus aussi de `.5`, `1.`, `1e3`, `NaN`, d'un espace, d'une chaîne vide.
+    /// **Canonical form `decimal64`** (RFC 7950 §9.3.2): integer part without leading zero (a
+    /// single `0` if it is zero), without `+`, sign `-` only if the value is non-zero,
+    /// decimal part without trailing zero but with **at least one** digit. Examples: `007.50`
+    /// gives `7.5`; `+1.5` gives `1.5`; `00.5` gives `0.5`; `-0.0` gives `0.0`; `-0` gives `0.0`;
+    /// `7` gives `7.0`; `1.50` gives `1.5`; `-12.340` gives `-12.34`. The number of decimals is
+    /// bounded by `fraction-digits` of the type: with 2 digits, `1.234` is rejected, `1.20` and `1.200` are
+    /// accepted. Also rejects `.5`, `1.`, `1e3`, `NaN`, a space, an empty string.
     ///
-    /// **Limites** : un texte de plus de 1 Mio (1 048 576 octets) est refusé (`ValeurInvalide`,
-    /// avant tout appel à libyang) ; l'évaluation d'un `pattern` est bornée en temps et en
-    /// mémoire (limite de correspondance de PCRE2) : dépassement, `ValeurInvalide` avec une raison
-    /// qui cite le motif et la limite.
+    /// **Limits**: a text of more than 1 MiB (1,048,576 bytes) is
+    /// rejected (`InvalidValue`, before any call to libyang); the evaluation of a
+    /// `pattern` is bounded in time and memory (PCRE2 match limit): on
+    /// overrun, `InvalidValue` with a reason citing the pattern and the limit.
     ///
-    /// Erreurs : `ValeurInvalide { chemin: chemin_schema(), valeur: texte, raison }`, `raison`
-    /// nommant la règle violée (plage avec ses bornes, longueur, motif, nom inconnu...). Un nœud qui
-    /// n'est ni `Feuille` ni `ListeFeuilles` rend aussi `ValeurInvalide`. Aucune panique, y compris
-    /// pour un texte contenant NUL ou très long.
+    /// Errors: `InvalidValue { path: schema_path(), value: text, reason }`, `reason`
+    /// naming the rule violated (range with its bounds, length, pattern, unknown name...). A node that
+    /// is neither `Leaf` nor `LeavesList` also returns `InvalidValue`. No panic, including
+    /// for a text containing NUL or very long.
     ///
     /// ```no_run
-    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
-    /// # let ctx = nos_yang::contexte::ConstructeurContexte::nouveau().compiler()?;
-    /// let mtu = ctx.noeud("/ex-reseau:reseau/interface/mtu")?;
-    /// let v = mtu.canoniser("+1500")?;
-    /// assert_eq!(v.texte, "1500");
-    /// assert!(mtu.canoniser("9217").is_err());
+    /// # fn main() -> Result<(), nos_yang::errors::YangError> {
+    /// # let ctx = nos_yang::context::ContextBuilder::new().compile()?;
+    /// let mtu = ctx.node("/ex-reseau:reseau/interface/mtu")?;
+    /// let v = mtu.canonize("+1500")?;
+    /// assert_eq!(v.text, "1500");
+    /// assert!(mtu.canonize("9217").is_err());
     /// # Ok(()) }
     /// ```
-    pub fn canoniser(&self, texte: &str) -> Result<ValeurCanonique, ErreurYang> {
-        self.canoniser_interne(texte)
+    pub fn canonize(&self, text: &str) -> Result<CanonicalValue, YangError> {
+        self.canonize_internal(text)
     }
 }
 
-/// Type d'une feuille : restrictions **effectives** après résolution des `typedef`.
+/// Type of a leaf: **effective** restrictions after resolution of the `typedef`.
 ///
-/// `Send + Sync`. `==` compare l'**identité** du type compilé dans un même contexte (même type
-/// de la même feuille ou du même membre), pas l'égalité structurelle de deux types écrits
-/// séparément qui seraient identiques.
+/// `Send + Sync`. `==` compares the **identity** of the compiled type within the same
+/// context (same type of the same leaf or of the same member), not the
+/// structural equality of two separately written types that would be identical.
 ///
 /// ```no_run
-/// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-/// if let Some(t) = n.type_feuille() { println!("{:?}", t.genre()); }
+/// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+/// if let Some(t) = n.leaf_type() { println!("{:?}", t.kind()); }
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct TypeFeuille<'c> {
-    ctx: &'c ContexteYang,
+pub struct LeafType<'c> {
+    ctx: &'c YangContext,
     idx: u32,
-    /// Nœud d'où le type a été obtenu (pour la cible d'un `leafref` de premier niveau).
-    noeud: Option<u32>,
+    /// Node from which the type was obtained (for the target of a `leafref` of top level).
+    node: Option<u32>,
 }
 
-impl PartialEq for TypeFeuille<'_> {
-    fn eq(&self, autre: &Self) -> bool {
-        std::ptr::eq(self.ctx, autre.ctx) && self.idx == autre.idx
+impl PartialEq for LeafType<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.ctx, other.ctx) && self.idx == other.idx
     }
 }
 
-impl Eq for TypeFeuille<'_> {}
+impl Eq for LeafType<'_> {}
 
-impl fmt::Debug for TypeFeuille<'_> {
+impl fmt::Debug for LeafType<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TypeFeuille")
             .field("type", &self.idx)
-            .field("genre", &self.d().genre)
+            .field("genre", &self.d().kind)
             .finish()
     }
 }
 
-impl<'c> TypeFeuille<'c> {
-    /// Type de base déclaré : `Leafref` et `Union` restent tels quels (la valeur, elle, rend le
-    /// type effectif).
+impl<'c> LeafType<'c> {
+    /// Declared base type: `Leafref` and `Union` remain as they are
+    /// (the value, itself, returns the effective type).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { let _g = t.genre(); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _g = t.kind(); }
     /// ```
-    pub fn genre(&self) -> GenreType {
-        self.d().genre
+    pub fn kind(&self) -> TypeKind {
+        self.d().kind
     }
 
-    /// Nom du `typedef` le plus proche utilisé, sous la forme `module:nom` (`ex-types:debit`) ;
-    /// `None` pour un type intégré écrit directement.
+    /// Name of the nearest `typedef` used, in the form `module:name` (`example-types:throughput`);
+    /// `None` for a built-in type written directly.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { assert_eq!(t.nom_typedef().as_deref(), Some("ex-types:debit")); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.typedef_name().as_deref(), Some("ex-types:debit")); }
     /// ```
-    pub fn nom_typedef(&self) -> Option<String> {
+    pub fn typedef_name(&self) -> Option<String> {
         self.d().typedef.clone()
     }
 
-    /// Plages (`range`) effectives des entiers et du `decimal64`, disjointes, en ordre croissant,
-    /// non fusionnées. **Vide** si aucune restriction `range` n'existe dans la chaîne de types (les
-    /// bornes naturelles du type restent appliquées par `canoniser`).
+    /// Effective ranges (`range`) of the integers and of the `decimal64`, disjoint, in
+    /// increasing order, not merged. **Empty** if no `range` restriction exists in
+    /// the type chain (the natural bounds of the type remain applied by `canonize`).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
-    /// use nos_yang::schema::Plage;
-    /// assert_eq!(t.plages(), [Plage::entiers(68, 9216)]);
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// use nos_yang::schema::Range;
+    /// assert_eq!(t.ranges(), [Range::integers(68, 9216)]);
     /// # }
     /// ```
-    pub fn plages(&self) -> Vec<Plage> {
-        self.d().plages.clone()
+    pub fn ranges(&self) -> Vec<Range> {
+        self.d().ranges.clone()
     }
 
-    /// Longueurs (`length`) effectives de `string` et `binary` (en caractères / en octets décodés),
-    /// mêmes règles que [`TypeFeuille::plages`].
+    /// Effective lengths (`length`) of `string` and `binary` (in
+    /// characters / in decoded bytes), same rules as [`LeafType::ranges`].
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
-    /// use nos_yang::schema::Plage;
-    /// assert_eq!(t.longueurs(), [Plage::entiers(1, 64)]);
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// use nos_yang::schema::Range;
+    /// assert_eq!(t.lengths(), [Range::integers(1, 64)]);
     /// # }
     /// ```
-    pub fn longueurs(&self) -> Vec<Plage> {
-        self.d().longueurs.clone()
+    pub fn lengths(&self) -> Vec<Range> {
+        self.d().lengths.clone()
     }
 
-    /// Motifs de la chaîne, tous à respecter : ceux du `typedef` le plus ancien d'abord, puis ceux
-    /// des types dérivés, chacun dans l'ordre du modèle.
+    /// Patterns of the string, all to be respected: those of the oldest
+    /// `typedef` first, then those of the derived types, each in model order.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { assert_eq!(t.motifs().len(), 1); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.patterns().len(), 1); }
     /// ```
-    pub fn motifs(&self) -> Vec<Motif> {
-        self.d().motifs.clone()
+    pub fn patterns(&self) -> Vec<Pattern> {
+        self.d().patterns.clone()
     }
 
-    /// Membres de l'énumération effective `(nom, valeur)`, dans l'ordre de déclaration. Une valeur
-    /// non écrite vaut 0 pour le premier membre, puis le plus grand déjà attribué plus 1.
+    /// Members of the effective enumeration `(name, value)`, in declaration order. An unwritten
+    /// value is 0 for the first member, then the greatest already assigned plus 1.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
     /// assert_eq!(t.enumerations(), [("active".to_owned(), 1), ("inactive".to_owned(), 2)]);
     /// # }
     /// ```
@@ -717,11 +717,11 @@ impl<'c> TypeFeuille<'c> {
         self.d().enums.clone()
     }
 
-    /// Bits effectifs `(nom, position)`, triés par **position croissante**. Une position non
-    /// écrite vaut 0 pour le premier bit, puis la plus grande déjà attribuée plus 1.
+    /// Effective bits `(name, position)`, sorted by **increasing position**. An unwritten position
+    /// is 0 for the first bit, then the greatest already assigned plus 1.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
     /// assert_eq!(t.bits(), [("a".to_owned(), 0), ("b".to_owned(), 1), ("c".to_owned(), 5)]);
     /// # }
     /// ```
@@ -729,154 +729,154 @@ impl<'c> TypeFeuille<'c> {
         self.d().bits.clone()
     }
 
-    /// Membres directs d'une `union`, dans l'ordre de déclaration (les unions imbriquées ne sont
-    /// pas aplaties). Vide pour un autre genre.
+    /// Direct members of a `union`, in declaration order (nested
+    /// unions are not flattened). Empty for another kind.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
-    /// let genres: Vec<_> = t.membres_union().iter().map(|m| m.genre()).collect();
-    /// # let _ = genres; }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// let kinds: Vec<_> = t.union_members().iter().map(|m| m.kind()).collect();
+    /// # let _ = kinds; }
     /// ```
-    pub fn membres_union(&self) -> Vec<TypeFeuille<'c>> {
+    pub fn union_members(&self) -> Vec<LeafType<'c>> {
         self.d()
-            .membres
+            .members
             .iter()
-            .map(|&m| TypeFeuille {
+            .map(|&m| LeafType {
                 ctx: self.ctx,
                 idx: m,
-                noeud: None,
+                node: None,
             })
             .collect()
     }
 
-    /// Texte de l'énoncé `path` d'un `leafref`, tel qu'écrit dans le modèle ; `None` sinon.
+    /// Text of the `path` statement of a `leafref`, as written in the model; `None` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { assert_eq!(t.chemin_leafref().as_deref(), Some("../../interface/nom")); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.leafref_path().as_deref(), Some("../../interface/nom")); }
     /// ```
-    pub fn chemin_leafref(&self) -> Option<String> {
-        self.d().chemin_leafref.clone()
+    pub fn leafref_path(&self) -> Option<String> {
+        self.d().leafref_path.clone()
     }
 
-    /// Nœud désigné par le `path` d'un `leafref` (la cible directe) ; `None` sinon.
+    /// Node designated by the `path` of a `leafref` (the direct target); `None` otherwise.
     ///
-    /// **Limite** : seule la cible d'un `leafref` de premier niveau d'une feuille est rendue ; la
-    /// cible d'un `leafref` **membre d'une union** (obtenu par `membres_union`) vaut `None`.
+    /// **Limit**: only the target of a `leafref` of top level of a leaf is returned;
+    /// the target of a `leafref` **member of a union** (obtained via `union_members`) is `None`.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { let _cible = t.cible_leafref(); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _target = t.leafref_target(); }
     /// ```
-    pub fn cible_leafref(&self) -> Option<NoeudSchema<'c>> {
-        let noeud = self.noeud?;
-        let cible = self
+    pub fn leafref_target(&self) -> Option<NodeSchema<'c>> {
+        let node = self.node?;
+        let target = self
             .ctx
             .schema()
-            .noeuds
-            .get(noeud as usize)?
-            .cible_leafref?;
-        Some(NoeudSchema::nouveau(self.ctx, cible))
+            .nodes
+            .get(node as usize)?
+            .leafref_target?;
+        Some(NodeSchema::new(self.ctx, target))
     }
 
-    /// Bases d'une `identityref`, dans l'ordre du modèle ; vide pour un autre genre.
+    /// Bases of a `identityref`, in model order; empty for another kind.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
-    /// use nos_yang::contexte::Identite;
-    /// assert_eq!(t.bases_identityref(), [Identite::nouvelle("ex-types", "type-interface")]);
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// use nos_yang::context::Identity;
+    /// assert_eq!(t.bases_identityref(), [Identity::new_value("ex-types", "type-interface")]);
     /// # }
     /// ```
-    pub fn bases_identityref(&self) -> Vec<Identite> {
+    pub fn bases_identityref(&self) -> Vec<Identity> {
         self.d().bases.clone()
     }
 
-    /// Valeur de `require-instance` pour un `leafref` ou un `instance-identifier` (vrai par
-    /// défaut) ; `false` pour les autres genres.
+    /// Value of `require-instance` for a `leafref` or a `instance-identifier` (true
+    /// by default); `false` for the other kinds.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) { let _r = t.exige_instance(); }
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _r = t.requires_instance(); }
     /// ```
-    pub fn exige_instance(&self) -> bool {
-        self.d().exige_instance
+    pub fn requires_instance(&self) -> bool {
+        self.d().requires_instance
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Expressions du modèle : `must`, `when`, `unique`, motifs (WP224T : squelette, WP224 : corps).
+// Model expressions: `must`, `when`, `unique`, patterns (WP224T: skeleton, WP224: body).
 // ---------------------------------------------------------------------------------------------
 
-/// Une expression XPath d'un modèle, avec ce qu'il faut pour l'évaluer.
+/// An XPath expression of a model, with what is needed to evaluate it.
 ///
-/// Le texte est rendu **tel qu'écrit** dans le modèle. La table des préfixes est celle du module
-/// où l'expression est écrite, pas celle du module du nœud qui la porte : un `grouping` utilisé
-/// depuis un autre module garde les préfixes de son module d'origine (RFC 7950 §6.4.2).
+/// The text is returned **as written** in the model. The prefix table is that of the module
+/// where the expression is written, not that of the module of the node that carries it: a `grouping`
+/// used from another module keeps the prefixes of its original module (RFC 7950 §6.4.2).
 ///
 /// ```no_run
-/// # fn exemple(c: nos_yang::schema::ContrainteXPath) {
-/// assert_eq!(c.texte, "mtu >= 576");
+/// # fn exemple(c: nos_yang::schema::XPathConstraint) {
+/// assert_eq!(c.text, "mtu >= 576");
 /// assert_eq!(c.module_definition, "ex-ex");
 /// assert!(c.prefixes.contains(&("ex".to_owned(), "ex-ex".to_owned())));
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContrainteXPath {
-    /// Texte de l'expression, tel qu'écrit dans le modèle.
-    pub texte: String,
-    /// Table des préfixes du module où l'expression est écrite : (préfixe, nom de module),
-    /// `import` et propre préfixe compris.
+pub struct XPathConstraint {
+    /// Text of the expression, as written in the model.
+    pub text: String,
+    /// Prefix table of the module where the expression is written:
+    /// (prefix, module name), `import` and its own prefix included.
     pub prefixes: Vec<(String, String)>,
-    /// Module qui écrit l'expression (le module courant de la table des préfixes).
+    /// Module that writes the expression (the current module of the prefix table).
     pub module_definition: String,
-    /// `error-message` du `must` ; `None` pour un `when` ou un `must` sans message.
-    pub message_erreur: Option<String>,
-    /// `error-app-tag` du `must` ; `None` pour un `when` ou un `must` sans étiquette.
-    pub etiquette_application: Option<String>,
+    /// `error-message` of the `must`; `None` for a `when` or a `must` without message.
+    pub error_message: Option<String>,
+    /// `error-app-tag` of the `must`; `None` for a `when` or a `must` without label.
+    pub application_label: Option<String>,
 }
 
-/// Un `when` applicable à un nœud, avec la règle de contexte de RFC 7950 §7.21.5.
+/// A `when` applicable to a node, with the context rule of RFC 7950 §7.21.5.
 ///
 /// ```no_run
 /// # fn exemple(w: nos_yang::schema::ConditionWhen) {
-/// assert!(w.contexte_parent);
-/// assert_eq!(w.contrainte.texte, "mtu > 5");
+/// assert!(w.parent_context);
+/// assert_eq!(w.constraint.text, "mtu > 5");
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionWhen {
-    /// Le texte, les préfixes et le module de l'expression (`message_erreur` et
-    /// `etiquette_application` valent `None`).
-    pub contrainte: ContrainteXPath,
-    /// Vrai si le `when` est un enfant d'un `uses`, d'un `augment`, d'un `choice` ou d'un `case` :
-    /// le contexte est alors le plus proche ancêtre qui est un nœud de données (la racine à
-    /// défaut). Faux pour un `when` écrit sur le nœud lui-même : le contexte est le nœud.
-    pub contexte_parent: bool,
-    /// Chemins de schéma des nœuds de données de premier niveau que l'énoncé (`uses`, `augment`,
-    /// `choice`, `case`) ajoute, dans l'ordre de déclaration : leurs instances sont retirées de
-    /// l'arbre accessible pendant l'évaluation. Vide quand `contexte_parent` est faux. Un nœud
-    /// que `nos-yang` n'extrait pas (genre inconnu) n'y figure pas.
-    pub noeuds_ajoutes: Vec<String>,
+    /// The text, prefixes and module of the expression (`error_message` and
+    /// `application_label` are `None`).
+    pub constraint: XPathConstraint,
+    /// True if the `when` is a child of a `uses`, a `augment`, a `choice` or a `case`: the context
+    /// is then the nearest ancestor that is a data node (the root by default).
+    /// False for a `when` written on the node itself: the context is the node.
+    pub parent_context: bool,
+    /// Schema paths of the top-level data nodes that the statement (`uses`, `augment`,
+    /// `choice`, `case`) adds, in declaration order: their instances are removed from
+    /// the tree accessible during evaluation. Empty when `parent_context` is false. A node
+    /// that `nos-yang` does not extract (unknown kind) is not listed there.
+    pub added_nodes: Vec<String>,
 }
 
-impl<'c> NoeudSchema<'c> {
-    /// Les `must` du nœud, dans l'ordre de déclaration (ceux ajoutés par une déviation `add`
-    /// compris, ceux retirés par `delete` exclus). Vide si le nœud n'en a pas.
+impl<'c> NodeSchema<'c> {
+    /// The `must` of the node, in declaration order (those added by a deviation `add`
+    /// included, those removed by `delete` excluded). Empty if the node has none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
-    /// let m = n.contraintes_must();
-    /// assert_eq!(m[0].message_erreur.as_deref(), Some("mtu trop petit"));
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// let m = n.must_constraints();
+    /// assert_eq!(m[0].error_message.as_deref(), Some("mtu trop petit"));
     /// # }
     /// ```
-    pub fn contraintes_must(&self) -> Vec<ContrainteXPath> {
+    pub fn must_constraints(&self) -> Vec<XPathConstraint> {
         self.d().musts.clone()
     }
 
-    /// Les `when` du nœud, de son `uses`, de son `augment`, de son `choice` et de son `case`
-    /// (jamais ceux d'un ancêtre ordinaire), dans l'ordre de déclaration.
-    /// [`a_condition_when`](NoeudSchema::a_condition_when) est vrai si et seulement si la liste
-    /// n'est pas vide.
+    /// The `when` of the node, of its `uses`, of its `augment`, of its `choice`
+    /// and of its `case` (never those of an ordinary ancestor), in
+    /// declaration order. [`a_condition_when`](NoeudSchema::a_condition_when)
+    /// is true if and only if the list is not empty.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NoeudSchema<'_>) {
+    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
     /// assert_eq!(n.conditions_when().is_empty(), !n.a_condition_when());
     /// # }
     /// ```
@@ -886,25 +886,25 @@ impl<'c> NoeudSchema<'c> {
             .whens
             .iter()
             .map(|w| ConditionWhen {
-                contrainte: w.contrainte.clone(),
-                contexte_parent: w.contexte_parent,
-                noeuds_ajoutes: w
-                    .ajoutes
+                constraint: w.constraint.clone(),
+                parent_context: w.parent_context,
+                added_nodes: w
+                    .added_items
                     .iter()
-                    .map(|&i| schema.noeuds[i as usize].chemin.clone())
+                    .map(|&i| schema.nodes[i as usize].path.clone())
                     .collect(),
             })
             .collect()
     }
 
-    /// Pour une `List` : un élément par clause `unique` (déviations appliquées), dans l'ordre de
-    /// déclaration ; chaque clause est la liste des chemins des feuilles relatifs à la liste, sous
-    /// **une seule forme** : noms des nœuds de données séparés par `/` (`"a/b"` reste un seul
-    /// chemin), sans préfixe de module et sans nom de `choice` ni de `case`. Vide pour un autre
-    /// genre ou une liste sans `unique`.
+    /// For a `List`: one element per `unique` clause (deviations applied), in declaration
+    /// order; each clause is the list of the paths of the leaves relative to the
+    /// list, in **a single form**: names of the data nodes separated by `/` (`"a/b"`
+    /// remains a single path), without module prefix and without name of `choice` nor
+    /// of `case`. Empty for another kind or for a list without `unique`.
     ///
     /// ```no_run
-    /// # fn exemple(l: nos_yang::schema::NoeudSchema<'_>) {
+    /// # fn exemple(l: nos_yang::schema::NodeSchema<'_>) {
     /// assert_eq!(l.clauses_unique(), vec![vec!["serial".to_owned(), "site".to_owned()]]);
     /// # }
     /// ```
@@ -913,298 +913,298 @@ impl<'c> NoeudSchema<'c> {
     }
 }
 
-impl<'c> TypeFeuille<'c> {
-    /// Module où le `path` d'un `leafref` est écrit et sa table de préfixes (préfixe, nom de
-    /// module) ; `None` si le type n'est pas un `leafref`. Le texte du `path` est rendu par
-    /// [`chemin_leafref`](TypeFeuille::chemin_leafref).
+impl<'c> LeafType<'c> {
+    /// Module where the `path` of a `leafref` is written and its prefix table
+    /// (prefix, module name); `None` if the type is not a `leafref`. The text
+    /// of the `path` is returned by [`leafref_path`](TypeFeuille::chemin_leafref).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::TypeFeuille<'_>) {
-    /// let (module, prefixes) = t.contexte_leafref().unwrap_or_default();
+    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// let (module, prefixes) = t.leafref_context().unwrap_or_default();
     /// assert_eq!(module, "ex-ex");
     /// assert!(prefixes.contains(&("x".to_owned(), "ex-lib".to_owned())));
     /// # }
     /// ```
-    pub fn contexte_leafref(&self) -> Option<(String, Vec<(String, String)>)> {
-        self.d().contexte_leafref.clone()
+    pub fn leafref_context(&self) -> Option<(String, Vec<(String, String)>)> {
+        self.d().leafref_context.clone()
     }
 }
 
-impl ContexteYang {
-    /// `texte` correspond-il **en entier** à l'expression régulière XSD `expression` (ancrée aux
-    /// deux bouts, RFC 7950 §9.4.5) ? `inverse` vaut `invert-match` de YANG : le résultat est
-    /// alors inversé. Sert à `re-match()`. Une expression invalide rend une [`ErreurYang`], sans
-    /// panique.
+impl YangContext {
+    /// Does `text` match **in full** the XSD regular expression
+    /// `expression` (anchored at both ends, RFC 7950 §9.4.5)? `inverse` is
+    /// YANG's `invert-match`: the result is then inverted. Used to `re-match()`.
+    /// An invalid expression returns a [`YangError`], without panic.
     ///
     /// ```no_run
-    /// # fn main() -> Result<(), nos_yang::erreurs::ErreurYang> {
-    /// # let ctx = nos_yang::contexte::ConstructeurContexte::nouveau().compiler()?;
-    /// assert!(ctx.motif_correspond("eth[0-9]", false, "eth0")?);
-    /// assert!(!ctx.motif_correspond("eth[0-9]", false, "xeth0")?);
+    /// # fn main() -> Result<(), nos_yang::errors::YangError> {
+    /// # let ctx = nos_yang::context::ContextBuilder::new().compile()?;
+    /// assert!(ctx.pattern_matches("eth[0-9]", false, "eth0")?);
+    /// assert!(!ctx.pattern_matches("eth[0-9]", false, "xeth0")?);
     /// # Ok(()) }
     /// ```
-    pub fn motif_correspond(
+    pub fn pattern_matches(
         &self,
         expression: &str,
         inverse: bool,
-        texte: &str,
-    ) -> Result<bool, ErreurYang> {
-        let correspond = self.liaison().motif_correspond(expression, texte)?;
-        Ok(correspond != inverse)
+        text: &str,
+    ) -> Result<bool, YangError> {
+        let corresponds = self.binding().pattern_matches(expression, text)?;
+        Ok(corresponds != inverse)
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Arène de données du schéma (copie faite une fois pour toutes par `liaison.rs`).
+// Data arena of the schema (copy made once and for all by `binding.rs`).
 // ---------------------------------------------------------------------------------------------
 
-/// Valeur « pas de parent » dans l'index des enfants (nœuds de premier niveau).
-const SANS_PARENT: u32 = u32::MAX;
+/// "No parent" value in the children index (top-level nodes).
+const WITHOUT_PARENT: u32 = u32::MAX;
 
-/// Longueur maximale d'un chemin de schéma texte.
-const LONGUEUR_MAX_CHEMIN: usize = 4096;
+/// Maximum length of a textual schema path.
+const PATH_MAX_LENGTH: usize = 4096;
 
-/// Taille maximale d'un texte à canoniser (1 Mio).
-const TAILLE_MAX_VALEUR: usize = 1024 * 1024;
+/// Maximum size of a text to canonicalize (1 MiB).
+const VALUE_SIZE_MAX: usize = 1024 * 1024;
 
-/// Un `when` copié hors de libyang (réservé à l'implémentation de la crate).
+/// A `when` copied out of libyang (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
-pub(crate) struct DonneesWhen {
-    /// Texte, préfixes et module de l'expression.
-    pub contrainte: ContrainteXPath,
-    /// Le contexte est le plus proche nœud de données ancêtre, pas le nœud lui-même.
-    pub contexte_parent: bool,
-    /// Rangs des nœuds de données de premier niveau ajoutés par l'énoncé (vide si le `when` est
-    /// écrit sur le nœud).
-    pub ajoutes: Vec<u32>,
+pub(crate) struct WhenData {
+    /// Text, prefixes and module of the expression.
+    pub constraint: XPathConstraint,
+    /// The context is the nearest ancestor data node, not the node itself.
+    pub parent_context: bool,
+    /// Ranks of the top-level data nodes added by the
+    /// statement (empty if the `when` is written on the node).
+    pub added_items: Vec<u32>,
 }
 
-/// Données d'un nœud de schéma (réservé à l'implémentation de la crate).
+/// Data of a schema node (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
-pub(crate) struct DonneesNoeud {
-    /// Nom local.
-    pub nom: String,
-    /// Nom du module qui définit le nœud.
+pub(crate) struct NodeData {
+    /// Local name.
+    pub name: String,
+    /// Name of the module that defines the node.
     pub module: String,
-    /// Espace de noms XML de ce module.
+    /// XML namespace of this module.
     pub ns: String,
-    /// Genre.
-    pub genre: GenreNoeud,
+    /// Kind.
+    pub kind: NodeKind,
     /// `config true`.
     pub config: bool,
-    /// Clé de liste.
-    pub cle: bool,
-    /// Parent direct (rang).
+    /// List key.
+    pub key: bool,
+    /// Direct parent (rank).
     pub parent: Option<u32>,
-    /// Enfants directs, dans l'ordre canonique.
-    pub enfants: Vec<u32>,
-    /// Clés d'une liste, dans l'ordre de `key`.
-    pub cles: Vec<u32>,
+    /// Direct children, in canonical order.
+    pub children: Vec<u32>,
+    /// Keys of a list, in the order of `key`.
+    pub keys: Vec<u32>,
     /// `ordered-by user`.
-    pub ordonne: bool,
-    /// `mandatory true` explicite.
-    pub obligatoire: bool,
+    pub ordered: bool,
+    /// Explicit `mandatory true`.
+    pub mandatory: bool,
     /// `min-elements`.
     pub min: u32,
     /// `max-elements`.
     pub max: Option<u32>,
-    /// Valeurs par défaut canoniques.
-    pub defauts: Vec<String>,
-    /// Cas par défaut d'un choix.
-    pub cas_defaut: Option<u32>,
-    /// Les `must` du nœud (déviations comprises), dans l'ordre de déclaration.
-    pub musts: Vec<ContrainteXPath>,
-    /// Les `when` qui s'appliquent au nœud (le sien, ceux d'un `uses`, d'un `augment`, d'un
-    /// `choice` ou d'un `case` englobant).
-    pub whens: Vec<DonneesWhen>,
-    /// Les clauses `unique` d'une liste.
+    /// Canonical default values.
+    pub defaults: Vec<String>,
+    /// Default case of a choice.
+    pub case_default: Option<u32>,
+    /// The `must` of the node (deviations included), in declaration order.
+    pub musts: Vec<XPathConstraint>,
+    /// The `when` that apply to the node (its own, those of
+    /// a `uses`, of a `augment`, of a `choice` or of an enclosing `case`).
+    pub whens: Vec<WhenData>,
+    /// The `unique` clauses of a list.
     pub uniques: Vec<Vec<String>>,
-    /// Type (feuilles et listes de feuilles).
+    /// Type (leaves and lists of leaves).
     pub type_: Option<u32>,
-    /// Cible du `leafref` de premier niveau.
-    pub cible_leafref: Option<u32>,
-    /// Chemin de schéma texte (calculé par [`Schema::finaliser`]).
-    pub chemin: String,
-    /// Texte de la clause `description` du nœud, s'il en a une.
+    /// Target of the `leafref` of top level.
+    pub leafref_target: Option<u32>,
+    /// Textual schema path (computed by [`Schema::finalize`]).
+    pub path: String,
+    /// Text of the `description` clause of the node, if it has one.
     pub description: Option<String>,
 }
 
-/// Données d'un type (réservé à l'implémentation de la crate).
+/// Data of a type (reserved for the crate's implementation).
 #[derive(Debug, Clone)]
-pub(crate) struct DonneesType {
-    /// Genre déclaré.
-    pub genre: GenreType,
-    /// `module:typedef` le plus proche.
+pub(crate) struct TypeData {
+    /// Declared type.
+    pub kind: TypeKind,
+    /// Nearest `module:typedef`.
     pub typedef: Option<String>,
-    /// Plages effectives.
-    pub plages: Vec<Plage>,
-    /// Longueurs effectives.
-    pub longueurs: Vec<Plage>,
-    /// Motifs, du plus ancien au plus récent.
-    pub motifs: Vec<Motif>,
-    /// Jeton opaque des motifs compilés par libyang (0 : aucun).
-    pub jeton_motifs: usize,
-    /// Membres d'énumération.
+    /// Effective ranges.
+    pub ranges: Vec<Range>,
+    /// Effective lengths.
+    pub lengths: Vec<Range>,
+    /// Patterns, from oldest to newest.
+    pub patterns: Vec<Pattern>,
+    /// Opaque token of the patterns compiled by libyang (0: none).
+    pub token_patterns: usize,
+    /// Enumeration members.
     pub enums: Vec<(String, i32)>,
-    /// Bits, triés par position.
+    /// Bits, sorted by position.
     pub bits: Vec<(String, u32)>,
-    /// Membres directs d'une union.
-    pub membres: Vec<u32>,
-    /// Texte du `path` d'un `leafref`.
-    pub chemin_leafref: Option<String>,
-    /// Module d'écriture et table de préfixes du `path` d'un `leafref`.
-    pub contexte_leafref: Option<(String, Vec<(String, String)>)>,
-    /// Type réel d'un `leafref`.
-    pub reel: Option<u32>,
-    /// Bases d'une `identityref`.
-    pub bases: Vec<Identite>,
+    /// Direct members of a union.
+    pub members: Vec<u32>,
+    /// Text of the `path` of a `leafref`.
+    pub leafref_path: Option<String>,
+    /// Write module and prefix table of the `path` of a `leafref`.
+    pub leafref_context: Option<(String, Vec<(String, String)>)>,
+    /// Actual type of a `leafref`.
+    pub real: Option<u32>,
+    /// Bases of a `identityref`.
+    pub bases: Vec<Identity>,
     /// `require-instance`.
-    pub exige_instance: bool,
+    pub requires_instance: bool,
 }
 
-/// Le schéma complet d'un contexte compilé, immuable.
+/// The complete schema of a compiled, immutable context.
 #[derive(Debug)]
 pub(crate) struct Schema {
-    /// Nœuds, indexés par rang.
-    pub noeuds: Vec<DonneesNoeud>,
+    /// Nodes, indexed by rank.
+    pub nodes: Vec<NodeData>,
     /// Types.
-    pub types: Vec<DonneesType>,
-    /// Données de premier niveau (ni `rpc` ni `notification`, choix traversés).
-    pub racines: Vec<u32>,
-    /// `rpc` de premier niveau, dans l'ordre des racines.
+    pub types: Vec<TypeData>,
+    /// Top-level data (neither `rpc` nor `notification`, choices traversed).
+    pub roots: Vec<u32>,
+    /// Top-level `rpc`, in root order.
     pub rpcs: Vec<u32>,
-    /// `(parent, "module\0nom")` vers l'enfant de données.
+    /// `(parent, "module\0nom")` to the data child.
     index: HashMap<(u32, String), u32>,
-    /// Identités : pour chacune, ses identités directement dérivées.
-    identites: BTreeMap<Identite, Vec<Identite>>,
-    /// `(module qui définit, nom local)` de l'extension vers les rangs des nœuds qui la portent,
-    /// dans l'ordre croissant (construit une fois, par [`Schema::finaliser`]).
+    /// Identities: for each, its directly derived identities.
+    identities: BTreeMap<Identity, Vec<Identity>>,
+    /// `(module who définit, name local)` of the extension to the ranks of the nodes that carry it,
+    /// in ascending order (built once, by [`Schema::finalize`]).
     index_ext: BTreeMap<(String, String), Vec<u32>>,
-    /// Instances d'extension, triées par rang de nœud : seuls les nœuds qui en portent y figurent
-    /// (un nœud sans extension ne coûte rien).
+    /// Extension instances, sorted by node rank: only the nodes that carry them appear
+    /// (a node without an extension costs nothing).
     extensions: Vec<(u32, Box<[UsageExtension]>)>,
-    /// `(module, révision)` vers les `extension` que le module déclare.
+    /// `(module, révision)` to the `extension` that the module declares.
     definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
 
-fn cle_index(module: &str, nom: &str) -> String {
-    format!("{module}\u{0}{nom}")
+fn index_key(module: &str, name: &str) -> String {
+    format!("{module}\u{0}{name}")
 }
 
 impl Schema {
-    /// Termine la construction : chemins, racines, index des enfants.
+    /// Finishes construction: paths, roots, child index.
     ///
-    /// `tops` liste les nœuds de premier niveau dans l'ordre canonique (données, `rpc`, puis
-    /// `notification`, module par module). Les parents précèdent les enfants dans `noeuds`.
-    pub(crate) fn finaliser(
-        mut noeuds: Vec<DonneesNoeud>,
-        types: Vec<DonneesType>,
+    /// `tops` lists the top-level nodes in canonical order (data, `rpc`, then
+    /// `notification`, module by module). Parents precede children in `nodes`.
+    pub(crate) fn finalize(
+        mut nodes: Vec<NodeData>,
+        types: Vec<TypeData>,
         tops: &[u32],
-        identites: BTreeMap<Identite, Vec<Identite>>,
+        identities: BTreeMap<Identity, Vec<Identity>>,
     ) -> Schema {
-        for i in 0..noeuds.len() {
-            let chemin = {
-                let n = &noeuds[i];
-                let ancetre = Schema::ancetre_donnees(&noeuds, n.parent);
-                if matches!(n.genre, GenreNoeud::Choix | GenreNoeud::Cas) {
-                    match ancetre {
-                        Some(a) => noeuds[a as usize].chemin.clone(),
-                        None => format!("/{}:{}", n.module, n.nom),
+        for i in 0..nodes.len() {
+            let path = {
+                let n = &nodes[i];
+                let ancestor = Schema::ancestor_data(&nodes, n.parent);
+                if matches!(n.kind, NodeKind::Choice | NodeKind::Case) {
+                    match ancestor {
+                        Some(a) => nodes[a as usize].path.clone(),
+                        None => format!("/{}:{}", n.module, n.name),
                     }
                 } else {
-                    match ancetre {
+                    match ancestor {
                         Some(a) => {
-                            let p = &noeuds[a as usize];
+                            let p = &nodes[a as usize];
                             if p.module == n.module {
-                                format!("{}/{}", p.chemin, n.nom)
+                                format!("{}/{}", p.path, n.name)
                             } else {
-                                format!("{}/{}:{}", p.chemin, n.module, n.nom)
+                                format!("{}/{}:{}", p.path, n.module, n.name)
                             }
                         }
-                        None => format!("/{}:{}", n.module, n.nom),
+                        None => format!("/{}:{}", n.module, n.name),
                     }
                 }
             };
-            noeuds[i].chemin = chemin;
+            nodes[i].path = path;
         }
         let mut schema = Schema {
-            noeuds,
+            nodes,
             types,
-            racines: Vec::new(),
+            roots: Vec::new(),
             rpcs: Vec::new(),
             index: HashMap::new(),
-            identites,
+            identities,
             index_ext: BTreeMap::new(),
             extensions: Vec::new(),
             definitions: BTreeMap::new(),
         };
-        let mut plats = Vec::new();
-        schema.aplatir(tops, &mut plats);
-        for &t in &plats {
-            let n = &schema.noeuds[t as usize];
-            let cle = (SANS_PARENT, cle_index(&n.module, &n.nom));
-            schema.index.insert(cle, t);
+        let mut flats = Vec::new();
+        schema.flatten(tops, &mut flats);
+        for &t in &flats {
+            let n = &schema.nodes[t as usize];
+            let key = (WITHOUT_PARENT, index_key(&n.module, &n.name));
+            schema.index.insert(key, t);
         }
-        schema.rpcs = plats
+        schema.rpcs = flats
             .iter()
             .copied()
-            .filter(|&t| matches!(schema.noeuds[t as usize].genre, GenreNoeud::Rpc))
+            .filter(|&t| matches!(schema.nodes[t as usize].kind, NodeKind::Rpc))
             .collect();
-        schema.racines = plats
+        schema.roots = flats
             .into_iter()
             .filter(|&t| {
                 !matches!(
-                    schema.noeuds[t as usize].genre,
-                    GenreNoeud::Rpc | GenreNoeud::Notification
+                    schema.nodes[t as usize].kind,
+                    NodeKind::Rpc | NodeKind::Notification
                 )
             })
             .collect();
-        for i in 0..schema.noeuds.len() {
-            let enfants = schema.enfants_donnees(i as u32);
-            for e in enfants {
-                let n = &schema.noeuds[e as usize];
-                let cle = (i as u32, cle_index(&n.module, &n.nom));
-                schema.index.insert(cle, e);
+        for i in 0..schema.nodes.len() {
+            let children = schema.children_data(i as u32);
+            for e in children {
+                let n = &schema.nodes[e as usize];
+                let key = (i as u32, index_key(&n.module, &n.name));
+                schema.index.insert(key, e);
             }
         }
         schema
     }
 
-    /// Pose les instances d'extension des nœuds (couples `(rang, instances)` triés par rang, sans
-    /// liste vide) et construit l'index `(module, nom) -> rangs`.
-    pub(crate) fn poser_extensions(&mut self, extensions: Vec<(u32, Box<[UsageExtension]>)>) {
+    /// Sets the extension instances of the nodes (`(rank, instances)` pairs sorted by rank, without
+    /// empty lists) and builds the `(module, name) -> ranks` index.
+    pub(crate) fn set_extensions(&mut self, extensions: Vec<(u32, Box<[UsageExtension]>)>) {
         self.index_ext.clear();
-        for (rang, liste) in &extensions {
-            for u in liste.iter() {
-                let rangs = self
+        for (rank, list) in &extensions {
+            for u in list.iter() {
+                let ranks = self
                     .index_ext
-                    .entry((u.module().to_owned(), u.nom().to_owned()))
+                    .entry((u.module().to_owned(), u.name().to_owned()))
                     .or_default();
-                // Un nœud n'apparaît qu'une fois, même s'il porte l'extension deux fois.
-                if rangs.last() != Some(rang) {
-                    rangs.push(*rang);
+                // A node appears only once, even if it carries the extension twice.
+                if ranks.last() != Some(rank) {
+                    ranks.push(*rank);
                 }
             }
         }
         self.extensions = extensions;
     }
 
-    /// Pose les `extension` déclarées par chaque module (copiées pendant `compiler()`).
-    pub(crate) fn poser_definitions(
+    /// Sets the `extension` declared by each module (copied during `compile()`).
+    pub(crate) fn set_definitions(
         &mut self,
         definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
     ) {
         self.definitions = definitions;
     }
 
-    /// Rangs (croissants) des nœuds qui portent l'extension `nom` du module `module`.
-    pub(crate) fn noeuds_avec_extension(&self, module: &str, nom: &str) -> &[u32] {
+    /// Ranks (ascending) of the nodes that carry the extension `name` of the module `module`.
+    pub(crate) fn nodes_with_extension(&self, module: &str, name: &str) -> &[u32] {
         self.index_ext
-            .get(&(module.to_owned(), nom.to_owned()))
+            .get(&(module.to_owned(), name.to_owned()))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Les `extension` déclarées par le module `(nom, révision)`.
+    /// The `extension` declared by the module `(name, révision)`.
     pub(crate) fn definitions(
         &self,
         module: &str,
@@ -1215,10 +1215,10 @@ impl Schema {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn ancetre_donnees(noeuds: &[DonneesNoeud], mut parent: Option<u32>) -> Option<u32> {
+    fn ancestor_data(nodes: &[NodeData], mut parent: Option<u32>) -> Option<u32> {
         while let Some(p) = parent {
-            let n = &noeuds[p as usize];
-            if n.genre.est_noeud_de_donnees() {
+            let n = &nodes[p as usize];
+            if n.kind.is_data_node() {
                 return Some(p);
             }
             parent = n.parent;
@@ -1226,123 +1226,123 @@ impl Schema {
         None
     }
 
-    /// Plus proche ancêtre qui n'est ni `Choix` ni `Cas`.
-    pub(crate) fn parent_donnees(&self, i: u32) -> Option<u32> {
-        Schema::ancetre_donnees(&self.noeuds, self.noeuds[i as usize].parent)
+    /// Nearest ancestor that is neither `Choice` nor `Case`.
+    pub(crate) fn parent_data(&self, i: u32) -> Option<u32> {
+        Schema::ancestor_data(&self.nodes, self.nodes[i as usize].parent)
     }
 
-    /// Ajoute à `sortie` les nœuds de données de `liste`, en traversant `Choix` et `Cas`.
-    fn aplatir(&self, liste: &[u32], sortie: &mut Vec<u32>) {
-        for &e in liste {
-            let n = &self.noeuds[e as usize];
-            if n.genre.est_noeud_de_donnees() {
-                sortie.push(e);
+    /// Adds to `output` the data nodes of `list`, traversing `Choice` and `Case`.
+    fn flatten(&self, list: &[u32], output: &mut Vec<u32>) {
+        for &e in list {
+            let n = &self.nodes[e as usize];
+            if n.kind.is_data_node() {
+                output.push(e);
             } else {
-                self.aplatir(&n.enfants, sortie);
+                self.flatten(&n.children, output);
             }
         }
     }
 
-    /// Enfants de données de `i`.
-    pub(crate) fn enfants_donnees(&self, i: u32) -> Vec<u32> {
-        let mut sortie = Vec::new();
-        self.aplatir(&self.noeuds[i as usize].enfants, &mut sortie);
-        sortie
+    /// Data children of `i`.
+    pub(crate) fn children_data(&self, i: u32) -> Vec<u32> {
+        let mut output = Vec::new();
+        self.flatten(&self.nodes[i as usize].children, &mut output);
+        output
     }
 
-    /// Enfant de données `module:nom` de `parent` (`None` : premier niveau).
-    pub(crate) fn trouver_enfant(
+    /// Data child `module:name` of `parent` (`None`: top level).
+    pub(crate) fn lookup_child(
         &self,
         parent: Option<u32>,
         module: &str,
-        nom: &str,
+        name: &str,
     ) -> Option<u32> {
         self.index
-            .get(&(parent.unwrap_or(SANS_PARENT), cle_index(module, nom)))
+            .get(&(parent.unwrap_or(WITHOUT_PARENT), index_key(module, name)))
             .copied()
     }
 
-    /// `(choix, cas)` qui contiennent directement le nœud.
-    pub(crate) fn choix_parent(&self, i: u32) -> Option<(u32, u32)> {
-        let n = &self.noeuds[i as usize];
+    /// `(choice, case)` that directly contain the node.
+    pub(crate) fn parent_choice(&self, i: u32) -> Option<(u32, u32)> {
+        let n = &self.nodes[i as usize];
         let parent = n.parent?;
-        if n.genre == GenreNoeud::Cas {
+        if n.kind == NodeKind::Case {
             return Some((parent, i));
         }
-        let p = &self.noeuds[parent as usize];
-        if p.genre == GenreNoeud::Cas {
+        let p = &self.nodes[parent as usize];
+        if p.kind == NodeKind::Case {
             return Some((p.parent?, parent));
         }
         None
     }
 
-    /// Résout un chemin de schéma texte.
-    pub(crate) fn resoudre(&self, chemin: &str) -> Result<u32, ErreurYang> {
-        let pas = analyser_chemin(chemin).map_err(|raison| ErreurYang::CheminSchemaInvalide {
-            chemin: chemin.to_owned(),
-            raison,
+    /// Resolves a text schema path.
+    pub(crate) fn resolve(&self, path: &str) -> Result<u32, YangError> {
+        let step = analyze_path(path).map_err(|reason| YangError::InvalidSchemaPath {
+            path: path.to_owned(),
+            reason,
         })?;
-        let introuvable = || ErreurYang::NoeudIntrouvable {
-            chemin: chemin.to_owned(),
+        let missing = || YangError::NodeMissing {
+            path: path.to_owned(),
         };
-        let mut courant: Option<u32> = None;
-        for (module, nom) in pas {
-            let module = match (module, courant) {
+        let mut current: Option<u32> = None;
+        for (module, name) in step {
+            let module = match (module, current) {
                 (Some(m), _) => m,
-                (None, Some(c)) => self.noeuds[c as usize].module.as_str(),
-                (None, None) => return Err(introuvable()),
+                (None, Some(c)) => self.nodes[c as usize].module.as_str(),
+                (None, None) => return Err(missing()),
             };
-            courant = Some(
-                self.trouver_enfant(courant, module, nom)
-                    .ok_or_else(introuvable)?,
+            current = Some(
+                self.lookup_child(current, module, name)
+                    .ok_or_else(missing)?,
             );
         }
-        courant.ok_or_else(introuvable)
+        current.ok_or_else(missing)
     }
 
-    /// L'identité existe.
-    pub(crate) fn identite_existe(&self, id: &Identite) -> bool {
-        self.identites.contains_key(id)
+    /// The identity exists.
+    pub(crate) fn identity_exists(&self, id: &Identity) -> bool {
+        self.identities.contains_key(id)
     }
 
-    /// Fermeture transitive triée des identités dérivées de `base` (sans `base`).
-    pub(crate) fn derivees(&self, base: &Identite) -> Vec<Identite> {
-        let mut vues: BTreeSet<Identite> = BTreeSet::new();
-        let mut pile: Vec<&Identite> = vec![base];
-        while let Some(courante) = pile.pop() {
-            if let Some(directes) = self.identites.get(courante) {
-                for d in directes {
-                    if vues.insert(d.clone()) {
-                        pile.push(d);
+    /// Sorted transitive closure of the identities derived from `base` (excluding `base`).
+    pub(crate) fn derived_all(&self, base: &Identity) -> Vec<Identity> {
+        let mut views: BTreeSet<Identity> = BTreeSet::new();
+        let mut stack: Vec<&Identity> = vec![base];
+        while let Some(current_entry) = stack.pop() {
+            if let Some(direct) = self.identities.get(current_entry) {
+                for d in direct {
+                    if views.insert(d.clone()) {
+                        stack.push(d);
                     }
                 }
             }
         }
-        vues.remove(base);
-        vues.into_iter().collect()
+        views.remove(base);
+        views.into_iter().collect()
     }
 
-    /// `x` est strictement dérivée de `base`.
-    pub(crate) fn est_derivee(&self, base: &Identite, x: &Identite) -> bool {
-        self.derivees(base).contains(x)
+    /// `x` is strictly derived from `base`.
+    pub(crate) fn is_derived(&self, base: &Identity, x: &Identity) -> bool {
+        self.derived_all(base).contains(x)
     }
 }
 
-impl<'c> NoeudSchema<'c> {
-    pub(crate) fn nouveau(ctx: &'c ContexteYang, idx: u32) -> NoeudSchema<'c> {
-        NoeudSchema { ctx, idx }
+impl<'c> NodeSchema<'c> {
+    pub(crate) fn new(ctx: &'c YangContext, idx: u32) -> NodeSchema<'c> {
+        NodeSchema { ctx, idx }
     }
 
     fn schema(&self) -> &'c Schema {
         self.ctx.schema()
     }
 
-    fn d(&self) -> &'c DonneesNoeud {
-        &self.schema().noeuds[self.idx as usize]
+    fn d(&self) -> &'c NodeData {
+        &self.schema().nodes[self.idx as usize]
     }
 
-    /// Les instances d'extension du nœud (copiées pendant `compiler()`).
-    pub(crate) fn extensions_donnees(&self) -> &'c [UsageExtension] {
+    /// The extension instances of the node (copied during `compile()`).
+    pub(crate) fn extensions_data(&self) -> &'c [UsageExtension] {
         let schema = self.schema();
         match schema
             .extensions
@@ -1353,48 +1353,48 @@ impl<'c> NoeudSchema<'c> {
         }
     }
 
-    fn voisin(&self, idx: u32) -> NoeudSchema<'c> {
-        NoeudSchema { ctx: self.ctx, idx }
+    fn neighbor(&self, idx: u32) -> NodeSchema<'c> {
+        NodeSchema { ctx: self.ctx, idx }
     }
 
-    fn canoniser_interne(&self, texte: &str) -> Result<ValeurCanonique, ErreurYang> {
-        let invalide = |raison: String| ErreurYang::ValeurInvalide {
-            chemin: self.d().chemin.clone(),
-            valeur: texte.to_owned(),
-            raison,
+    fn canonize_internal(&self, text: &str) -> Result<CanonicalValue, YangError> {
+        let invalid = |reason: String| YangError::InvalidValue {
+            path: self.d().path.clone(),
+            value: text.to_owned(),
+            reason,
         };
         let Some(t) = self.d().type_ else {
-            return Err(invalide(
+            return Err(invalid(
                 "le nœud n'est ni une feuille ni une liste de feuilles".to_owned(),
             ));
         };
-        verifier_texte(texte).map_err(invalide)?;
-        let r = valider_type(self.ctx, t, self.idx, texte).map_err(invalide)?;
-        let membre_union = if self.schema().types[t as usize].genre == GenreType::Union {
-            r.rang
+        verify_text(text).map_err(invalid)?;
+        let r = validate_type(self.ctx, t, self.idx, text).map_err(invalid)?;
+        let union_member = if self.schema().types[t as usize].kind == TypeKind::Union {
+            r.rank
         } else {
             None
         };
-        Ok(ValeurCanonique {
-            texte: r.texte,
-            genre: r.genre,
-            membre_union,
+        Ok(CanonicalValue {
+            text: r.text,
+            kind: r.kind,
+            union_member,
         })
     }
 }
 
-impl<'c> TypeFeuille<'c> {
-    fn d(&self) -> &'c DonneesType {
+impl<'c> LeafType<'c> {
+    fn d(&self) -> &'c TypeData {
         &self.ctx.schema().types[self.idx as usize]
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Analyse des chemins de schéma
+// Schema path parsing
 // ---------------------------------------------------------------------------------------------
 
-/// Identifiant YANG : `[A-Za-z_][A-Za-z0-9_.-]*`.
-pub(crate) fn est_identifiant(s: &str) -> bool {
+/// YANG identifier: `[A-Za-z_][A-Za-z0-9_.-]*`.
+pub(crate) fn is_identifier(s: &str) -> bool {
     let mut it = s.chars();
     match it.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
@@ -1403,74 +1403,74 @@ pub(crate) fn est_identifiant(s: &str) -> bool {
     it.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// Un pas de chemin : module éventuel et nom.
-type Pas<'a> = (Option<&'a str>, &'a str);
+/// One path step: optional module and name.
+type Step<'a> = (Option<&'a str>, &'a str);
 
-/// Découpe un chemin de schéma texte en pas `(module, nom)`.
-fn analyser_chemin(chemin: &str) -> Result<Vec<Pas<'_>>, String> {
-    if chemin.len() > LONGUEUR_MAX_CHEMIN {
+/// Splits a text schema path into `(module, name)` steps.
+fn analyze_path(path: &str) -> Result<Vec<Step<'_>>, String> {
+    if path.len() > PATH_MAX_LENGTH {
         return Err(format!(
-            "le chemin dépasse la longueur maximale de {LONGUEUR_MAX_CHEMIN} octets"
+            "le chemin dépasse la longueur maximale de {PATH_MAX_LENGTH} octets"
         ));
     }
-    if chemin.is_empty() {
+    if path.is_empty() {
         return Err("le chemin est vide".to_owned());
     }
-    let Some(reste) = chemin.strip_prefix('/') else {
+    let Some(remains) = path.strip_prefix('/') else {
         return Err("le chemin doit commencer par « / » (chemin relatif refusé)".to_owned());
     };
-    if reste.is_empty() {
+    if remains.is_empty() {
         return Err("le chemin « / » ne désigne aucun nœud".to_owned());
     }
-    let mut pas = Vec::new();
-    for (rang, segment) in reste.split('/').enumerate() {
+    let mut step = Vec::new();
+    for (rank, segment) in remains.split('/').enumerate() {
         if segment.is_empty() {
             return Err("pas vide dans le chemin (« // » ou « / » final)".to_owned());
         }
-        let (module, nom) = match segment.split_once(':') {
+        let (module, name) = match segment.split_once(':') {
             Some((m, n)) => (Some(m), n),
             None => (None, segment),
         };
-        if rang == 0 && module.is_none() {
+        if rank == 0 && module.is_none() {
             return Err(format!(
                 "le premier pas « {segment} » doit porter le nom du module"
             ));
         }
         if let Some(m) = module
-            && !est_identifiant(m)
+            && !is_identifier(m)
         {
             return Err(format!("nom de module mal formé dans le pas « {segment} »"));
         }
-        if !est_identifiant(nom) {
+        if !is_identifier(name) {
             return Err(format!(
                 "identifiant mal formé dans le pas « {segment} » (espace, prédicat, joker ou point refusés)"
             ));
         }
-        pas.push((module, nom));
+        step.push((module, name));
     }
-    Ok(pas)
+    Ok(step)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Vérification et mise en forme canonique des valeurs
+// Value checking and canonical formatting
 // ---------------------------------------------------------------------------------------------
 
-/// Caractère autorisé par XML 1.0.
-pub(crate) fn caractere_xml_valide(c: char) -> bool {
+/// Character allowed by XML 1.0.
+pub(crate) fn character_xml_valid(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
     )
 }
 
-/// Contrôles communs à tous les types : taille et caractères.
-fn verifier_texte(texte: &str) -> Result<(), String> {
-    if texte.len() > TAILLE_MAX_VALEUR {
+/// Checks common to all types: size and characters.
+fn verify_text(text: &str) -> Result<(), String> {
+    if text.len() > VALUE_SIZE_MAX {
         return Err(format!(
-            "la valeur dépasse la taille maximale de {TAILLE_MAX_VALEUR} octets"
+            "la valeur dépasse la taille maximale de {VALUE_SIZE_MAX} octets"
         ));
     }
-    if let Some(c) = texte.chars().find(|&c| !caractere_xml_valide(c)) {
+    if let Some(c) = text.chars().find(|&c| !character_xml_valid(c)) {
         return Err(format!(
             "caractère interdit en XML 1.0 (U+{:04X}) dans la valeur",
             u32::from(c)
@@ -1479,268 +1479,268 @@ fn verifier_texte(texte: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Résultat interne d'une vérification.
-struct Resultat {
-    texte: String,
-    genre: GenreType,
-    rang: Option<usize>,
+/// Internal result of a check.
+struct Outcome {
+    text: String,
+    kind: TypeKind,
+    rank: Option<usize>,
 }
 
-impl Resultat {
-    fn simple(texte: String, genre: GenreType) -> Resultat {
-        Resultat {
-            texte,
-            genre,
-            rang: None,
+impl Outcome {
+    fn simple(text: String, kind: TypeKind) -> Outcome {
+        Outcome {
+            text,
+            kind,
+            rank: None,
         }
     }
 }
 
-fn valider_type(ctx: &ContexteYang, t: u32, noeud: u32, texte: &str) -> Result<Resultat, String> {
+fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Outcome, String> {
     let schema = ctx.schema();
     let dt = &schema.types[t as usize];
-    match dt.genre {
-        GenreType::Int8
-        | GenreType::Int16
-        | GenreType::Int32
-        | GenreType::Int64
-        | GenreType::Uint8
-        | GenreType::Uint16
-        | GenreType::Uint32
-        | GenreType::Uint64 => {
-            valider_entier(dt.genre, texte, &dt.plages).map(|s| Resultat::simple(s, dt.genre))
+    match dt.kind {
+        TypeKind::Int8
+        | TypeKind::Int16
+        | TypeKind::Int32
+        | TypeKind::Int64
+        | TypeKind::Uint8
+        | TypeKind::Uint16
+        | TypeKind::Uint32
+        | TypeKind::Uint64 => {
+            validate_integer(dt.kind, text, &dt.ranges).map(|s| Outcome::simple(s, dt.kind))
         }
-        GenreType::Decimal64 { chiffres } => {
-            valider_decimal(chiffres, texte, &dt.plages).map(|s| Resultat::simple(s, dt.genre))
+        TypeKind::Decimal64 { digits } => {
+            validate_decimal(digits, text, &dt.ranges).map(|s| Outcome::simple(s, dt.kind))
         }
-        GenreType::Chaine => {
-            let longueur = texte.chars().count();
-            if !dans_plages(longueur as i128, &dt.longueurs) {
+        TypeKind::Chain => {
+            let length = text.chars().count();
+            if !in_ranges(length as i128, &dt.lengths) {
                 return Err(format!(
-                    "longueur {longueur} caractères hors des longueurs permises {}",
-                    decrire_plages(&dt.longueurs)
+                    "longueur {length} caractères hors des longueurs permises {}",
+                    describe_ranges(&dt.lengths)
                 ));
             }
-            if dt.jeton_motifs != 0 {
-                ctx.liaison()
-                    .verifier_motifs(dt.jeton_motifs, &dt.motifs, texte)?;
+            if dt.token_patterns != 0 {
+                ctx.binding()
+                    .verify_patterns(dt.token_patterns, &dt.patterns, text)?;
             }
-            Ok(Resultat::simple(texte.to_owned(), dt.genre))
+            Ok(Outcome::simple(text.to_owned(), dt.kind))
         }
-        GenreType::Booleen => match texte {
-            "true" | "false" => Ok(Resultat::simple(texte.to_owned(), dt.genre)),
+        TypeKind::Boolean => match text {
+            "true" | "false" => Ok(Outcome::simple(text.to_owned(), dt.kind)),
             _ => Err("un booléen vaut exactement « true » ou « false »".to_owned()),
         },
-        GenreType::Enumeration => {
-            if dt.enums.iter().any(|(nom, _)| nom == texte) {
-                Ok(Resultat::simple(texte.to_owned(), dt.genre))
+        TypeKind::Enumeration => {
+            if dt.enums.iter().any(|(name, _)| name == text) {
+                Ok(Outcome::simple(text.to_owned(), dt.kind))
             } else {
                 Err("nom d'énumération inconnu".to_owned())
             }
         }
-        GenreType::Bits => valider_bits(texte, &dt.bits).map(|s| Resultat::simple(s, dt.genre)),
-        GenreType::Binaire => {
-            valider_binaire(texte, &dt.longueurs).map(|s| Resultat::simple(s, dt.genre))
+        TypeKind::Bits => validate_bits(text, &dt.bits).map(|s| Outcome::simple(s, dt.kind)),
+        TypeKind::Binary => {
+            validate_binary(text, &dt.lengths).map(|s| Outcome::simple(s, dt.kind))
         }
-        GenreType::Vide => {
-            if texte.is_empty() {
-                Ok(Resultat::simple(String::new(), dt.genre))
+        TypeKind::Empty => {
+            if text.is_empty() {
+                Ok(Outcome::simple(String::new(), dt.kind))
             } else {
                 Err("une valeur de type empty est la chaîne vide".to_owned())
             }
         }
-        GenreType::Identityref => {
-            valider_identite(schema, dt, noeud, texte).map(|s| Resultat::simple(s, dt.genre))
+        TypeKind::Identityref => {
+            validate_identity(schema, dt, node, text).map(|s| Outcome::simple(s, dt.kind))
         }
-        GenreType::InstanceIdentifier => {
-            valider_instance(schema, texte)?;
-            Ok(Resultat::simple(texte.to_owned(), dt.genre))
+        TypeKind::InstanceIdentifier => {
+            validate_instance(schema, text)?;
+            Ok(Outcome::simple(text.to_owned(), dt.kind))
         }
-        GenreType::Leafref => match dt.reel {
-            Some(r) => valider_type(ctx, r, noeud, texte),
+        TypeKind::Leafref => match dt.real {
+            Some(r) => validate_type(ctx, r, node, text),
             None => Err("type réel du leafref inconnu".to_owned()),
         },
-        GenreType::Union => {
-            let mut raisons = Vec::new();
-            for (rang, &m) in dt.membres.iter().enumerate() {
-                match valider_type(ctx, m, noeud, texte) {
+        TypeKind::Union => {
+            let mut reasons = Vec::new();
+            for (rank, &m) in dt.members.iter().enumerate() {
+                match validate_type(ctx, m, node, text) {
                     Ok(mut r) => {
-                        r.rang = Some(rang);
+                        r.rank = Some(rank);
                         return Ok(r);
                     }
-                    Err(e) => raisons.push(format!("membre {rang} : {e}")),
+                    Err(e) => reasons.push(format!("membre {rank} : {e}")),
                 }
             }
             Err(format!(
                 "aucun membre de l'union n'accepte la valeur ({})",
-                raisons.join(" ; ")
+                reasons.join(" ; ")
             ))
         }
     }
 }
 
-fn decrire_borne(b: &Borne) -> String {
+fn describe_bound(b: &Bound) -> String {
     match *b {
-        Borne::Entier(v) => v.to_string(),
-        Borne::Decimal { mantisse, chiffres } => {
-            format!("{mantisse}e-{chiffres}")
+        Bound::Integer(v) => v.to_string(),
+        Bound::Decimal { mantissa, digits } => {
+            format!("{mantissa}e-{digits}")
         }
     }
 }
 
-fn decrire_plages(plages: &[Plage]) -> String {
-    let parties: Vec<String> = plages
+fn describe_ranges(ranges: &[Range]) -> String {
+    let parts: Vec<String> = ranges
         .iter()
-        .map(|p| format!("{}..{}", decrire_borne(&p.min), decrire_borne(&p.max)))
+        .map(|p| format!("{}..{}", describe_bound(&p.min), describe_bound(&p.max)))
         .collect();
-    format!("[{}]", parties.join(" | "))
+    format!("[{}]", parts.join(" | "))
 }
 
-/// La valeur est dans l'une des plages (vide : aucune restriction). Bornes `Entier` et
-/// `Decimal` (mantisse) comparées telles quelles.
-fn dans_plages(v: i128, plages: &[Plage]) -> bool {
-    if plages.is_empty() {
+/// The value is within one of the ranges (empty: no restriction). Bounds `Integer` and
+/// `Decimal` (mantissa) compared as they are.
+fn in_ranges(v: i128, ranges: &[Range]) -> bool {
+    if ranges.is_empty() {
         return true;
     }
-    let valeur = |b: &Borne| match *b {
-        Borne::Entier(x) => x,
-        Borne::Decimal { mantisse, .. } => i128::from(mantisse),
+    let value = |b: &Bound| match *b {
+        Bound::Integer(x) => x,
+        Bound::Decimal { mantissa, .. } => i128::from(mantissa),
     };
-    plages
+    ranges
         .iter()
-        .any(|p| valeur(&p.min) <= v && v <= valeur(&p.max))
+        .any(|p| value(&p.min) <= v && v <= value(&p.max))
 }
 
-/// Sépare un signe optionnel du reste.
-fn separer_signe(texte: &str) -> (bool, &str) {
-    match texte.as_bytes().first() {
-        Some(b'-') => (true, &texte[1..]),
-        Some(b'+') => (false, &texte[1..]),
-        _ => (false, texte),
+/// Splits an optional sign from the rest.
+fn separate_sign(text: &str) -> (bool, &str) {
+    match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
     }
 }
 
-fn que_des_chiffres(s: &str) -> bool {
+fn only_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Bornes naturelles d'un type entier.
-fn bornes_entier(genre: GenreType) -> (i128, i128) {
-    match genre {
-        GenreType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
-        GenreType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
-        GenreType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
-        GenreType::Int64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
-        GenreType::Uint8 => (0, i128::from(u8::MAX)),
-        GenreType::Uint16 => (0, i128::from(u16::MAX)),
-        GenreType::Uint32 => (0, i128::from(u32::MAX)),
+/// Natural bounds of an integer type.
+fn bounds_integer(kind: TypeKind) -> (i128, i128) {
+    match kind {
+        TypeKind::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        TypeKind::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        TypeKind::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        TypeKind::Int64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        TypeKind::Uint8 => (0, i128::from(u8::MAX)),
+        TypeKind::Uint16 => (0, i128::from(u16::MAX)),
+        TypeKind::Uint32 => (0, i128::from(u32::MAX)),
         _ => (0, i128::from(u64::MAX)),
     }
 }
 
-/// Entier : `[+-]?[0-9]+`, décimal seulement, dans le type et dans les plages.
-fn valider_entier(genre: GenreType, texte: &str, plages: &[Plage]) -> Result<String, String> {
-    let (negatif, chiffres) = separer_signe(texte);
-    if !que_des_chiffres(chiffres) {
+/// Integer: `[+-]?[0-9]+`, decimal only, within the type and the ranges.
+fn validate_integer(kind: TypeKind, text: &str, ranges: &[Range]) -> Result<String, String> {
+    let (negative, digits) = separate_sign(text);
+    if !only_digits(digits) {
         return Err("un entier s'écrit [+-]?[0-9]+ (décimal, sans espace)".to_owned());
     }
-    let significatifs = chiffres.trim_start_matches('0');
-    if significatifs.len() > 39 {
+    let significant = digits.trim_start_matches('0');
+    if significant.len() > 39 {
         return Err("entier hors des bornes du type".to_owned());
     }
-    let absolu: i128 = if significatifs.is_empty() {
+    let absolute: i128 = if significant.is_empty() {
         0
     } else {
-        significatifs
+        significant
             .parse()
             .map_err(|_| "entier hors des bornes du type".to_owned())?
     };
-    let v = if negatif { -absolu } else { absolu };
-    let (min, max) = bornes_entier(genre);
+    let v = if negative { -absolute } else { absolute };
+    let (min, max) = bounds_integer(kind);
     if v < min || v > max {
         return Err(format!("entier hors des bornes du type [{min}..{max}]"));
     }
-    if !dans_plages(v, plages) {
+    if !in_ranges(v, ranges) {
         return Err(format!(
             "entier hors des plages permises {}",
-            decrire_plages(plages)
+            describe_ranges(ranges)
         ));
     }
     Ok(v.to_string())
 }
 
-/// `decimal64` : `[+-]?[0-9]+(\.[0-9]+)?`, au plus `chiffres` décimales significatives.
-fn valider_decimal(chiffres: u8, texte: &str, plages: &[Plage]) -> Result<String, String> {
-    if chiffres == 0 || chiffres > 18 {
+/// `decimal64`: `[+-]?[0-9]+(\.[0-9]+)?`, at most `digits` significant decimal digits.
+fn validate_decimal(digits: u8, text: &str, ranges: &[Range]) -> Result<String, String> {
+    if digits == 0 || digits > 18 {
         return Err("fraction-digits hors de 1..18".to_owned());
     }
-    let n = usize::from(chiffres);
-    let (negatif, reste) = separer_signe(texte);
-    let (entier, fraction) = match reste.split_once('.') {
+    let n = usize::from(digits);
+    let (negative, remains) = separate_sign(text);
+    let (integer, fraction) = match remains.split_once('.') {
         Some((e, f)) => (e, f),
-        None => (reste, ""),
+        None => (remains, ""),
     };
-    let forme_ok = que_des_chiffres(entier) && (!reste.contains('.') || que_des_chiffres(fraction));
-    if !forme_ok {
+    let form_ok = only_digits(integer) && (!remains.contains('.') || only_digits(fraction));
+    if !form_ok {
         return Err("un decimal64 s'écrit [+-]?[0-9]+(\\.[0-9]+)?".to_owned());
     }
     let fraction = fraction.trim_end_matches('0');
     if fraction.len() > n {
         return Err(format!("plus de {n} décimales significatives"));
     }
-    let entier = entier.trim_start_matches('0');
-    if entier.len() + n > 38 {
+    let integer = integer.trim_start_matches('0');
+    if integer.len() + n > 38 {
         return Err("decimal64 hors des bornes".to_owned());
     }
-    let assemble = format!("{entier}{fraction}{}", "0".repeat(n - fraction.len()));
-    let absolu: i128 = if assemble.is_empty() {
+    let assemble = format!("{integer}{fraction}{}", "0".repeat(n - fraction.len()));
+    let absolute: i128 = if assemble.is_empty() {
         0
     } else {
         assemble
             .parse()
             .map_err(|_| "decimal64 hors des bornes".to_owned())?
     };
-    let v = if negatif { -absolu } else { absolu };
+    let v = if negative { -absolute } else { absolute };
     if v < i128::from(i64::MIN) || v > i128::from(i64::MAX) {
         return Err("decimal64 hors des bornes de i64 mis à l'échelle".to_owned());
     }
-    if !dans_plages(v, plages) {
+    if !in_ranges(v, ranges) {
         return Err(format!(
             "decimal64 hors des plages permises {}",
-            decrire_plages(plages)
+            describe_ranges(ranges)
         ));
     }
-    let echelle = 10i128.pow(u32::from(chiffres));
-    let partie_entiere = v.abs() / echelle;
-    let decimales = format!("{:0width$}", v.abs() % echelle, width = n);
-    let decimales = decimales.trim_end_matches('0');
-    let decimales = if decimales.is_empty() { "0" } else { decimales };
-    let signe = if v < 0 { "-" } else { "" };
-    Ok(format!("{signe}{partie_entiere}.{decimales}"))
+    let scale = 10i128.pow(u32::from(digits));
+    let integer_part = v.abs() / scale;
+    let decimals = format!("{:0width$}", v.abs() % scale, width = n);
+    let decimals = decimals.trim_end_matches('0');
+    let decimals = if decimals.is_empty() { "0" } else { decimals };
+    let signed = if v < 0 { "-" } else { "" };
+    Ok(format!("{signed}{integer_part}.{decimals}"))
 }
 
-fn est_espace_ascii(c: char) -> bool {
+fn is_ascii_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-/// `bits` : noms connus séparés par des espaces, sans doublon, triés par position.
-fn valider_bits(texte: &str, bits: &[(String, u32)]) -> Result<String, String> {
-    let mut choisis: Vec<&(String, u32)> = Vec::new();
-    for mot in texte.split(est_espace_ascii).filter(|m| !m.is_empty()) {
-        let Some(b) = bits.iter().find(|(nom, _)| nom == mot) else {
-            return Err(format!("bit inconnu « {mot} »"));
+/// `bits`: known names separated by spaces, no duplicates, sorted by position.
+fn validate_bits(text: &str, bits: &[(String, u32)]) -> Result<String, String> {
+    let mut chosen_items: Vec<&(String, u32)> = Vec::new();
+    for word in text.split(is_ascii_space).filter(|m| !m.is_empty()) {
+        let Some(b) = bits.iter().find(|(name, _)| name == word) else {
+            return Err(format!("bit inconnu « {word} »"));
         };
-        if choisis.iter().any(|(nom, _)| nom == mot) {
-            return Err(format!("bit « {mot} » répété"));
+        if chosen_items.iter().any(|(name, _)| name == word) {
+            return Err(format!("bit « {word} » répété"));
         }
-        choisis.push(b);
+        chosen_items.push(b);
     }
-    choisis.sort_by_key(|(_, position)| *position);
-    let noms: Vec<&str> = choisis.iter().map(|(nom, _)| nom.as_str()).collect();
-    Ok(noms.join(" "))
+    chosen_items.sort_by_key(|(_, position)| *position);
+    let names: Vec<&str> = chosen_items.iter().map(|(name, _)| name.as_str()).collect();
+    Ok(names.join(" "))
 }
 
-fn valeur_base64(c: u8) -> Option<u8> {
+fn value_base64(c: u8) -> Option<u8> {
     match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -1751,60 +1751,60 @@ fn valeur_base64(c: u8) -> Option<u8> {
     }
 }
 
-/// `binary` : base64 standard avec remplissage, bits de remplissage nuls, longueur décodée.
-fn valider_binaire(texte: &str, longueurs: &[Plage]) -> Result<String, String> {
-    let s: String = texte.chars().filter(|&c| !est_espace_ascii(c)).collect();
-    let octets = s.as_bytes();
-    if !octets.len().is_multiple_of(4) {
+/// `binary`: standard base64 with padding, zero padding bits, decoded length.
+fn validate_binary(text: &str, lengths: &[Range]) -> Result<String, String> {
+    let s: String = text.chars().filter(|&c| !is_ascii_space(c)).collect();
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
         return Err("base64 invalide : la longueur n'est pas un multiple de 4".to_owned());
     }
-    let remplissage = octets.iter().rev().take_while(|&&b| b == b'=').count();
-    if remplissage > 2 {
+    let filling = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if filling > 2 {
         return Err("base64 invalide : trop de caractères de remplissage".to_owned());
     }
-    let donnees = &octets[..octets.len() - remplissage];
-    let mut valeurs = Vec::with_capacity(donnees.len());
-    for &b in donnees {
-        match valeur_base64(b) {
-            Some(v) => valeurs.push(v),
+    let data = &bytes[..bytes.len() - filling];
+    let mut values = Vec::with_capacity(data.len());
+    for &b in data {
+        match value_base64(b) {
+            Some(v) => values.push(v),
             None => return Err("base64 invalide : caractère hors de l'alphabet".to_owned()),
         }
     }
-    let bits_nuls = match remplissage {
-        1 => valeurs.last().map(|v| v & 0b11),
-        2 => valeurs.last().map(|v| v & 0b1111),
+    let bits_null = match filling {
+        1 => values.last().map(|v| v & 0b11),
+        2 => values.last().map(|v| v & 0b1111),
         _ => Some(0),
     };
-    if bits_nuls != Some(0) {
+    if bits_null != Some(0) {
         return Err("base64 invalide : bits de remplissage non nuls".to_owned());
     }
-    let decodee = octets.len() / 4 * 3 - remplissage;
-    if !dans_plages(decodee as i128, longueurs) {
+    let decoded = bytes.len() / 4 * 3 - filling;
+    if !in_ranges(decoded as i128, lengths) {
         return Err(format!(
-            "longueur décodée {decodee} octets hors des longueurs permises {}",
-            decrire_plages(longueurs)
+            "longueur décodée {decoded} octets hors des longueurs permises {}",
+            describe_ranges(lengths)
         ));
     }
     Ok(s)
 }
 
-/// `identityref` : `module:identité` dérivée strictement de toutes les bases.
-fn valider_identite(
+/// `identityref`: `module:identité` strictly derived from all the bases.
+fn validate_identity(
     schema: &Schema,
-    dt: &DonneesType,
-    noeud: u32,
-    texte: &str,
+    dt: &TypeData,
+    node: u32,
+    text: &str,
 ) -> Result<String, String> {
-    let (module, nom) = match texte.split_once(':') {
+    let (module, name) = match text.split_once(':') {
         Some((m, n)) => (m, n),
-        None => (schema.noeuds[noeud as usize].module.as_str(), texte),
+        None => (schema.nodes[node as usize].module.as_str(), text),
     };
-    let id = Identite::nouvelle(module, nom);
-    if !schema.identite_existe(&id) {
-        return Err(format!("identité inconnue « {module}:{nom} »"));
+    let id = Identity::new_value(module, name);
+    if !schema.identity_exists(&id) {
+        return Err(format!("identité inconnue « {module}:{name} »"));
     }
     for base in &dt.bases {
-        if !schema.est_derivee(base, &id) {
+        if !schema.is_derived(base, &id) {
             return Err(format!(
                 "l'identité {id} n'est pas dérivée strictement de la base {base}"
             ));
@@ -1813,89 +1813,89 @@ fn valider_identite(
     Ok(id.to_string())
 }
 
-/// Lit `[module:]nom` au début de `s` ; rend le pas et le reste.
-fn lire_pas_instance(s: &str) -> Option<(Pas<'_>, &str)> {
-    let fin = s
+/// Reads `[module:]name` at the start of `s`; returns the step and the rest.
+fn read_step_instance(s: &str) -> Option<(Step<'_>, &str)> {
+    let end = s
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':')))
         .unwrap_or(s.len());
-    let (mot, reste) = s.split_at(fin);
-    let (module, nom) = match mot.split_once(':') {
+    let (word, remains) = s.split_at(end);
+    let (module, name) = match word.split_once(':') {
         Some((m, n)) => (Some(m), n),
-        None => (None, mot),
+        None => (None, word),
     };
-    if module.is_some_and(|m| !est_identifiant(m)) || !est_identifiant(nom) {
+    if module.is_some_and(|m| !is_identifier(m)) || !is_identifier(name) {
         return None;
     }
-    Some(((module, nom), reste))
+    Some(((module, name), remains))
 }
 
-/// Saute un prédicat `[...]` au début de `s` (qui commence par `[`) ; rend le reste.
-fn sauter_predicat(s: &str) -> Result<&str, String> {
-    let interieur = s.strip_prefix('[').unwrap_or(s);
-    let mut guillemet: Option<char> = None;
-    let mut fin = None;
-    for (i, c) in interieur.char_indices() {
-        match guillemet {
-            Some(g) if c == g => guillemet = None,
+/// Skips a `[...]` predicate at the start of `s` (which begins with `[`); returns the rest.
+fn skip_predicate(s: &str) -> Result<&str, String> {
+    let inner = s.strip_prefix('[').unwrap_or(s);
+    let mut quote: Option<char> = None;
+    let mut end = None;
+    for (i, c) in inner.char_indices() {
+        match quote {
+            Some(g) if c == g => quote = None,
             Some(_) => {}
-            None if c == '\'' || c == '"' => guillemet = Some(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
             None if c == ']' => {
-                fin = Some(i);
+                end = Some(i);
                 break;
             }
             None => {}
         }
     }
-    let Some(fin) = fin else {
+    let Some(end) = end else {
         return Err("prédicat non fermé dans l'instance-identifier".to_owned());
     };
-    let contenu = interieur[..fin].trim();
-    let valide = if que_des_chiffres(contenu) {
+    let content = inner[..end].trim();
+    let valid = if only_digits(content) {
         true
     } else {
-        let (gauche, droite) = contenu
+        let (left, right) = content
             .split_once('=')
             .map_or(("", ""), |(g, d)| (g.trim(), d.trim()));
-        let cle_ok = gauche == "." || lire_pas_instance(gauche).is_some_and(|(_, r)| r.is_empty());
-        let valeur_ok = droite.len() >= 2
-            && ((droite.starts_with('\'') && droite.ends_with('\''))
-                || (droite.starts_with('"') && droite.ends_with('"')));
-        cle_ok && valeur_ok
+        let key_ok = left == "." || read_step_instance(left).is_some_and(|(_, r)| r.is_empty());
+        let value_ok = right.len() >= 2
+            && ((right.starts_with('\'') && right.ends_with('\''))
+                || (right.starts_with('"') && right.ends_with('"')));
+        key_ok && value_ok
     };
-    if !valide {
-        return Err(format!("prédicat invalide « [{contenu}] »"));
+    if !valid {
+        return Err(format!("prédicat invalide « [{content}] »"));
     }
-    Ok(&interieur[fin + 1..])
+    Ok(&inner[end + 1..])
 }
 
-/// `instance-identifier` : syntaxe RFC 7950 §9.13, chaque pas désigne un nœud du schéma.
-fn valider_instance(schema: &Schema, texte: &str) -> Result<(), String> {
-    if !texte.starts_with('/') {
+/// `instance-identifier`: RFC 7950 §9.13 syntax, each step designates a schema node.
+fn validate_instance(schema: &Schema, text: &str) -> Result<(), String> {
+    if !text.starts_with('/') {
         return Err("un instance-identifier commence par « / »".to_owned());
     }
-    let mut reste = texte;
-    let mut courant: Option<u32> = None;
-    while let Some(apres) = reste.strip_prefix('/') {
-        let Some(((module, nom), suite)) = lire_pas_instance(apres) else {
+    let mut remains = text;
+    let mut current: Option<u32> = None;
+    while let Some(after) = remains.strip_prefix('/') {
+        let Some(((module, name), sequence)) = read_step_instance(after) else {
             return Err("pas mal formé dans l'instance-identifier".to_owned());
         };
-        let module = match (module, courant) {
+        let module = match (module, current) {
             (Some(m), _) => m,
-            (None, Some(c)) => schema.noeuds[c as usize].module.as_str(),
+            (None, Some(c)) => schema.nodes[c as usize].module.as_str(),
             (None, None) => {
                 return Err("le premier pas doit porter le nom du module".to_owned());
             }
         };
-        let Some(n) = schema.trouver_enfant(courant, module, nom) else {
-            return Err(format!("nœud de schéma inconnu « {module}:{nom} »"));
+        let Some(n) = schema.lookup_child(current, module, name) else {
+            return Err(format!("nœud de schéma inconnu « {module}:{name} »"));
         };
-        courant = Some(n);
-        reste = suite;
-        while reste.starts_with('[') {
-            reste = sauter_predicat(reste)?;
+        current = Some(n);
+        remains = sequence;
+        while remains.starts_with('[') {
+            remains = skip_predicate(remains)?;
         }
     }
-    if reste.is_empty() && courant.is_some() {
+    if remains.is_empty() && current.is_some() {
         Ok(())
     } else {
         Err("caractères inattendus dans l'instance-identifier".to_owned())
@@ -1906,109 +1906,109 @@ fn valider_instance(schema: &Schema, texte: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn p(min: i128, max: i128) -> Plage {
-        Plage::entiers(min, max)
+    fn p(min: i128, max: i128) -> Range {
+        Range::integers(min, max)
     }
 
     #[test]
-    fn chemin_valide_decoupe_les_pas() {
-        let pas = analyser_chemin("/m:a/b/n:c").unwrap();
-        assert_eq!(pas, [(Some("m"), "a"), (None, "b"), (Some("n"), "c")]);
+    fn valid_path_splits_steps() {
+        let step = analyze_path("/m:a/b/n:c").unwrap();
+        assert_eq!(step, [(Some("m"), "a"), (None, "b"), (Some("n"), "c")]);
     }
 
     #[test]
-    fn chemin_invalide_refuse_chaque_cas() {
-        for mauvais in [
+    fn invalid_path_rejects_each_case() {
+        for bad in [
             "", "/", "a/b", "/a", "//", "/m:a/", "/m:a//b", "/m:a[1]", "/m:a/*", "/m:a/..",
             "/m:a/.", "/m:a/ b", "/m:1a", "/1:a", "/m:a:b",
         ] {
-            assert!(analyser_chemin(mauvais).is_err(), "{mauvais:?}");
+            assert!(analyze_path(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn chemin_trop_long() {
-        let limite = format!("/m:{}", "a".repeat(LONGUEUR_MAX_CHEMIN - 3));
-        assert_eq!(limite.len(), LONGUEUR_MAX_CHEMIN);
-        assert!(analyser_chemin(&limite).is_ok());
-        let trop = format!("{limite}a");
-        assert!(analyser_chemin(&trop).is_err());
+    fn path_too_long() {
+        let limit = format!("/m:{}", "a".repeat(PATH_MAX_LENGTH - 3));
+        assert_eq!(limit.len(), PATH_MAX_LENGTH);
+        assert!(analyze_path(&limit).is_ok());
+        let too_much = format!("{limit}a");
+        assert!(analyze_path(&too_much).is_err());
     }
 
     #[test]
-    fn identifiant() {
-        assert!(est_identifiant("a"));
-        assert!(est_identifiant("_a-b.c9"));
-        assert!(!est_identifiant(""));
-        assert!(!est_identifiant("9a"));
-        assert!(!est_identifiant("a b"));
-        assert!(!est_identifiant("-a"));
+    fn identifier() {
+        assert!(is_identifier("a"));
+        assert!(is_identifier("_a-b.c9"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("9a"));
+        assert!(!is_identifier("a b"));
+        assert!(!is_identifier("-a"));
     }
 
     #[test]
-    fn caracteres_xml() {
-        assert!(caractere_xml_valide('a'));
-        assert!(caractere_xml_valide('\t'));
-        assert!(caractere_xml_valide('é'));
-        assert!(caractere_xml_valide('\u{10000}'));
-        assert!(!caractere_xml_valide('\0'));
-        assert!(!caractere_xml_valide('\u{1}'));
-        assert!(!caractere_xml_valide('\u{FFFE}'));
-        assert!(verifier_texte("ok").is_ok());
-        assert!(verifier_texte("a\0b").is_err());
-        assert!(verifier_texte(&"a".repeat(TAILLE_MAX_VALEUR)).is_ok());
-        assert!(verifier_texte(&"a".repeat(TAILLE_MAX_VALEUR + 1)).is_err());
+    fn characters_xml() {
+        assert!(character_xml_valid('a'));
+        assert!(character_xml_valid('\t'));
+        assert!(character_xml_valid('é'));
+        assert!(character_xml_valid('\u{10000}'));
+        assert!(!character_xml_valid('\0'));
+        assert!(!character_xml_valid('\u{1}'));
+        assert!(!character_xml_valid('\u{FFFE}'));
+        assert!(verify_text("ok").is_ok());
+        assert!(verify_text("a\0b").is_err());
+        assert!(verify_text(&"a".repeat(VALUE_SIZE_MAX)).is_ok());
+        assert!(verify_text(&"a".repeat(VALUE_SIZE_MAX + 1)).is_err());
     }
 
     #[test]
-    fn entiers() {
-        let g = GenreType::Uint16;
-        assert_eq!(valider_entier(g, "+1500", &[]).unwrap(), "1500");
-        assert_eq!(valider_entier(g, "0068", &[p(68, 9216)]).unwrap(), "68");
-        assert!(valider_entier(g, "67", &[p(68, 9216)]).is_err());
-        assert!(valider_entier(g, "9217", &[p(68, 9216)]).is_err());
-        assert!(valider_entier(g, "65536", &[]).is_err());
-        assert!(valider_entier(g, "-1", &[]).is_err());
-        assert_eq!(valider_entier(GenreType::Int8, "-0", &[]).unwrap(), "0");
+    fn integers() {
+        let g = TypeKind::Uint16;
+        assert_eq!(validate_integer(g, "+1500", &[]).unwrap(), "1500");
+        assert_eq!(validate_integer(g, "0068", &[p(68, 9216)]).unwrap(), "68");
+        assert!(validate_integer(g, "67", &[p(68, 9216)]).is_err());
+        assert!(validate_integer(g, "9217", &[p(68, 9216)]).is_err());
+        assert!(validate_integer(g, "65536", &[]).is_err());
+        assert!(validate_integer(g, "-1", &[]).is_err());
+        assert_eq!(validate_integer(TypeKind::Int8, "-0", &[]).unwrap(), "0");
         assert_eq!(
-            valider_entier(GenreType::Int8, "-128", &[]).unwrap(),
+            validate_integer(TypeKind::Int8, "-128", &[]).unwrap(),
             "-128"
         );
-        assert!(valider_entier(GenreType::Int8, "-129", &[]).is_err());
-        assert_eq!(valider_entier(GenreType::Int8, "127", &[]).unwrap(), "127");
-        assert!(valider_entier(GenreType::Int8, "128", &[]).is_err());
+        assert!(validate_integer(TypeKind::Int8, "-129", &[]).is_err());
+        assert_eq!(validate_integer(TypeKind::Int8, "127", &[]).unwrap(), "127");
+        assert!(validate_integer(TypeKind::Int8, "128", &[]).is_err());
         assert_eq!(
-            valider_entier(GenreType::Uint64, "18446744073709551615", &[]).unwrap(),
+            validate_integer(TypeKind::Uint64, "18446744073709551615", &[]).unwrap(),
             "18446744073709551615"
         );
-        assert!(valider_entier(GenreType::Uint64, "18446744073709551616", &[]).is_err());
+        assert!(validate_integer(TypeKind::Uint64, "18446744073709551616", &[]).is_err());
         assert_eq!(
-            valider_entier(GenreType::Int64, "-9223372036854775808", &[]).unwrap(),
+            validate_integer(TypeKind::Int64, "-9223372036854775808", &[]).unwrap(),
             "-9223372036854775808"
         );
-        assert!(valider_entier(GenreType::Int64, &"9".repeat(60), &[]).is_err());
-        for mauvais in ["", "+", "-", "0x10", " 1", "1 ", "1_0", "1.5", "abc"] {
-            assert!(valider_entier(g, mauvais, &[]).is_err(), "{mauvais:?}");
+        assert!(validate_integer(TypeKind::Int64, &"9".repeat(60), &[]).is_err());
+        for bad in ["", "+", "-", "0x10", " 1", "1 ", "1_0", "1.5", "abc"] {
+            assert!(validate_integer(g, bad, &[]).is_err(), "{bad:?}");
         }
-        let plages = [p(1, 5), p(10, 20)];
-        assert!(valider_entier(g, "7", &plages).is_err());
-        assert!(valider_entier(g, "10", &plages).is_ok());
-        assert!(valider_entier(g, "5", &plages).is_ok());
+        let ranges = [p(1, 5), p(10, 20)];
+        assert!(validate_integer(g, "7", &ranges).is_err());
+        assert!(validate_integer(g, "10", &ranges).is_ok());
+        assert!(validate_integer(g, "5", &ranges).is_ok());
     }
 
     #[test]
-    fn decimaux() {
-        let plage = Plage {
-            min: Borne::Decimal {
-                mantisse: 0,
-                chiffres: 2,
+    fn decimal() {
+        let range = Range {
+            min: Bound::Decimal {
+                mantissa: 0,
+                digits: 2,
             },
-            max: Borne::Decimal {
-                mantisse: 1_000_000,
-                chiffres: 2,
+            max: Bound::Decimal {
+                mantissa: 1_000_000,
+                digits: 2,
             },
         };
-        let d = |t: &str| valider_decimal(2, t, &[plage]);
+        let d = |t: &str| validate_decimal(2, t, &[range]);
         assert_eq!(d("1.50").unwrap(), "1.5");
         assert_eq!(d("7").unwrap(), "7.0");
         assert_eq!(d("0").unwrap(), "0.0");
@@ -2021,20 +2021,20 @@ mod tests {
         assert_eq!(d("12.340").unwrap(), "12.34");
         assert_eq!(d("1.200").unwrap(), "1.2");
         assert_eq!(d("0.05").unwrap(), "0.05");
-        for mauvais in [
+        for bad in [
             "1.234", "10000.01", "-1", ".5", "5.", "1,5", "", "abc", "1e3", "NaN", " 1.5",
             "1.2345", "+", "-.5",
         ] {
-            assert!(d(mauvais).is_err(), "{mauvais:?}");
+            assert!(d(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(valider_decimal(3, "-12.340", &[]).unwrap(), "-12.34");
+        assert_eq!(validate_decimal(3, "-12.340", &[]).unwrap(), "-12.34");
         assert_eq!(
-            valider_decimal(18, "1.000000000000000001", &[]).unwrap(),
+            validate_decimal(18, "1.000000000000000001", &[]).unwrap(),
             "1.000000000000000001"
         );
-        assert!(valider_decimal(18, "99999999999.0", &[]).is_err());
-        assert!(valider_decimal(0, "1", &[]).is_err());
-        assert!(valider_decimal(19, "1", &[]).is_err());
+        assert!(validate_decimal(18, "99999999999.0", &[]).is_err());
+        assert!(validate_decimal(0, "1", &[]).is_err());
+        assert!(validate_decimal(19, "1", &[]).is_err());
     }
 
     #[test]
@@ -2044,119 +2044,119 @@ mod tests {
             ("alpha".to_owned(), 3),
             ("mu".to_owned(), 2),
         ];
-        assert_eq!(valider_bits("alpha zeta mu", &b).unwrap(), "zeta mu alpha");
-        assert_eq!(valider_bits("mu alpha", &b).unwrap(), "mu alpha");
-        assert_eq!(valider_bits("", &b).unwrap(), "");
-        assert_eq!(valider_bits(" zeta\tmu\n", &b).unwrap(), "zeta mu");
-        assert!(valider_bits("zeta zeta", &b).is_err());
-        assert!(valider_bits("inconnu", &b).is_err());
-        assert!(valider_bits("zeta inconnu", &b).is_err());
+        assert_eq!(validate_bits("alpha zeta mu", &b).unwrap(), "zeta mu alpha");
+        assert_eq!(validate_bits("mu alpha", &b).unwrap(), "mu alpha");
+        assert_eq!(validate_bits("", &b).unwrap(), "");
+        assert_eq!(validate_bits(" zeta\tmu\n", &b).unwrap(), "zeta mu");
+        assert!(validate_bits("zeta zeta", &b).is_err());
+        assert!(validate_bits("inconnu", &b).is_err());
+        assert!(validate_bits("zeta inconnu", &b).is_err());
     }
 
     #[test]
-    fn binaire() {
-        assert_eq!(valider_binaire("AAEC", &[]).unwrap(), "AAEC");
-        assert_eq!(valider_binaire("AA EC", &[]).unwrap(), "AAEC");
-        assert_eq!(valider_binaire("AAE=", &[]).unwrap(), "AAE=");
-        assert_eq!(valider_binaire("AA==", &[]).unwrap(), "AA==");
-        assert_eq!(valider_binaire("", &[]).unwrap(), "");
-        assert!(valider_binaire("AAF=", &[]).is_err());
-        assert!(valider_binaire("AB==", &[]).is_err());
-        assert!(valider_binaire("***", &[]).is_err());
-        assert!(valider_binaire("AAE", &[]).is_err());
-        assert!(valider_binaire("A===", &[]).is_err());
-        assert!(valider_binaire("AA=A", &[]).is_err());
-        assert!(valider_binaire("AAEC", &[p(1, 2)]).is_err());
-        assert!(valider_binaire("AAEC", &[p(3, 3)]).is_ok());
-        assert!(valider_binaire("AAE=", &[p(2, 2)]).is_ok());
-        assert!(valider_binaire("AA==", &[p(1, 1)]).is_ok());
+    fn binary() {
+        assert_eq!(validate_binary("AAEC", &[]).unwrap(), "AAEC");
+        assert_eq!(validate_binary("AA EC", &[]).unwrap(), "AAEC");
+        assert_eq!(validate_binary("AAE=", &[]).unwrap(), "AAE=");
+        assert_eq!(validate_binary("AA==", &[]).unwrap(), "AA==");
+        assert_eq!(validate_binary("", &[]).unwrap(), "");
+        assert!(validate_binary("AAF=", &[]).is_err());
+        assert!(validate_binary("AB==", &[]).is_err());
+        assert!(validate_binary("***", &[]).is_err());
+        assert!(validate_binary("AAE", &[]).is_err());
+        assert!(validate_binary("A===", &[]).is_err());
+        assert!(validate_binary("AA=A", &[]).is_err());
+        assert!(validate_binary("AAEC", &[p(1, 2)]).is_err());
+        assert!(validate_binary("AAEC", &[p(3, 3)]).is_ok());
+        assert!(validate_binary("AAE=", &[p(2, 2)]).is_ok());
+        assert!(validate_binary("AA==", &[p(1, 1)]).is_ok());
     }
 
     #[test]
-    fn predicats_instance() {
-        assert_eq!(sauter_predicat("[nom='a']/x").unwrap(), "/x");
-        assert_eq!(sauter_predicat("[ m:nom = \"a]b\" ]").unwrap(), "");
-        assert_eq!(sauter_predicat("[.='v']").unwrap(), "");
-        assert_eq!(sauter_predicat("[12]").unwrap(), "");
-        assert!(sauter_predicat("[nom='a'").is_err());
-        assert!(sauter_predicat("[nom=a]").is_err());
-        assert!(sauter_predicat("[=\"a\"]").is_err());
-        assert!(sauter_predicat("[]").is_err());
-        assert!(sauter_predicat("[nom ou 'a']").is_err());
+    fn instance_predicates() {
+        assert_eq!(skip_predicate("[nom='a']/x").unwrap(), "/x");
+        assert_eq!(skip_predicate("[ m:nom = \"a]b\" ]").unwrap(), "");
+        assert_eq!(skip_predicate("[.='v']").unwrap(), "");
+        assert_eq!(skip_predicate("[12]").unwrap(), "");
+        assert!(skip_predicate("[nom='a'").is_err());
+        assert!(skip_predicate("[nom=a]").is_err());
+        assert!(skip_predicate("[=\"a\"]").is_err());
+        assert!(skip_predicate("[]").is_err());
+        assert!(skip_predicate("[nom ou 'a']").is_err());
     }
 
     #[test]
-    fn pas_instance() {
+    fn step_instance() {
         assert_eq!(
-            lire_pas_instance("m:a/b").unwrap(),
+            read_step_instance("m:a/b").unwrap(),
             ((Some("m"), "a"), "/b")
         );
-        assert_eq!(lire_pas_instance("a[x]").unwrap(), ((None, "a"), "[x]"));
-        assert!(lire_pas_instance("1a").is_none());
-        assert!(lire_pas_instance("").is_none());
-        assert!(lire_pas_instance("m:").is_none());
+        assert_eq!(read_step_instance("a[x]").unwrap(), ((None, "a"), "[x]"));
+        assert!(read_step_instance("1a").is_none());
+        assert!(read_step_instance("").is_none());
+        assert!(read_step_instance("m:").is_none());
     }
 
-    fn noeud(nom: &str, module: &str, genre: GenreNoeud, parent: Option<u32>) -> DonneesNoeud {
-        DonneesNoeud {
-            nom: nom.to_owned(),
+    fn node(name: &str, module: &str, kind: NodeKind, parent: Option<u32>) -> NodeData {
+        NodeData {
+            name: name.to_owned(),
             module: module.to_owned(),
             ns: format!("urn:{module}"),
-            genre,
+            kind,
             config: true,
-            cle: false,
+            key: false,
             parent,
-            enfants: Vec::new(),
-            cles: Vec::new(),
-            ordonne: false,
-            obligatoire: false,
+            children: Vec::new(),
+            keys: Vec::new(),
+            ordered: false,
+            mandatory: false,
             min: 0,
             max: None,
-            defauts: Vec::new(),
-            cas_defaut: None,
+            defaults: Vec::new(),
+            case_default: None,
             musts: Vec::new(),
             whens: Vec::new(),
             uniques: Vec::new(),
             type_: None,
-            cible_leafref: None,
-            chemin: String::new(),
+            leafref_target: None,
+            path: String::new(),
             description: None,
         }
     }
 
-    /// Schéma jouet : `/m:c/{choix/{cas/f}, n:h}` et un `rpc` de premier niveau.
-    fn jouet() -> Schema {
+    /// Toy schema: `/m:c/{choice/{case/f}, n:h}` and a top-level `rpc`.
+    fn toy() -> Schema {
         let mut n = vec![
-            noeud("c", "m", GenreNoeud::Conteneur { presence: false }, None),
-            noeud("choix", "m", GenreNoeud::Choix, Some(0)),
-            noeud("cas", "m", GenreNoeud::Cas, Some(1)),
-            noeud("f", "m", GenreNoeud::Feuille, Some(2)),
-            noeud("h", "n", GenreNoeud::Feuille, Some(0)),
-            noeud("r", "m", GenreNoeud::Rpc, None),
-            noeud("input", "m", GenreNoeud::Entree, Some(5)),
-            noeud("x", "m", GenreNoeud::Feuille, Some(6)),
+            node("c", "m", NodeKind::Container { presence: false }, None),
+            node("choix", "m", NodeKind::Choice, Some(0)),
+            node("cas", "m", NodeKind::Case, Some(1)),
+            node("f", "m", NodeKind::Leaf, Some(2)),
+            node("h", "n", NodeKind::Leaf, Some(0)),
+            node("r", "m", NodeKind::Rpc, None),
+            node("input", "m", NodeKind::Entry, Some(5)),
+            node("x", "m", NodeKind::Leaf, Some(6)),
         ];
-        n[0].enfants = vec![1, 4];
-        n[1].enfants = vec![2];
-        n[2].enfants = vec![3];
-        n[5].enfants = vec![6];
-        n[6].enfants = vec![7];
+        n[0].children = vec![1, 4];
+        n[1].children = vec![2];
+        n[2].children = vec![3];
+        n[5].children = vec![6];
+        n[6].children = vec![7];
         let mut ident = BTreeMap::new();
-        let a = Identite::nouvelle("m", "a");
-        let b = Identite::nouvelle("m", "b");
-        let c = Identite::nouvelle("m", "c");
+        let a = Identity::new_value("m", "a");
+        let b = Identity::new_value("m", "b");
+        let c = Identity::new_value("m", "c");
         ident.insert(a.clone(), vec![b.clone()]);
         ident.insert(b.clone(), vec![c.clone()]);
         ident.insert(c, Vec::new());
-        Schema::finaliser(n, Vec::new(), &[0, 5], ident)
+        Schema::finalize(n, Vec::new(), &[0, 5], ident)
     }
 
     #[test]
-    fn chemins_et_index_du_schema_jouet() {
-        let s = jouet();
-        let chemins: Vec<&str> = s.noeuds.iter().map(|n| n.chemin.as_str()).collect();
+    fn paths_and_toy_schema_index() {
+        let s = toy();
+        let paths: Vec<&str> = s.nodes.iter().map(|n| n.path.as_str()).collect();
         assert_eq!(
-            chemins,
+            paths,
             [
                 "/m:c",
                 "/m:c",
@@ -2168,88 +2168,88 @@ mod tests {
                 "/m:r/input/x"
             ]
         );
-        assert_eq!(s.racines, [0]);
-        assert_eq!(s.resoudre("/m:c/f").unwrap(), 3);
-        assert_eq!(s.resoudre("/m:c/m:f").unwrap(), 3);
-        assert_eq!(s.resoudre("/m:c/n:h").unwrap(), 4);
-        assert_eq!(s.resoudre("/m:r/input/x").unwrap(), 7);
+        assert_eq!(s.roots, [0]);
+        assert_eq!(s.resolve("/m:c/f").unwrap(), 3);
+        assert_eq!(s.resolve("/m:c/m:f").unwrap(), 3);
+        assert_eq!(s.resolve("/m:c/n:h").unwrap(), 4);
+        assert_eq!(s.resolve("/m:r/input/x").unwrap(), 7);
         assert!(matches!(
-            s.resoudre("/m:c/h"),
-            Err(ErreurYang::NoeudIntrouvable { .. })
+            s.resolve("/m:c/h"),
+            Err(YangError::NodeMissing { .. })
         ));
         assert!(matches!(
-            s.resoudre("/m:c/choix"),
-            Err(ErreurYang::NoeudIntrouvable { .. })
+            s.resolve("/m:c/choix"),
+            Err(YangError::NodeMissing { .. })
         ));
         assert!(matches!(
-            s.resoudre("/z:c"),
-            Err(ErreurYang::NoeudIntrouvable { .. })
+            s.resolve("/z:c"),
+            Err(YangError::NodeMissing { .. })
         ));
         assert!(matches!(
-            s.resoudre("c"),
-            Err(ErreurYang::CheminSchemaInvalide { .. })
+            s.resolve("c"),
+            Err(YangError::InvalidSchemaPath { .. })
         ));
-        assert_eq!(s.enfants_donnees(0), [3, 4]);
-        assert_eq!(s.parent_donnees(3), Some(0));
-        assert_eq!(s.parent_donnees(2), Some(0));
-        assert_eq!(s.parent_donnees(0), None);
-        assert_eq!(s.choix_parent(3), Some((1, 2)));
-        assert_eq!(s.choix_parent(2), Some((1, 2)));
-        assert_eq!(s.choix_parent(4), None);
-        assert_eq!(s.choix_parent(0), None);
-        assert_eq!(s.trouver_enfant(Some(0), "m", "f"), Some(3));
-        assert_eq!(s.trouver_enfant(None, "m", "r"), Some(5));
-        assert_eq!(s.trouver_enfant(Some(0), "m", "choix"), None);
+        assert_eq!(s.children_data(0), [3, 4]);
+        assert_eq!(s.parent_data(3), Some(0));
+        assert_eq!(s.parent_data(2), Some(0));
+        assert_eq!(s.parent_data(0), None);
+        assert_eq!(s.parent_choice(3), Some((1, 2)));
+        assert_eq!(s.parent_choice(2), Some((1, 2)));
+        assert_eq!(s.parent_choice(4), None);
+        assert_eq!(s.parent_choice(0), None);
+        assert_eq!(s.lookup_child(Some(0), "m", "f"), Some(3));
+        assert_eq!(s.lookup_child(None, "m", "r"), Some(5));
+        assert_eq!(s.lookup_child(Some(0), "m", "choix"), None);
     }
 
     #[test]
-    fn choix_de_premier_niveau_a_un_chemin_propre() {
+    fn first_level_choice_has_clean_path() {
         let mut n = vec![
-            noeud("ch", "m", GenreNoeud::Choix, None),
-            noeud("cas", "m", GenreNoeud::Cas, Some(0)),
-            noeud("f", "m", GenreNoeud::Feuille, Some(1)),
+            node("ch", "m", NodeKind::Choice, None),
+            node("cas", "m", NodeKind::Case, Some(0)),
+            node("f", "m", NodeKind::Leaf, Some(1)),
         ];
-        n[0].enfants = vec![1];
-        n[1].enfants = vec![2];
-        let s = Schema::finaliser(n, Vec::new(), &[0], BTreeMap::new());
-        assert_eq!(s.noeuds[0].chemin, "/m:ch");
-        assert_eq!(s.noeuds[1].chemin, "/m:cas");
-        assert_eq!(s.noeuds[2].chemin, "/m:f");
-        assert_eq!(s.racines, [2]);
-        assert_eq!(s.resoudre("/m:f").unwrap(), 2);
+        n[0].children = vec![1];
+        n[1].children = vec![2];
+        let s = Schema::finalize(n, Vec::new(), &[0], BTreeMap::new());
+        assert_eq!(s.nodes[0].path, "/m:ch");
+        assert_eq!(s.nodes[1].path, "/m:cas");
+        assert_eq!(s.nodes[2].path, "/m:f");
+        assert_eq!(s.roots, [2]);
+        assert_eq!(s.resolve("/m:f").unwrap(), 2);
     }
 
     #[test]
-    fn identites_derivees() {
-        let s = jouet();
-        let a = Identite::nouvelle("m", "a");
-        let b = Identite::nouvelle("m", "b");
-        let c = Identite::nouvelle("m", "c");
-        assert_eq!(s.derivees(&a), [b.clone(), c.clone()]);
-        assert_eq!(s.derivees(&b), std::slice::from_ref(&c));
-        assert!(s.derivees(&c).is_empty());
-        assert!(s.derivees(&Identite::nouvelle("m", "z")).is_empty());
-        assert!(s.est_derivee(&a, &c));
-        assert!(!s.est_derivee(&a, &a));
-        assert!(!s.est_derivee(&c, &a));
-        assert!(s.identite_existe(&a));
-        assert!(!s.identite_existe(&Identite::nouvelle("m", "z")));
+    fn identities_derived() {
+        let s = toy();
+        let a = Identity::new_value("m", "a");
+        let b = Identity::new_value("m", "b");
+        let c = Identity::new_value("m", "c");
+        assert_eq!(s.derived_all(&a), [b.clone(), c.clone()]);
+        assert_eq!(s.derived_all(&b), std::slice::from_ref(&c));
+        assert!(s.derived_all(&c).is_empty());
+        assert!(s.derived_all(&Identity::new_value("m", "z")).is_empty());
+        assert!(s.is_derived(&a, &c));
+        assert!(!s.is_derived(&a, &a));
+        assert!(!s.is_derived(&c, &a));
+        assert!(s.identity_exists(&a));
+        assert!(!s.identity_exists(&Identity::new_value("m", "z")));
     }
 
     #[test]
-    fn instance_identifier_sur_le_schema_jouet() {
-        let s = jouet();
-        assert!(valider_instance(&s, "/m:c/f").is_ok());
-        assert!(valider_instance(&s, "/m:c[x='1']/f").is_ok());
-        assert!(valider_instance(&s, "/m:c/n:h").is_ok());
-        assert!(valider_instance(&s, "/m:c/f[1]").is_ok());
-        assert!(valider_instance(&s, "/m:c/h").is_err());
-        assert!(valider_instance(&s, "/c/f").is_err());
-        assert!(valider_instance(&s, "m:c").is_err());
-        assert!(valider_instance(&s, "/").is_err());
-        assert!(valider_instance(&s, "/m:c/").is_err());
-        assert!(valider_instance(&s, "/m:c/inconnu").is_err());
-        assert!(valider_instance(&s, "/m:c[").is_err());
-        assert!(valider_instance(&s, "/m:c f").is_err());
+    fn instance_identifier_on_toy_schema() {
+        let s = toy();
+        assert!(validate_instance(&s, "/m:c/f").is_ok());
+        assert!(validate_instance(&s, "/m:c[x='1']/f").is_ok());
+        assert!(validate_instance(&s, "/m:c/n:h").is_ok());
+        assert!(validate_instance(&s, "/m:c/f[1]").is_ok());
+        assert!(validate_instance(&s, "/m:c/h").is_err());
+        assert!(validate_instance(&s, "/c/f").is_err());
+        assert!(validate_instance(&s, "m:c").is_err());
+        assert!(validate_instance(&s, "/").is_err());
+        assert!(validate_instance(&s, "/m:c/").is_err());
+        assert!(validate_instance(&s, "/m:c/inconnu").is_err());
+        assert!(validate_instance(&s, "/m:c[").is_err());
+        assert!(validate_instance(&s, "/m:c f").is_err());
     }
 }

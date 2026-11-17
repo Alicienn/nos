@@ -1,17 +1,17 @@
 version: 1
-nom: kit_controle_inconnu
+name: kit_controle_inconnu
 description: "Contrôle du kit inconnu"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     kit:
-      profil: profils/nominal
+      profile: profils/nominal
       controles: [KIT-99]

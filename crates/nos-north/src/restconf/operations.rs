@@ -1,369 +1,369 @@
-//! RPC et actions RESTCONF. Les opérations exécutées passent par la façade `Coeur`.
+//! RESTCONF RPCs and actions. Executed operations go through the `Core` facade.
 
 use std::sync::Arc;
 
-use nos_data::chemin::{CheminDonnees, Predicat};
+use nos_data::path::{DataPath, Predicate};
 use nos_data::codec_json::{
-    ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, SensOperation,
+    OperationTree, JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, OperationDirection,
     decoder_operation_json, encoder_operation_json,
 };
-use nos_yang::schema::GenreNoeud;
+use nos_yang::schema::NodeKind;
 
-use super::donnees::{FormatCorps, ReponseRestconf, RequeteRestconf, reponse_erreur};
-use super::requete::MethodeHttp;
-use crate::erreurs::{ErreurNord, EtiquetteErreur, SituationHttp, TypeErreur};
-use crate::tls::{CibleNord, ContextePortes};
+use super::data::{BodyFormat, RestconfResponse, RestconfRequest, error_response};
+use super::request::HttpMethod;
+use crate::errors::{NorthError, ErrorLabel, SituationHttp, ErrorType};
+use crate::tls::{NorthboundTarget, ListenersContext};
 
-/// Traite une requête sur `/restconf/operations[/...]` : `GET` de la liste, `POST` d'une RPC.
-/// Les erreurs du schéma et du cœur sont rendues au format RESTCONF.
-pub async fn traiter(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
-    let chemin = requete.uri.split('?').next().unwrap_or_default();
-    if chemin == "/restconf/operations" || chemin == "/restconf/operations/" {
-        return traiter_liste(contexte, requete).await;
+/// Handles a request on `/restconf/operations[/...]`: `GET` of the list, `POST` of an RPC.
+/// Schema and core errors are returned in RESTCONF format.
+pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
+    let path = request.uri.split('?').next().unwrap_or_default();
+    if path == "/restconf/operations" || path == "/restconf/operations/" {
+        return process_list(context, request).await;
     }
-    if requete.methode == MethodeHttp::Options && chemin.starts_with("/restconf/operations/") {
-        return ReponseRestconf {
-            statut: 204,
-            en_tetes: vec![("Allow".into(), "POST, OPTIONS".into())],
-            corps: Vec::new(),
+    if request.method == HttpMethod::Options && path.starts_with("/restconf/operations/") {
+        return RestconfResponse {
+            status: 204,
+            in_headers: vec![("Allow".into(), "POST, OPTIONS".into())],
+            body: Vec::new(),
         };
     }
-    if requete.methode != MethodeHttp::Post {
-        return methode_interdite(requete);
+    if request.method != HttpMethod::Post {
+        return forbidden_method(request);
     }
-    let Some(operation) = chemin.strip_prefix("/restconf/operations/") else {
-        return erreur_avec_format(
-            EtiquetteErreur::InvalidValue,
+    let Some(operation) = path.strip_prefix("/restconf/operations/") else {
+        return error_with_format(
+            ErrorLabel::InvalidValue,
             "URI d'opération RESTCONF invalide",
-            format_sortie(requete),
+            format_output(request),
         );
     };
-    let Ok(operation) = CheminDonnees::analyser(&format!("/{operation}")) else {
-        return erreur_avec_format(
-            EtiquetteErreur::InvalidValue,
+    let Ok(operation) = DataPath::parse(&format!("/{operation}")) else {
+        return error_with_format(
+            ErrorLabel::InvalidValue,
             "chemin de RPC invalide",
-            format_sortie(requete),
+            format_output(request),
         );
     };
-    let schema = contexte.coeur.schema_serveur();
-    executer(contexte, requete, CibleNord::Serveur(operation), schema).await
+    let schema = context.core.schema_server();
+    execute(context, request, NorthboundTarget::Server(operation), schema).await
 }
 
-/// Exécute une action portée par un nœud de données, avec ses clés de liste.
-pub async fn executer_action(
-    contexte: &ContextePortes,
-    requete: &RequeteRestconf,
-    cible: &CibleNord,
-) -> ReponseRestconf {
-    if requete.methode != MethodeHttp::Post {
-        return methode_interdite(requete);
+/// Executes an action carried by a data node, with its list keys.
+pub async fn execute_action(
+    context: &ListenersContext,
+    request: &RestconfRequest,
+    target: &NorthboundTarget,
+) -> RestconfResponse {
+    if request.method != HttpMethod::Post {
+        return forbidden_method(request);
     }
-    let cible_operation = cible_action_serveur(cible).unwrap_or_else(|| cible.clone());
-    if let Err(e) = contexte.coeur.autoriser(
-        &requete.identite,
-        crate::tls::ActionAcces::Execution,
-        &cible_operation,
+    let operation_target = server_action_target(target).unwrap_or_else(|| target.clone());
+    if let Err(e) = context.core.authorize(
+        &request.identity,
+        crate::tls::AccessAction::Execution,
+        &operation_target,
     ) {
-        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
+        return error_response(&e, SituationHttp::General, format_output(request));
     }
-    // Les actions `ncs:devices/device` sont déclarées et exécutées sur le schéma serveur.
-    executer_autorisee(
-        contexte,
-        requete,
-        cible_operation,
-        contexte.coeur.schema_serveur(),
+    // The `ncs:devices/device` actions are declared and executed on the server schema.
+    execute_authorized(
+        context,
+        request,
+        operation_target,
+        context.core.schema_server(),
     )
     .await
 }
 
-fn cible_action_serveur(cible: &CibleNord) -> Option<CibleNord> {
-    let CibleNord::Serveur(chemin) = cible else {
-        return Some(cible.clone());
+fn server_action_target(target: &NorthboundTarget) -> Option<NorthboundTarget> {
+    let NorthboundTarget::Server(path) = target else {
+        return Some(target.clone());
     };
-    let etape = chemin
-        .etapes()
+    let step = path
+        .steps()
         .iter()
-        .find(|e| e.module.as_deref() == Some("ncs") && e.nom == "device")?;
-    let Predicat::Cles(cles) = &etape.predicat else {
+        .find(|e| e.module.as_deref() == Some("ncs") && e.name == "device")?;
+    let Predicate::Keys(keys) = &step.predicate else {
         return None;
     };
-    if !cles.iter().any(|(cle, _)| cle == "name") {
+    if !keys.iter().any(|(key, _)| key == "name") {
         return None;
     }
-    Some(CibleNord::Serveur(chemin.clone()))
+    Some(NorthboundTarget::Server(path.clone()))
 }
 
-async fn traiter_liste(contexte: &ContextePortes, requete: &RequeteRestconf) -> ReponseRestconf {
+async fn process_list(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
     if !matches!(
-        requete.methode,
-        MethodeHttp::Get | MethodeHttp::Head | MethodeHttp::Post | MethodeHttp::Options
+        request.method,
+        HttpMethod::Get | HttpMethod::Head | HttpMethod::Post | HttpMethod::Options
     ) {
-        return methode_interdite(requete);
+        return forbidden_method(request);
     }
-    if requete.methode == MethodeHttp::Options {
-        return ReponseRestconf {
-            statut: 204,
-            en_tetes: vec![("Allow".into(), "GET, HEAD, OPTIONS".into())],
-            corps: Vec::new(),
+    if request.method == HttpMethod::Options {
+        return RestconfResponse {
+            status: 204,
+            in_headers: vec![("Allow".into(), "GET, HEAD, OPTIONS".into())],
+            body: Vec::new(),
         };
     }
-    if requete.methode == MethodeHttp::Post {
-        let mut rep = erreur_avec_format(
-            EtiquetteErreur::OperationNotSupported,
+    if request.method == HttpMethod::Post {
+        let mut rep = error_with_format(
+            ErrorLabel::OperationNotSupported,
             "méthode HTTP interdite pour la liste des opérations",
-            format_sortie(requete),
+            format_output(request),
         );
-        rep.statut = 405;
-        rep.en_tetes
+        rep.status = 405;
+        rep.in_headers
             .push(("Allow".into(), "GET, HEAD, OPTIONS".into()));
         return rep;
     }
-    if let Err(e) = contexte.coeur.autoriser(
-        &requete.identite,
-        crate::tls::ActionAcces::Lecture,
-        &CibleNord::Serveur(CheminDonnees::racine()),
+    if let Err(e) = context.core.authorize(
+        &request.identity,
+        crate::tls::AccessAction::Read,
+        &NorthboundTarget::Server(DataPath::root()),
     ) {
-        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
+        return error_response(&e, SituationHttp::General, format_output(request));
     }
     let mut operations = serde_json::Map::new();
-    let schema = contexte.coeur.schema_serveur();
+    let schema = context.core.schema_server();
     for rpc in schema.rpcs() {
         operations.insert(
-            format!("{}:{}", rpc.module(), rpc.nom()),
+            format!("{}:{}", rpc.module(), rpc.name()),
             serde_json::json!({}),
         );
     }
     let body = serde_json::json!({"ietf-restconf:operations": operations});
-    reponse_json(200, body, requete.methode == MethodeHttp::Head)
+    json_response(200, body, request.method == HttpMethod::Head)
 }
 
-async fn executer(
-    contexte: &ContextePortes,
-    requete: &RequeteRestconf,
-    cible: CibleNord,
-    schema: Arc<nos_yang::contexte::ContexteYang>,
-) -> ReponseRestconf {
-    if let Err(e) = contexte.coeur.autoriser(
-        &requete.identite,
-        crate::tls::ActionAcces::Execution,
-        &cible,
+async fn execute(
+    context: &ListenersContext,
+    request: &RestconfRequest,
+    target: NorthboundTarget,
+    schema: Arc<nos_yang::context::YangContext>,
+) -> RestconfResponse {
+    if let Err(e) = context.core.authorize(
+        &request.identity,
+        crate::tls::AccessAction::Execution,
+        &target,
     ) {
-        return reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
+        return error_response(&e, SituationHttp::General, format_output(request));
     }
-    executer_autorisee(contexte, requete, cible, schema).await
+    execute_authorized(context, request, target, schema).await
 }
 
-async fn executer_autorisee(
-    contexte: &ContextePortes,
-    requete: &RequeteRestconf,
-    cible: CibleNord,
-    schema: Arc<nos_yang::contexte::ContexteYang>,
-) -> ReponseRestconf {
-    if requete.corps.len() > contexte.limites.taille_message_max {
-        return erreur_avec_format(
-            EtiquetteErreur::TooBig,
+async fn execute_authorized(
+    context: &ListenersContext,
+    request: &RestconfRequest,
+    target: NorthboundTarget,
+    schema: Arc<nos_yang::context::YangContext>,
+) -> RestconfResponse {
+    if request.body.len() > context.limits.message_max_size {
+        return error_with_format(
+            ErrorLabel::TooBig,
             "corps d'opération trop volumineux",
-            format_sortie(requete),
+            format_output(request),
         );
     }
-    let texte_requete = requete
+    let request_text = request
         .uri
         .split_once('?')
         .map(|(_, q)| q)
         .unwrap_or_default();
-    if !texte_requete.is_empty() {
-        return erreur_avec_format(
-            EtiquetteErreur::InvalidValue,
+    if !request_text.is_empty() {
+        return error_with_format(
+            ErrorLabel::InvalidValue,
             "paramètre de requête non pris en charge pour une opération",
-            format_sortie(requete),
+            format_output(request),
         );
     }
-    let chemin = cible.chemin().clone();
-    let Some(module) = chemin.etapes().last().and_then(|e| e.module.as_deref()) else {
-        return erreur_avec_format(
-            EtiquetteErreur::InvalidValue,
+    let path = target.path().clone();
+    let Some(module) = path.steps().last().and_then(|e| e.module.as_deref()) else {
+        return error_with_format(
+            ErrorLabel::InvalidValue,
             "module de l'opération absent",
-            format_sortie(requete),
+            format_output(request),
         );
     };
-    let schema_node = match schema.noeud(&chemin_schema(&chemin)) {
-        Ok(n) if matches!(n.genre(), GenreNoeud::Rpc | GenreNoeud::Action) => n,
+    let schema_node = match schema.node(&schema_path(&path)) {
+        Ok(n) if matches!(n.kind(), NodeKind::Rpc | NodeKind::Action) => n,
         _ => {
-            let mut rep = erreur_avec_format(
-                EtiquetteErreur::InvalidValue,
+            let mut rep = error_with_format(
+                ErrorLabel::InvalidValue,
                 "opération YANG inconnue",
-                format_sortie(requete),
+                format_output(request),
             );
-            rep.statut = 404;
+            rep.status = 404;
             return rep;
         }
     };
-    let entree_schema = schema_node
-        .enfants()
+    let schema_entry = schema_node
+        .children()
         .iter()
-        .any(|n| n.genre() == GenreNoeud::Entree);
-    if !entree_schema && !requete.corps.is_empty() {
-        return erreur_avec_format(
-            EtiquetteErreur::UnknownElement,
+        .any(|n| n.kind() == NodeKind::Entry);
+    if !schema_entry && !request.body.is_empty() {
+        return error_with_format(
+            ErrorLabel::UnknownElement,
             "cette opération n'accepte pas d'entrée",
-            format_sortie(requete),
+            format_output(request),
         );
     }
-    if requete.corps.is_empty() && entree_schema {
-        return erreur_avec_format(
-            EtiquetteErreur::MissingElement,
+    if request.body.is_empty() && schema_entry {
+        return error_with_format(
+            ErrorLabel::MissingElement,
             "corps input obligatoire absent",
-            format_sortie(requete),
+            format_output(request),
         );
     }
-    let json = if requete.corps.is_empty() {
+    let json = if request.body.is_empty() {
         format!(r#"{{"{module}:input":{{}}}}"#)
     } else {
-        if !requete
-            .en_tete("Content-Type")
+        if !request
+            .in_header("Content-Type")
             .is_some_and(content_type_json)
         {
-            let mut rep = erreur_avec_format(
-                EtiquetteErreur::MalformedMessage,
+            let mut rep = error_with_format(
+                ErrorLabel::MalformedMessage,
                 "Content-Type JSON d'opération requis",
-                format_sortie(requete),
+                format_output(request),
             );
-            rep.statut = 415;
+            rep.status = 415;
             return rep;
         }
-        match std::str::from_utf8(&requete.corps) {
+        match std::str::from_utf8(&request.body) {
             Ok(s) => s.to_owned(),
             Err(_) => {
-                return erreur_avec_format(
-                    EtiquetteErreur::MalformedMessage,
+                return error_with_format(
+                    ErrorLabel::MalformedMessage,
                     "corps JSON non UTF-8",
-                    format_sortie(requete),
+                    format_output(request),
                 );
             }
         }
     };
-    let entree = if entree_schema {
+    let entry = if schema_entry {
         match decoder_operation_json(
             &schema,
             json.as_bytes(),
-            &ContexteDecodageJson::EntreeOperation(chemin.clone()),
-            &OptionsDecodageJson::default(),
+            &JsonDecodingContext::OperationEntry(path.clone()),
+            &JsonDecodingOptions::default(),
         ) {
             Ok(a) => {
-                let entree_schema = schema_node
-                    .enfants()
+                let schema_entry = schema_node
+                    .children()
                     .into_iter()
-                    .find(|n| n.genre() == GenreNoeud::Entree);
-                if entree_schema.is_some_and(|input| !obligations_satisfaites(input, &a.noeuds)) {
-                    return erreur_avec_format(
-                        EtiquetteErreur::MissingElement,
+                    .find(|n| n.kind() == NodeKind::Entry);
+                if schema_entry.is_some_and(|input| !mandatory_satisfied(input, &a.nodes)) {
+                    return error_with_format(
+                        ErrorLabel::MissingElement,
                         "élément obligatoire absent de input",
-                        format_sortie(requete),
+                        format_output(request),
                     );
                 }
                 a
             }
-            Err(e) => return erreur_donnees_operation(e, format_sortie(requete)),
+            Err(e) => return operation_data_error(e, format_output(request)),
         }
     } else {
-        if !requete.corps.is_empty() {
-            return erreur_avec_format(
-                EtiquetteErreur::UnknownElement,
+        if !request.body.is_empty() {
+            return error_with_format(
+                ErrorLabel::UnknownElement,
                 "entrée non permise pour cette opération",
-                format_sortie(requete),
+                format_output(request),
             );
         }
-        ArbreOperation {
+        OperationTree {
             schema: Arc::clone(&schema),
-            operation: chemin.clone(),
-            sens: SensOperation::Entree,
-            noeuds: Vec::new(),
+            operation: path.clone(),
+            direction: OperationDirection::Entry,
+            nodes: Vec::new(),
         }
     };
-    let identite = &requete.identite;
-    let equipement = cible.equipement();
-    let resultat = contexte
-        .coeur
-        .executer_operation(identite, equipement, entree)
+    let identity = &request.identity;
+    let device = target.device();
+    let outcome = context
+        .core
+        .execute_operation(identity, device, entry)
         .await;
-    let sortie = match resultat {
+    let output = match outcome {
         Ok(s) => s,
         Err(e) => {
-            let mut rep = reponse_erreur(&e, SituationHttp::Generale, format_sortie(requete));
-            if schema_node.genre() == GenreNoeud::Action && rep.statut == 400 {
-                rep.statut = 404;
+            let mut rep = error_response(&e, SituationHttp::General, format_output(request));
+            if schema_node.kind() == NodeKind::Action && rep.status == 400 {
+                rep.status = 404;
             }
             return rep;
         }
     };
-    let Some(sortie) = sortie else {
-        return ReponseRestconf::vide(204);
+    let Some(output) = output else {
+        return RestconfResponse::empty(204);
     };
-    let format = format_sortie(requete);
-    let rendu = if format == FormatCorps::Json {
-        encoder_operation_json(&sortie, &OptionsEncodageJson::default())
+    let format = format_output(request);
+    let rendered = if format == BodyFormat::Json {
+        encoder_operation_json(&output, &JsonEncodingOptions::default())
     } else {
-        operation_json_vers_xml(&sortie)
+        operation_json_to_xml(&output)
     };
-    match rendu {
-        Ok(texte) => ReponseRestconf {
-            statut: 200,
-            en_tetes: vec![("Content-Type".into(), format.type_media().into())],
-            corps: texte.into_bytes(),
+    match rendered {
+        Ok(text) => RestconfResponse {
+            status: 200,
+            in_headers: vec![("Content-Type".into(), format.type_media().into())],
+            body: text.into_bytes(),
         },
-        Err(e) => reponse_erreur(
-            &ErreurNord::Donnees(Box::new(e)),
-            SituationHttp::Generale,
+        Err(e) => error_response(
+            &NorthError::Data(Box::new(e)),
+            SituationHttp::General,
             format,
         ),
     }
 }
 
-fn obligations_satisfaites(
-    parent: nos_yang::schema::NoeudSchema<'_>,
-    noeuds: &[nos_data::codec_json::NoeudOperation],
+fn mandatory_satisfied(
+    parent: nos_yang::schema::NodeSchema<'_>,
+    nodes: &[nos_data::codec_json::NodeOperation],
 ) -> bool {
     parent
-        .enfants()
+        .children()
         .into_iter()
-        .all(|enfant| match enfant.genre() {
-            GenreNoeud::Choix => {
-                let cases = enfant.enfants();
-                let selectionne = cases.iter().any(|cas| sous_arbre_present(*cas, noeuds));
-                (!enfant.obligatoire() || selectionne)
-                    && (!selectionne
-                        || cases.iter().all(|cas| {
-                            !sous_arbre_present(*cas, noeuds)
-                                || obligations_satisfaites(*cas, noeuds)
+        .all(|child| match child.kind() {
+            NodeKind::Choice => {
+                let cases = child.children();
+                let selected = cases.iter().any(|case| sub_tree_present(*case, nodes));
+                (!child.mandatory() || selected)
+                    && (!selected
+                        || cases.iter().all(|case| {
+                            !sub_tree_present(*case, nodes)
+                                || mandatory_satisfied(*case, nodes)
                         }))
             }
-            GenreNoeud::Cas => obligations_satisfaites(enfant, noeuds),
+            NodeKind::Case => mandatory_satisfied(child, nodes),
             _ => {
-                let present = operation_contient(noeuds, enfant.id());
-                let descendants_valides = match enfant.genre() {
-                    GenreNoeud::Conteneur { presence: true } if present => {
-                        obligations_satisfaites(enfant, noeuds)
+                let present = operation_contains(nodes, child.id());
+                let descendants_valid = match child.kind() {
+                    NodeKind::Container { presence: true } if present => {
+                        mandatory_satisfied(child, nodes)
                     }
-                    GenreNoeud::Conteneur { presence: false } => {
-                        obligations_satisfaites(enfant, noeuds)
+                    NodeKind::Container { presence: false } => {
+                        mandatory_satisfied(child, nodes)
                     }
-                    GenreNoeud::Liste if present => obligations_satisfaites(enfant, noeuds),
+                    NodeKind::List if present => mandatory_satisfied(child, nodes),
                     _ => true,
                 };
-                (!enfant.obligatoire() || present) && descendants_valides
+                (!child.mandatory() || present) && descendants_valid
             }
         })
 }
 
-fn sous_arbre_present(
-    schema: nos_yang::schema::NoeudSchema<'_>,
-    noeuds: &[nos_data::codec_json::NoeudOperation],
+fn sub_tree_present(
+    schema: nos_yang::schema::NodeSchema<'_>,
+    nodes: &[nos_data::codec_json::NodeOperation],
 ) -> bool {
-    operation_contient(noeuds, schema.id())
+    operation_contains(nodes, schema.id())
         || schema
-            .enfants()
+            .children()
             .iter()
-            .any(|e| sous_arbre_present(*e, noeuds))
+            .any(|e| sub_tree_present(*e, nodes))
 }
 
 fn content_type_json(value: &str) -> bool {
@@ -374,93 +374,93 @@ fn content_type_json(value: &str) -> bool {
     })
 }
 
-fn operation_contient(
-    noeuds: &[nos_data::codec_json::NoeudOperation],
-    id: nos_yang::contexte::IdNoeudSchema,
+fn operation_contains(
+    nodes: &[nos_data::codec_json::NodeOperation],
+    id: nos_yang::context::SchemaNodeId,
 ) -> bool {
-    noeuds.iter().any(|n| match n {
-        nos_data::codec_json::NoeudOperation::Feuille { noeud, .. }
-        | nos_data::codec_json::NoeudOperation::FeuilleListe { noeud, .. } => *noeud == id,
-        nos_data::codec_json::NoeudOperation::Conteneur { noeud, enfants } => {
-            *noeud == id || operation_contient(enfants, id)
+    nodes.iter().any(|n| match n {
+        nos_data::codec_json::NodeOperation::Leaf { node, .. }
+        | nos_data::codec_json::NodeOperation::ListLeaf { node, .. } => *node == id,
+        nos_data::codec_json::NodeOperation::Container { node, children } => {
+            *node == id || operation_contains(children, id)
         }
-        nos_data::codec_json::NoeudOperation::Liste { noeud, enfants, .. } => {
-            *noeud == id || operation_contient(enfants, id)
+        nos_data::codec_json::NodeOperation::List { node, children, .. } => {
+            *node == id || operation_contains(children, id)
         }
     })
 }
 
-fn chemin_schema(chemin: &CheminDonnees) -> String {
-    let mut resultat = String::new();
-    let mut module_precedent: Option<&str> = None;
-    for etape in chemin.etapes() {
-        resultat.push('/');
-        if let Some(module) = etape.module.as_deref()
-            && module_precedent != Some(module)
+fn schema_path(path: &DataPath) -> String {
+    let mut outcome = String::new();
+    let mut previous_module: Option<&str> = None;
+    for step in path.steps() {
+        outcome.push('/');
+        if let Some(module) = step.module.as_deref()
+            && previous_module != Some(module)
         {
-            resultat.push_str(module);
-            resultat.push(':');
-            module_precedent = Some(module);
+            outcome.push_str(module);
+            outcome.push(':');
+            previous_module = Some(module);
         }
-        resultat.push_str(&etape.nom);
+        outcome.push_str(&step.name);
     }
-    resultat
+    outcome
 }
 
-fn erreur_donnees_operation(
-    e: nos_data::erreurs::ErreurDonnees,
-    format: FormatCorps,
-) -> ReponseRestconf {
-    let tag = EtiquetteErreur::depuis_texte(e.etiquette_netconf())
-        .unwrap_or(EtiquetteErreur::OperationFailed);
+fn operation_data_error(
+    e: nos_data::errors::DataError,
+    format: BodyFormat,
+) -> RestconfResponse {
+    let tag = ErrorLabel::from_text(e.netconf_label())
+        .unwrap_or(ErrorLabel::OperationFailed);
     let message = match tag {
-        EtiquetteErreur::UnknownElement => "élément d'entrée inconnu",
-        EtiquetteErreur::MissingElement => "élément obligatoire absent",
-        EtiquetteErreur::MalformedMessage => "corps JSON d'opération mal formé",
-        EtiquetteErreur::TooBig => "corps d'opération trop volumineux",
+        ErrorLabel::UnknownElement => "élément d'entrée inconnu",
+        ErrorLabel::MissingElement => "élément obligatoire absent",
+        ErrorLabel::MalformedMessage => "corps JSON d'opération mal formé",
+        ErrorLabel::TooBig => "corps d'opération trop volumineux",
         _ => "entrée d'opération invalide",
     };
-    reponse_erreur(
-        &ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: tag,
-            chemin: None,
+    error_response(
+        &NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: tag,
+            path: None,
             message: message.into(),
             app_tag: None,
             info: Vec::new(),
         },
-        SituationHttp::Generale,
+        SituationHttp::General,
         format,
     )
 }
 
-fn operation_json_vers_xml(
-    arbre: &ArbreOperation,
-) -> Result<String, nos_data::erreurs::ErreurDonnees> {
-    let json = encoder_operation_json(arbre, &OptionsEncodageJson::default())?;
+fn operation_json_to_xml(
+    tree: &OperationTree,
+) -> Result<String, nos_data::errors::DataError> {
+    let json = encoder_operation_json(tree, &JsonEncodingOptions::default())?;
     let value: serde_json::Value = serde_json::from_str(&json).map_err(|_| {
-        nos_data::erreurs::ErreurDonnees::JsonMalForme {
-            ligne: 1,
-            colonne: 1,
-            raison: "sortie JSON interne invalide".into(),
+        nos_data::errors::DataError::JsonMalformed {
+            line: 1,
+            column: 1,
+            reason: "sortie JSON interne invalide".into(),
         }
     })?;
-    let Some((cle, contenu)) = value.as_object().and_then(|o| o.iter().next()) else {
+    let Some((key, content)) = value.as_object().and_then(|o| o.iter().next()) else {
         return Ok(String::new());
     };
-    let (module, nom) = cle.split_once(':').unwrap_or(("", cle));
-    let ns = arbre
+    let (module, name) = key.split_once(':').unwrap_or(("", key));
+    let ns = tree
         .schema
         .module(module)
-        .map(|m| m.espace_de_noms)
+        .map(|m| m.namespace)
         .unwrap_or_default();
-    let mut xml = format!("<{nom} xmlns=\"{}\">", xml_escape(&ns));
-    if let Some(obj) = contenu.as_object() {
+    let mut xml = format!("<{name} xmlns=\"{}\">", xml_escape(&ns));
+    if let Some(obj) = content.as_object() {
         for (k, v) in obj {
             xml.push_str(&xml_members(k, v));
         }
     }
-    xml.push_str(&format!("</{nom}>"));
+    xml.push_str(&format!("</{name}>"));
     Ok(xml)
 }
 
@@ -493,11 +493,11 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn format_sortie(req: &RequeteRestconf) -> FormatCorps {
-    if req.en_tete("Accept").is_some_and(accept_xml) {
-        FormatCorps::Xml
+fn format_output(req: &RestconfRequest) -> BodyFormat {
+    if req.in_header("Accept").is_some_and(accept_xml) {
+        BodyFormat::Xml
     } else {
-        FormatCorps::Json
+        BodyFormat::Json
     }
 }
 
@@ -523,59 +523,59 @@ fn accept_xml(value: &str) -> bool {
     })
 }
 
-fn erreur_avec_format(tag: EtiquetteErreur, message: &str, format: FormatCorps) -> ReponseRestconf {
-    reponse_erreur(
-        &ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: tag,
-            chemin: None,
+fn error_with_format(tag: ErrorLabel, message: &str, format: BodyFormat) -> RestconfResponse {
+    error_response(
+        &NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: tag,
+            path: None,
             message: message.to_owned(),
             app_tag: None,
             info: Vec::new(),
         },
-        SituationHttp::Generale,
+        SituationHttp::General,
         format,
     )
 }
 
-fn methode_interdite(requete: &RequeteRestconf) -> ReponseRestconf {
-    let mut r = erreur_avec_format(
-        EtiquetteErreur::OperationNotSupported,
+fn forbidden_method(request: &RestconfRequest) -> RestconfResponse {
+    let mut r = error_with_format(
+        ErrorLabel::OperationNotSupported,
         "méthode HTTP interdite pour une opération",
-        format_sortie(requete),
+        format_output(request),
     );
-    r.statut = 405;
-    r.en_tetes.push(("Allow".into(), "POST, OPTIONS".into()));
+    r.status = 405;
+    r.in_headers.push(("Allow".into(), "POST, OPTIONS".into()));
     r
 }
 
-fn reponse_json(statut: u16, valeur: serde_json::Value, head: bool) -> ReponseRestconf {
-    let corps = serde_json::to_vec(&valeur).unwrap_or_default();
-    ReponseRestconf {
-        statut,
-        en_tetes: vec![("Content-Type".into(), "application/yang-data+json".into())],
-        corps: if head { Vec::new() } else { corps },
+fn json_response(status: u16, value: serde_json::Value, head: bool) -> RestconfResponse {
+    let body = serde_json::to_vec(&value).unwrap_or_default();
+    RestconfResponse {
+        status,
+        in_headers: vec![("Content-Type".into(), "application/yang-data+json".into())],
+        body: if head { Vec::new() } else { body },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{content_type_json, traiter, xml_escape, xml_members};
-    use crate::erreurs::ErreurNord;
-    use crate::restconf::donnees::RequeteRestconf;
-    use crate::restconf::requete::MethodeHttp;
+    use super::{content_type_json, process, xml_escape, xml_members};
+    use crate::errors::NorthError;
+    use crate::restconf::data::RestconfRequest;
+    use crate::restconf::request::HttpMethod;
     use crate::tls::{
-        Authentificateur, CibleNord, Coeur, ContextePortes, Datastore, EtatConfirmationNord,
-        FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord, OptionsCommitNord,
-        PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        Authenticator, NorthboundTarget, Core, ListenersContext, Datastore, NorthConfirmationState,
+        FutureCore, Identity, ListenerLimits, Method, NorthboundModification, NorthCommitOptions,
+        NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
     };
-    use nos_data::arbre::ArbreDonnees;
+    use nos_data::tree::DataTree;
     use nos_data::codec_json::{
-        ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, decoder_operation_json,
+        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::IdEquipement;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_store::history_log::CommitSummary;
+    use nos_store::engine::DeviceId;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use serde_json::json;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{
@@ -583,268 +583,268 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    const YANG_REQUETE: &str = r#"module ex-presence { yang-version 1.1; namespace "urn:ex:presence"; prefix ex; rpc lancer { input { leaf-list charge { type string; } container optionnel { presence "active explicitement"; leaf obligatoire { type string; mandatory true; } } } } rpc vider { output { leaf vide { type empty; } } } }"#;
+    const YANG_REQUEST: &str = r#"module ex-presence { yang-version 1.1; namespace "urn:ex:presence"; prefix ex; rpc lancer { input { leaf-list charge { type string; } container optionnel { presence "active explicitement"; leaf obligatoire { type string; mandatory true; } } } } rpc vider { output { leaf vide { type empty; } } } }"#;
 
-    struct CoeurRequete {
-        schema: Arc<ContexteYang>,
-        appels_autoriser: AtomicUsize,
-        appels_operation: AtomicUsize,
+    struct RequestCore {
+        schema: Arc<YangContext>,
+        calls_authorize: AtomicUsize,
+        calls_operation: AtomicUsize,
     }
 
-    fn echec<T: Send + 'static>() -> FuturCoeur<'static, T> {
-        Box::pin(std::future::ready(Err(ErreurNord::Usage {
+    fn failure<T: Send + 'static>() -> FutureCore<'static, T> {
+        Box::pin(std::future::ready(Err(NorthError::Usage {
             message: "appel inattendu".into(),
         })))
     }
 
-    impl Coeur for CoeurRequete {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for RequestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             Arc::clone(&self.schema)
         }
-        fn schema_equipement(&self, _: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            echec()
+        fn schema_device(&self, _: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            failure()
         }
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
-            echec()
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+            failure()
         }
-        fn lire_config(
+        fn read_config(
             &self,
-            _: &Identite,
+            _: &Identity,
             _: Datastore,
-            _: &CibleNord,
-            _: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            echec()
+            _: &NorthboundTarget,
+            _: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            failure()
         }
-        fn lire_etat(&self, _: &Identite, _: &CibleNord) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            echec()
+        fn read_state(&self, _: &Identity, _: &NorthboundTarget) -> FutureCore<'_, Option<DataTree>> {
+            failure()
         }
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            _: &Identite,
-            _: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            echec()
+            _: &Identity,
+            _: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            failure()
         }
-        fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
-            echec()
+        fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
+            failure()
         }
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            _: &Identite,
-            _: &PlanNord,
-            _: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            echec()
+            _: &Identity,
+            _: &NorthPlan,
+            _: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            failure()
         }
-        fn modifier_candidate(&self, _: &Identite, _: Vec<ModificationNord>) -> FuturCoeur<'_, ()> {
-            echec()
+        fn modify_candidate(&self, _: &Identity, _: Vec<NorthboundModification>) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
-            echec()
+        fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
-            echec()
+        fn cancel_candidate(&self, _: &Identity) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
-            echec()
+        fn set_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
-            echec()
+        fn release_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
-            echec()
+        fn session_terminated(&self, _: u32) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn tenant_verrou(&self, _: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            echec()
+        fn holding_lock(&self, _: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            failure()
         }
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
-            echec()
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+            failure()
         }
-        fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
-            echec()
+        fn confirm(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
-            echec()
+        fn cancel_confirmation(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
+            failure()
         }
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _: &Identite,
-            _: Option<&IdEquipement>,
-            entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            self.appels_operation.fetch_add(1, Ordering::SeqCst);
-            let sortie = if entree.operation.to_string() == "/ex-presence:vider" {
+            _: &Identity,
+            _: Option<&DeviceId>,
+            entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            self.calls_operation.fetch_add(1, Ordering::SeqCst);
+            let output = if entry.operation.to_string() == "/ex-presence:vider" {
                 decoder_operation_json(
                     &self.schema,
                     br#"{"ex-presence:output":{"vide":[null]}}"#,
-                    &ContexteDecodageJson::SortieOperation(entree.operation.clone()),
-                    &OptionsDecodageJson::default(),
+                    &JsonDecodingContext::OperationOutput(entry.operation.clone()),
+                    &JsonDecodingOptions::default(),
                 )
                 .map(Some)
-                .map_err(|e| ErreurNord::Usage {
+                .map_err(|e| NorthError::Usage {
                     message: e.to_string(),
                 })
             } else {
                 Ok(None)
             };
-            Box::pin(std::future::ready(sortie))
+            Box::pin(std::future::ready(output))
         }
-        fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
-            echec()
+        fn source_module(&self, _: &str, _: Option<&str>) -> FutureCore<'_, String> {
+            failure()
         }
-        fn historique(&self, _: &Identite, _: usize) -> FuturCoeur<'_, Vec<ResumeCommit>> {
-            echec()
+        fn history_log(&self, _: &Identity, _: usize) -> FutureCore<'_, Vec<CommitSummary>> {
+            failure()
         }
-        fn autoriser(
+        fn authorize(
             &self,
-            _: &Identite,
-            _: crate::tls::ActionAcces,
-            _: &CibleNord,
-        ) -> Result<(), ErreurNord> {
-            self.appels_autoriser.fetch_add(1, Ordering::SeqCst);
+            _: &Identity,
+            _: crate::tls::AccessAction,
+            _: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
+            self.calls_authorize.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
 
     struct AuthTest;
-    impl Authentificateur for AuthTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for AuthTest {
+        fn verify_password(
             &self,
             _: &str,
             _: &str,
             _: IpAddr,
-            _: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Usage {
+            _: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Usage {
                 message: "non utilisé".into(),
             })
         }
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
             _: &str,
             _: &str,
             _: IpAddr,
-            _: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Usage {
+            _: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Usage {
                 message: "non utilisé".into(),
             })
         }
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _: &[u8],
             _: IpAddr,
-            _: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Usage {
+            _: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Usage {
                 message: "non utilisé".into(),
             })
         }
     }
 
-    fn contexte() -> (ContextePortes, Arc<CoeurRequete>) {
-        let schema = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(YANG_REQUETE, FormatSource::Yang)
+    fn context() -> (ListenersContext, Arc<RequestCore>) {
+        let schema = ContextBuilder::new()
+            .add_module_text(YANG_REQUEST, FormatSource::Yang)
             .expect("module YANG valide")
-            .compiler()
+            .compile()
             .expect("schéma valide");
-        let coeur = Arc::new(CoeurRequete {
+        let core = Arc::new(RequestCore {
             schema: Arc::new(schema),
-            appels_autoriser: AtomicUsize::new(0),
-            appels_operation: AtomicUsize::new(0),
+            calls_authorize: AtomicUsize::new(0),
+            calls_operation: AtomicUsize::new(0),
         });
-        let contexte = ContextePortes::nouveau(
-            Arc::clone(&coeur) as Arc<dyn Coeur>,
+        let context = ListenersContext::new(
+            Arc::clone(&core) as Arc<dyn Core>,
             Arc::new(AuthTest),
-            LimitesPortes::default(),
+            ListenerLimits::default(),
         );
-        (contexte, coeur)
+        (context, core)
     }
 
-    fn requete(uri: &str, methode: MethodeHttp, corps: &[u8], accept: &str) -> RequeteRestconf {
-        RequeteRestconf {
-            methode,
+    fn request(uri: &str, method: HttpMethod, body: &[u8], accept: &str) -> RestconfRequest {
+        RestconfRequest {
+            method,
             uri: uri.into(),
-            en_tetes: vec![
+            in_headers: vec![
                 ("Content-Type".into(), "application/yang-data+json".into()),
                 ("Accept".into(), accept.into()),
             ],
-            corps: corps.to_vec(),
-            identite: Identite::nouvelle(
+            body: body.to_vec(),
+            identity: Identity::new_value(
                 "test",
-                Methode::MotDePasse,
+                Method::Password,
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
-                Porte::Restconf,
+                Listener::Restconf,
             ),
         }
     }
 
     // exigence: RFC8040-3.6.1-MUST-1
     #[tokio::test]
-    async fn requete_rpc_ne_verifie_pas_les_enfants_d_un_conteneur_presence_absent() {
-        let (contexte, coeur) = contexte();
-        let reponse = traiter(
-            &contexte,
-            &requete(
+    async fn rpc_request_does_not_check_children_of_absent_presence_container() {
+        let (context, core) = context();
+        let response = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:lancer",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 br#"{"ex-presence:input":{}}"#,
                 "application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(reponse.statut, 204);
-        assert_eq!(coeur.appels_operation.load(Ordering::SeqCst), 1);
+        assert_eq!(response.status, 204);
+        assert_eq!(core.calls_operation.load(Ordering::SeqCst), 1);
     }
 
     // exigence: RFC8040-3.6.2-MUST-1
     #[tokio::test]
-    async fn sortie_xml_encode_une_feuille_empty_comme_element_vide() {
-        let (contexte, _) = contexte();
-        let reponse = traiter(
-            &contexte,
-            &requete(
+    async fn xml_output_encodes_leaf_empty_as_empty_element() {
+        let (context, _) = context();
+        let response = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:vider",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 b"",
                 "Application/Yang-Data+XML; q=1",
             ),
         )
         .await;
-        let xml = String::from_utf8(reponse.corps).expect("XML UTF-8");
-        assert_eq!(reponse.statut, 200);
+        let xml = String::from_utf8(response.body).expect("XML UTF-8");
+        assert_eq!(response.status, 200);
         assert!(xml.contains("<vide></vide>"));
         assert!(!xml.contains("<vide>null</vide>"));
     }
 
     #[tokio::test]
-    async fn options_operation_et_liste_refus_post_ont_les_bons_allow() {
-        let (contexte, _) = contexte();
-        let options = traiter(
-            &contexte,
-            &requete(
+    async fn options_operation_and_list_denial_post_have_correct_allow() {
+        let (context, _) = context();
+        let options = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:vider",
-                MethodeHttp::Options,
+                HttpMethod::Options,
                 b"",
                 "application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(options.statut, 204);
-        let post = traiter(
-            &contexte,
-            &requete(
+        assert_eq!(options.status, 204);
+        let post = process(
+            &context,
+            &request(
                 "/restconf/operations",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 b"",
                 "application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(post.statut, 405);
+        assert_eq!(post.status, 405);
         assert!(
-            post.en_tetes
+            post.in_headers
                 .iter()
                 .any(|(name, value)| name == "Allow" && value == "GET, HEAD, OPTIONS")
         );
@@ -852,157 +852,157 @@ mod tests {
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test]
-    async fn get_liste_operations_appelle_autoriser_en_lecture() {
-        let (contexte, coeur) = contexte();
-        let reponse = traiter(
-            &contexte,
-            &requete(
+    async fn get_list_operations_calls_authorize_on_read() {
+        let (context, core) = context();
+        let response = process(
+            &context,
+            &request(
                 "/restconf/operations",
-                MethodeHttp::Get,
+                HttpMethod::Get,
                 b"",
                 "application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(reponse.statut, 200);
-        assert_eq!(coeur.appels_autoriser.load(Ordering::SeqCst), 1);
+        assert_eq!(response.status, 200);
+        assert_eq!(core.calls_authorize.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn erreur_operation_suit_accept_et_pondere_q() {
-        let (contexte, _) = contexte();
-        let xml = traiter(
-            &contexte,
-            &requete(
+    async fn operation_error_follows_accept_and_weighted_q() {
+        let (context, _) = context();
+        let xml = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:absente",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 b"",
                 "APPLICATION/YANG-DATA+XML; q=0.8",
             ),
         )
         .await;
-        let json = traiter(
-            &contexte,
-            &requete(
+        let json = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:absente",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 b"",
                 "application/yang-data+xml; q=0, application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(xml.statut, 404);
-        assert!(xml.en_tetes.iter().any(|(name, value)| name == "Content-Type" && value == "application/yang-data+xml"));
-        assert_eq!(json.statut, 404);
+        assert_eq!(xml.status, 404);
+        assert!(xml.in_headers.iter().any(|(name, value)| name == "Content-Type" && value == "application/yang-data+xml"));
+        assert_eq!(json.status, 404);
         assert!(
-            json.en_tetes.iter().any(
+            json.in_headers.iter().any(
                 |(name, value)| name == "Content-Type" && value == "application/yang-data+json"
             )
         );
     }
 
     #[tokio::test]
-    async fn coeur_factice_retourne_erreur_sur_les_appels_non_utilises() {
-        let (_, coeur) = contexte();
-        let identite = Identite::nouvelle(
+    async fn core_dummy_returns_error_on_unused_calls() {
+        let (_, core) = context();
+        let identity = Identity::new_value(
             "test",
-            Methode::MotDePasse,
+            Method::Password,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            Porte::Restconf,
+            Listener::Restconf,
         );
-        let cible = CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
-        let equipement = IdEquipement::nouveau("sim1").expect("identifiant valide");
-        assert!(coeur.schema_equipement(&equipement).await.is_err());
-        assert!(coeur.lister_equipements().await.is_err());
+        let target = NorthboundTarget::Server(nos_data::path::DataPath::root());
+        let device = DeviceId::new("sim1").expect("identifiant valide");
+        assert!(core.schema_device(&device).await.is_err());
+        assert!(core.list_devices().await.is_err());
         assert!(
-            coeur
-                .lire_config(&identite, Datastore::Running, &cible, VersionLue::Courante)
+            core
+                .read_config(&identity, Datastore::Running, &target, ReadVersion::Current)
                 .await
                 .is_err()
         );
-        assert!(coeur.lire_etat(&identite, &cible).await.is_err());
-        assert!(coeur.preparer_plan(&identite, Vec::new()).await.is_err());
-        assert!(coeur.preparer_plan_candidate(&identite).await.is_err());
+        assert!(core.read_state(&identity, &target).await.is_err());
+        assert!(core.prepare_plan(&identity, Vec::new()).await.is_err());
+        assert!(core.prepare_candidate_plan(&identity).await.is_err());
         assert!(
-            coeur
-                .modifier_candidate(&identite, Vec::new())
+            core
+                .modify_candidate(&identity, Vec::new())
                 .await
                 .is_err()
         );
-        assert!(coeur.valider(&identite, Datastore::Running).await.is_err());
-        assert!(coeur.annuler_candidate(&identite).await.is_err());
+        assert!(core.validate(&identity, Datastore::Running).await.is_err());
+        assert!(core.cancel_candidate(&identity).await.is_err());
         assert!(
-            coeur
-                .poser_verrou(&identite, Datastore::Running)
+            core
+                .set_lock(&identity, Datastore::Running)
                 .await
                 .is_err()
         );
         assert!(
-            coeur
-                .liberer_verrou(&identite, Datastore::Running)
+            core
+                .release_lock(&identity, Datastore::Running)
                 .await
                 .is_err()
         );
-        assert!(coeur.session_terminee(1).await.is_err());
-        assert!(coeur.tenant_verrou(Datastore::Running).await.is_err());
-        assert!(coeur.etat_confirmation().await.is_err());
-        assert!(coeur.confirmer(&identite, None).await.is_err());
-        assert!(coeur.annuler_confirmation(&identite, None).await.is_err());
-        assert!(coeur.source_module("ietf-test", None).await.is_err());
-        assert!(coeur.historique(&identite, 1).await.is_err());
-        assert_eq!(coeur.appels_autoriser.load(Ordering::SeqCst), 0);
+        assert!(core.session_terminated(1).await.is_err());
+        assert!(core.holding_lock(Datastore::Running).await.is_err());
+        assert!(core.confirmation_state().await.is_err());
+        assert!(core.confirm(&identity, None).await.is_err());
+        assert!(core.cancel_confirmation(&identity, None).await.is_err());
+        assert!(core.source_module("ietf-test", None).await.is_err());
+        assert!(core.history_log(&identity, 1).await.is_err());
+        assert_eq!(core.calls_authorize.load(Ordering::SeqCst), 0);
     }
 
     // exigence: BRIEF-TEST-7
     #[tokio::test]
-    async fn mesure_release_post_operation_pres_de_la_limite_du_corps() {
-        const LIMITE: usize = 16 * 1024 * 1024;
-        let (contexte, _) = contexte();
-        let taille_charge = 1024 * 1024 - 32;
+    async fn measure_release_post_operation_near_body_limit() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let (context, _) = context();
+        let load_size = 1024 * 1024 - 32;
         let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
-        let mut etat = 0x6d2b_79f5_u32;
-        let mut charges = Vec::with_capacity(16);
+        let mut state = 0x6d2b_79f5_u32;
+        let mut loads = Vec::with_capacity(16);
         for _ in 0..16 {
-            let charge: String = (0..taille_charge)
+            let load: String = (0..load_size)
                 .map(|_| {
-                    etat ^= etat << 13;
-                    etat ^= etat >> 17;
-                    etat ^= etat << 5;
-                    char::from(alphabet[(etat as usize) % alphabet.len()])
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    char::from(alphabet[(state as usize) % alphabet.len()])
                 })
                 .collect();
-            charges.push(charge);
+            loads.push(load);
         }
-        let mut corps = String::from(r#"{"ex-presence:input":{"charge":["#);
-        for (index, charge) in charges.iter().enumerate() {
+        let mut body = String::from(r#"{"ex-presence:input":{"charge":["#);
+        for (index, load) in loads.iter().enumerate() {
             if index > 0 {
-                corps.push(',');
+                body.push(',');
             }
-            corps.push('"');
-            corps.push_str(charge);
-            corps.push('"');
+            body.push('"');
+            body.push_str(load);
+            body.push('"');
         }
-        corps.push_str("]}}");
-        let request = requete(
+        body.push_str("]}}");
+        let request = request(
             "/restconf/operations/ex-presence:lancer",
-            MethodeHttp::Post,
-            corps.as_bytes(),
+            HttpMethod::Post,
+            body.as_bytes(),
             "application/yang-data+json",
         );
-        assert!(request.corps.len() <= LIMITE);
+        assert!(request.body.len() <= LIMIT);
         for _ in 0..2 {
             let start = std::time::Instant::now();
-            let reponse = traiter(&contexte, &request).await;
+            let response = process(&context, &request).await;
             let elapsed = start.elapsed();
             assert_eq!(
-                reponse.statut,
+                response.status,
                 204,
                 "réponse d'opération: {}",
-                String::from_utf8_lossy(&reponse.corps)
+                String::from_utf8_lossy(&response.body)
             );
             println!(
                 "PERF release RESTCONF POST target=16MiB request_bytes={} elapsed_ms={}",
-                request.corps.len(),
+                request.body.len(),
                 elapsed.as_millis()
             );
         }
@@ -1010,22 +1010,22 @@ mod tests {
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[test]
-    fn schema_serveur_enumere_les_rpc_de_premier_niveau() {
+    fn schema_server_enumerates_first_level_rpcs() {
         let source = r#"module ex-extra { yang-version 1.1; namespace "urn:ex:extra"; prefix e; rpc autre-rpc { input { leaf x { type string; } } } container c { action locale { } } }"#;
-        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
-            .ajouter_module_texte(source, nos_yang::contexte::FormatSource::Yang)
+        let schema = nos_yang::context::ContextBuilder::new()
+            .add_module_text(source, nos_yang::context::FormatSource::Yang)
             .expect("module de test valide")
-            .compiler()
+            .compile()
             .expect("schéma de test valide");
         let rpcs = schema.rpcs();
         assert_eq!(rpcs.len(), 1);
         assert_eq!(rpcs[0].module(), "ex-extra");
-        assert_eq!(rpcs[0].nom(), "autre-rpc");
+        assert_eq!(rpcs[0].name(), "autre-rpc");
     }
 
     // exigence: RFC8040-7.1-MUST-1
     #[test]
-    fn xml_repetes_et_content_type_insensible_a_la_casse() {
+    fn xml_repeated_and_content_type_case_insensitive() {
         assert_eq!(
             xml_members("capability", &json!(["a", "b"])),
             "<capability>a</capability><capability>b</capability>"
@@ -1038,69 +1038,69 @@ mod tests {
 
     // exigence: RFC8040-3.6.1-MUST-1
     #[test]
-    fn detecte_les_obligations_dans_les_conteneurs_et_choix() {
+    fn detects_mandatory_in_containers_and_choices() {
         let source = r#"module ex-req { yang-version 1.1; namespace "urn:ex:req"; prefix r; rpc run { input { container nested { leaf required { type string; mandatory true; } } choice kind { mandatory true; case first { leaf selected { type string; } } } } } }"#;
-        let schema = nos_yang::contexte::ConstructeurContexte::nouveau()
-            .ajouter_module_texte(source, nos_yang::contexte::FormatSource::Yang)
+        let schema = nos_yang::context::ContextBuilder::new()
+            .add_module_text(source, nos_yang::context::FormatSource::Yang)
             .expect("module de test valide")
-            .compiler()
+            .compile()
             .expect("schéma de test valide");
-        let input = schema.noeud("/ex-req:run/input").expect("input présent");
-        assert!(!super::obligations_satisfaites(input, &[]));
+        let input = schema.node("/ex-req:run/input").expect("input présent");
+        assert!(!super::mandatory_satisfied(input, &[]));
     }
 
     #[test]
-    fn echappe_les_caracteres_xml() {
+    fn escape_xml_characters() {
         assert_eq!(xml_escape("a<&"), "a&lt;&amp;");
     }
 
     #[tokio::test]
-    async fn corps_json_tronques_rendent_400_avec_erreur_restconf() {
-        for corps in [
+    async fn truncated_json_body_returns_400_with_restconf_error() {
+        for body in [
             b"[".as_slice(),
             b"{".as_slice(),
             b"{\"a\":".as_slice(),
             b"[1,".as_slice(),
         ] {
-            let (contexte, _) = contexte();
-            let reponse = traiter(
-                &contexte,
-                &requete(
+            let (context, _) = context();
+            let response = process(
+                &context,
+                &request(
                     "/restconf/operations/ex-presence:lancer",
-                    MethodeHttp::Post,
-                    corps,
+                    HttpMethod::Post,
+                    body,
                     "application/yang-data+json",
                 ),
             )
             .await;
-            assert_eq!(reponse.statut, 400);
-            assert!(serde_json::from_slice::<serde_json::Value>(&reponse.corps).is_ok());
+            assert_eq!(response.status, 400);
+            assert!(serde_json::from_slice::<serde_json::Value>(&response.body).is_ok());
         }
     }
 
     #[tokio::test]
-    async fn corps_operation_reellement_trop_grand_rend_413() {
-        let (contexte, _) = contexte();
-        let limites = LimitesPortes {
-            taille_message_max: 4,
-            ..LimitesPortes::default()
+    async fn operation_body_really_too_large_returns_413() {
+        let (context, _) = context();
+        let limits = ListenerLimits {
+            message_max_size: 4,
+            ..ListenerLimits::default()
         };
-        let contexte = ContextePortes::nouveau(
-            Arc::clone(&contexte.coeur),
-            Arc::clone(&contexte.authentificateur),
-            limites,
+        let context = ListenersContext::new(
+            Arc::clone(&context.core),
+            Arc::clone(&context.authenticator),
+            limits,
         );
-        let reponse = traiter(
-            &contexte,
-            &requete(
+        let response = process(
+            &context,
+            &request(
                 "/restconf/operations/ex-presence:lancer",
-                MethodeHttp::Post,
+                HttpMethod::Post,
                 br#"{"ex-presence:input":{}}"#,
                 "application/yang-data+json",
             ),
         )
         .await;
-        assert_eq!(reponse.statut, 413);
-        assert!(serde_json::from_slice::<serde_json::Value>(&reponse.corps).is_ok());
+        assert_eq!(response.status, 413);
+        assert!(serde_json::from_slice::<serde_json::Value>(&response.body).is_ok());
     }
 }

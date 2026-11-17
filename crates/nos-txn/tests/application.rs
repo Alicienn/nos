@@ -1,39 +1,39 @@
-//! Tests d'acceptation (WP124T) de l'application d'un plan à un équipement par `appliquer_plan` :
-//! les octets envoyés sont ceux du plan, la vérification se fait par relecture, la copie n'est
-//! écrite qu'après la confirmation de l'équipement, et chaque échec laisse une trace et nettoie.
+//! Acceptance tests (WP124T) for applying a plan to a device by `apply_plan`: the bytes sent
+//! are those of the plan, verification is done by re-read, the copy is written only
+//! after the device confirms, and each failure leaves a trace and cleans up.
 //!
-//! Écrits contre les signatures et la documentation du contrat `nos-txn` (WP106, §3 et §4), sans lire
-//! d'implémentation. Équipement d'en face : le simulateur de `nos-testkit` (SSH réel, local).
+//! Written against the signatures and documentation of the contract `nos-txn` (WP106, §3 and §4),
+//! without reading any implementation. Opposite device: the simulator of `nos-testkit` (real SSH, local).
 //!
-//! Notes de conception des tests :
+//! Test design notes:
 //!
-//! - `appliquer_plan` lit les identifiants dans l'environnement ; l'édition 2024 interdit `set_var`
-//!   sans `unsafe` (`unsafe_code = "forbid"`). Chaque test relance donc le binaire de test sur lui
-//!   seul (`--exact`) avec des variables posées par `Command::env` : le parent vérifie que l'enfant a
-//!   réussi, l'enfant porte les vraies assertions.
-//! - Le simulateur ne sait pas répondre à `validate` (le contrat `nos-testkit` ne l'offre pas) : la
-//!   session est enveloppée par un « espion » qui joue `validate` lui-même, note chaque opération
-//!   (`ops()`) et porte des rappels (modification de l'équipement après `commit`, écriture
-//!   concurrente dans le magasin). Les contrôles d'octets et de connexion se font sur le journal du
-//!   simulateur.
-//! - Les pannes du simulateur (compteurs de messages) ne sont réglées que sur le simulateur de test ;
-//!   la synchronisation initiale se fait sur un premier simulateur sans panne, de même config.
-//! - Pour faire échouer le magasin, un test garde ouverte une `TransactionEcriture` dans le fil
-//!   courant (contrat M3 : toute écriture faite dans ce fil échoue alors tout de suite) ; les tests
-//!   utilisent le moteur `tokio` à un seul fil.
+//! - `apply_plan` reads the credentials from the environment; edition 2024 forbids `set_var`
+//!   without `unsafe` (`unsafe_code = "forbid"`). Each test therefore relaunches the test binary on itself
+//!   alone (`--exact`) with variables set by `Command::env`: the parent checks that the child
+//!   succeeded, the child carries the real assertions.
+//! - The simulator cannot answer `validate` (the contract `nos-testkit` does not
+//!   offer it): the session is wrapped by a "spy" that plays `validate`
+//!   itself, notes each operation (`ops()`) and carries callbacks (device
+//!   modification after `commit`, concurrent write to the store). The byte
+//!   and connection checks are done on the simulator journal.
+//! - The simulator failures (message counters) are set only on the test simulator;
+//!   the initial sync is done on a first simulator without failure, with the same config.
+//! - To make the store fail, a test keeps a `TransactionWrite` open in the current thread
+//!   (contract M3: any write made in this thread then fails immediately); the tests
+//!   use the `tokio` engine with a single thread.
 
 use std::cell::RefCell;
 use std::time::Duration;
 
 use nos_data::diff::diff;
-use nos_store::erreurs::ErreurStockage;
-use nos_store::moteur::{ChangementEquipement, TransactionEcriture};
-use nos_txn::application::{Nettoyage, ResultatApplication, nettoyage_apres_echec};
-use nos_txn::erreurs::EffetSurEquipement;
-use nos_txn::plan::{EtapePlan, indice_point_effet};
-use nos_txn::suivi::{
-    EtatTransaction, GenreMarque, IdTransaction, TransactionInachevee,
-    cloturer_transactions_inachevees, message_debut, message_echec, transactions_inachevees,
+use nos_store::errors::StorageError;
+use nos_store::engine::{DeviceChange, TransactionWrite};
+use nos_txn::application::{Cleanup, ApplicationResult, cleanup_after_failure};
+use nos_txn::errors::EffectOnDevice;
+use nos_txn::plan::{PlanStep, effect_point_index};
+use nos_txn::tracked::{
+    TransactionState, BrandKind, IdTransaction, UnfinishedTransaction,
+    close_transactions_unfinished, start_message, failure_message, unfinished_transactions,
 };
 
 use std::collections::BTreeMap;
@@ -44,41 +44,41 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nos_connect::erreurs::{ErreurConnexion, ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
+use nos_connect::errors::{ConnectionError, RpcError, RpcLabel, RpcSeverity, RpcErrorType};
 use nos_connect::netconf_client::{
-    Capacites, ClientNetconf, Connecteur, ConnecteurNetconf, Filtre, ObservateurEchanges,
-    OptionsEdition, SessionEquipement,
+    Capabilities, ClientNetconf, Connector, NetconfConnector, Filter, ExchangeObserver,
+    OptionsEdition, DeviceSession,
 };
-use nos_connect::netconf_transport::{Authentification, CibleSsh, Secret, VerificationHote};
-use nos_connect::profil::{ProfilEquipement, ReglagesEffectifs};
-use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
-use nos_devices::ecarts::{comparer, verifier_ecarts_sur_session};
-use nos_devices::inventaire::{Equipement, Inventaire, SourceIdentifiants};
-use nos_devices::synchro::{lire_config_equipement, synchroniser_sur_session};
-use nos_store::historique::FiltreJournal;
-use nos_store::moteur::{
-    ConfigStockee, Horodatage, IdEquipement, Magasin, NouveauCommit, NumeroCommit,
+use nos_connect::netconf_transport::{Authentication, SshTarget, Secret, HostVerification};
+use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_devices::drifts::{compare, verify_drifts_on_session};
+use nos_devices::inventory::{Device, Inventory, CredentialsSource};
+use nos_devices::sync::{read_device_config, sync_on_session};
+use nos_store::history_log::LogFilter;
+use nos_store::engine::{
+    ConfigStored, Timestamp, DeviceId, Store, NewCommit, CommitNumber,
 };
-use nos_testkit::sim_comportements::{Declencheur, Effet, Panne, Repetition};
+use nos_testkit::sim_behaviors::{Trigger, Effect, Failure, Repetition};
 use nos_testkit::sim_netconf::{
-    Authentification as AuthSim, ConfigSimulateur, ModuleYang, PoigneeSimulateur, Sens, Simulateur,
+    Authentication as AuthSim, ConfigSimulator, ModuleYang, SimulatorHandle, Direction, Simulator,
 };
-use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NoeudXml, SchemaLeger, TagErreur};
-use nos_txn::application::{OptionsApplication, RapportApplication, appliquer_plan};
-use nos_txn::erreurs::ErreurTxn;
-use nos_txn::plan::{Plan, calculer_plan};
-use nos_txn::suivi::{MarqueTransaction, analyser_message};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_testkit::sim_store::{Datastore, NS_NETCONF_BASE, NodeXml, LightSchema, TagError};
+use nos_txn::application::{OptionsApplication, ApplicationReport, apply_plan};
+use nos_txn::errors::TxnError;
+use nos_txn::plan::{Plan, compute_plan};
+use nos_txn::tracked::{TransactionMark, parse_message};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const NS: &str = "urn:nos:wp124t";
-const NOM_PROFIL: &str = "profil-wp124t";
-const VAR_UTILISATEUR: &str = "NOS_WP124T_UTILISATEUR";
-const VAR_MOT_DE_PASSE: &str = "NOS_WP124T_MOT_DE_PASSE";
-const VAR_ENFANT: &str = "NOS_WP124T_ENFANT";
+const PROFILE_NAME: &str = "profil-wp124t";
+const VAR_USER: &str = "NOS_WP124T_UTILISATEUR";
+const VAR_PASSWORD: &str = "NOS_WP124T_MOT_DE_PASSE";
+const VAR_CHILD: &str = "NOS_WP124T_ENFANT";
 const URI_VALIDATE: &str = "urn:ietf:params:netconf:capability:validate:1.0";
-const SCHEMA_LEGER: &str =
-    "listes:\n  - chemin: /{urn:nos:wp124t}conf/{urn:nos:wp124t}interface\n    cles: [nom]\n";
+const LIGHT_SCHEMA: &str =
+    "lists:\n  - path: /{urn:nos:wp124t}conf/{urn:nos:wp124t}interface\n    keys: [nom]\n";
 
 const MODULE_YANG: &str = r#"module nos-wp124t {
   yang-version 1.1;
@@ -98,122 +98,122 @@ const MODULE_YANG: &str = r#"module nos-wp124t {
 "#;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn present<T>(valeur: Option<T>, contexte: &str) -> T {
-    valeur.unwrap_or_else(|| panic!("{contexte} : absent"))
+fn present<T>(value: Option<T>, context: &str) -> T {
+    value.unwrap_or_else(|| panic!("{context} : absent"))
 }
 
-/// Chaîne aléatoire (hexadécimale) précédée de `prefixe`.
-fn aleatoire(prefixe: &str) -> String {
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+/// Random string (hexadecimal) prefixed by `path_prefix`.
+fn random(path_prefix: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut sortie = String::from(prefixe);
+    let mut output = String::from(path_prefix);
     for _ in 0..2 {
         let mut h = RandomState::new().build_hasher();
-        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         h.write_u128(nanos);
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
-/// Garde la valeur pour toute la durée du processus (test seulement : les poignées sont partagées
-/// avec les rappels de l'espion).
-fn fuite<T>(valeur: T) -> &'static T {
-    Box::leak(Box::new(valeur))
+/// Keeps the value for the whole life of the process (test only: the handles are shared
+/// with the spy's callbacks).
+fn leak<T>(value: T) -> &'static T {
+    Box::leak(Box::new(value))
 }
 
-/// Identifiants posés par le parent dans l'environnement de l'enfant.
+/// Credentials set by the parent in the child's environment.
 #[derive(Clone)]
-struct Identifiants {
-    utilisateur: String,
-    mot_de_passe: String,
+struct Credentials {
+    user: String,
+    password: String,
 }
 
-/// L'équipement lit ses identifiants dans l'environnement et l'édition 2024 interdit `set_var` sans
-/// `unsafe` : le test relance son propre binaire (`--exact`) avec des variables posées par
-/// `Command::env`. Dans l'enfant : rend les identifiants. Dans le parent : lance l'enfant, vérifie
-/// qu'il a réussi, rend `None`.
-fn parent_ou_enfant(test: &str) -> Option<Identifiants> {
-    if std::env::var(VAR_ENFANT).as_deref() == Ok(test) {
-        return Some(Identifiants {
-            utilisateur: ok(std::env::var(VAR_UTILISATEUR), "variable utilisateur"),
-            mot_de_passe: ok(std::env::var(VAR_MOT_DE_PASSE), "variable mot de passe"),
+/// The device reads its credentials from the environment, and edition 2024 forbids `set_var` without
+/// `unsafe`: the test re-runs its own binary (`--exact`) with variables set by
+/// `Command::env`. In the child: returns the credentials. In the parent: runs the child, checks
+/// that it succeeded, returns `None`.
+fn parent_or_child(test: &str) -> Option<Credentials> {
+    if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
+        return Some(Credentials {
+            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
         });
     }
     let exe = ok(std::env::current_exe(), "binaire de test");
-    let sortie: Output = ok(
+    let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
-            .env(VAR_ENFANT, test)
-            .env(VAR_UTILISATEUR, aleatoire("u"))
-            .env(VAR_MOT_DE_PASSE, aleatoire("mdp"))
+            .env(VAR_CHILD, test)
+            .env(VAR_USER, random("u"))
+            .env(VAR_PASSWORD, random("mdp"))
             .output(),
         "lancement du test enfant",
     );
-    let texte = format!(
+    let text = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&sortie.stdout),
-        String::from_utf8_lossy(&sortie.stderr)
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        sortie.status.success() && String::from_utf8_lossy(&sortie.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{texte}"
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "le test enfant {test} a échoué :\n{text}"
     );
     None
 }
 
 // ---------------------------------------------------------------------------------------
-// Données de test
+// Test data
 // ---------------------------------------------------------------------------------------
 
-fn element(nom: &str) -> NoeudXml {
-    NoeudXml::element(Some(NS), nom)
+fn element(name: &str) -> NodeXml {
+    NodeXml::element(Some(NS), name)
 }
 
-fn interface(nom: &str, description: &str, mtu: u32) -> NoeudXml {
+fn interface(name: &str, description: &str, mtu: u32) -> NodeXml {
     element("interface")
-        .avec_enfant(element("nom").avec_texte(nom))
-        .avec_enfant(element("description").avec_texte(description))
-        .avec_enfant(element("mtu").avec_texte(&mtu.to_string()))
+        .with_child(element("nom").with_text(name))
+        .with_child(element("description").with_text(description))
+        .with_child(element("mtu").with_text(&mtu.to_string()))
 }
 
-/// `<conf>` avec un nom et les interfaces `(nom, description, mtu)`.
-fn conf(nom: &str, interfaces: &[(&str, &str, u32)]) -> NoeudXml {
-    let mut c = element("conf").avec_enfant(element("nom").avec_texte(nom));
+/// `<conf>` with a name and the interfaces `(name, description, mtu)`.
+fn conf(name: &str, interfaces: &[(&str, &str, u32)]) -> NodeXml {
+    let mut c = element("conf").with_child(element("nom").with_text(name));
     for (n, d, m) in interfaces {
-        c = c.avec_enfant(interface(n, d, *m));
+        c = c.with_child(interface(n, d, *m));
     }
     c
 }
 
-fn data(enfants: Vec<NoeudXml>) -> NoeudXml {
-    let mut d = NoeudXml::element(Some(NS_NETCONF_BASE), "data");
-    for e in enfants {
-        d = d.avec_enfant(e);
+fn data(children: Vec<NodeXml>) -> NodeXml {
+    let mut d = NodeXml::element(Some(NS_NETCONF_BASE), "data");
+    for e in children {
+        d = d.with_child(e);
     }
     d
 }
 
-/// Config de départ de l'équipement.
-fn config_depart() -> NoeudXml {
+/// Device starting configuration.
+fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
         &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
     )])
 }
 
-/// Config voulue : `eth0` change de description, `eth2` est créée.
-fn config_voulue() -> NoeudXml {
+/// Desired configuration: `eth0` changes its description, `eth2` is created.
+fn wanted_config() -> NodeXml {
     data(vec![conf(
         "routeur",
         &[
@@ -224,8 +224,8 @@ fn config_voulue() -> NoeudXml {
     )])
 }
 
-/// Autre config voulue (deuxième modification, à partir de `config_voulue`).
-fn config_voulue_bis() -> NoeudXml {
+/// Other desired configuration (second change, starting from `wanted_config`).
+fn wanted_config_second() -> NodeXml {
     data(vec![conf(
         "routeur",
         &[
@@ -236,235 +236,235 @@ fn config_voulue_bis() -> NoeudXml {
     )])
 }
 
-fn schema() -> Arc<ContexteYang> {
-    let constructeur = ok(
-        ConstructeurContexte::nouveau().ajouter_module_texte(MODULE_YANG, FormatSource::Yang),
+fn schema() -> Arc<YangContext> {
+    let builder = ok(
+        ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(constructeur.compiler(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
-/// Arbre de données des racines `conf` d'un `<data>` (ce que la copie contient après `sync-from`).
-fn arbre_de(schema: &Arc<ContexteYang>, racine: &NoeudXml) -> ArbreDonnees {
-    let xml: String = racine
-        .enfants
+/// Data tree of the roots `conf` of a `<data>` (what the copy contains after `sync-from`).
+fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
+    let xml: String = root
+        .children
         .iter()
-        .filter(|e| e.nom == "conf" && e.espace_noms.as_deref() == Some(NS))
-        .map(|e| e.serialiser())
+        .filter(|e| e.name == "conf" && e.namespace_names.as_deref() == Some(NS))
+        .map(|e| e.serialize())
         .collect();
     if xml.is_empty() {
-        return ArbreDonnees::nouveau(Arc::clone(schema));
+        return DataTree::new(Arc::clone(schema));
     }
     ok(
-        decoder_xml(schema, xml.as_bytes(), &OptionsDecodage::default()),
+        decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
         "décodage de la config",
     )
 }
 
-fn nom_operation(xml: &str) -> String {
-    match NoeudXml::analyser(xml) {
-        Ok(r) if r.nom == "rpc" => r.enfants.first().map(|e| e.nom.clone()).unwrap_or_default(),
-        Ok(r) => r.nom,
+fn operation_name(xml: &str) -> String {
+    match NodeXml::parse(xml) {
+        Ok(r) if r.name == "rpc" => r.children.first().map(|e| e.name.clone()).unwrap_or_default(),
+        Ok(r) => r.name,
         Err(_) => "illisible".to_owned(),
     }
 }
 
-fn contient_octets(meule: &[u8], aiguille: &[u8]) -> bool {
-    !aiguille.is_empty() && meule.windows(aiguille.len()).any(|f| f == aiguille)
+fn contains_bytes(millstone: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && millstone.windows(needle.len()).any(|f| f == needle)
 }
 
-fn panne_erreur_rpc(operation: &str, repetition: Repetition) -> Panne {
-    Panne {
-        declencheur: Declencheur::Operation(operation.to_owned()),
-        effet: Effet::ErreurRpc {
-            tag: TagErreur::InvalidValue,
+fn failure_error_rpc(operation: &str, repetition: Repetition) -> Failure {
+    Failure {
+        trigger: Trigger::Operation(operation.to_owned()),
+        effect: Effect::RpcError {
+            tag: TagError::InvalidValue,
             message: "refusé pour le test".to_owned(),
         },
         repetition,
     }
 }
 
-fn erreur_rpc_invalid_value() -> ErreurRpc {
-    ErreurRpc {
-        type_erreur: TypeErreurRpc::Protocol,
-        etiquette: EtiquetteRpc::InvalidValue,
-        severite: SeveriteRpc::Error,
-        etiquette_app: None,
-        chemin: None,
+fn rpc_error_invalid_value() -> RpcError {
+    RpcError {
+        error_type: RpcErrorType::Protocol,
+        label: RpcLabel::InvalidValue,
+        severity: RpcSeverity::Error,
+        label_app: None,
+        path: None,
         message: Some("refusé pour le test".to_owned()),
         info: Vec::new(),
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Espion : session et connecteur qui notent les opérations et portent des rappels de test
+// Spy: session and connector that record operations and carry test callbacks
 // ---------------------------------------------------------------------------------------
 
-type Rappel = Arc<dyn Fn() + Send + Sync>;
+type Callback = Arc<dyn Fn() + Send + Sync>;
 
-/// État partagé entre le banc et les sessions ouvertes par `appliquer_plan`.
+/// State shared between the testbed and the sessions opened by `apply_plan`.
 #[derive(Default)]
 struct Ctx {
     ops: Mutex<Vec<String>>,
     ops_ds: Mutex<Vec<String>>,
-    lectures: AtomicUsize,
-    valider_refuse: AtomicBool,
-    commit_envoye: AtomicBool,
-    figer_apres_commit: AtomicBool,
-    apres_commit: Mutex<Option<Rappel>>,
-    avant_relecture: Mutex<Option<Rappel>>,
+    reads: AtomicUsize,
+    validate_refused: AtomicBool,
+    commit_sent: AtomicBool,
+    freeze_after_commit: AtomicBool,
+    after_commit: Mutex<Option<Callback>>,
+    before_reread: Mutex<Option<Callback>>,
 }
 
 impl Ctx {
-    fn noter(&self, op: &str) {
+    fn note(&self, op: &str) {
         if let Ok(mut ops) = self.ops.lock() {
             ops.push(op.to_owned());
         }
     }
 
-    /// Note une opération sans datastore (`commit`, `discard-changes`) dans les deux journaux.
-    fn noter_sans_ds(&self, op: &str) {
-        self.noter(op);
+    /// Records an operation without datastore (`commit`, `discard-changes`) in both logs.
+    fn note_without_ds(&self, op: &str) {
+        self.note(op);
         if let Ok(mut ops) = self.ops_ds.lock() {
             ops.push(op.to_owned());
         }
     }
 
-    /// Note l'opération (sans datastore) et sa forme `operation:datastore`.
-    fn noter_ds(&self, op: &str, ds: IdDatastore) {
-        self.noter(op);
+    /// Records the operation (without datastore) and its form `operation:datastore`.
+    fn note_ds(&self, op: &str, ds: IdDatastore) {
+        self.note(op);
         if let Ok(mut ops) = self.ops_ds.lock() {
-            ops.push(format!("{op}:{}", ds.nom()));
+            ops.push(format!("{op}:{}", ds.name()));
         }
     }
 
-    fn rappel(emplacement: &Mutex<Option<Rappel>>) -> Option<Rappel> {
-        emplacement.lock().ok().and_then(|g| g.clone())
+    fn callback(location: &Mutex<Option<Callback>>) -> Option<Callback> {
+        location.lock().ok().and_then(|g| g.clone())
     }
 }
 
-/// Session réelle (simulateur) enveloppée : le simulateur ne sait pas répondre à `validate`, donc
-/// l'espion le joue lui-même (sans rien envoyer) et peut le refuser.
-struct Espion {
+/// Real session (simulator) wrapped: the simulator cannot answer `validate`, so
+/// the spy plays it itself (without sending anything) and can deny it.
+struct Spy {
     inner: ClientNetconf,
     ctx: Arc<Ctx>,
 }
 
-impl SessionEquipement for Espion {
-    fn capacites(&self) -> &Capacites {
-        SessionEquipement::capacites(&self.inner)
+impl DeviceSession for Spy {
+    fn capabilities(&self) -> &Capabilities {
+        DeviceSession::capabilities(&self.inner)
     }
 
-    fn est_utilisable(&self) -> bool {
-        SessionEquipement::est_utilisable(&self.inner)
+    fn is_usable(&self) -> bool {
+        DeviceSession::is_usable(&self.inner)
     }
 
-    fn reglages(&self) -> Option<&ReglagesEffectifs> {
-        SessionEquipement::reglages(&self.inner)
+    fn settings(&self) -> Option<&EffectiveSettings> {
+        DeviceSession::settings(&self.inner)
     }
 
-    async fn lire_config(
+    async fn read_config(
         &mut self,
         source: IdDatastore,
-        filtre: Option<&Filtre>,
-    ) -> Result<Vec<u8>, ErreurConnexion> {
-        self.ctx.noter_ds("get-config", source);
-        if self.ctx.lectures.fetch_add(1, Ordering::SeqCst) == 1
-            && let Some(rappel) = Ctx::rappel(&self.ctx.avant_relecture)
+        filter: Option<&Filter>,
+    ) -> Result<Vec<u8>, ConnectionError> {
+        self.ctx.note_ds("get-config", source);
+        if self.ctx.reads.fetch_add(1, Ordering::SeqCst) == 1
+            && let Some(callback) = Ctx::callback(&self.ctx.before_reread)
         {
-            rappel();
+            callback();
         }
-        self.inner.lire_config(source, filtre).await
+        self.inner.read_config(source, filter).await
     }
 
-    async fn lire_etat(&mut self, filtre: Option<&Filtre>) -> Result<Vec<u8>, ErreurConnexion> {
-        self.ctx.noter("get");
-        self.inner.lire_etat(filtre).await
+    async fn read_state(&mut self, filter: Option<&Filter>) -> Result<Vec<u8>, ConnectionError> {
+        self.ctx.note("get");
+        self.inner.read_state(filter).await
     }
 
-    async fn obtenir_schema(
+    async fn obtain_schema(
         &mut self,
-        identifiant: &str,
+        identifier: &str,
         version: Option<&str>,
         format: &str,
-    ) -> Result<String, ErreurConnexion> {
+    ) -> Result<String, ConnectionError> {
         self.inner
-            .obtenir_schema(identifiant, version, format)
+            .obtain_schema(identifier, version, format)
             .await
     }
 
-    async fn editer(
+    async fn edit(
         &mut self,
-        cible: IdDatastore,
+        target: IdDatastore,
         config: &[u8],
         options: &OptionsEdition,
-    ) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_ds("edit-config", cible);
-        self.inner.editer(cible, config, options).await
+    ) -> Result<(), ConnectionError> {
+        self.ctx.note_ds("edit-config", target);
+        self.inner.edit(target, config, options).await
     }
 
-    async fn verrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_ds("lock", cible);
-        self.inner.verrouiller(cible).await
+    async fn acquire_lock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note_ds("lock", target);
+        self.inner.acquire_lock(target).await
     }
 
-    async fn deverrouiller(&mut self, cible: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_ds("unlock", cible);
-        self.inner.deverrouiller(cible).await
+    async fn unlock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note_ds("unlock", target);
+        self.inner.unlock(target).await
     }
 
-    async fn valider(&mut self, source: IdDatastore) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_ds("validate", source);
-        if self.ctx.valider_refuse.load(Ordering::SeqCst) {
-            return Err(ErreurConnexion::Rpc {
-                equipement: "r1".to_owned(),
-                erreurs: vec![erreur_rpc_invalid_value()],
+    async fn validate(&mut self, source: IdDatastore) -> Result<(), ConnectionError> {
+        self.ctx.note_ds("validate", source);
+        if self.ctx.validate_refused.load(Ordering::SeqCst) {
+            return Err(ConnectionError::Rpc {
+                device: "r1".to_owned(),
+                errors: vec![rpc_error_invalid_value()],
             });
         }
         Ok(())
     }
 
-    async fn valider_candidat(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_sans_ds("commit");
-        let resultat = self.inner.valider_candidat().await;
-        if resultat.is_ok() {
-            self.ctx.commit_envoye.store(true, Ordering::SeqCst);
-            if let Some(rappel) = Ctx::rappel(&self.ctx.apres_commit) {
-                rappel();
+    async fn validate_candidate(&mut self) -> Result<(), ConnectionError> {
+        self.ctx.note_without_ds("commit");
+        let outcome = self.inner.validate_candidate().await;
+        if outcome.is_ok() {
+            self.ctx.commit_sent.store(true, Ordering::SeqCst);
+            if let Some(callback) = Ctx::callback(&self.ctx.after_commit) {
+                callback();
             }
-            if self.ctx.figer_apres_commit.load(Ordering::SeqCst) {
+            if self.ctx.freeze_after_commit.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
         }
-        resultat
+        outcome
     }
 
-    async fn abandonner(&mut self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter_sans_ds("discard-changes");
-        self.inner.abandonner().await
+    async fn abandon(&mut self) -> Result<(), ConnectionError> {
+        self.ctx.note_without_ds("discard-changes");
+        self.inner.abandon().await
     }
 
-    async fn fermer(self) -> Result<(), ErreurConnexion> {
-        self.ctx.noter("close-session");
-        self.inner.fermer().await
+    async fn close(self) -> Result<(), ConnectionError> {
+        self.ctx.note("close-session");
+        self.inner.close().await
     }
 }
 
-struct Espionneur {
-    inner: ConnecteurNetconf,
+struct SpyWatcher {
+    inner: NetconfConnector,
     ctx: Arc<Ctx>,
 }
 
-impl Connecteur for Espionneur {
-    type Session = Espion;
+impl Connector for SpyWatcher {
+    type Session = Spy;
 
-    async fn ouvrir(
+    async fn open(
         &self,
-        cible: &CibleSsh,
-        observateur: Option<Arc<dyn ObservateurEchanges>>,
-    ) -> Result<Espion, ErreurConnexion> {
-        let inner = self.inner.ouvrir(cible, observateur).await?;
-        Ok(Espion {
+        target: &SshTarget,
+        observer: Option<Arc<dyn ExchangeObserver>>,
+    ) -> Result<Spy, ConnectionError> {
+        let inner = self.inner.open(target, observer).await?;
+        Ok(Spy {
             inner,
             ctx: Arc::clone(&self.ctx),
         })
@@ -472,341 +472,341 @@ impl Connecteur for Espionneur {
 }
 
 // ---------------------------------------------------------------------------------------
-// Banc : simulateur, magasin, inventaire à un équipement `r1`, profil
+// Testbed: simulator, store, inventory with one device `r1`, profile
 // ---------------------------------------------------------------------------------------
 
-/// Réglages d'un banc.
+/// Testbed settings.
 struct Params {
-    depart: NoeudXml,
-    cible: &'static str,
-    verrou: bool,
-    valider: bool,
-    pannes: Vec<Panne>,
-    reponse_s: u64,
+    departure: NodeXml,
+    target: &'static str,
+    lock: bool,
+    validate: bool,
+    outages: Vec<Failure>,
+    response_s: u64,
 }
 
 impl Params {
-    /// Profil `candidate` avec verrou et `validate`.
-    fn candidate(depart: NoeudXml) -> Params {
+    /// Profile `candidate` with lock and `validate`.
+    fn candidate(departure: NodeXml) -> Params {
         Params {
-            depart,
-            cible: "candidate",
-            verrou: true,
-            valider: true,
-            pannes: Vec::new(),
-            reponse_s: 30,
+            departure,
+            target: "candidate",
+            lock: true,
+            validate: true,
+            outages: Vec::new(),
+            response_s: 30,
         }
     }
 
-    /// Profil `running` sans verrou, sans `validate`.
-    fn running(depart: NoeudXml) -> Params {
+    /// Profile `running` without lock, without `validate`.
+    fn running(departure: NodeXml) -> Params {
         Params {
-            depart,
-            cible: "running",
-            verrou: false,
-            valider: false,
-            pannes: Vec::new(),
-            reponse_s: 30,
+            departure,
+            target: "running",
+            lock: false,
+            validate: false,
+            outages: Vec::new(),
+            response_s: 30,
         }
     }
 
-    fn sans_validate(mut self) -> Params {
-        self.valider = false;
+    fn without_validate(mut self) -> Params {
+        self.validate = false;
         self
     }
 
-    fn avec_pannes(mut self, pannes: Vec<Panne>) -> Params {
-        self.pannes = pannes;
+    fn with_failures(mut self, outages: Vec<Failure>) -> Params {
+        self.outages = outages;
         self
     }
 
-    fn avec_delai(mut self, secondes: u64) -> Params {
-        self.reponse_s = secondes;
+    fn with_timeout(mut self, seconds: u64) -> Params {
+        self.response_s = seconds;
         self
     }
 
-    fn profil_yaml(&self) -> String {
+    fn profile_yaml(&self) -> String {
         format!(
-            "nom: {NOM_PROFIL}\nmarque: test\nmodele: simulateur\nfamille: test\nniveau_support: simulateur\n\
-             reconnaissance:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
-             modules:\n  source: get-schema\n  depart: [\"nos-wp124t\"]\n\
-             datastore_cible: {}\nverrouiller: {}\nvalider_avant_commit: {}\n\
-             filtres_lecture:\n  - '<conf xmlns=\"{NS}\"/>'\n\
-             delais:\n  connexion_s: 10\n  reponse_s: {}\n",
-            self.cible, self.verrou, self.valider, self.reponse_s
+            "name: {PROFILE_NAME}\nbrand: test\nmodel: simulateur\nfamily: test\nsupport_level: simulateur\n\
+             recognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
+             modules:\n  source: get-schema\n  departure: [\"nos-wp124t\"]\n\
+             target_datastore: {}\nacquire_lock: {}\nvalidate_before_commit: {}\n\
+             read_filters:\n  - '<conf xmlns=\"{NS}\"/>'\n\
+             timeouts:\n  connection_s: 10\n  response_s: {}\n",
+            self.target, self.lock, self.validate, self.response_s
         )
     }
 }
 
-async fn demarrer_sim(
-    ids: &Identifiants,
+async fn start_sim(
+    ids: &Credentials,
     params: &Params,
-    pannes: Vec<Panne>,
-) -> PoigneeSimulateur {
-    let mut cfg = ConfigSimulateur::nouvelle(
+    outages: Vec<Failure>,
+) -> SimulatorHandle {
+    let mut cfg = ConfigSimulator::new_value(
         "sim-wp124t",
-        AuthSim::MotDePasse {
-            utilisateur: ids.utilisateur.clone(),
-            mot_de_passe: ids.mot_de_passe.clone(),
+        AuthSim::Password {
+            user: ids.user.clone(),
+            password: ids.password.clone(),
         },
     );
-    cfg.config_initiale = Some(Arc::new(params.depart.clone()));
-    cfg.schema = ok(SchemaLeger::depuis_yaml(SCHEMA_LEGER), "schéma léger");
+    cfg.config_initial = Some(Arc::new(params.departure.clone()));
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
     cfg.modules = vec![ModuleYang {
-        nom: "nos-wp124t".to_owned(),
+        name: "nos-wp124t".to_owned(),
         revision: "2024-01-10".to_owned(),
-        espace_noms: NS.to_owned(),
-        texte: MODULE_YANG.to_owned(),
+        namespace_names: NS.to_owned(),
+        text: MODULE_YANG.to_owned(),
     }];
-    if params.valider {
-        cfg.capacites_supplementaires = vec![URI_VALIDATE.to_owned()];
+    if params.validate {
+        cfg.capabilities_additional = vec![URI_VALIDATE.to_owned()];
     }
-    cfg.comportements.pannes = pannes;
-    ok(Simulateur::demarrer(cfg).await, "démarrage du simulateur")
+    cfg.behaviors.outages = outages;
+    ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
-/// État observable du magasin pour `r1`.
+/// Observable state of the store for `r1`.
 #[derive(Debug, PartialEq)]
-struct Etat {
-    version: Option<NumeroCommit>,
+struct State {
+    version: Option<CommitNumber>,
     commits: usize,
 }
 
-struct Banc {
-    sim: &'static PoigneeSimulateur,
-    magasin: &'static Magasin,
-    schema: Arc<ContexteYang>,
-    profil: ProfilEquipement,
-    ids: Identifiants,
+struct Bench {
+    sim: &'static SimulatorHandle,
+    store: &'static Store,
+    schema: Arc<YangContext>,
+    profile: DeviceProfile,
+    ids: Credentials,
     ctx: Arc<Ctx>,
-    horloge: AtomicU64,
+    clock: AtomicU64,
 }
 
-impl Banc {
-    /// Banc avec une copie synchronisée : un premier simulateur (sans panne) sert à la
-    /// synchronisation, puis le simulateur de test (avec les pannes demandées, compteurs à zéro)
-    /// prend sa place pour l'application.
-    async fn creer(ids: Identifiants, params: Params) -> Banc {
-        let sim_sync = demarrer_sim(&ids, &params, Vec::new()).await;
-        let sim = fuite(demarrer_sim(&ids, &params, params.pannes.clone()).await);
-        let magasin = fuite(ok(Magasin::en_memoire(), "magasin"));
-        let profil = ok(
-            ProfilEquipement::depuis_yaml(&params.profil_yaml()),
+impl Bench {
+    /// Testbed with a synchronized copy: a first simulator (no failure) is used for the
+    /// synchronization, then the test simulator (with the requested failures, counters at zero)
+    /// takes its place for the application.
+    async fn create(ids: Credentials, params: Params) -> Bench {
+        let sim_sync = start_sim(&ids, &params, Vec::new()).await;
+        let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
+        let store = leak(ok(Store::in_memory(), "magasin"));
+        let profile = ok(
+            DeviceProfile::from_yaml(&params.profile_yaml()),
             "profil",
         );
         let r1 = ok(
-            Equipement::nouveau(
+            Device::new(
                 "r1",
                 "127.0.0.1",
-                NOM_PROFIL,
-                SourceIdentifiants::Environnement {
-                    utilisateur: VAR_UTILISATEUR.to_owned(),
-                    mot_de_passe: VAR_MOT_DE_PASSE.to_owned(),
+                PROFILE_NAME,
+                CredentialsSource::Environment {
+                    user: VAR_USER.to_owned(),
+                    password: VAR_PASSWORD.to_owned(),
                 },
-                &sim.empreinte_cle_hote(),
+                &sim.fingerprint_host_key(),
             ),
             "équipement",
         )
-        .avec_port(sim.adresse().port());
+        .with_port(sim.address().port());
         ok(
-            Inventaire::sur(magasin).ajouter(
+            Inventory::on(store).add(
                 r1,
-                &[NOM_PROFIL.to_owned()],
+                &[PROFILE_NAME.to_owned()],
                 "alice",
-                Horodatage(1_700_000_000_000),
+                Timestamp(1_700_000_000_000),
             ),
             "déclaration de r1",
         );
-        let banc = Banc {
+        let bench = Bench {
             sim,
-            magasin,
+            store,
             schema: schema(),
-            profil,
+            profile,
             ids,
             ctx: Arc::new(Ctx::default()),
-            horloge: AtomicU64::new(1),
+            clock: AtomicU64::new(1),
         };
-        banc.synchroniser_sur(&sim_sync).await;
-        sim_sync.arreter().await;
-        banc
+        bench.sync_on(&sim_sync).await;
+        sim_sync.stop().await;
+        bench
     }
 
-    fn id(&self) -> IdEquipement {
-        ok(IdEquipement::nouveau("r1"), "identifiant")
+    fn id(&self) -> DeviceId {
+        ok(DeviceId::new("r1"), "identifiant")
     }
 
-    fn horodatage(&self) -> Horodatage {
-        Horodatage(1_700_000_000_000 + self.horloge.fetch_add(1, Ordering::Relaxed))
+    fn timestamp(&self) -> Timestamp {
+        Timestamp(1_700_000_000_000 + self.clock.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn equipement(&self) -> Equipement {
+    fn device(&self) -> Device {
         present(
             ok(
-                Inventaire::sur(self.magasin).obtenir(&self.id()),
+                Inventory::on(self.store).obtain(&self.id()),
                 "obtenir r1",
             ),
             "r1",
         )
     }
 
-    fn cible_de(&self, sim: &PoigneeSimulateur) -> CibleSsh {
-        let mut cible = CibleSsh::nouvelle(
+    fn target_of(&self, sim: &SimulatorHandle) -> SshTarget {
+        let mut target = SshTarget::new_value(
             "127.0.0.1",
-            &self.ids.utilisateur,
-            Authentification::MotDePasse(Secret::nouveau(self.ids.mot_de_passe.clone())),
-            VerificationHote::Empreinte(sim.empreinte_cle_hote()),
+            &self.ids.user,
+            Authentication::Password(Secret::new(self.ids.password.clone())),
+            HostVerification::Fingerprint(sim.fingerprint_host_key()),
         );
-        cible.port = sim.adresse().port();
-        cible
+        target.port = sim.address().port();
+        target
     }
 
-    fn connecteur(&self) -> ConnecteurNetconf {
-        ConnecteurNetconf::pour_profil(self.profil.clone())
+    fn connector(&self) -> NetconfConnector {
+        NetconfConnector::per_profile(self.profile.clone())
     }
 
-    /// Session ordinaire (non espionnée) sur le simulateur de test.
+    /// Ordinary session (not spied) on the test simulator.
     async fn session(&self) -> ClientNetconf {
         ok(
-            self.connecteur()
-                .ouvrir(&self.cible_de(self.sim), None)
+            self.connector()
+                .open(&self.target_of(self.sim), None)
                 .await,
             "ouverture de la session",
         )
     }
 
-    fn reglages(&self) -> ReglagesEffectifs {
-        let capacites = ok(
-            Capacites::depuis_uris(&self.sim.capacites()),
+    fn settings(&self) -> EffectiveSettings {
+        let capabilities = ok(
+            Capabilities::from_uris(&self.sim.capabilities()),
             "capacités du simulateur",
         );
-        ok(self.profil.reglages_effectifs(&capacites), "réglages")
+        ok(self.profile.effective_settings(&capabilities), "réglages")
     }
 
-    /// `sync-from` de `r1` depuis `sim` (la copie devient la config de ce simulateur).
-    async fn synchroniser_sur(&self, sim: &PoigneeSimulateur) {
+    /// `sync-from` of `r1` from `sim` (the copy becomes the configuration of this simulator).
+    async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
-            self.connecteur().ouvrir(&self.cible_de(sim), None).await,
+            self.connector().open(&self.target_of(sim), None).await,
             "session de synchronisation",
         );
         ok(
-            synchroniser_sur_session(
+            sync_on_session(
                 &mut session,
-                &self.equipement(),
+                &self.device(),
                 None,
                 &self.schema,
-                self.magasin,
+                self.store,
                 "alice",
-                self.horodatage(),
+                self.timestamp(),
             )
             .await,
             "synchronisation",
         );
-        let _ = session.fermer().await;
+        let _ = session.close().await;
     }
 
-    /// `sync-from` depuis le simulateur de test ; rend `true` si la copie n'a pas changé.
-    async fn resynchroniser(&self) -> bool {
+    /// `sync-from` from the test simulator; returns `true` if the copy has not changed.
+    async fn resynchronize(&self) -> bool {
         let mut session = self.session().await;
-        let rapport = ok(
-            synchroniser_sur_session(
+        let report = ok(
+            sync_on_session(
                 &mut session,
-                &self.equipement(),
+                &self.device(),
                 None,
                 &self.schema,
-                self.magasin,
+                self.store,
                 "alice",
-                self.horodatage(),
+                self.timestamp(),
             )
             .await,
             "nouvelle synchronisation",
         );
-        let _ = session.fermer().await;
-        rapport.inchange
+        let _ = session.close().await;
+        report.unchanged
     }
 
-    fn copie(&self) -> ConfigStockee {
+    fn copy(&self) -> ConfigStored {
         present(
             ok(
-                self.magasin.lire_config(&self.id(), &self.schema),
+                self.store.read_config(&self.id(), &self.schema),
                 "lire la config",
             ),
             "copie de r1",
         )
     }
 
-    fn etat(&self) -> Etat {
-        Etat {
+    fn state(&self) -> State {
+        State {
             version: ok(
-                self.magasin.lire_config(&self.id(), &self.schema),
+                self.store.read_config(&self.id(), &self.schema),
                 "lire la config",
             )
             .map(|c| c.version),
-            commits: ok(self.magasin.journal(&FiltreJournal::default()), "journal").len(),
+            commits: ok(self.store.log(&LogFilter::default()), "journal").len(),
         }
     }
 
-    /// Marques de transaction du journal, de la plus récente à la plus ancienne.
-    fn marques(&self) -> Vec<MarqueTransaction> {
-        ok(self.magasin.journal(&FiltreJournal::default()), "journal")
+    /// Transaction marks in the log, from the most recent to the oldest.
+    fn marks(&self) -> Vec<TransactionMark> {
+        ok(self.store.log(&LogFilter::default()), "journal")
             .iter()
-            .filter_map(|c| analyser_message(&c.message))
+            .filter_map(|c| parse_message(&c.message))
             .collect()
     }
 
-    /// Config voulue (un `<data>`) décodée.
-    fn arbre(&self, racine: &NoeudXml) -> ArbreDonnees {
-        arbre_de(&self.schema, racine)
+    /// Desired configuration (a `<data>`) decoded.
+    fn tree(&self, root: &NodeXml) -> DataTree {
+        tree_of(&self.schema, root)
     }
 
-    /// Config courante du simulateur de test (racines `conf`).
-    fn arbre_sim(&self) -> ArbreDonnees {
-        arbre_de(&self.schema, &self.sim.config(Datastore::Running))
+    /// Current configuration of the test simulator (roots `conf`).
+    fn tree_sim(&self) -> DataTree {
+        tree_of(&self.schema, &self.sim.config(Datastore::Running))
     }
 
-    fn plan_vers(&self, voulue: &NoeudXml) -> Plan {
-        let copie = self.copie();
+    fn plan_to(&self, desired: &NodeXml) -> Plan {
+        let copy = self.copy();
         ok(
-            calculer_plan(&self.id(), &copie, &self.arbre(voulue), &self.reglages()),
+            compute_plan(&self.id(), &copy, &self.tree(desired), &self.settings()),
             "calcul du plan",
         )
     }
 
-    fn options(&self, auteur: &str, message: &str) -> OptionsApplication {
-        OptionsApplication::nouvelles(
-            auteur,
+    fn options(&self, author: &str, message: &str) -> OptionsApplication {
+        OptionsApplication::new_items(
+            author,
             message,
-            self.horodatage(),
+            self.timestamp(),
             Arc::clone(&self.schema),
-            self.reglages(),
+            self.settings(),
         )
     }
 
-    async fn appliquer(&self, plan: &Plan) -> Result<RapportApplication, ErreurTxn> {
-        self.appliquer_avec(plan, &self.options("alice", "j1"))
+    async fn apply(&self, plan: &Plan) -> Result<ApplicationReport, TxnError> {
+        self.apply_with(plan, &self.options("alice", "j1"))
             .await
     }
 
-    async fn appliquer_avec(
+    async fn apply_with(
         &self,
         plan: &Plan,
         options: &OptionsApplication,
-    ) -> Result<RapportApplication, ErreurTxn> {
+    ) -> Result<ApplicationReport, TxnError> {
         if let Ok(mut ops) = self.ctx.ops.lock() {
             ops.clear();
         }
         if let Ok(mut ops) = self.ctx.ops_ds.lock() {
             ops.clear();
         }
-        self.ctx.lectures.store(0, Ordering::SeqCst);
-        let connecteur = Espionneur {
-            inner: self.connecteur(),
+        self.ctx.reads.store(0, Ordering::SeqCst);
+        let connector = SpyWatcher {
+            inner: self.connector(),
             ctx: Arc::clone(&self.ctx),
         };
-        appliquer_plan(plan, &connecteur, &self.equipement(), self.magasin, options).await
+        apply_plan(plan, &connector, &self.device(), self.store, options).await
     }
 
-    /// Opérations de la dernière application avec leur datastore (`lock:candidate`,
-    /// `validate:candidate`, `get-config:running`...), `commit` sans datastore.
+    /// Operations of the last application with their datastore (`lock:candidate`,
+    /// `validate:candidate`, `get-config:running`...), `commit` without datastore.
     fn ops_ds(&self) -> Vec<String> {
         self.ctx
             .ops_ds
@@ -815,7 +815,7 @@ impl Banc {
             .unwrap_or_default()
     }
 
-    /// Opérations envoyées par la dernière application, sans le `close-session` final.
+    /// Operations sent by the last application, without the final `close-session`.
     fn ops(&self) -> Vec<String> {
         let mut ops = self.ctx.ops.lock().map(|o| o.clone()).unwrap_or_default();
         if ops.last().map(String::as_str) == Some("close-session") {
@@ -824,44 +824,44 @@ impl Banc {
         ops
     }
 
-    /// Opérations reçues par le simulateur (le `<hello>` en premier), `validate` absent : le
-    /// simulateur ne l'a jamais reçu.
+    /// Operations received by the simulator (the `<hello>` first), `validate` absent: the
+    /// simulator never received it.
     fn ops_sim(&self) -> Vec<String> {
         self.sim
-            .journal()
+            .log()
             .into_iter()
-            .filter(|m| matches!(m.sens, Sens::Recu))
-            .map(|m| nom_operation(&m.xml))
+            .filter(|m| matches!(m.direction, Direction::Received))
+            .map(|m| operation_name(&m.xml))
             .collect()
     }
 
-    /// Écrit un commit sans changement (marqueur fabriqué à la main).
-    fn marqueur(&self, message: &str) -> NumeroCommit {
+    /// Writes a commit without change (hand-made marker).
+    fn marker(&self, message: &str) -> CommitNumber {
         ok(
-            self.magasin.valider_commit(NouveauCommit {
-                auteur: "alice".to_owned(),
+            self.store.validate_commit(NewCommit {
+                author: "alice".to_owned(),
                 message: message.to_owned(),
-                horodatage: self.horodatage(),
-                changements: Vec::new(),
+                timestamp: self.timestamp(),
+                changes: Vec::new(),
             }),
             "marqueur",
         )
     }
 }
 
-/// Opérations attendues d'un plan : celles des étapes, avec la relecture (`get-config`) insérée
-/// juste après le point d'effet, avant les `unlock`.
-fn ops_du_plan(plan: &Plan) -> Vec<String> {
+/// Expected operations of a plan: those of the steps, with the read-back (`get-config`) inserted
+/// right after the effect point, before the `unlock`.
+fn plan_ops(plan: &Plan) -> Vec<String> {
     let mut ops: Vec<String> = plan
-        .etapes
+        .steps
         .iter()
         .map(|e| e.operation_netconf().to_owned())
         .collect();
-    let point = plan.etapes.iter().position(|e| {
+    let point = plan.steps.iter().position(|e| {
         matches!(
             e,
-            nos_txn::plan::EtapePlan::ValiderCandidat
-                | nos_txn::plan::EtapePlan::Editer(IdDatastore::Running)
+            nos_txn::plan::PlanStep::ValidateCandidate
+                | nos_txn::plan::PlanStep::Edit(IdDatastore::Running)
         )
     });
     if let Some(i) = point {
@@ -871,44 +871,44 @@ fn ops_du_plan(plan: &Plan) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Capture des événements `tracing` (couche écrite ici)
+// Event capture `tracing` (layer written here)
 // ---------------------------------------------------------------------------------------
 
-/// Un événement vu par la capture.
+/// One event seen by the capture.
 #[derive(Clone, Debug)]
-struct EvenementVu {
-    niveau: tracing::Level,
-    champs: BTreeMap<String, String>,
+struct SeenEvent {
+    level: tracing::Level,
+    fields: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
-struct EtatCapture {
-    evenements: Mutex<Vec<EvenementVu>>,
+struct CaptureState {
+    events: Mutex<Vec<SeenEvent>>,
 }
 
-impl EtatCapture {
-    fn evenements(&self) -> Vec<EvenementVu> {
-        self.evenements
+impl CaptureState {
+    fn events(&self) -> Vec<SeenEvent> {
+        self.events
             .lock()
             .map(|e| e.clone())
             .unwrap_or_default()
     }
 }
 
-struct Visiteur<'a>(&'a mut BTreeMap<String, String>);
+struct Visitor<'a>(&'a mut BTreeMap<String, String>);
 
-impl tracing::field::Visit for Visiteur<'_> {
-    fn record_debug(&mut self, champ: &tracing::field::Field, valeur: &dyn std::fmt::Debug) {
+impl tracing::field::Visit for Visitor<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         self.0
-            .insert(champ.name().to_owned(), format!("{valeur:?}"));
+            .insert(field.name().to_owned(), format!("{value:?}"));
     }
 
-    fn record_str(&mut self, champ: &tracing::field::Field, valeur: &str) {
-        self.0.insert(champ.name().to_owned(), valeur.to_owned());
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
     }
 }
 
-struct CaptureLayer(Arc<EtatCapture>);
+struct CaptureLayer(Arc<CaptureState>);
 
 impl<S> tracing_subscriber::Layer<S> for CaptureLayer
 where
@@ -916,80 +916,80 @@ where
 {
     fn on_event(
         &self,
-        evenement: &tracing::Event<'_>,
+        event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        let mut champs = BTreeMap::new();
-        evenement.record(&mut Visiteur(&mut champs));
-        if let Ok(mut evenements) = self.0.evenements.lock() {
-            evenements.push(EvenementVu {
-                niveau: *evenement.metadata().level(),
-                champs,
+        let mut fields = BTreeMap::new();
+        event.record(&mut Visitor(&mut fields));
+        if let Ok(mut events) = self.0.events.lock() {
+            events.push(SeenEvent {
+                level: *event.metadata().level(),
+                fields,
             });
         }
     }
 }
 
-/// Installe la capture pour le fil courant (les tests utilisent le moteur à un seul fil) ; la
-/// capture s'arrête quand la garde est détruite.
-fn installer_capture() -> (Arc<EtatCapture>, tracing::subscriber::DefaultGuard) {
+/// Installs the capture for the current thread (the tests use the single-threaded engine); the
+/// capture stops when the guard is dropped.
+fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::SubscriberExt;
-    let etat = Arc::new(EtatCapture::default());
-    let abonne = tracing_subscriber::registry().with(CaptureLayer(Arc::clone(&etat)));
-    (etat, tracing::subscriber::set_default(abonne))
+    let state = Arc::new(CaptureState::default());
+    let subscriber = tracing_subscriber::registry().with(CaptureLayer(Arc::clone(&state)));
+    (state, tracing::subscriber::set_default(subscriber))
 }
 
 // ---------------------------------------------------------------------------------------
-// Aides propres à ces tests
+// Helpers specific to these tests
 // ---------------------------------------------------------------------------------------
 
 thread_local! {
-    /// Transaction d'écriture gardée ouverte par un rappel : tant qu'elle l'est, toute écriture du
-    /// magasin faite dans ce fil échoue tout de suite (contrat M3, `Magasin::ecriture`).
-    static BLOQUEUR: RefCell<Option<TransactionEcriture<'static>>> = const { RefCell::new(None) };
+    /// Write transaction kept open by a callback: as long as it is open, any store write made in this thread
+    /// fails immediately (contract M3, `Store::writing`).
+    static BLOQUEUR: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
 }
 
-impl Banc {
-    fn rappel_apres_commit(&self, rappel: Rappel) {
-        if let Ok(mut g) = self.ctx.apres_commit.lock() {
-            *g = Some(rappel);
+impl Bench {
+    fn callback_after_commit(&self, callback: Callback) {
+        if let Ok(mut g) = self.ctx.after_commit.lock() {
+            *g = Some(callback);
         }
     }
 
-    fn rappel_avant_relecture(&self, rappel: Rappel) {
-        if let Ok(mut g) = self.ctx.avant_relecture.lock() {
-            *g = Some(rappel);
+    fn callback_before_reread(&self, callback: Callback) {
+        if let Ok(mut g) = self.ctx.before_reread.lock() {
+            *g = Some(callback);
         }
     }
 
-    fn transactions(&self) -> Vec<TransactionInachevee> {
+    fn transactions(&self) -> Vec<UnfinishedTransaction> {
         ok(
-            transactions_inachevees(self.magasin, Some(&self.id())),
+            unfinished_transactions(self.store, Some(&self.id())),
             "transactions inachevées",
         )
     }
 
-    fn cloturer(&self, raison: &str) -> Vec<NumeroCommit> {
+    fn close(&self, reason: &str) -> Vec<CommitNumber> {
         ok(
-            cloturer_transactions_inachevees(
-                self.magasin,
+            close_transactions_unfinished(
+                self.store,
                 &self.id(),
                 "alice",
-                self.horodatage(),
-                raison,
+                self.timestamp(),
+                reason,
             ),
             "clôture",
         )
     }
 
-    /// Config du simulateur modifiée à la main (hors de l'outil), dans le périmètre du profil.
+    /// Simulator configuration changed by hand (outside the tool), within the profile's scope.
     ///
-    /// Une écriture réaliste est le commit d'une autre session : elle change `running` ET
-    /// `candidate`. Changer `running` seul laisserait `candidate` différent, et le simulateur
-    /// refuserait `lock` sur `candidate` (RFC 6241 §7.5) avant le contrôle de synchronisation.
-    fn modifier_hors_bande(&self) {
+    /// A realistic write is the commit of another session: it changes `running` AND
+    /// `candidate`. Changing `running` alone would leave `candidate` different, and the simulator
+    /// would refuse `lock` on `candidate` (RFC 6241 §7.5) before the synchronization check.
+    fn modify_out_of_band(&self) {
         for ds in [Datastore::Running, Datastore::Candidate] {
-            self.sim.remplacer_config(
+            self.sim.replace_config(
                 ds,
                 data(vec![conf(
                     "routeur",
@@ -1003,37 +1003,37 @@ impl Banc {
     }
 }
 
-/// L'application doit échouer : rend l'erreur.
-fn echec(resultat: Result<RapportApplication, ErreurTxn>) -> ErreurTxn {
-    match resultat {
+/// The application must fail: returns the error.
+fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
+    match outcome {
         Err(e) => e,
-        Ok(rapport) => panic!("un échec était attendu, reçu {rapport:?}"),
+        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
     }
 }
 
-/// L'application doit réussir : rend le numéro du commit final.
-fn applique(resultat: Result<RapportApplication, ErreurTxn>) -> (RapportApplication, NumeroCommit) {
-    let rapport = ok(resultat, "application");
-    match rapport.resultat {
-        ResultatApplication::Applique(n) => (rapport, n),
-        ResultatApplication::RienAFaire => panic!("« appliqué » attendu, reçu « rien à faire »"),
+/// The application must succeed: returns the number of the final commit.
+fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, CommitNumber) {
+    let report = ok(outcome, "application");
+    match report.outcome {
+        ApplicationResult::Applied(n) => (report, n),
+        ApplicationResult::NothingToDo => panic!("« appliqué » attendu, reçu « rien à faire »"),
     }
 }
 
-/// Étape et effet d'une `EchecEquipement`.
-fn etape_et_effet(e: &ErreurTxn) -> Option<(&str, EffetSurEquipement)> {
+/// Step and effect of a `DeviceFailure`.
+fn step_and_effect(e: &TxnError) -> Option<(&str, EffectOnDevice)> {
     match e {
-        ErreurTxn::EchecEquipement { etape, effet, .. } => Some((etape.as_str(), *effet)),
+        TxnError::DeviceFailure { step, effect, .. } => Some((step.as_str(), *effect)),
         _ => None,
     }
 }
 
-/// Messages attendus dans `RapportApplication::envoye` : le `<hello>`, les étapes avec la relecture
-/// après le point d'effet, `close-session`.
-fn messages_attendus(plan: &Plan) -> Vec<Option<EtapePlan>> {
-    let mut messages: Vec<Option<EtapePlan>> = vec![None];
-    let point = indice_point_effet(&plan.etapes);
-    for (i, e) in plan.etapes.iter().enumerate() {
+/// Expected messages in `ApplicationReport::sent`: the `<hello>`, the steps with the read-back
+/// after the effect point, `close-session`.
+fn expected_messages(plan: &Plan) -> Vec<Option<PlanStep>> {
+    let mut messages: Vec<Option<PlanStep>> = vec![None];
+    let point = effect_point_index(&plan.steps);
+    for (i, e) in plan.steps.iter().enumerate() {
         messages.push(Some(*e));
         if point == Some(i) {
             messages.push(None);
@@ -1043,25 +1043,25 @@ fn messages_attendus(plan: &Plan) -> Vec<Option<EtapePlan>> {
     messages
 }
 
-fn idee_texte(message: &str) -> Option<MarqueTransaction> {
-    analyser_message(message)
+fn idea_text(message: &str) -> Option<TransactionMark> {
+    parse_message(message)
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : séquence et octets
+// Tests: sequence and bytes
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-2, NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_candidate_etapes_dans_l_ordre() {
-    let Some(ids) = parent_ou_enfant("application_candidate_etapes_dans_l_ordre") else {
+async fn application_candidate_steps_in_order() {
+    let Some(ids) = parent_or_child("application_candidate_steps_in_order") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let (rapport, _) = applique(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let (report, _) = applied(bench.apply(&plan).await);
     assert_eq!(
-        banc.ops(),
+        bench.ops(),
         [
             "lock",
             "get-config",
@@ -1074,7 +1074,7 @@ async fn application_candidate_etapes_dans_l_ordre() {
         "la relecture est avant le déverrouillage"
     );
     assert_eq!(
-        banc.ops_ds(),
+        bench.ops_ds(),
         [
             "lock:candidate",
             "get-config:running",
@@ -1086,124 +1086,124 @@ async fn application_candidate_etapes_dans_l_ordre() {
         ],
         "chaque opération vise le bon datastore"
     );
-    assert!(matches!(rapport.resultat, ResultatApplication::Applique(_)));
-    // `running` du simulateur a pris la config voulue
+    assert!(matches!(report.outcome, ApplicationResult::Applied(_)));
+    // `running` of the simulator has taken the desired configuration
     assert!(
         ok(
-            comparer(&banc.arbre_sim(), &plan.voulue, plan.mode_defauts),
+            compare(&bench.tree_sim(), &plan.desired, plan.defaults_mode),
             "comparaison"
         )
-        .est_vide()
+        .is_empty()
     );
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test]
-async fn application_running_une_etape() {
-    let Some(ids) = parent_ou_enfant("application_running_une_etape") else {
+async fn application_running_step() {
+    let Some(ids) = parent_or_child("application_running_step") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::running(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    applique(banc.appliquer(&plan).await);
-    assert_eq!(banc.ops(), ["get-config", "edit-config", "get-config"]);
-    assert!(!banc.ops_sim().contains(&"lock".to_owned()), "aucun lock");
+    let bench = Bench::create(ids, Params::running(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    applied(bench.apply(&plan).await);
+    assert_eq!(bench.ops(), ["get-config", "edit-config", "get-config"]);
+    assert!(!bench.ops_sim().contains(&"lock".to_owned()), "aucun lock");
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test]
-async fn application_octets_identiques_au_plan() {
-    let Some(ids) = parent_ou_enfant("application_octets_identiques_au_plan") else {
+async fn application_bytes_identical_to_plan() {
+    let Some(ids) = parent_or_child("application_bytes_identical_to_plan") else {
         return;
     };
-    // profil sans `validate` : le simulateur ne le connait pas, `envoye` ne le contiendrait pas
-    let banc = Banc::creer(ids, Params::candidate(config_depart()).sans_validate()).await;
-    let plan = banc.plan_vers(&config_voulue());
-    assert!(!plan.charge.is_empty());
-    let (rapport, _) = applique(banc.appliquer(&plan).await);
+    // profile without `validate`: the simulator does not know it, `sent` would not contain it
+    let bench = Bench::create(ids, Params::candidate(config_departure()).without_validate()).await;
+    let plan = bench.plan_to(&wanted_config());
+    assert!(!plan.load.is_empty());
+    let (report, _) = applied(bench.apply(&plan).await);
 
-    let editions: Vec<_> = banc
+    let editions: Vec<_> = bench
         .sim
-        .journal()
+        .log()
         .into_iter()
-        .filter(|m| matches!(m.sens, Sens::Recu) && nom_operation(&m.xml) == "edit-config")
+        .filter(|m| matches!(m.direction, Direction::Received) && operation_name(&m.xml) == "edit-config")
         .collect();
     assert_eq!(editions.len(), 1, "un seul edit-config");
     assert!(
-        contient_octets(&editions[0].octets, &plan.charge),
+        contains_bytes(&editions[0].bytes, &plan.load),
         "les octets du plan sont dans l'edit-config reçu"
     );
-    assert_eq!(banc.ops(), ops_du_plan(&plan));
-    let etapes: Vec<Option<EtapePlan>> = rapport.envoye.iter().map(|m| m.etape).collect();
-    assert_eq!(etapes, messages_attendus(&plan));
-    let edit = rapport.envoye.iter().find(|m| {
-        m.etape
+    assert_eq!(bench.ops(), plan_ops(&plan));
+    let steps: Vec<Option<PlanStep>> = report.sent.iter().map(|m| m.step).collect();
+    assert_eq!(steps, expected_messages(&plan));
+    let edit = report.sent.iter().find(|m| {
+        m.step
             .is_some_and(|e| e.operation_netconf() == "edit-config")
     });
-    assert!(edit.is_some_and(|m| contient_octets(&m.octets, &plan.charge)));
+    assert!(edit.is_some_and(|m| contains_bytes(&m.bytes, &plan.load)));
 }
 
 // exigence: NSO-TXN-DRYRUN-01
 #[tokio::test]
-async fn application_plan_vide_rien_envoye() {
-    let Some(ids) = parent_ou_enfant("application_plan_vide_rien_envoye") else {
+async fn application_plan_empty_nothing_sent() {
+    let Some(ids) = parent_or_child("application_plan_empty_nothing_sent") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_depart());
-    assert!(plan.est_vide());
-    let avant = banc.etat();
-    let rapport = ok(banc.appliquer(&plan).await, "application d'un plan vide");
-    assert_eq!(rapport.resultat, ResultatApplication::RienAFaire);
-    assert!(banc.sim.journal().is_empty(), "aucune connexion");
-    assert_eq!(banc.etat(), avant, "aucun commit, pas même un marqueur");
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&config_departure());
+    assert!(plan.is_empty());
+    let prior = bench.state();
+    let report = ok(bench.apply(&plan).await, "application d'un plan vide");
+    assert_eq!(report.outcome, ApplicationResult::NothingToDo);
+    assert!(bench.sim.log().is_empty(), "aucune connexion");
+    assert_eq!(bench.state(), prior, "aucun commit, pas même un marqueur");
 }
 
 // exigence: BRIEF-SIG-1, NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_plan_perime() {
-    let Some(ids) = parent_ou_enfant("application_plan_perime") else {
+async fn application_plan_expired() {
+    let Some(ids) = parent_or_child("application_plan_expired") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    banc.modifier_hors_bande();
-    assert!(!banc.resynchroniser().await, "la copie a changé");
-    let version = banc.copie().version;
-    banc.sim.vider_journal();
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    bench.modify_out_of_band();
+    assert!(!bench.resynchronize().await, "la copie a changé");
+    let version = bench.copy().version;
+    bench.sim.clear_log();
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::PlanPerime { actuelle, .. } if *actuelle == Some(version)),
+        matches!(&e, TxnError::ExpiredPlan { present, .. } if *present == Some(version)),
         "plan périmé : {e:?}"
     );
-    assert!(banc.sim.journal().is_empty(), "aucune connexion");
-    assert_eq!(banc.etat(), avant, "aucun commit, pas même un marqueur");
+    assert!(bench.sim.log().is_empty(), "aucune connexion");
+    assert_eq!(bench.state(), prior, "aucun commit, pas même un marqueur");
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : échecs d'étape
+// Tests: step failures
 // ---------------------------------------------------------------------------------------
 
 // exigence: RFC6241-8.3.4.1-MUST-1, RFC6241-7.6-MUST-1
 #[tokio::test]
-async fn application_erreur_edit_config() {
-    let Some(ids) = parent_ou_enfant("application_erreur_edit_config") else {
+async fn application_error_edit_config() {
+    let Some(ids) = parent_or_child("application_error_edit_config") else {
         return;
     };
-    let params = Params::candidate(config_depart())
-        .avec_pannes(vec![panne_erreur_rpc("edit-config", Repetition::Toujours)]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let params = Params::candidate(config_departure())
+        .with_failures(vec![failure_error_rpc("edit-config", Repetition::Always)]);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("envoi", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("envoi", EffectOnDevice::Unchanged))
     );
-    assert_eq!(e.etiquette_rpc(), Some("invalid-value"));
+    assert_eq!(e.rpc_label(), Some("invalid-value"));
     assert_eq!(
-        banc.ops(),
+        bench.ops(),
         [
             "lock",
             "get-config",
@@ -1212,36 +1212,36 @@ async fn application_erreur_edit_config() {
             "unlock"
         ]
     );
-    let apres = banc.etat();
-    assert_eq!(apres.version, avant.version, "aucun commit de config");
+    let after = bench.state();
+    assert_eq!(after.version, prior.version, "aucun commit de config");
     assert_eq!(
-        apres.commits,
-        avant.commits + 2,
+        after.commits,
+        prior.commits + 2,
         "marqueur de début et clôture"
     );
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "inchange"));
-    assert!(matches!(marques[1].genre, GenreMarque::Debut { .. }));
-    assert_eq!(marques[0].id, marques[1].id);
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "inchange"));
+    assert!(matches!(marks[1].kind, BrandKind::Begin { .. }));
+    assert_eq!(marks[0].id, marks[1].id);
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_erreur_validate() {
-    let Some(ids) = parent_ou_enfant("application_erreur_validate") else {
+async fn application_error_validate() {
+    let Some(ids) = parent_or_child("application_error_validate") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    banc.ctx.valider_refuse.store(true, Ordering::SeqCst);
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    bench.ctx.validate_refused.store(true, Ordering::SeqCst);
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("validation", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("validation", EffectOnDevice::Unchanged))
     );
     assert_eq!(
-        banc.ops(),
+        bench.ops(),
         [
             "lock",
             "get-config",
@@ -1251,34 +1251,34 @@ async fn application_erreur_validate() {
             "unlock"
         ]
     );
-    assert!(!banc.ops().contains(&"commit".to_owned()), "pas de commit");
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
+    assert!(!bench.ops().contains(&"commit".to_owned()), "pas de commit");
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
 }
 
 // exigence: RFC6241-8.3.4.1-MUST-1
 #[tokio::test]
-async fn application_erreur_commit() {
-    let Some(ids) = parent_ou_enfant("application_erreur_commit") else {
+async fn application_error_commit() {
+    let Some(ids) = parent_or_child("application_error_commit") else {
         return;
     };
-    let params = Params::candidate(config_depart())
-        .avec_pannes(vec![panne_erreur_rpc("commit", Repetition::Toujours)]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let running_avant = banc.sim.config(Datastore::Running).serialiser();
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let params = Params::candidate(config_departure())
+        .with_failures(vec![failure_error_rpc("commit", Repetition::Always)]);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let running_before = bench.sim.config(Datastore::Running).serialize();
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("commit", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("commit", EffectOnDevice::Unchanged))
     );
     assert_eq!(
-        banc.sim.config(Datastore::Running).serialiser(),
-        running_avant,
+        bench.sim.config(Datastore::Running).serialize(),
+        running_before,
         "running inchangé"
     );
     assert_eq!(
-        banc.ops(),
+        bench.ops(),
         [
             "lock",
             "get-config",
@@ -1289,45 +1289,45 @@ async fn application_erreur_commit() {
             "unlock"
         ]
     );
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
 }
 
 // exigence: RFC6241-7.5-MUST-1
 #[tokio::test]
-async fn application_verrou_refuse() {
-    let Some(ids) = parent_ou_enfant("application_verrou_refuse") else {
+async fn application_lock_refused() {
+    let Some(ids) = parent_or_child("application_lock_refused") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let mut autre = banc.session().await;
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let mut other = bench.session().await;
     ok(
-        autre.verrouiller(IdDatastore::Candidate).await,
+        other.acquire_lock(IdDatastore::Candidate).await,
         "verrou de l'autre session",
     );
-    banc.sim.vider_journal();
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    bench.sim.clear_log();
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("verrou", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("verrou", EffectOnDevice::Unchanged))
     );
-    assert_eq!(banc.ops(), ["lock"], "pas d'unlock pour le lock refusé");
-    assert!(!banc.ops_sim().contains(&"edit-config".to_owned()));
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    let _ = autre.fermer().await;
+    assert_eq!(bench.ops(), ["lock"], "pas d'unlock pour le lock refusé");
+    assert!(!bench.ops_sim().contains(&"edit-config".to_owned()));
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    let _ = other.close().await;
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test]
-async fn application_verification_echouee() {
-    let Some(ids) = parent_ou_enfant("application_verification_echouee") else {
+async fn application_verification_failed() {
+    let Some(ids) = parent_or_child("application_verification_failed") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    // l'équipement accepte puis laisse une feuille de côté : la relecture ne lui ressemble pas
-    let sim = banc.sim;
-    let perdue = data(vec![conf(
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    // the device accepts then leaves a leaf aside: the read-back does not resemble it
+    let sim = bench.sim;
+    let lost = data(vec![conf(
         "routeur",
         &[
             ("eth0", "ignoree", 1500),
@@ -1335,804 +1335,804 @@ async fn application_verification_echouee() {
             ("eth2", "backup", 1400),
         ],
     )]);
-    banc.rappel_apres_commit(Arc::new(move || {
-        sim.remplacer_config(Datastore::Running, perdue.clone());
+    bench.callback_after_commit(Arc::new(move || {
+        sim.replace_config(Datastore::Running, lost.clone());
     }));
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::VerificationEchouee { difference, .. } if difference.changements().len() == 1),
+        matches!(&e, TxnError::VerificationFailed { difference, .. } if difference.changes().len() == 1),
         "vérification échouée : {e:?}"
     );
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Modifie);
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "modifie"));
+    assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "modifie"));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_equipement_injoignable() {
-    let Some(ids) = parent_ou_enfant("application_equipement_injoignable") else {
+async fn application_device_unreachable() {
+    let Some(ids) = parent_or_child("application_device_unreachable") else {
         return;
     };
-    let params = Params::candidate(config_depart()).avec_pannes(vec![Panne {
-        declencheur: Declencheur::Toujours,
-        effet: Effet::RefuserConnexion,
-        repetition: Repetition::Toujours,
+    let params = Params::candidate(config_departure()).with_failures(vec![Failure {
+        trigger: Trigger::Always,
+        effect: Effect::RefuseConnection,
+        repetition: Repetition::Always,
     }]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("connexion", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("connexion", EffectOnDevice::Unchanged))
     );
-    let apres = banc.etat();
-    assert_eq!(apres.version, avant.version, "aucun commit de config");
-    assert_eq!(apres.commits, avant.commits + 2, "marqueur puis clôture");
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "inchange"));
-    assert!(matches!(marques[1].genre, GenreMarque::Debut { .. }));
+    let after = bench.state();
+    assert_eq!(after.version, prior.version, "aucun commit de config");
+    assert_eq!(after.commits, prior.commits + 2, "marqueur puis clôture");
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "inchange"));
+    assert!(matches!(marks[1].kind, BrandKind::Begin { .. }));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-03
 #[tokio::test]
-async fn application_delai_depasse() {
-    let Some(ids) = parent_ou_enfant("application_delai_depasse") else {
+async fn application_timeout_exceeded() {
+    let Some(ids) = parent_or_child("application_timeout_exceeded") else {
         return;
     };
-    let banc = Banc::creer(ids, delai_sur_commit()).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, timeout_on_commit()).await;
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
         matches!(
             &e,
-            ErreurTxn::EchecEquipement { etape, effet, source, .. }
-                if etape == "commit"
-                    && *effet == EffetSurEquipement::Incertain
-                    && matches!(**source, ErreurConnexion::DelaiDepasse { .. })
+            TxnError::DeviceFailure { step, effect, source, .. }
+                if step == "commit"
+                    && *effect == EffectOnDevice::Uncertain
+                    && matches!(**source, ConnectionError::TimeoutExceeded { .. })
         ),
         "délai dépassé au commit : {e:?}"
     );
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "incertain"));
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "incertain"));
 }
 
-/// Banc dont le simulateur ne répond jamais au `commit` (une fois), délai de réponse de 2 s.
-fn delai_sur_commit() -> Params {
-    Params::candidate(config_depart())
-        .avec_pannes(vec![Panne {
-            declencheur: Declencheur::Operation("commit".to_owned()),
-            effet: Effet::Muet,
-            repetition: Repetition::UneFois,
+/// Testbed whose simulator never answers the `commit` (once), response delay of 2 s.
+fn timeout_on_commit() -> Params {
+    Params::candidate(config_departure())
+        .with_failures(vec![Failure {
+            trigger: Trigger::Operation("commit".to_owned()),
+            effect: Effect::Silent,
+            repetition: Repetition::Once,
         }])
-        .avec_delai(2)
+        .with_timeout(2)
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : succès, historique, détection d'écart
+// Tests: success, history, drift detection
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SIG-3
 #[tokio::test]
-async fn application_historique_complet() {
-    let Some(ids) = parent_ou_enfant("application_historique_complet") else {
+async fn application_history_complete() {
+    let Some(ids) = parent_or_child("application_history_complete") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let n0 = banc.copie().version;
-    let (rapport, n) = applique(
-        banc.appliquer_avec(&plan, &banc.options("alice", "j1"))
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let n0 = bench.copy().version;
+    let (report, n) = applied(
+        bench.apply_with(&plan, &bench.options("alice", "j1"))
             .await,
     );
     assert_eq!(
         n,
-        NumeroCommit(n0.0 + 2),
+        CommitNumber(n0.0 + 2),
         "le marqueur de début prend n + 1"
     );
-    assert_eq!(banc.copie().version, n);
-    assert_eq!(rapport.id, plan.id);
+    assert_eq!(bench.copy().version, n);
+    assert_eq!(report.id, plan.id);
 
-    let journal = ok(banc.magasin.journal(&FiltreJournal::default()), "journal");
-    let dernier = &journal[0];
-    assert_eq!(dernier.numero, n);
-    assert_eq!(dernier.auteur, "alice");
-    assert!(dernier.equipements.contains(&banc.id()));
-    assert!(dernier.message.starts_with("j1"), "{}", dernier.message);
+    let log = ok(bench.store.log(&LogFilter::default()), "journal");
+    let last = &log[0];
+    assert_eq!(last.number_value, n);
+    assert_eq!(last.author, "alice");
+    assert!(last.devices.contains(&bench.id()));
+    assert!(last.message.starts_with("j1"), "{}", last.message);
     assert!(
-        dernier
+        last
             .message
             .trim_end()
-            .ends_with(&format!("transaction {}", rapport.id)),
+            .ends_with(&format!("transaction {}", report.id)),
         "{}",
-        dernier.message
+        last.message
     );
-    let marque = present(idee_texte(&dernier.message), "marque de transaction");
-    assert_eq!(marque.id, rapport.id);
-    assert_eq!(marque.genre, GenreMarque::Succes);
+    let brand = present(idea_text(&last.message), "marque de transaction");
+    assert_eq!(brand.id, report.id);
+    assert_eq!(brand.kind, BrandKind::Success);
 
-    // la config à cette version = la relecture = la config voulue
+    // the configuration at this version = the read-back = the desired configuration
     let version = present(
         ok(
-            banc.magasin.lire_version(&banc.id(), n, &banc.schema),
+            bench.store.read_version(&bench.id(), n, &bench.schema),
             "lire la version",
         ),
         "config à la version n",
     );
-    let mut session = banc.session().await;
-    let relue = ok(
-        lire_config_equipement(&banc.id(), &mut session, &banc.reglages(), &banc.schema).await,
+    let mut session = bench.session().await;
+    let reread_entry = ok(
+        read_device_config(&bench.id(), &mut session, &bench.settings(), &bench.schema).await,
         "relecture",
     );
-    let _ = session.fermer().await;
-    assert!(version == relue, "version enregistrée = relecture");
+    let _ = session.close().await;
+    assert!(version == reread_entry, "version enregistrée = relecture");
     assert!(
         ok(
-            comparer(&relue, &plan.voulue, plan.mode_defauts),
+            compare(&reread_entry, &plan.desired, plan.defaults_mode),
             "comparaison"
         )
-        .est_vide(),
+        .is_empty(),
         "relecture = config voulue"
     );
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test]
-async fn application_deux_plans_successifs() {
-    let Some(ids) = parent_ou_enfant("application_deux_plans_successifs") else {
+async fn application_two_successive_plans() {
+    let Some(ids) = parent_or_child("application_two_successive_plans") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let n0 = banc.copie().version;
-    let plan1 = banc.plan_vers(&config_voulue());
-    let (_, n1) = applique(banc.appliquer(&plan1).await);
-    let plan2 = banc.plan_vers(&config_voulue_bis());
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let n0 = bench.copy().version;
+    let plan1 = bench.plan_to(&wanted_config());
+    let (_, n1) = applied(bench.apply(&plan1).await);
+    let plan2 = bench.plan_to(&wanted_config_second());
     assert_eq!(
         plan2.version_base, n1,
         "le second plan part de la version n + 2"
     );
-    let (_, n2) = applique(banc.appliquer(&plan2).await);
-    assert_eq!(n1, NumeroCommit(n0.0 + 2));
-    assert_eq!(n2, NumeroCommit(n0.0 + 4));
+    let (_, n2) = applied(bench.apply(&plan2).await);
+    assert_eq!(n1, CommitNumber(n0.0 + 2));
+    assert_eq!(n2, CommitNumber(n0.0 + 4));
 }
 
 // exigence: BRIEF-SIG-1
 #[tokio::test]
-async fn application_puis_ecarts_en_phase() {
-    let Some(ids) = parent_ou_enfant("application_puis_ecarts_en_phase") else {
+async fn application_then_drifts_phase() {
+    let Some(ids) = parent_or_child("application_then_drifts_phase") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    applique(banc.appliquer(&plan).await);
-    let mut session = banc.session().await;
-    let rapport = ok(
-        verifier_ecarts_sur_session(
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    applied(bench.apply(&plan).await);
+    let mut session = bench.session().await;
+    let report = ok(
+        verify_drifts_on_session(
             &mut session,
-            &banc.equipement(),
-            Some(&banc.reglages()),
-            &banc.schema,
-            banc.magasin,
+            &bench.device(),
+            Some(&bench.settings()),
+            &bench.schema,
+            bench.store,
         )
         .await,
         "détection d'écart",
     );
-    let _ = session.fermer().await;
-    assert!(rapport.en_phase(), "en phase après l'application");
+    let _ = session.close().await;
+    assert!(report.in_phase(), "en phase après l'application");
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_hors_synchro() {
-    let Some(ids) = parent_ou_enfant("application_hors_synchro") else {
+async fn application_out_of_sync() {
+    let Some(ids) = parent_or_child("application_out_of_sync") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    banc.modifier_hors_bande();
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    bench.modify_out_of_band();
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::HorsSynchro { difference, .. } if difference.changements().len() == 1),
+        matches!(&e, TxnError::OutOfSync { difference, .. } if difference.changes().len() == 1),
         "hors synchro : {e:?}"
     );
-    assert_eq!(banc.ops(), ["lock", "get-config", "unlock"]);
-    let recus = banc.ops_sim();
-    assert!(!recus.contains(&"edit-config".to_owned()));
-    assert!(!recus.contains(&"commit".to_owned()));
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Inchange);
+    assert_eq!(bench.ops(), ["lock", "get-config", "unlock"]);
+    let received_list = bench.ops_sim();
+    assert!(!received_list.contains(&"edit-config".to_owned()));
+    assert!(!received_list.contains(&"commit".to_owned()));
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : transactions à résoudre
+// Tests: transactions to resolve
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_transaction_inachevee() {
-    let Some(ids) = parent_ou_enfant("application_transaction_inachevee") else {
+async fn application_transaction_unfinished() {
+    let Some(ids) = parent_or_child("application_transaction_unfinished") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let id = IdTransaction::nouveau();
-    banc.marqueur(&message_debut(id, &banc.id(), &plan.empreinte));
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let id = IdTransaction::new();
+    bench.marker(&start_message(id, &bench.id(), &plan.fingerprint));
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::TransactionInachevee { transaction, .. } if *transaction == id),
+        matches!(&e, TxnError::UnfinishedTransaction { transaction, .. } if *transaction == id),
         "transaction inachevée : {e:?}"
     );
-    assert!(banc.sim.journal().is_empty(), "aucune connexion");
-    assert_eq!(banc.etat(), avant, "aucun nouveau commit");
-    let en_cours = banc.transactions();
-    assert_eq!(en_cours.len(), 1);
-    assert_eq!(en_cours[0].etat, EtatTransaction::Ouverte);
+    assert!(bench.sim.log().is_empty(), "aucune connexion");
+    assert_eq!(bench.state(), prior, "aucun nouveau commit");
+    let in_progress = bench.transactions();
+    assert_eq!(in_progress.len(), 1);
+    assert_eq!(in_progress[0].state, TransactionState::Opened);
 
-    // clôture explicite : l'application redevient possible
-    assert_eq!(banc.cloturer("acquittement").len(), 1);
-    applique(banc.appliquer(&plan).await);
+    // explicit close: the application becomes possible again
+    assert_eq!(bench.close("acquittement").len(), 1);
+    applied(bench.apply(&plan).await);
 
-    // sync-from (inchangé) puis clôture : même résultat
-    let plan2 = banc.plan_vers(&config_voulue_bis());
-    banc.marqueur(&message_debut(
-        IdTransaction::nouveau(),
-        &banc.id(),
-        &plan2.empreinte,
+    // sync-from (unchanged) then close: same result
+    let plan2 = bench.plan_to(&wanted_config_second());
+    bench.marker(&start_message(
+        IdTransaction::new(),
+        &bench.id(),
+        &plan2.fingerprint,
     ));
-    assert!(banc.resynchroniser().await, "équipement et copie d'accord");
-    assert_eq!(banc.cloturer("sync-from r1").len(), 1);
-    applique(banc.appliquer(&plan2).await);
+    assert!(bench.resynchronize().await, "équipement et copie d'accord");
+    assert_eq!(bench.close("sync-from r1").len(), 1);
+    applied(bench.apply(&plan2).await);
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_marqueur_ecriture_refusee() {
-    let Some(ids) = parent_ou_enfant("application_marqueur_ecriture_refusee") else {
+async fn application_marker_write_refused() {
+    let Some(ids) = parent_or_child("application_marker_write_refused") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    // une écriture ouverte dans ce fil : toute écriture du magasin échoue tout de suite
-    let bloc = ok(banc.magasin.ecriture(), "transaction d'écriture");
-    let e = echec(banc.appliquer(&plan).await);
-    drop(bloc);
-    assert!(matches!(e, ErreurTxn::Stockage(_)), "stockage : {e:?}");
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    // an open write in this thread: any store write fails immediately
+    let block = ok(bench.store.writing(), "transaction d'écriture");
+    let e = failure(bench.apply(&plan).await);
+    drop(block);
+    assert!(matches!(e, TxnError::Storage(_)), "stockage : {e:?}");
     assert!(
-        banc.sim.journal().is_empty(),
+        bench.sim.log().is_empty(),
         "rien envoyé au simulateur (aucune connexion)"
     );
 }
 
 // exigence: NSO-TXN-ATOMIQUE-03
 #[tokio::test]
-async fn application_application_non_verifiee() {
-    let Some(ids) = parent_ou_enfant("application_application_non_verifiee") else {
+async fn application_application_unverified() {
+    let Some(ids) = parent_or_child("application_application_unverified") else {
         return;
     };
-    // le simulateur reçoit lock, get-config, edit-config, commit (validate est joué par l'espion) :
-    // la relecture est le cinquième RPC, celui qui déclenche la coupure
-    let params = Params::candidate(config_depart()).avec_pannes(vec![Panne {
-        declencheur: Declencheur::ApresMessages(4),
-        effet: Effet::CouperConnexion,
-        repetition: Repetition::UneFois,
+    // the simulator receives lock, get-config, edit-config, commit (validate is played by the spy):
+    // the read-back is the fifth RPC, the one that triggers the cut
+    let params = Params::candidate(config_departure()).with_failures(vec![Failure {
+        trigger: Trigger::AfterMessages(4),
+        effect: Effect::CutConnection,
+        repetition: Repetition::Once,
     }]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(e, ErreurTxn::ApplicationNonVerifiee { .. }),
+        matches!(e, TxnError::UnverifiedApplication { .. }),
         "application non vérifiée : {e:?}"
     );
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Modifie);
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "modifie"));
-    let a_resoudre = banc.transactions();
-    assert_eq!(a_resoudre.len(), 1, "la transaction reste à résoudre");
-    assert_eq!(a_resoudre[0].etat, EtatTransaction::EchecModifie);
+    assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "modifie"));
+    let to_resolve = bench.transactions();
+    assert_eq!(to_resolve.len(), 1, "la transaction reste à résoudre");
+    assert_eq!(to_resolve[0].state, TransactionState::ModifiedFailure);
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_copie_non_enregistree() {
-    let Some(ids) = parent_ou_enfant("application_copie_non_enregistree") else {
+async fn application_copy_not_recorded() {
+    let Some(ids) = parent_or_child("application_copy_not_recorded") else {
         return;
     };
-    // (a) une autre écriture passe entre la lecture de la copie et le commit final : BaseObsolete
-    let banc = Banc::creer(ids.clone(), Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let a = banc.copie();
-    let concurrent = banc.arbre(&data(vec![conf("routeur", &[("eth0", "concurrent", 1)])]));
-    let difference = ok(diff(&a.arbre, &concurrent), "diff");
-    let magasin = banc.magasin;
-    let id = banc.id();
+    // (a) another write happens between the reading of the copy and the final commit: BaseObsolete
+    let bench = Bench::create(ids.clone(), Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let a = bench.copy();
+    let concurrent = bench.tree(&data(vec![conf("routeur", &[("eth0", "concurrent", 1)])]));
+    let difference = ok(diff(&a.tree, &concurrent), "diff");
+    let store = bench.store;
+    let id = bench.id();
     let base = a.version;
-    banc.rappel_avant_relecture(Arc::new(move || {
-        let _ = magasin.valider_commit(NouveauCommit {
-            auteur: "bob".to_owned(),
+    bench.callback_before_reread(Arc::new(move || {
+        let _ = store.validate_commit(NewCommit {
+            author: "bob".to_owned(),
             message: "concurrent".to_owned(),
-            horodatage: Horodatage(1),
-            changements: vec![ChangementEquipement::Config {
-                equipement: id.clone(),
+            timestamp: Timestamp(1),
+            changes: vec![DeviceChange::Config {
+                device: id.clone(),
                 base: Some(base),
                 difference: difference.clone(),
             }],
         });
     }));
-    let e = echec(banc.appliquer(&plan).await);
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(&e, ErreurTxn::CopieNonEnregistree { source, .. }
-            if matches!(**source, ErreurStockage::BaseObsolete { .. })),
+        matches!(&e, TxnError::UnrecordedCopy { source, .. }
+            if matches!(**source, StorageError::BaseObsolete { .. })),
         "copie non enregistrée : {e:?}"
     );
-    assert!(e.copie_certainement_inchangee());
+    assert!(e.copy_certainly_unchanged());
     assert!(
         ok(
-            comparer(&banc.arbre_sim(), &plan.voulue, plan.mode_defauts),
+            compare(&bench.tree_sim(), &plan.desired, plan.defaults_mode),
             "comparaison"
         )
-        .est_vide(),
+        .is_empty(),
         "l'équipement est modifié"
     );
     assert!(
-        banc.copie().arbre == concurrent,
+        bench.copy().tree == concurrent,
         "la copie n'a pas de version intermédiaire"
     );
 
-    // (b) le magasin échoue au commit final (écriture bloquée dans ce fil) : erreur d'entrée-sortie
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let a = banc.copie();
-    let magasin = banc.magasin;
-    banc.rappel_avant_relecture(Arc::new(move || {
-        BLOQUEUR.with(|b| *b.borrow_mut() = magasin.ecriture().ok());
+    // (b) the store fails at the final commit (write blocked in this thread): I/O error
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let a = bench.copy();
+    let store = bench.store;
+    bench.callback_before_reread(Arc::new(move || {
+        BLOQUEUR.with(|b| *b.borrow_mut() = store.writing().ok());
     }));
-    let e = echec(banc.appliquer(&plan).await);
+    let e = failure(bench.apply(&plan).await);
     BLOQUEUR.with(|b| drop(b.borrow_mut().take()));
     assert!(
-        matches!(e, ErreurTxn::CopieNonEnregistree { .. }),
+        matches!(e, TxnError::UnrecordedCopy { .. }),
         "copie non enregistrée : {e:?}"
     );
     assert!(
-        !e.copie_certainement_inchangee(),
+        !e.copy_certainly_unchanged(),
         "une erreur du moteur laisse la copie à relire"
     );
-    let apres = banc.copie();
-    assert_eq!(apres.version, a.version);
-    assert!(apres.arbre == a.arbre, "la copie est celle d'avant");
+    let after = bench.copy();
+    assert_eq!(after.version, a.version);
+    assert!(after.tree == a.tree, "la copie est celle d'avant");
     assert!(
         ok(
-            comparer(&banc.arbre_sim(), &plan.voulue, plan.mode_defauts),
+            compare(&bench.tree_sim(), &plan.desired, plan.defaults_mode),
             "comparaison"
         )
-        .est_vide(),
+        .is_empty(),
         "l'équipement est modifié"
     );
 }
 
 // exigence: RFC6241-7.6-MUST-1
 #[tokio::test]
-async fn application_unlock_echoue_apres_relecture() {
-    let Some(ids) = parent_ou_enfant("application_unlock_echoue_apres_relecture") else {
+async fn application_unlock_failed_after_reread() {
+    let Some(ids) = parent_or_child("application_unlock_failed_after_reread") else {
         return;
     };
-    let params = Params::candidate(config_depart())
-        .avec_pannes(vec![panne_erreur_rpc("unlock", Repetition::Toujours)]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let (rapport, n) = applique(banc.appliquer(&plan).await);
+    let params = Params::candidate(config_departure())
+        .with_failures(vec![failure_error_rpc("unlock", Repetition::Always)]);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let (report, n) = applied(bench.apply(&plan).await);
     assert!(
-        !rapport.avertissements.is_empty(),
+        !report.warnings.is_empty(),
         "succès avec avertissement"
     );
-    assert_eq!(banc.copie().version, n, "la copie est écrite");
-    assert!(banc.copie().arbre == banc.arbre_sim());
+    assert_eq!(bench.copy().version, n, "la copie est écrite");
+    assert!(bench.copy().tree == bench.tree_sim());
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : fonctions pures
+// Tests: pure functions
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-03
 #[test]
-fn application_pour_echec_table() {
-    use EtapePlan::*;
+fn application_for_failure_table() {
+    use PlanStep::*;
     use IdDatastore::{Candidate, Running};
-    let rpc = ErreurConnexion::Rpc {
-        equipement: "r1".to_owned(),
-        erreurs: Vec::new(),
+    let rpc = ConnectionError::Rpc {
+        device: "r1".to_owned(),
+        errors: Vec::new(),
     };
-    let candidat = [
-        Verrouiller(Candidate),
-        ControlerSynchro,
-        Editer(Candidate),
-        Valider(Candidate),
-        ValiderCandidat,
-        Deverrouiller(Candidate),
+    let candidate = [
+        LockAction(Candidate),
+        CheckSync,
+        Edit(Candidate),
+        Validate(Candidate),
+        ValidateCandidate,
+        Unlock(Candidate),
     ];
-    let sur_running = [Verrouiller(Running), ControlerSynchro, Editer(Running)];
-    let sans_effet = [ControlerSynchro];
-    let delai = ErreurConnexion::DelaiDepasse {
+    let on_running = [LockAction(Running), CheckSync, Edit(Running)];
+    let without_effect = [CheckSync];
+    let timeout = ConnectionError::TimeoutExceeded {
         operation: "commit".to_owned(),
-        duree: Duration::from_secs(2),
+        duration: Duration::from_secs(2),
     };
-    let coupure = ErreurConnexion::Reseau {
-        hote: "r1".to_owned(),
+    let outage = ConnectionError::Network {
+        host: "r1".to_owned(),
         message: "connexion coupée".to_owned(),
     };
-    let trame = ErreurConnexion::TrameInvalide {
-        raison: "trame".to_owned(),
+    let frame = ConnectionError::InvalidFrame {
+        reason: "trame".to_owned(),
     };
-    let illisible = ErreurConnexion::XmlInvalide {
-        raison: "réponse illisible".to_owned(),
+    let unreadable = ConnectionError::XmlInvalid {
+        reason: "réponse illisible".to_owned(),
     };
-    let capacite = ErreurConnexion::CapaciteAbsente {
-        capacite: "candidate".to_owned(),
+    let capability = ConnectionError::AbsentCapability {
+        capability: "candidate".to_owned(),
     };
-    let refusee = ErreurConnexion::OperationRefusee {
-        raison: "refus".to_owned(),
+    let denied = ConnectionError::DeniedOperation {
+        reason: "refus".to_owned(),
     };
-    let fermee = ErreurConnexion::SessionFermee;
+    let is_closed = ConnectionError::ClosedSession;
 
-    // indice hors plan, pas de point d'effet
+    // hint outside the plan, no effect point
     assert_eq!(
-        EffetSurEquipement::pour_echec(&candidat, 99, &rpc),
-        EffetSurEquipement::Inchange
+        EffectOnDevice::on_failure(&candidate, 99, &rpc),
+        EffectOnDevice::Unchanged
     );
     assert_eq!(
-        EffetSurEquipement::pour_echec(&sans_effet, 0, &coupure),
-        EffetSurEquipement::Inchange
+        EffectOnDevice::on_failure(&without_effect, 0, &outage),
+        EffectOnDevice::Unchanged
     );
-    // avant le point d'effet
+    // before the effect point
     for i in 0..4 {
         assert_eq!(
-            EffetSurEquipement::pour_echec(&candidat, i, &rpc),
-            EffetSurEquipement::Inchange,
+            EffectOnDevice::on_failure(&candidate, i, &rpc),
+            EffectOnDevice::Unchanged,
             "indice {i}"
         );
         assert_eq!(
-            EffetSurEquipement::pour_echec(&candidat, i, &coupure),
-            EffetSurEquipement::Inchange,
+            EffectOnDevice::on_failure(&candidate, i, &outage),
+            EffectOnDevice::Unchanged,
             "indice {i}, coupure"
         );
     }
-    // au point d'effet, rien n'est parti
-    for cause in [&capacite, &refusee, &fermee] {
+    // at the effect point, nothing has left
+    for cause in [&capability, &denied, &is_closed] {
         assert_eq!(
-            EffetSurEquipement::pour_echec(&candidat, 4, cause),
-            EffetSurEquipement::Inchange
+            EffectOnDevice::on_failure(&candidate, 4, cause),
+            EffectOnDevice::Unchanged
         );
     }
-    // commit refusé par une <rpc-error>
+    // commit refused by an <rpc-error>
     assert_eq!(
-        EffetSurEquipement::pour_echec(&candidat, 4, &rpc),
-        EffetSurEquipement::Inchange
+        EffectOnDevice::on_failure(&candidate, 4, &rpc),
+        EffectOnDevice::Unchanged
     );
-    // commit sans réponse exploitable
-    for cause in [&delai, &coupure, &trame, &illisible] {
+    // commit without a usable response
+    for cause in [&timeout, &outage, &frame, &unreadable] {
         assert_eq!(
-            EffetSurEquipement::pour_echec(&candidat, 4, cause),
-            EffetSurEquipement::Incertain
+            EffectOnDevice::on_failure(&candidate, 4, cause),
+            EffectOnDevice::Uncertain
         );
     }
-    // edit-config sur running
+    // edit-config on running
     assert_eq!(
-        EffetSurEquipement::pour_echec(&sur_running, 2, &rpc),
-        EffetSurEquipement::Incertain
+        EffectOnDevice::on_failure(&on_running, 2, &rpc),
+        EffectOnDevice::Uncertain
     );
     assert_eq!(
-        EffetSurEquipement::pour_echec(&sur_running, 2, &coupure),
-        EffetSurEquipement::Incertain
+        EffectOnDevice::on_failure(&on_running, 2, &outage),
+        EffectOnDevice::Uncertain
     );
     assert_eq!(
-        EffetSurEquipement::pour_echec(&sur_running, 1, &rpc),
-        EffetSurEquipement::Inchange
+        EffectOnDevice::on_failure(&on_running, 1, &rpc),
+        EffectOnDevice::Unchanged
     );
-    // après le point d'effet
+    // after the effect point
     assert_eq!(
-        EffetSurEquipement::pour_echec(&candidat, 5, &rpc),
-        EffetSurEquipement::Modifie
+        EffectOnDevice::on_failure(&candidate, 5, &rpc),
+        EffectOnDevice::Modified
     );
     assert_eq!(
-        EffetSurEquipement::pour_echec(&candidat, 5, &coupure),
-        EffetSurEquipement::Modifie
+        EffectOnDevice::on_failure(&candidate, 5, &outage),
+        EffectOnDevice::Modified
     );
 }
 
 // exigence: RFC6241-7.6-MUST-1
 #[test]
-fn application_nettoyage_apres_echec_table() {
-    use EtapePlan::*;
+fn application_cleanup_after_failure_table() {
+    use PlanStep::*;
     use IdDatastore::{Candidate, Running};
-    use Nettoyage::{Abandonner, Deverrouiller as Rendre};
-    // candidate, verrou, validate
+    use Cleanup::{Abandon, Unlock as Rendre};
+    // candidate, lock, validate
     let a = [
-        Verrouiller(Candidate),
-        ControlerSynchro,
-        Editer(Candidate),
-        Valider(Candidate),
-        ValiderCandidat,
-        Deverrouiller(Candidate),
+        LockAction(Candidate),
+        CheckSync,
+        Edit(Candidate),
+        Validate(Candidate),
+        ValidateCandidate,
+        Unlock(Candidate),
     ];
-    assert_eq!(nettoyage_apres_echec(&a, 0), vec![], "le lock a échoué");
-    assert_eq!(nettoyage_apres_echec(&a, 1), vec![Rendre(Candidate)]);
+    assert_eq!(cleanup_after_failure(&a, 0), vec![], "le lock a échoué");
+    assert_eq!(cleanup_after_failure(&a, 1), vec![Rendre(Candidate)]);
     for i in 2..5 {
         assert_eq!(
-            nettoyage_apres_echec(&a, i),
-            vec![Abandonner, Rendre(Candidate)],
+            cleanup_after_failure(&a, i),
+            vec![Abandon, Rendre(Candidate)],
             "indice {i}"
         );
     }
-    assert_eq!(nettoyage_apres_echec(&a, 6), vec![], "indice hors plan");
-    // candidate, verrou, sans validate
+    assert_eq!(cleanup_after_failure(&a, 6), vec![], "indice hors plan");
+    // candidate, lock, without validate
     let b = [
-        Verrouiller(Candidate),
-        ControlerSynchro,
-        Editer(Candidate),
-        ValiderCandidat,
-        Deverrouiller(Candidate),
+        LockAction(Candidate),
+        CheckSync,
+        Edit(Candidate),
+        ValidateCandidate,
+        Unlock(Candidate),
     ];
-    assert_eq!(nettoyage_apres_echec(&b, 1), vec![Rendre(Candidate)]);
+    assert_eq!(cleanup_after_failure(&b, 1), vec![Rendre(Candidate)]);
     assert_eq!(
-        nettoyage_apres_echec(&b, 2),
-        vec![Abandonner, Rendre(Candidate)]
+        cleanup_after_failure(&b, 2),
+        vec![Abandon, Rendre(Candidate)]
     );
     assert_eq!(
-        nettoyage_apres_echec(&b, 3),
-        vec![Abandonner, Rendre(Candidate)]
+        cleanup_after_failure(&b, 3),
+        vec![Abandon, Rendre(Candidate)]
     );
-    // running, verrou : rien à abandonner
+    // running, lock: nothing to abort
     let c = [
-        Verrouiller(Running),
-        ControlerSynchro,
-        Editer(Running),
-        Deverrouiller(Running),
+        LockAction(Running),
+        CheckSync,
+        Edit(Running),
+        Unlock(Running),
     ];
-    assert_eq!(nettoyage_apres_echec(&c, 0), vec![]);
-    assert_eq!(nettoyage_apres_echec(&c, 1), vec![Rendre(Running)]);
-    assert_eq!(nettoyage_apres_echec(&c, 2), vec![Rendre(Running)]);
-    assert_eq!(nettoyage_apres_echec(&c, 4), vec![]);
-    // running, sans verrou : rien à rendre
-    let d = [ControlerSynchro, Editer(Running)];
+    assert_eq!(cleanup_after_failure(&c, 0), vec![]);
+    assert_eq!(cleanup_after_failure(&c, 1), vec![Rendre(Running)]);
+    assert_eq!(cleanup_after_failure(&c, 2), vec![Rendre(Running)]);
+    assert_eq!(cleanup_after_failure(&c, 4), vec![]);
+    // running, without lock: nothing to release
+    let d = [CheckSync, Edit(Running)];
     for i in 0..3 {
-        assert_eq!(nettoyage_apres_echec(&d, i), vec![], "indice {i}");
+        assert_eq!(cleanup_after_failure(&d, i), vec![], "indice {i}");
     }
 }
 
 // exigence: BRIEF-SEC-1
 #[test]
-fn application_debug_verification_sans_valeur() {
+fn application_debug_verification_without_value() {
     let schema = schema();
-    let a = arbre_de(
+    let a = tree_of(
         &schema,
         &data(vec![conf("routeur", &[("eth0", "SECRET-AAA", 1500)])]),
     );
-    let b = arbre_de(
+    let b = tree_of(
         &schema,
         &data(vec![conf("routeur", &[("eth0", "SECRET-BBB", 1500)])]),
     );
     let difference = ok(diff(&a, &b), "diff");
-    let nombre = difference.changements().len();
-    assert!(nombre >= 1);
-    let r1 = ok(IdEquipement::nouveau("r1"), "identifiant");
-    let erreurs = [
-        ErreurTxn::VerificationEchouee {
-            equipement: r1.clone(),
+    let count = difference.changes().len();
+    assert!(count >= 1);
+    let r1 = ok(DeviceId::new("r1"), "identifiant");
+    let errors = [
+        TxnError::VerificationFailed {
+            device: r1.clone(),
             difference: difference.clone(),
         },
-        ErreurTxn::HorsSynchro {
-            equipement: r1,
+        TxnError::OutOfSync {
+            device: r1,
             difference,
         },
     ];
-    for e in &erreurs {
+    for e in &errors {
         let debug = format!("{e:?}");
-        assert!(debug.contains(&format!("changements: {nombre}")), "{debug}");
+        assert!(debug.contains(&format!("changements: {count}")), "{debug}");
         assert!(
             !debug.contains("SECRET"),
             "valeur de config dans Debug : {debug}"
         );
-        let affiche = e.to_string();
+        let displayed = e.to_string();
         assert!(
-            !affiche.contains("SECRET"),
-            "valeur dans Display : {affiche}"
+            !displayed.contains("SECRET"),
+            "valeur dans Display : {displayed}"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Tests : transactions à résoudre (suite)
+// Tests: transactions to resolve (continued)
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-TXN-ATOMIQUE-03
 #[tokio::test]
-async fn application_abandon_du_futur_apres_commit() {
-    let Some(ids) = parent_ou_enfant("application_abandon_du_futur_apres_commit") else {
+async fn application_abandon_future_after_commit() {
+    let Some(ids) = parent_or_child("application_abandon_future_after_commit") else {
         return;
     };
-    let (capture, _garde) = installer_capture();
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    banc.ctx.figer_apres_commit.store(true, Ordering::SeqCst);
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let commit_envoye = async {
-        while !banc.ctx.commit_envoye.load(Ordering::SeqCst) {
+    let (capture, _guard) = install_capture();
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    bench.ctx.freeze_after_commit.store(true, Ordering::SeqCst);
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let commit_sent = async {
+        while !bench.ctx.commit_sent.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     tokio::select! {
-        resultat = banc.appliquer(&plan) => panic!("l'application ne devait pas finir : {:?}", resultat.is_ok()),
-        () = commit_envoye => {}
+        outcome = bench.apply(&plan) => panic!("l'application ne devait pas finir : {:?}", outcome.is_ok()),
+        () = commit_sent => {}
     }
-    // le futur d'appliquer_plan est abandonné ici (fin du `select!`)
-    let evenements = capture.evenements();
+    // the future of apply_plan is abandoned here (end of the `select!`)
+    let events = capture.events();
     assert!(
-        evenements.iter().any(|e| e.niveau == tracing::Level::ERROR
-            && e.champs.get("effet").map(String::as_str) == Some("incertain")),
-        "un événement ERROR avec effet=incertain : {evenements:?}"
+        events.iter().any(|e| e.level == tracing::Level::ERROR
+            && e.fields.get("effet").map(String::as_str) == Some("incertain")),
+        "un événement ERROR avec effet=incertain : {events:?}"
     );
-    let en_cours = banc.transactions();
-    assert_eq!(en_cours.len(), 1);
-    assert_eq!(en_cours[0].etat, EtatTransaction::Ouverte);
+    let in_progress = bench.transactions();
+    assert_eq!(in_progress.len(), 1);
+    assert_eq!(in_progress[0].state, TransactionState::Opened);
     assert!(
-        matches!(banc.marques()[0].genre, GenreMarque::Debut { .. }),
+        matches!(bench.marks()[0].kind, BrandKind::Begin { .. }),
         "aucune clôture écrite"
     );
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_cloture_explicite() {
-    let Some(ids) = parent_ou_enfant("application_cloture_explicite") else {
+async fn application_explicit_closure() {
+    let Some(ids) = parent_or_child("application_explicit_closure") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let cas = [
-        (None, EtatTransaction::Ouverte),
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let case = [
+        (None, TransactionState::Opened),
         (
-            Some(EffetSurEquipement::Incertain),
-            EtatTransaction::EchecIncertain,
+            Some(EffectOnDevice::Uncertain),
+            TransactionState::UncertainFailure,
         ),
         (
-            Some(EffetSurEquipement::Modifie),
-            EtatTransaction::EchecModifie,
+            Some(EffectOnDevice::Modified),
+            TransactionState::ModifiedFailure,
         ),
     ];
-    for (effet, etat) in cas {
-        let id = IdTransaction::nouveau();
-        banc.marqueur(&message_debut(id, &banc.id(), &plan.empreinte));
-        if let Some(effet) = effet {
-            banc.marqueur(&message_echec(id, effet));
+    for (effect, state) in case {
+        let id = IdTransaction::new();
+        bench.marker(&start_message(id, &bench.id(), &plan.fingerprint));
+        if let Some(effect) = effect {
+            bench.marker(&failure_message(id, effect));
         }
-        let en_cours = banc.transactions();
-        assert_eq!(en_cours.len(), 1, "{etat:?}");
-        assert_eq!(en_cours[0].id, id);
-        assert_eq!(en_cours[0].etat, etat);
-        let avant = banc.etat().commits;
-        let commits = banc.cloturer("acquittement");
-        assert_eq!(commits.len(), 1, "{etat:?}");
-        let journal = ok(banc.magasin.journal(&FiltreJournal::default()), "journal");
-        assert_eq!(journal[0].numero, commits[0], "numéros rendus");
-        let marque = present(idee_texte(&journal[0].message), "marque de clôture");
-        assert_eq!(marque.id, id);
+        let in_progress = bench.transactions();
+        assert_eq!(in_progress.len(), 1, "{state:?}");
+        assert_eq!(in_progress[0].id, id);
+        assert_eq!(in_progress[0].state, state);
+        let prior = bench.state().commits;
+        let commits = bench.close("acquittement");
+        assert_eq!(commits.len(), 1, "{state:?}");
+        let log = ok(bench.store.log(&LogFilter::default()), "journal");
+        assert_eq!(log[0].number_value, commits[0], "numéros rendus");
+        let brand = present(idea_text(&log[0].message), "marque de clôture");
+        assert_eq!(brand.id, id);
         assert_eq!(
-            marque.genre,
-            GenreMarque::Cloture {
-                raison: "acquittement".to_owned()
+            brand.kind,
+            BrandKind::Closure {
+                reason: "acquittement".to_owned()
             }
         );
-        assert_eq!(banc.etat().commits, avant + 1);
-        assert!(banc.transactions().is_empty(), "{etat:?} est close");
+        assert_eq!(bench.state().commits, prior + 1);
+        assert!(bench.transactions().is_empty(), "{state:?} est close");
     }
-    let avant = banc.etat();
-    assert!(banc.cloturer("acquittement").is_empty(), "idempotente");
-    assert_eq!(banc.etat(), avant, "aucun commit au deuxième appel");
-    applique(banc.appliquer(&plan).await);
+    let prior = bench.state();
+    assert!(bench.close("acquittement").is_empty(), "idempotente");
+    assert_eq!(bench.state(), prior, "aucun commit au deuxième appel");
+    applied(bench.apply(&plan).await);
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_remede_sync_from_identique() {
-    let Some(ids) = parent_ou_enfant("application_remede_sync_from_identique") else {
+async fn application_remedy_sync_from_identical() {
+    let Some(ids) = parent_or_child("application_remedy_sync_from_identical") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let id = IdTransaction::nouveau();
-    banc.marqueur(&message_debut(id, &banc.id(), &plan.empreinte));
-    banc.marqueur(&message_echec(id, EffetSurEquipement::Incertain));
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let plan = bench.plan_to(&wanted_config());
+    let id = IdTransaction::new();
+    bench.marker(&start_message(id, &bench.id(), &plan.fingerprint));
+    bench.marker(&failure_message(id, EffectOnDevice::Uncertain));
+    let e = failure(bench.apply(&plan).await);
     assert!(
         e.to_string().contains("sync-from"),
         "le remède dit par l'erreur : {e}"
     );
-    // sync-from seul : l'équipement n'a pas changé, mais rien n'est clos
-    assert!(banc.resynchroniser().await, "synchronisation inchangée");
-    assert_eq!(banc.transactions().len(), 1, "aucun texte ne clôt");
-    // sync-from puis clôture explicite
-    assert_eq!(banc.cloturer("sync-from r1").len(), 1);
-    assert!(banc.transactions().is_empty());
+    // sync-from alone: the device has not changed, but nothing is closed
+    assert!(bench.resynchronize().await, "synchronisation inchangée");
+    assert_eq!(bench.transactions().len(), 1, "aucun texte ne clôt");
+    // sync-from then explicit close
+    assert_eq!(bench.close("sync-from r1").len(), 1);
+    assert!(bench.transactions().is_empty());
 }
 
 // exigence: NSO-TXN-ATOMIQUE-03
 #[tokio::test]
-async fn application_echec_incertain_reste_a_resoudre() {
-    let Some(ids) = parent_ou_enfant("application_echec_incertain_reste_a_resoudre") else {
+async fn application_uncertain_failure_remains_to_resolve() {
+    let Some(ids) = parent_or_child("application_uncertain_failure_remains_to_resolve") else {
         return;
     };
-    let banc = Banc::creer(ids.clone(), delai_sur_commit()).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let e = echec(banc.appliquer(&plan).await);
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Incertain);
-    let en_cours = banc.transactions();
-    assert_eq!(en_cours.len(), 1);
-    assert_eq!(en_cours[0].etat, EtatTransaction::EchecIncertain);
-    let debut = banc
-        .marques()
+    let bench = Bench::create(ids.clone(), timeout_on_commit()).await;
+    let plan = bench.plan_to(&wanted_config());
+    let e = failure(bench.apply(&plan).await);
+    assert_eq!(e.effect_on_device(), EffectOnDevice::Uncertain);
+    let in_progress = bench.transactions();
+    assert_eq!(in_progress.len(), 1);
+    assert_eq!(in_progress[0].state, TransactionState::UncertainFailure);
+    let start = bench
+        .marks()
         .into_iter()
-        .find(|m| matches!(m.genre, GenreMarque::Debut { .. }));
-    assert_eq!(debut.map(|m| m.id), Some(en_cours[0].id));
-    // un second échec, plus récent, passe en tête de la liste
-    let plus_recent = IdTransaction::nouveau();
-    banc.marqueur(&message_debut(plus_recent, &banc.id(), &plan.empreinte));
-    banc.marqueur(&message_echec(plus_recent, EffetSurEquipement::Modifie));
-    let en_cours = banc.transactions();
-    assert_eq!(en_cours.len(), 2);
-    assert_eq!(en_cours[0].id, plus_recent, "le plus récent en tête");
-    assert_eq!(en_cours[0].etat, EtatTransaction::EchecModifie);
-    assert_eq!(en_cours[1].etat, EtatTransaction::EchecIncertain);
+        .find(|m| matches!(m.kind, BrandKind::Begin { .. }));
+    assert_eq!(start.map(|m| m.id), Some(in_progress[0].id));
+    // a second failure, more recent, moves to the top of the list
+    let more_recent = IdTransaction::new();
+    bench.marker(&start_message(more_recent, &bench.id(), &plan.fingerprint));
+    bench.marker(&failure_message(more_recent, EffectOnDevice::Modified));
+    let in_progress = bench.transactions();
+    assert_eq!(in_progress.len(), 2);
+    assert_eq!(in_progress[0].id, more_recent, "le plus récent en tête");
+    assert_eq!(in_progress[0].state, TransactionState::ModifiedFailure);
+    assert_eq!(in_progress[1].state, TransactionState::UncertainFailure);
 
-    // un échec d'effet « inchangé » puis un succès ne laissent rien à résoudre
-    let params = Params::candidate(config_depart())
-        .avec_pannes(vec![panne_erreur_rpc("edit-config", Repetition::UneFois)]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let e = echec(banc.appliquer(&plan).await);
-    assert_eq!(e.effet_sur_equipement(), EffetSurEquipement::Inchange);
-    assert!(banc.transactions().is_empty(), "échec inchangé");
-    applique(banc.appliquer(&plan).await);
-    assert!(banc.transactions().is_empty(), "succès");
+    // an effect failure "unchanged" then a success leave nothing to resolve
+    let params = Params::candidate(config_departure())
+        .with_failures(vec![failure_error_rpc("edit-config", Repetition::Once)]);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let e = failure(bench.apply(&plan).await);
+    assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
+    assert!(bench.transactions().is_empty(), "échec inchangé");
+    applied(bench.apply(&plan).await);
+    assert!(bench.transactions().is_empty(), "succès");
 }
 
 // exigence: RFC6241-7.6-MUST-1
 #[tokio::test]
-async fn application_nettoyage_echoue() {
-    let Some(ids) = parent_ou_enfant("application_nettoyage_echoue") else {
+async fn application_cleanup_failed() {
+    let Some(ids) = parent_or_child("application_cleanup_failed") else {
         return;
     };
-    // `edit-config` refusé, puis le nettoyage (`unlock`) refusé aussi
-    let params = Params::candidate(config_depart()).avec_pannes(vec![
-        panne_erreur_rpc("edit-config", Repetition::Toujours),
-        panne_erreur_rpc("unlock", Repetition::Toujours),
+    // `edit-config` refused, then the cleanup (`unlock`) refused too
+    let params = Params::candidate(config_departure()).with_failures(vec![
+        failure_error_rpc("edit-config", Repetition::Always),
+        failure_error_rpc("unlock", Repetition::Always),
     ]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let copie_avant = banc.copie();
-    let avant = banc.etat();
-    let (capture, _garde) = installer_capture();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let copy_before = bench.copy();
+    let prior = bench.state();
+    let (capture, _guard) = install_capture();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("envoi", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("envoi", EffectOnDevice::Unchanged))
     );
     assert_eq!(
-        e.etiquette_rpc(),
+        e.rpc_label(),
         Some("invalid-value"),
         "l'erreur d'origine"
     );
     assert_eq!(
-        banc.ops(),
+        bench.ops(),
         [
             "lock",
             "get-config",
@@ -2141,83 +2141,83 @@ async fn application_nettoyage_echoue() {
             "unlock"
         ]
     );
-    let avertissements = capture
-        .evenements()
+    let warnings = capture
+        .events()
         .into_iter()
-        .filter(|ev| ev.niveau == tracing::Level::WARN)
+        .filter(|evnt| evnt.level == tracing::Level::WARN)
         .count();
-    assert!(avertissements >= 1, "un WARN pour le nettoyage qui échoue");
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    assert!(banc.copie().arbre == copie_avant.arbre, "copie inchangée");
+    assert!(warnings >= 1, "un WARN pour le nettoyage qui échoue");
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    assert!(bench.copy().tree == copy_before.tree, "copie inchangée");
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
 #[tokio::test]
-async fn application_controle_synchro_illisible() {
-    let Some(ids) = parent_ou_enfant("application_controle_synchro_illisible") else {
+async fn application_control_sync_unreadable() {
+    let Some(ids) = parent_or_child("application_control_sync_unreadable") else {
         return;
     };
-    // le simulateur reçoit lock (normal), puis la lecture de contrôle : coupure
-    let params = Params::candidate(config_depart()).avec_pannes(vec![Panne {
-        declencheur: Declencheur::ApresMessages(1),
-        effet: Effet::CouperConnexion,
-        repetition: Repetition::UneFois,
+    // the simulator receives lock (normal), then the control read-back: cut
+    let params = Params::candidate(config_departure()).with_failures(vec![Failure {
+        trigger: Trigger::AfterMessages(1),
+        effect: Effect::CutConnection,
+        repetition: Repetition::Once,
     }]);
-    let banc = Banc::creer(ids, params).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, params).await;
+    let plan = bench.plan_to(&wanted_config());
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert_eq!(
-        etape_et_effet(&e),
-        Some(("controle_synchro", EffetSurEquipement::Inchange))
+        step_and_effect(&e),
+        Some(("controle_synchro", EffectOnDevice::Unchanged))
     );
     assert!(
-        !banc.ops().contains(&"edit-config".to_owned()),
+        !bench.ops().contains(&"edit-config".to_owned()),
         "rien envoyé"
     );
-    assert_eq!(banc.etat().version, avant.version, "aucun commit de config");
-    let marques = banc.marques();
-    assert!(matches!(&marques[0].genre, GenreMarque::Echec { effet } if effet == "inchange"));
+    assert_eq!(bench.state().version, prior.version, "aucun commit de config");
+    let marks = bench.marks();
+    assert!(matches!(&marks[0].kind, BrandKind::Failure { effect } if effect == "inchange"));
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_refuse_apres_echec_incertain() {
-    let Some(ids) = parent_ou_enfant("application_refuse_apres_echec_incertain") else {
+async fn application_refused_after_uncertain_failure() {
+    let Some(ids) = parent_or_child("application_refused_after_uncertain_failure") else {
         return;
     };
-    let banc = Banc::creer(ids, delai_sur_commit()).await;
-    let plan = banc.plan_vers(&config_voulue());
-    let premier = echec(banc.appliquer(&plan).await);
+    let bench = Bench::create(ids, timeout_on_commit()).await;
+    let plan = bench.plan_to(&wanted_config());
+    let first = failure(bench.apply(&plan).await);
     assert_eq!(
-        premier.effet_sur_equipement(),
-        EffetSurEquipement::Incertain
+        first.effect_on_device(),
+        EffectOnDevice::Uncertain
     );
-    let plan = banc.plan_vers(&config_voulue());
-    banc.sim.vider_journal();
-    let avant = banc.etat();
-    let e = echec(banc.appliquer(&plan).await);
+    let plan = bench.plan_to(&wanted_config());
+    bench.sim.clear_log();
+    let prior = bench.state();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(e, ErreurTxn::TransactionInachevee { .. }),
+        matches!(e, TxnError::UnfinishedTransaction { .. }),
         "transaction inachevée : {e:?}"
     );
-    assert!(banc.sim.journal().is_empty(), "aucune connexion");
-    assert_eq!(banc.etat(), avant);
-    assert_eq!(banc.transactions()[0].etat, EtatTransaction::EchecIncertain);
-    // la clôture explicite lève le refus (la panne du simulateur était unique)
-    assert_eq!(banc.cloturer("acquittement").len(), 1);
-    applique(banc.appliquer(&plan).await);
+    assert!(bench.sim.log().is_empty(), "aucune connexion");
+    assert_eq!(bench.state(), prior);
+    assert_eq!(bench.transactions()[0].state, TransactionState::UncertainFailure);
+    // the explicit close lifts the refusal (the simulator failure was unique)
+    assert_eq!(bench.close("acquittement").len(), 1);
+    applied(bench.apply(&plan).await);
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[tokio::test]
-async fn application_refuse_apres_echec_modifie() {
-    let Some(ids) = parent_ou_enfant("application_refuse_apres_echec_modifie") else {
+async fn application_refused_after_failure_modified() {
+    let Some(ids) = parent_or_child("application_refused_after_failure_modified") else {
         return;
     };
-    let banc = Banc::creer(ids, Params::candidate(config_depart())).await;
-    let sim = banc.sim;
-    let perdue = data(vec![conf(
+    let bench = Bench::create(ids, Params::candidate(config_departure())).await;
+    let sim = bench.sim;
+    let lost = data(vec![conf(
         "routeur",
         &[
             ("eth0", "ignoree", 1500),
@@ -2225,24 +2225,24 @@ async fn application_refuse_apres_echec_modifie() {
             ("eth2", "backup", 1400),
         ],
     )]);
-    banc.rappel_apres_commit(Arc::new(move || {
-        sim.remplacer_config(Datastore::Running, perdue.clone());
+    bench.callback_after_commit(Arc::new(move || {
+        sim.replace_config(Datastore::Running, lost.clone());
     }));
-    let plan = banc.plan_vers(&config_voulue());
-    let premier = echec(banc.appliquer(&plan).await);
-    assert!(matches!(premier, ErreurTxn::VerificationEchouee { .. }));
-    banc.sim.vider_journal();
-    let e = echec(banc.appliquer(&plan).await);
+    let plan = bench.plan_to(&wanted_config());
+    let first = failure(bench.apply(&plan).await);
+    assert!(matches!(first, TxnError::VerificationFailed { .. }));
+    bench.sim.clear_log();
+    let e = failure(bench.apply(&plan).await);
     assert!(
-        matches!(e, ErreurTxn::TransactionInachevee { .. }),
+        matches!(e, TxnError::UnfinishedTransaction { .. }),
         "transaction inachevée : {e:?}"
     );
-    assert!(banc.sim.journal().is_empty(), "aucune connexion");
-    assert_eq!(banc.transactions()[0].etat, EtatTransaction::EchecModifie);
-    assert_eq!(banc.cloturer("acquittement").len(), 1);
-    let apres = echec(banc.appliquer(&plan).await);
+    assert!(bench.sim.log().is_empty(), "aucune connexion");
+    assert_eq!(bench.transactions()[0].state, TransactionState::ModifiedFailure);
+    assert_eq!(bench.close("acquittement").len(), 1);
+    let after = failure(bench.apply(&plan).await);
     assert!(
-        !matches!(apres, ErreurTxn::TransactionInachevee { .. }),
-        "la clôture explicite a levé le refus : {apres:?}"
+        !matches!(after, TxnError::UnfinishedTransaction { .. }),
+        "la clôture explicite a levé le refus : {after:?}"
     );
 }

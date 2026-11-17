@@ -1,28 +1,28 @@
 version: 1
-nom: comparer_ecart_attendu
+name: comparer_ecart_attendu
 description: Les deux simulateurs recoivent des editions differentes, l'ecart est attendu.
 exigences: [BRIEF-TEST-5, BRIEF-BANC-3]
 banc: false
 cibles:
   sim_a: {type: simulateur, config_initiale: initiale.xml, schema: schema.yaml}
   sim_b: {type: simulateur, config_initiale: initiale.xml, schema: schema.yaml}
-etapes:
-  - {nom: ouvrir_a, cible: sim_a, session: sa, connecter: {}, attendu: {ok: true}}
-  - {nom: ouvrir_b, cible: sim_b, session: sb, connecter: {}, attendu: {ok: true}}
-  - nom: editer_a
-    cible: sim_a
+steps:
+  - {name: ouvrir_a, target: sim_a, session: sa, connecter: {}, expected: {ok: true}}
+  - {name: ouvrir_b, target: sim_b, session: sb, connecter: {}, expected: {ok: true}}
+  - name: editer_a
+    target: sim_a
     session: sa
-    edit-config: {cible: running, config: '<interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'}
-    attendu: {ok: true}
-  - nom: editer_b
-    cible: sim_b
+    edit-config: {target: running, config: '<interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'}
+    expected: {ok: true}
+  - name: editer_b
+    target: sim_b
     session: sb
-    edit-config: {cible: running, config: '<interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>1400</mtu></interface></interfaces>'}
-    attendu: {ok: true}
-  - {nom: capturer_config_a, cible: sim_a, session: sa, capturer: {config: {datastore: running}, vers: a/config/sim-00001.xml}}
-  - {nom: capturer_config_b, cible: sim_b, session: sb, capturer: {config: {datastore: running}, vers: b/config/sim-00001.xml}}
-  - {nom: capturer_journal_a, cible: sim_a, session: sa, capturer: {journal: {}, vers: a/echanges/sim-00001.yaml}}
-  - {nom: capturer_journal_b, cible: sim_b, session: sb, capturer: {journal: {}, vers: b/echanges/sim-00001.yaml}}
-  - nom: comparer_a_b
+    edit-config: {target: running, config: '<interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>1400</mtu></interface></interfaces>'}
+    expected: {ok: true}
+  - {name: capturer_config_a, target: sim_a, session: sa, capturer: {config: {datastore: running}, to: a/config/sim-00001.xml}}
+  - {name: capturer_config_b, target: sim_b, session: sb, capturer: {config: {datastore: running}, to: b/config/sim-00001.xml}}
+  - {name: capturer_journal_a, target: sim_a, session: sa, capturer: {log: {}, to: a/echanges/sim-00001.yaml}}
+  - {name: capturer_journal_b, target: sim_b, session: sb, capturer: {log: {}, to: b/echanges/sim-00001.yaml}}
+  - name: comparer_a_b
     comparer: {a: a, b: b, aspects: [config, echanges]}
-    attendu: {identique: false}
+    expected: {identique: false}

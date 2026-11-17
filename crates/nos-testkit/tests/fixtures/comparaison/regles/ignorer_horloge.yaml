@@ -1,5 +1,5 @@
-ignorer:
-  - chemin: /system/horloge
-    raison: "valeur lue sur l'horloge, varie a chaque lecture"
+ignore:
+  - path: /system/horloge
+    reason: "valeur lue sur l'horloge, varie a chaque lecture"
     decision: "accepte pour les essais, sans effet sur la configuration"
-attributs_ignores: [message-id]
+ignored_attributes: [message-id]

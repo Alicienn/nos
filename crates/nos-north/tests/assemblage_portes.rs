@@ -1,25 +1,25 @@
-//! Tests d'acceptation verrouillés (WP427T) : assemblage des portes d'entrée de `nos-north`
-//! (routeur RESTCONF, serveur NETCONF, CLI interactive, démarrage et arrêt groupés).
+//! Locked acceptance tests (WP427T): assembly of the `nos-north` entry gates
+//! (RESTCONF router, NETCONF server, interactive CLI, grouped startup and shutdown).
 //!
-//! Écrits contre le contrat WP402 (§ 2 à § 6, point n° 15) et contre l'interface d'assemblage décrite
-//! dans le rapport `agentwork/reports/wp427t.md` (le contrat ne fixe pas les noms de l'assemblage :
-//! forme indicative `fn routeur(Arc<ContextePortes>) -> axum::Router`). Interface utilisée :
+//! Written against the WP402 contract (§ 2 to § 6, point no. 15) and against the assembly
+//! interface described in the `agentwork/reports/wp427t.md` report (the contract does not fix the names of the assembly:
+//! indicative form `fn router(Arc<ListenersContext>) -> axum::Router`). Interface used:
 //!
-//! - `restconf::routeur(Arc<ContextePortes>) -> axum::Router` ;
-//! - `restconf::demarrer_https(SocketAddr, &ConfigTls, Arc<ContextePortes>) -> Result<ServeurHttps, ErreurNord>`,
-//!   `ServeurHttps::{adresse_locale, arreter}` ;
-//! - `netconf_serveur::demarrer(&ConfigSsh, Arc<ContextePortes>) -> Result<ServeurSsh, ErreurNord>` ;
-//! - `cli_interactive::demarrer(&ConfigSsh, Arc<ContextePortes>) -> Result<ServeurSsh, ErreurNord>` ;
-//! - `restconf::demarrer_portes(&ConfigPortes, Arc<ContextePortes>) -> Result<Portes, ErreurNord>`,
-//!   `Portes::{adresse_https, adresse_netconf, adresse_cli, arreter}`.
+//! - `restconf::router(Arc<ListenersContext>) -> axum::Router`;
+//! - `restconf::start_https(SocketAddr, &ConfigTls, Arc<ListenersContext>) -> Result<HttpsServer, NorthError>`,
+//!   `HttpsServer::{local_address, stop}`;
+//! - `netconf_server::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>`;
+//! - `cli_interactive::start(&ConfigSsh, Arc<ListenersContext>) -> Result<SshServer, NorthError>`;
+//! - `restconf::start_listeners(&ConfigListeners, Arc<ListenersContext>) -> Result<Listeners, NorthError>`,
+//!   `Listeners::{https_address, netconf_address, cli_address, stop}`.
 //!
-//! Banc : un faux cœur en mémoire (`FauxCoeur`, il note chaque appel), un `Authentificateur` de test
-//! (un seul utilisateur), un certificat TLS et une clé d'hôte SSH générés pendant le test (`rcgen`,
-//! `russh`), écrits dans un dossier temporaire supprimé par une garde `Drop`. Clients : HTTPS brut
-//! (`tokio-rustls`), client NETCONF de `nos-testkit`, client SSH `russh` pour la CLI.
+//! Testbed: a fake in-memory core (`FakeCore`, it records each call), a test `Authenticator`
+//! (a single user), a TLS certificate and an SSH host key generated during the test (`rcgen`,
+//! `russh`), written to a temporary folder deleted by a `Drop` guard. Clients: raw HTTPS
+//! (`tokio-rustls`), NETCONF client from `nos-testkit`, SSH client `russh` for the CLI.
 //!
-//! Tant que l'assemblage (WP427) et les sous-modules (WP412 à WP419) ne sont pas codés, ces tests
-//! échouent (`unimplemented!` du contrat) : c'est attendu.
+//! As long as the assembly (WP427) and the submodules (WP412 to WP419) are not coded, these tests
+//! fail (`unimplemented!` of the contract): this is expected.
 
 #[cfg(test)]
 mod tests {
@@ -30,28 +30,28 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::Duration;
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::CheminDonnees;
-    use nos_data::codec_json::ArbreOperation;
-    use nos_north::erreurs::ErreurNord;
-    use nos_north::netconf_serveur::operations::capacites_annoncees;
-    use nos_north::netconf_serveur::session::{CleHote, ConfigSsh};
+    use nos_data::tree::DataTree;
+    use nos_data::path::DataPath;
+    use nos_data::codec_json::OperationTree;
+    use nos_north::errors::NorthError;
+    use nos_north::netconf_server::operations::capabilities_announced;
+    use nos_north::netconf_server::session::{HostKey, ConfigSsh};
     use nos_north::restconf::{
-        ConfigPortes, Portes, ServeurHttps, demarrer_https, demarrer_portes,
+        ConfigListeners, Listeners, HttpsServer, start_https, start_listeners,
     };
     use nos_north::tls::{
-        Authentificateur, CibleNord, Coeur, ConfigTls, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        Authenticator, NorthboundTarget, Core, ConfigTls, ListenersContext, Datastore,
+        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
+        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::IdEquipement;
+    use nos_store::history_log::CommitSummary;
+    use nos_store::engine::DeviceId;
     use nos_testkit::client_netconf::{
-        ClientNetconf, ErreurClient, ParametresConnexion, PolitiqueCleHote, Secret, SessionNetconf,
+        ClientNetconf, ClientError, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
     };
     use nos_testkit::sim_netconf::VersionBase;
     use nos_testkit::sim_store::Datastore as DatastoreClient;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use russh::client;
     use russh::keys::PublicKeyOrCertificate;
     use russh::{ChannelMsg, Disconnect};
@@ -59,18 +59,18 @@ mod tests {
     use tokio::net::TcpStream;
 
     // ---------------------------------------------------------------------------------------
-    // Constantes et petits outils
+    // Constants and small helpers
     // ---------------------------------------------------------------------------------------
 
-    /// Utilisateur et mot de passe de test (valeurs de test, propres à ce fichier).
-    const UTILISATEUR: &str = "alice";
-    const MOT_DE_PASSE: &str = "mot-de-passe-de-test-427";
-    /// Valeur de la feuille servie par le faux cœur.
-    const NOM_HOTE: &str = "routeur-test-427";
-    /// Délai maximal d'une attente de test.
-    const DELAI: Duration = Duration::from_secs(20);
+    /// Test user and password (test values, specific to this file).
+    const USER: &str = "alice";
+    const PASSWORD: &str = "mot-de-passe-de-test-427";
+    /// Value of the leaf served by the fake core.
+    const HOST_NAME: &str = "routeur-test-427";
+    /// Maximum duration of a test wait.
+    const TIMEOUT: Duration = Duration::from_secs(20);
 
-    const MODULE_EX: &str = r#"
+    const MODULE_EXAMPLE: &str = r#"
 module ex {
   yang-version 1.1;
   namespace "urn:nos:test:ex";
@@ -82,423 +82,423 @@ module ex {
 }
 "#;
 
-    /// Attend qu'une condition devienne vraie (au plus `DELAI`), sinon échoue avec `quoi`.
-    async fn attendre(quoi: &str, mut condition: impl FnMut() -> bool) {
-        let limite = tokio::time::Instant::now() + DELAI;
+    /// Waits until a condition becomes true (at most `TIMEOUT`), otherwise fails with `what`.
+    async fn wait(what: &str, mut condition: impl FnMut() -> bool) {
+        let limit = tokio::time::Instant::now() + TIMEOUT;
         while !condition() {
             assert!(
-                tokio::time::Instant::now() < limite,
-                "délai dépassé : {quoi}"
+                tokio::time::Instant::now() < limit,
+                "délai dépassé : {what}"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
-    /// Un port TCP libre de 127.0.0.1 (rendu aussitôt : il peut être repris par l'assemblage).
-    fn port_libre() -> u16 {
-        let ecoute = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port libre");
-        ecoute.local_addr().expect("adresse locale").port()
+    /// A free TCP port on 127.0.0.1 (returned immediately: it can be reused by the assembly).
+    fn port_free() -> u16 {
+        let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port libre");
+        listen.local_addr().expect("adresse locale").port()
     }
 
-    fn adresse(port: u16) -> SocketAddr {
+    fn address(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
     }
 
-    fn est_tls<T>(r: &Result<T, ErreurNord>) -> bool {
-        matches!(r, Err(ErreurNord::Tls { .. }))
+    fn is_tls<T>(r: &Result<T, NorthError>) -> bool {
+        matches!(r, Err(NorthError::Tls { .. }))
     }
 
-    fn verrouiller<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    fn acquire_lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn base64(octets: &[u8]) -> String {
+    fn base64(bytes: &[u8]) -> String {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut sortie = String::new();
-        for bloc in octets.chunks(3) {
+        let mut output = String::new();
+        for block in bytes.chunks(3) {
             let b = [
-                bloc[0],
-                *bloc.get(1).unwrap_or(&0),
-                *bloc.get(2).unwrap_or(&0),
+                block[0],
+                *block.get(1).unwrap_or(&0),
+                *block.get(2).unwrap_or(&0),
             ];
             let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
             for i in 0..4 {
-                if i <= bloc.len() {
-                    sortie.push(char::from(T[((n >> (18 - 6 * i)) & 63) as usize]));
+                if i <= block.len() {
+                    output.push(char::from(T[((n >> (18 - 6 * i)) & 63) as usize]));
                 } else {
-                    sortie.push('=');
+                    output.push('=');
                 }
             }
         }
-        sortie
+        output
     }
 
-    /// Dossier temporaire unique, supprimé à la fin du test.
-    struct Dossier(PathBuf);
+    /// Unique temporary folder, deleted at the end of the test.
+    struct Folder(PathBuf);
 
-    impl Dossier {
-        fn nouveau() -> Dossier {
+    impl Folder {
+        fn new() -> Folder {
             static N: AtomicU64 = AtomicU64::new(0);
-            let chemin = std::env::temp_dir().join(format!(
+            let path = std::env::temp_dir().join(format!(
                 "nos-wp427t-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::SeqCst)
             ));
-            std::fs::create_dir_all(&chemin).expect("dossier temporaire");
-            Dossier(chemin)
+            std::fs::create_dir_all(&path).expect("dossier temporaire");
+            Folder(path)
         }
 
-        fn fichier(&self, nom: &str) -> PathBuf {
-            self.0.join(nom)
+        fn file(&self, name: &str) -> PathBuf {
+            self.0.join(name)
         }
     }
 
-    impl Drop for Dossier {
+    impl Drop for Folder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    fn ecrire_prive(chemin: &PathBuf, contenu: &[u8]) {
-        std::fs::write(chemin, contenu).expect("écriture d'un fichier de test");
+    fn write_private(path: &PathBuf, content: &[u8]) {
+        std::fs::write(path, content).expect("écriture d'un fichier de test");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(chemin, std::fs::Permissions::from_mode(0o600))
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                 .expect("droits 0600");
         }
     }
 
     // ---------------------------------------------------------------------------------------
-    // Faux cœur et faux authentificateur
+    // Fake core and fake authenticator
     // ---------------------------------------------------------------------------------------
 
-    /// Ce que le faux cœur a vu.
+    /// What the fake core saw.
     #[derive(Default)]
-    struct Etat {
-        lectures_config: usize,
-        derniere_lecture: Option<(Datastore, CibleNord, String, Porte, Option<u32>)>,
+    struct State {
+        reads_config: usize,
+        last_read: Option<(Datastore, NorthboundTarget, String, Listener, Option<u32>)>,
         plans: usize,
         operations: usize,
-        derniere_operation: String,
-        verrous: Vec<(u32, Datastore)>,
-        terminees: Vec<u32>,
+        last_operation: String,
+        locks: Vec<(u32, Datastore)>,
+        terminated_items: Vec<u32>,
     }
 
-    /// Faux cœur en mémoire : sert une feuille `/ex:systeme/nom-hote`, note chaque appel, tient les
-    /// verrous des sessions et les libère à `session_terminee`. Les opérations hors sujet refusent.
-    struct FauxCoeur {
-        schema: Arc<ContexteYang>,
-        etat: Mutex<Etat>,
+    /// In-memory fake core: serves a `/example:system/name-host` leaf, records each call, holds the session
+    /// locks and releases them at `session_terminated`. Off-topic operations refuse.
+    struct FakeCore {
+        schema: Arc<YangContext>,
+        state: Mutex<State>,
     }
 
-    impl FauxCoeur {
-        fn nouveau() -> Arc<FauxCoeur> {
-            let schema = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(MODULE_EX, FormatSource::Yang)
+    impl FakeCore {
+        fn new() -> Arc<FakeCore> {
+            let schema = ContextBuilder::new()
+                .add_module_text(MODULE_EXAMPLE, FormatSource::Yang)
                 .expect("module ex")
-                .compiler()
+                .compile()
                 .expect("compilation du schéma de test");
-            Arc::new(FauxCoeur {
+            Arc::new(FakeCore {
                 schema: Arc::new(schema),
-                etat: Mutex::new(Etat::default()),
+                state: Mutex::new(State::default()),
             })
         }
 
-        fn lectures_config(&self) -> usize {
-            verrouiller(&self.etat).lectures_config
+        fn reads_config(&self) -> usize {
+            acquire_lock(&self.state).reads_config
         }
 
         fn plans(&self) -> usize {
-            verrouiller(&self.etat).plans
+            acquire_lock(&self.state).plans
         }
 
         fn operations(&self) -> usize {
-            verrouiller(&self.etat).operations
+            acquire_lock(&self.state).operations
         }
 
-        fn verrous(&self) -> Vec<(u32, Datastore)> {
-            verrouiller(&self.etat).verrous.clone()
+        fn locks(&self) -> Vec<(u32, Datastore)> {
+            acquire_lock(&self.state).locks.clone()
         }
 
-        fn terminees(&self) -> Vec<u32> {
-            verrouiller(&self.etat).terminees.clone()
+        fn terminated_items(&self) -> Vec<u32> {
+            acquire_lock(&self.state).terminated_items.clone()
         }
 
-        fn arbre(&self) -> Result<ArbreDonnees, ErreurNord> {
-            let mut arbre = ArbreDonnees::nouveau(self.schema.clone());
-            let chemin = CheminDonnees::analyser("/ex:systeme/nom-hote").map_err(non_prevu_de)?;
-            arbre
-                .definir_texte(&chemin, NOM_HOTE)
-                .map_err(non_prevu_de)?;
-            Ok(arbre)
+        fn tree(&self) -> Result<DataTree, NorthError> {
+            let mut tree = DataTree::new(self.schema.clone());
+            let path = DataPath::parse("/ex:systeme/nom-hote").map_err(not_expected_for)?;
+            tree
+                .define_text(&path, HOST_NAME)
+                .map_err(not_expected_for)?;
+            Ok(tree)
         }
     }
 
-    fn non_prevu_de<E: std::fmt::Debug>(e: E) -> ErreurNord {
-        ErreurNord::Usage {
+    fn not_expected_for<E: std::fmt::Debug>(e: E) -> NorthError {
+        NorthError::Usage {
             message: format!("faux cœur : {e:?}"),
         }
     }
 
-    fn refus<T: Send + 'static>(quoi: &'static str) -> FuturCoeur<'static, T> {
+    fn denial<T: Send + 'static>(what: &'static str) -> FutureCore<'static, T> {
         Box::pin(async move {
-            Err(ErreurNord::Usage {
-                message: format!("faux cœur : {quoi} non prévu"),
+            Err(NorthError::Usage {
+                message: format!("faux cœur : {what} non prévu"),
             })
         })
     }
 
-    impl Coeur for FauxCoeur {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for FakeCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             self.schema.clone()
         }
 
-        fn schema_equipement(&self, _id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            refus("schema_equipement")
+        fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            denial("schema_device")
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
             Box::pin(async move { Ok(Vec::new()) })
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            identite: &Identite,
+            identity: &Identity,
             datastore: Datastore,
-            cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let vue = (
+            target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let view = (
                 datastore,
-                cible.clone(),
-                identite.nom.clone(),
-                identite.porte,
-                identite.session,
+                target.clone(),
+                identity.name.clone(),
+                identity.listener,
+                identity.session,
             );
             Box::pin(async move {
                 {
-                    let mut etat = verrouiller(&self.etat);
-                    etat.lectures_config += 1;
-                    etat.derniere_lecture = Some(vue);
+                    let mut state = acquire_lock(&self.state);
+                    state.reads_config += 1;
+                    state.last_read = Some(view);
                 }
-                self.arbre().map(Some)
+                self.tree().map(Some)
             })
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            _cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            _identity: &Identity,
+            _target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
             Box::pin(async move { Ok(None) })
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
             Box::pin(async move {
-                verrouiller(&self.etat).plans += 1;
-                Err(ErreurNord::Usage {
+                acquire_lock(&self.state).plans += 1;
+                Err(NorthError::Usage {
                     message: "faux cœur : écriture non prévue".to_owned(),
                 })
             })
         }
 
-        fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
+        fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
             Box::pin(async move {
-                verrouiller(&self.etat).plans += 1;
-                Err(ErreurNord::Usage {
+                acquire_lock(&self.state).plans += 1;
+                Err(NorthError::Usage {
                     message: "faux cœur : écriture non prévue".to_owned(),
                 })
             })
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            _identite: &Identite,
-            _plan: &PlanNord,
-            _options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            refus("appliquer_plan")
+            _identity: &Identity,
+            _plan: &NorthPlan,
+            _options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            denial("apply_plan")
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            refus("modifier_candidate")
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            denial("modifier_candidate")
         }
 
-        fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+        fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             Box::pin(async move { Ok(()) })
         }
 
-        fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
+        fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
             Box::pin(async move { Ok(()) })
         }
 
-        fn poser_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let session = identite.session;
+        fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let session = identity.session;
             Box::pin(async move {
                 let Some(session) = session else {
-                    return Err(ErreurNord::Usage {
+                    return Err(NorthError::Usage {
                         message: "faux cœur : verrou sans session".to_owned(),
                     });
                 };
-                verrouiller(&self.etat).verrous.push((session, datastore));
+                acquire_lock(&self.state).locks.push((session, datastore));
                 Ok(())
             })
         }
 
-        fn liberer_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let session = identite.session;
+        fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let session = identity.session;
             Box::pin(async move {
-                verrouiller(&self.etat)
-                    .verrous
+                acquire_lock(&self.state)
+                    .locks
                     .retain(|(s, d)| !(Some(*s) == session && *d == datastore));
                 Ok(())
             })
         }
 
-        fn session_terminee(&self, session: u32) -> FuturCoeur<'_, ()> {
+        fn session_terminated(&self, session: u32) -> FutureCore<'_, ()> {
             Box::pin(async move {
-                let mut etat = verrouiller(&self.etat);
-                etat.verrous.retain(|(s, _)| *s != session);
-                if !etat.terminees.contains(&session) {
-                    etat.terminees.push(session);
+                let mut state = acquire_lock(&self.state);
+                state.locks.retain(|(s, _)| *s != session);
+                if !state.terminated_items.contains(&session) {
+                    state.terminated_items.push(session);
                 }
                 Ok(())
             })
         }
 
-        fn tenant_verrou(&self, datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+        fn holding_lock(&self, datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
             Box::pin(async move {
-                let etat = verrouiller(&self.etat);
-                Ok(etat
-                    .verrous
+                let state = acquire_lock(&self.state);
+                Ok(state
+                    .locks
                     .iter()
                     .find(|(_, d)| *d == datastore)
-                    .map(|(session, d)| VerrouNord {
+                    .map(|(session, d)| NorthboundLock {
                         datastore: *d,
                         session: *session,
-                        utilisateur: UTILISATEUR.to_owned(),
+                        user: USER.to_owned(),
                     }))
             })
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
             Box::pin(async move { Ok(None) })
         }
 
-        fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
-            refus("confirmer")
+        fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
+            denial("confirmer")
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
-            refus("annuler_confirmation")
+        ) -> FutureCore<'_, ()> {
+            denial("annuler_confirmation")
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            let chemin = format!("{:?}", entree.operation);
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            let path = format!("{:?}", entry.operation);
             Box::pin(async move {
-                let mut etat = verrouiller(&self.etat);
-                etat.operations += 1;
-                etat.derniere_operation = chemin;
+                let mut state = acquire_lock(&self.state);
+                state.operations += 1;
+                state.last_operation = path;
                 Ok(None)
             })
         }
 
-        fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-            Box::pin(async move { Ok(MODULE_EX.to_owned()) })
+        fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+            Box::pin(async move { Ok(MODULE_EXAMPLE.to_owned()) })
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            _limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            _identity: &Identity,
+            _limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
             Box::pin(async move { Ok(Vec::new()) })
         }
     }
 
-    /// Un seul utilisateur, par mot de passe seulement.
-    struct FauxAuth;
+    /// A single user, by password only.
+    struct FakeAuth;
 
-    impl Authentificateur for FauxAuth {
-        fn verifier_mot_de_passe(
+    impl Authenticator for FakeAuth {
+        fn verify_password(
             &self,
-            nom: &str,
-            mot_de_passe: &str,
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            if nom == UTILISATEUR && mot_de_passe == MOT_DE_PASSE {
-                Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+            name: &str,
+            password: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            if name == USER && password == PASSWORD {
+                Ok(Identity::new_value(name, Method::Password, address, listener))
             } else {
-                Err(ErreurNord::Authentification {
-                    raison: "refusé".to_owned(),
+                Err(NorthError::Authentication {
+                    reason: "refusé".to_owned(),
                 })
             }
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
     }
 
     // ---------------------------------------------------------------------------------------
-    // Banc : matériel de chiffrement, contexte, démarrages
+    // Testbed: encryption material, context, startups
     // ---------------------------------------------------------------------------------------
 
-    struct Banc {
-        dossier: Dossier,
-        coeur: Arc<FauxCoeur>,
-        contexte: Arc<ContextePortes>,
+    struct Bench {
+        folder: Folder,
+        core: Arc<FakeCore>,
+        context: Arc<ListenersContext>,
         tls: ConfigTls,
         der: Vec<u8>,
-        cle_hote: CleHote,
+        host_key: HostKey,
     }
 
-    impl Banc {
+    impl Bench {
         fn config_ssh(&self, port: u16) -> ConfigSsh {
-            ConfigSsh::nouvelle(adresse(port), vec![self.cle_hote.clone()])
+            ConfigSsh::new_value(address(port), vec![self.host_key.clone()])
         }
 
-        fn config_portes(&self, https: u16, netconf: u16, cli: u16) -> ConfigPortes {
-            ConfigPortes {
-                adresse_https: adresse(https),
+        fn config_listeners(&self, https: u16, netconf: u16, cli: u16) -> ConfigListeners {
+            ConfigListeners {
+                https_address: address(https),
                 tls: self.tls.clone(),
                 netconf: self.config_ssh(netconf),
                 cli: self.config_ssh(cli),
@@ -506,95 +506,95 @@ module ex {
         }
     }
 
-    fn banc() -> Banc {
-        banc_avec_limites(LimitesPortes::default())
+    fn bench() -> Bench {
+        bench_with_limits(ListenerLimits::default())
     }
 
-    fn banc_avec_limites(limites: LimitesPortes) -> Banc {
-        let dossier = Dossier::nouveau();
-        // Certificat TLS du serveur (auto-signé, valable pour « localhost »).
+    fn bench_with_limits(limits: ListenerLimits) -> Bench {
+        let folder = Folder::new();
+        // TLS server certificate (self-signed, valid for "localhost").
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
             .expect("certificat de test");
-        let chemin_cert = dossier.fichier("serveur.pem");
-        let chemin_cle = dossier.fichier("serveur.cle");
-        ecrire_prive(&chemin_cert, ck.cert.pem().as_bytes());
-        ecrire_prive(&chemin_cle, ck.signing_key.serialize_pem().as_bytes());
+        let path_cert = folder.file("serveur.pem");
+        let key_path = folder.file("serveur.cle");
+        write_private(&path_cert, ck.cert.pem().as_bytes());
+        write_private(&key_path, ck.signing_key.serialize_pem().as_bytes());
         let der = ck.cert.der().to_vec();
-        // Clé d'hôte SSH Ed25519, au format OpenSSH.
-        let paire = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("clé d'hôte");
-        let cle = russh::keys::decode_secret_key(&paire.serialize_pem(), None)
+        // SSH Ed25519 host key, in OpenSSH format.
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("clé d'hôte");
+        let key = russh::keys::decode_secret_key(&pair.serialize_pem(), None)
             .expect("lecture de la clé d'hôte");
-        let openssh = cle
+        let openssh = key
             .to_openssh(russh::keys::ssh_key::LineEnding::LF)
             .expect("clé d'hôte au format OpenSSH");
-        let chemin_hote = dossier.fichier("hote_ed25519");
-        ecrire_prive(&chemin_hote, openssh.as_bytes());
+        let host_path = folder.file("hote_ed25519");
+        write_private(&host_path, openssh.as_bytes());
 
-        let coeur = FauxCoeur::nouveau();
-        let contexte = Arc::new(ContextePortes::nouveau(
-            coeur.clone(),
-            Arc::new(FauxAuth),
-            limites,
+        let core = FakeCore::new();
+        let context = Arc::new(ListenersContext::new(
+            core.clone(),
+            Arc::new(FakeAuth),
+            limits,
         ));
-        Banc {
-            tls: ConfigTls::nouvelle(chemin_cert, chemin_cle),
+        Bench {
+            tls: ConfigTls::new_value(path_cert, key_path),
             der,
-            cle_hote: CleHote {
-                algorithme: "ssh-ed25519".to_owned(),
-                chemin: chemin_hote,
+            host_key: HostKey {
+                algorithm: "ssh-ed25519".to_owned(),
+                path: host_path,
             },
-            coeur,
-            contexte,
-            dossier,
+            core,
+            context,
+            folder,
         }
     }
 
-    async fn https(b: &Banc) -> ServeurHttps {
-        demarrer_https(adresse(0), &b.tls, b.contexte.clone())
+    async fn https(b: &Bench) -> HttpsServer {
+        start_https(address(0), &b.tls, b.context.clone())
             .await
             .expect("démarrage de la porte HTTPS")
     }
 
-    async fn netconf_demarre(b: &Banc) -> nos_north::netconf_serveur::session::ServeurSsh {
-        nos_north::netconf_serveur::demarrer(&b.config_ssh(0), b.contexte.clone())
+    async fn netconf_starts(b: &Bench) -> nos_north::netconf_server::session::SshServer {
+        nos_north::netconf_server::start(&b.config_ssh(0), b.context.clone())
             .await
             .expect("démarrage de la porte NETCONF")
     }
 
-    async fn cli_demarree(b: &Banc) -> nos_north::netconf_serveur::session::ServeurSsh {
-        nos_north::cli_interactive::demarrer(&b.config_ssh(0), b.contexte.clone())
+    async fn cli_started(b: &Bench) -> nos_north::netconf_server::session::SshServer {
+        nos_north::cli_interactive::start(&b.config_ssh(0), b.context.clone())
             .await
             .expect("démarrage de la porte CLI")
     }
 
     // ---------------------------------------------------------------------------------------
-    // Client HTTPS brut
+    // Raw HTTPS client
     // ---------------------------------------------------------------------------------------
 
-    struct ReponseHttp {
-        statut: u16,
-        en_tetes: Vec<(String, String)>,
-        corps: String,
+    struct HttpResponse {
+        status: u16,
+        in_headers: Vec<(String, String)>,
+        body: String,
     }
 
-    impl ReponseHttp {
-        fn en_tete(&self, nom: &str) -> Option<&str> {
-            self.en_tetes
+    impl HttpResponse {
+        fn in_header(&self, name: &str) -> Option<&str> {
+            self.in_headers
                 .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(nom))
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         }
     }
 
-    fn decoder_morceaux(brut: &[u8]) -> Vec<u8> {
-        let mut sortie = Vec::new();
-        let mut reste = brut;
-        while let Some(fin) = reste.windows(2).position(|f| {
+    fn decode_chunks(raw: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut remains = raw;
+        while let Some(end) = remains.windows(2).position(|f| {
             f == b"
 "
         }) {
-            let taille = usize::from_str_radix(
-                String::from_utf8_lossy(&reste[..fin])
+            let size = usize::from_str_radix(
+                String::from_utf8_lossy(&remains[..end])
                     .split(';')
                     .next()
                     .unwrap_or("0")
@@ -602,107 +602,107 @@ module ex {
                 16,
             )
             .unwrap_or(0);
-            if taille == 0 || reste.len() < fin + 2 + taille {
+            if size == 0 || remains.len() < end + 2 + size {
                 break;
             }
-            sortie.extend_from_slice(&reste[fin + 2..fin + 2 + taille]);
-            reste = reste.get(fin + 2 + taille + 2..).unwrap_or(&[]);
+            output.extend_from_slice(&remains[end + 2..end + 2 + size]);
+            remains = remains.get(end + 2 + size + 2..).unwrap_or(&[]);
         }
-        sortie
+        output
     }
 
-    fn analyser_reponse(brut: &[u8]) -> ReponseHttp {
-        let coupe = brut
+    fn parse_response(raw: &[u8]) -> HttpResponse {
+        let cut = raw
             .windows(4)
             .position(|f| f == b"\r\n\r\n")
-            .unwrap_or(brut.len());
-        let tete = String::from_utf8_lossy(&brut[..coupe]).into_owned();
-        let corps_brut = brut.get(coupe + 4..).unwrap_or(&[]);
-        let mut lignes = tete.split("\r\n");
-        let statut = lignes
+            .unwrap_or(raw.len());
+        let head = String::from_utf8_lossy(&raw[..cut]).into_owned();
+        let raw_body = raw.get(cut + 4..).unwrap_or(&[]);
+        let mut lines = head.split("\r\n");
+        let status = lines
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let en_tetes: Vec<(String, String)> = lignes
+        let in_headers: Vec<(String, String)> = lines
             .filter_map(|l| l.split_once(':'))
             .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
             .collect();
-        let decoupe = en_tetes
+        let split = in_headers
             .iter()
             .any(|(n, v)| n.eq_ignore_ascii_case("transfer-encoding") && v.contains("chunked"));
-        let corps = if decoupe {
-            decoder_morceaux(corps_brut)
+        let body = if split {
+            decode_chunks(raw_body)
         } else {
-            corps_brut.to_vec()
+            raw_body.to_vec()
         };
-        ReponseHttp {
-            statut,
-            en_tetes,
-            corps: String::from_utf8_lossy(&corps).into_owned(),
+        HttpResponse {
+            status,
+            in_headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
         }
     }
 
-    /// Une requête HTTPS (TLS vérifié contre le certificat du banc) ; les erreurs d'écriture ou de
-    /// lecture tardives sont ignorées (le serveur peut répondre puis couper).
-    async fn requete(
-        b: &Banc,
+    /// An HTTPS request (TLS verified against the testbed certificate); late write or read errors
+    /// are ignored (the server may respond then cut the connection).
+    async fn send_request(
+        b: &Bench,
         port: u16,
-        methode: &str,
-        chemin: &str,
+        method: &str,
+        path: &str,
         auth: Option<(&str, &str)>,
-        en_tetes: &[(&str, &str)],
-        corps: &[u8],
-    ) -> ReponseHttp {
-        let mut racines = rustls::RootCertStore::empty();
-        racines
+        in_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> HttpResponse {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
             .add(rustls::pki_types::CertificateDer::from(b.der.clone()))
             .expect("certificat racine du client");
         let config = rustls::ClientConfig::builder()
-            .with_root_certificates(racines)
+            .with_root_certificates(roots)
             .with_no_client_auth();
-        let connecteur = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         let tcp = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connexion TCP à la porte HTTPS");
-        let nom = rustls::pki_types::ServerName::try_from("localhost").expect("nom du serveur");
-        let mut flux = connecteur
-            .connect(nom, tcp)
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("nom du serveur");
+        let mut flow = connector
+            .connect(name, tcp)
             .await
             .expect("poignée de main TLS");
-        let mut texte =
-            format!("{methode} {chemin} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        let mut text =
+            format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
         if let Some((n, m)) = auth {
-            texte.push_str(&format!(
+            text.push_str(&format!(
                 "Authorization: Basic {}\r\n",
                 base64(format!("{n}:{m}").as_bytes())
             ));
         }
-        for (n, v) in en_tetes {
-            texte.push_str(&format!("{n}: {v}\r\n"));
+        for (n, v) in in_headers {
+            text.push_str(&format!("{n}: {v}\r\n"));
         }
-        if !corps.is_empty() {
-            texte.push_str(&format!("Content-Length: {}\r\n", corps.len()));
+        if !body.is_empty() {
+            text.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
-        texte.push_str("\r\n");
-        let mut octets = texte.into_bytes();
-        octets.extend_from_slice(corps);
-        let _ = flux.write_all(&octets).await;
-        let _ = flux.flush().await;
-        let mut recu = Vec::new();
-        let _ = tokio::time::timeout(DELAI, flux.read_to_end(&mut recu)).await;
-        analyser_reponse(&recu)
+        text.push_str("\r\n");
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(body);
+        let _ = flow.write_all(&bytes).await;
+        let _ = flow.flush().await;
+        let mut received = Vec::new();
+        let _ = tokio::time::timeout(TIMEOUT, flow.read_to_end(&mut received)).await;
+        parse_response(&received)
     }
 
-    const ACCEPTE_JSON: (&str, &str) = ("Accept", "application/yang-data+json");
+    const ACCEPTED_JSON: (&str, &str) = ("Accept", "application/yang-data+json");
 
-    fn identifiants() -> Option<(&'static str, &'static str)> {
-        Some((UTILISATEUR, MOT_DE_PASSE))
+    fn identifiers() -> Option<(&'static str, &'static str)> {
+        Some((USER, PASSWORD))
     }
 
-    fn est_erreur_restconf(r: &ReponseHttp) -> bool {
-        r.corps.contains("ietf-restconf:errors")
-            && r.en_tete("content-type")
+    fn is_restconf_error(r: &HttpResponse) -> bool {
+        r.body.contains("ietf-restconf:errors")
+            && r.in_header("content-type")
                 .is_some_and(|t| t.starts_with("application/yang-data"))
     }
 
@@ -710,106 +710,106 @@ module ex {
     // Clients SSH
     // ---------------------------------------------------------------------------------------
 
-    struct AccepteTout;
+    struct AcceptAll;
 
-    impl client::Handler for AccepteTout {
+    impl client::Handler for AcceptAll {
         type Error = russh::Error;
 
         async fn check_server_key(
             &mut self,
-            _cle: &PublicKeyOrCertificate,
+            _key: &PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
     }
 
-    /// Connexion SSH authentifiée par mot de passe ; `Err(raison)` si elle échoue.
-    async fn connexion_ssh(
+    /// SSH connection authenticated by password; `Err(reason)` if it fails.
+    async fn ssh_connection(
         port: u16,
-        nom: &str,
-        mot_de_passe: &str,
-    ) -> Result<client::Handle<AccepteTout>, String> {
+        name: &str,
+        password: &str,
+    ) -> Result<client::Handle<AcceptAll>, String> {
         let config = Arc::new(client::Config::default());
-        let mut poignee = tokio::time::timeout(
-            DELAI,
-            client::connect(config, ("127.0.0.1", port), AccepteTout),
+        let mut handle = tokio::time::timeout(
+            TIMEOUT,
+            client::connect(config, ("127.0.0.1", port), AcceptAll),
         )
         .await
         .map_err(|_| "délai de connexion dépassé".to_owned())?
         .map_err(|e| e.to_string())?;
-        let resultat = tokio::time::timeout(
-            DELAI,
-            poignee.authenticate_password(nom.to_owned(), mot_de_passe.to_owned()),
+        let outcome = tokio::time::timeout(
+            TIMEOUT,
+            handle.authenticate_password(name.to_owned(), password.to_owned()),
         )
         .await
         .map_err(|_| "délai d'authentification dépassé".to_owned())?
         .map_err(|e| e.to_string())?;
-        if resultat.success() {
-            Ok(poignee)
+        if outcome.success() {
+            Ok(handle)
         } else {
             Err("authentification refusée".to_owned())
         }
     }
 
-    /// Terminal de la CLI : canal `shell` avec `pty`.
+    /// CLI terminal: `shell` channel with `pty`.
     struct Terminal {
-        poignee: client::Handle<AccepteTout>,
-        canal: russh::Channel<client::Msg>,
-        recu: String,
+        handle: client::Handle<AcceptAll>,
+        channel: russh::Channel<client::Msg>,
+        received: String,
     }
 
     async fn terminal(port: u16) -> Result<Terminal, String> {
-        let poignee = connexion_ssh(port, UTILISATEUR, MOT_DE_PASSE).await?;
-        let canal = poignee
+        let handle = ssh_connection(port, USER, PASSWORD).await?;
+        let channel = handle
             .channel_open_session()
             .await
             .map_err(|e| e.to_string())?;
-        canal
+        channel
             .request_pty(false, "xterm", 80, 24, 0, 0, &[])
             .await
             .map_err(|e| e.to_string())?;
-        canal
+        channel
             .request_shell(false)
             .await
             .map_err(|e| e.to_string())?;
         Ok(Terminal {
-            poignee,
-            canal,
-            recu: String::new(),
+            handle,
+            channel,
+            received: String::new(),
         })
     }
 
     impl Terminal {
-        /// Lit jusqu'à ce que le texte reçu contienne `motif` ; `Err(texte reçu)` sinon.
-        async fn lire_jusqu_a(&mut self, motif: &str) -> Result<(), String> {
-            let limite = tokio::time::Instant::now() + DELAI;
-            while !self.recu.contains(motif) {
-                let reste = limite.saturating_duration_since(tokio::time::Instant::now());
-                match tokio::time::timeout(reste, self.canal.wait()).await {
+        /// Reads until the received text contains `pattern`; `Err(text reçu)` otherwise.
+        async fn read_until(&mut self, pattern: &str) -> Result<(), String> {
+            let limit = tokio::time::Instant::now() + TIMEOUT;
+            while !self.received.contains(pattern) {
+                let remains = limit.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remains, self.channel.wait()).await {
                     Ok(Some(ChannelMsg::Data { data })) => {
-                        self.recu.push_str(&String::from_utf8_lossy(&data));
+                        self.received.push_str(&String::from_utf8_lossy(&data));
                     }
                     Ok(Some(_)) => {}
-                    Ok(None) | Err(_) => return Err(self.recu.clone()),
+                    Ok(None) | Err(_) => return Err(self.received.clone()),
                 }
             }
             Ok(())
         }
 
-        async fn envoyer(&mut self, texte: &str) {
-            self.recu.clear();
-            self.canal
-                .data(texte.as_bytes())
+        async fn send(&mut self, text: &str) {
+            self.received.clear();
+            self.channel
+                .data(text.as_bytes())
                 .await
                 .expect("envoi d'une ligne à la CLI");
         }
 
-        /// `true` si le canal est fermé (fin ou fermeture) avant le délai.
-        async fn attendre_fin(&mut self) -> bool {
-            let limite = tokio::time::Instant::now() + DELAI;
+        /// `true` if the channel is closed (end or close) before the timeout.
+        async fn wait_end(&mut self) -> bool {
+            let limit = tokio::time::Instant::now() + TIMEOUT;
             loop {
-                let reste = limite.saturating_duration_since(tokio::time::Instant::now());
-                match tokio::time::timeout(reste, self.canal.wait()).await {
+                let remains = limit.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remains, self.channel.wait()).await {
                     Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => return true,
                     Ok(Some(_)) => {}
                     Err(_) => return false,
@@ -817,21 +817,21 @@ module ex {
             }
         }
 
-        async fn fermer(self) {
+        async fn close(self) {
             let _ = self
-                .poignee
+                .handle
                 .disconnect(Disconnect::ByApplication, "fin du test", "fr")
                 .await;
         }
     }
 
-    /// `true` si le serveur refuse la demande déjà envoyée sur ce canal (échec, fermeture), `false`
-    /// s'il l'accepte (succès) ou ne répond pas.
-    async fn demande_refusee(canal: &mut russh::Channel<client::Msg>) -> bool {
-        let limite = tokio::time::Instant::now() + DELAI;
+    /// `true` if the server refuses the request already sent on this channel (failure, close), `false`
+    /// if it accepts it (success) or does not respond.
+    async fn request_denied(channel: &mut russh::Channel<client::Msg>) -> bool {
+        let limit = tokio::time::Instant::now() + TIMEOUT;
         loop {
-            let reste = limite.saturating_duration_since(tokio::time::Instant::now());
-            match tokio::time::timeout(reste, canal.wait()).await {
+            let remains = limit.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(remains, channel.wait()).await {
                 Ok(Some(ChannelMsg::Success)) => return false,
                 Ok(Some(ChannelMsg::Failure | ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => {
                     return true;
@@ -844,32 +844,32 @@ module ex {
 
     async fn netconf(
         port: u16,
-        nom: &str,
-        mot_de_passe: &str,
-    ) -> Result<SessionNetconf, ErreurClient> {
-        ClientNetconf::connecter(ParametresConnexion {
-            hote: "127.0.0.1".to_owned(),
+        name: &str,
+        password: &str,
+    ) -> Result<SessionNetconf, ClientError> {
+        ClientNetconf::connect(ConnectionParameters {
+            host: "127.0.0.1".to_owned(),
             port,
-            utilisateur: nom.to_owned(),
-            secret: Secret::MotDePasse(mot_de_passe.to_owned()),
-            cle_hote: PolitiqueCleHote::AccepterTout,
-            delai: Duration::from_secs(10),
+            user: name.to_owned(),
+            secret: Secret::Password(password.to_owned()),
+            host_key: HostKeyPolicy::AcceptEverything,
+            timeout: Duration::from_secs(10),
             versions: vec![VersionBase::V1_0, VersionBase::V1_1],
         })
         .await
     }
 
     async fn netconf_ok(port: u16) -> SessionNetconf {
-        netconf(port, UTILISATEUR, MOT_DE_PASSE)
+        netconf(port, USER, PASSWORD)
             .await
             .expect("session NETCONF")
     }
 
-    /// Exécute un futur avec le délai général.
-    async fn borne<T>(quoi: &str, futur: impl Future<Output = T>) -> T {
-        match tokio::time::timeout(DELAI, futur).await {
+    /// Runs a future with the general timeout.
+    async fn bound<T>(what: &str, future: impl Future<Output = T>) -> T {
+        match tokio::time::timeout(TIMEOUT, future).await {
             Ok(v) => v,
-            Err(_) => panic!("délai dépassé : {quoi}"),
+            Err(_) => panic!("délai dépassé : {what}"),
         }
     }
 
@@ -877,237 +877,237 @@ module ex {
     // RESTCONF
     // ---------------------------------------------------------------------------------------
 
-    // A-01 : `host-meta` ne porte qu'un lien `restconf`, vers la racine, et se lit sans authentification.
+    // A-01: `host-meta` carries only one `restconf` link, to the root, and is readable without authentication.
     // exigence: RFC8040-3.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_host_meta_vers_la_racine() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let r = requete(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
+    async fn restconf_host_meta_to_root() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let r = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
         assert_eq!(
-            r.statut, 200,
+            r.status, 200,
             "host-meta sans authentification : {}",
-            r.corps
+            r.body
         );
-        let liens =
-            r.corps.matches("rel='restconf'").count() + r.corps.matches("rel=\"restconf\"").count();
-        assert_eq!(liens, 1, "un seul lien restconf : {}", r.corps);
+        let links =
+            r.body.matches("rel='restconf'").count() + r.body.matches("rel=\"restconf\"").count();
+        assert_eq!(links, 1, "un seul lien restconf : {}", r.body);
         assert!(
-            r.corps.contains("href='/restconf'") || r.corps.contains("href=\"/restconf\""),
+            r.body.contains("href='/restconf'") || r.body.contains("href=\"/restconf\""),
             "le lien vise la racine : {}",
-            r.corps
+            r.body
         );
         assert_eq!(
-            b.coeur.lectures_config(),
+            b.core.reads_config(),
             0,
             "host-meta ne touche pas le cœur"
         );
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // A-02 : `GET <racine>/data` est relayé à `donnees::traiter` : la donnée du faux cœur est servie.
+    // A-02: `GET <root>/data` is relayed to `data::process`: the fake core's data is served.
     // exigence: RFC8040-4.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_data_relaye_a_donnees() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let r = requete(
+    async fn restconf_data_relays_to_data() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let r = send_request(
             &b,
             port,
             "GET",
             "/restconf/data",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(r.statut, 200, "GET data : {}", r.corps);
+        assert_eq!(r.status, 200, "GET data : {}", r.body);
         assert!(
-            r.corps.contains(NOM_HOTE),
+            r.body.contains(HOST_NAME),
             "la donnée du faux cœur est servie : {}",
-            r.corps
+            r.body
         );
         assert!(
-            r.en_tete("content-type")
+            r.in_header("content-type")
                 .is_some_and(|t| t.starts_with("application/yang-data+json")),
             "type de contenu des données"
         );
-        assert_eq!(b.coeur.lectures_config(), 1, "une seule lecture du cœur");
-        let vue = verrouiller(&b.coeur.etat).derniere_lecture.clone();
-        let (datastore, cible, nom, porte, session) = vue.expect("une lecture notée");
+        assert_eq!(b.core.reads_config(), 1, "une seule lecture du cœur");
+        let view = acquire_lock(&b.core.state).last_read.clone();
+        let (datastore, target, name, listener, session) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
-        assert!(cible.equipement().is_none() && cible.chemin().est_racine());
+        assert!(target.device().is_none() && target.path().is_root());
         assert_eq!(
-            nom, UTILISATEUR,
+            name, USER,
             "l'identité authentifiée accompagne l'appel"
         );
-        assert_eq!(porte, Porte::Restconf);
+        assert_eq!(listener, Listener::Restconf);
         assert_eq!(session, None, "RESTCONF n'a pas de session");
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // A-03 : `POST <racine>/operations/ex:reset` est relayé à `operations::traiter`, et la liste
-    // de `/operations` annonce la RPC du module.
-    // exigence: RFC8040-3.3.2-MUST-1
+    // A-03: `POST <root>/operations/example:reset` is relayed to `operations::process`, and the
+    // list of `/operations` announces the module's
+    // RPC. exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_operations_relaye() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let liste = requete(
+    async fn restconf_operations_relayed() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let list = send_request(
             &b,
             port,
             "GET",
             "/restconf/operations",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(liste.statut, 200, "GET operations : {}", liste.corps);
+        assert_eq!(list.status, 200, "GET operations : {}", list.body);
         assert!(
-            liste.corps.contains("ex:reset"),
+            list.body.contains("ex:reset"),
             "la RPC figure sous /operations : {}",
-            liste.corps
+            list.body
         );
-        assert_eq!(b.coeur.operations(), 0, "lister n'exécute rien");
-        let r = requete(
+        assert_eq!(b.core.operations(), 0, "lister n'exécute rien");
+        let r = send_request(
             &b,
             port,
             "POST",
             "/restconf/operations/ex:reset",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
         assert!(
-            r.statut == 200 || r.statut == 204,
+            r.status == 200 || r.status == 204,
             "POST reset : {} {}",
-            r.statut,
-            r.corps
+            r.status,
+            r.body
         );
-        assert_eq!(b.coeur.operations(), 1, "le faux cœur compte l'appel");
+        assert_eq!(b.core.operations(), 1, "le faux cœur compte l'appel");
         assert!(
-            verrouiller(&b.coeur.etat)
-                .derniere_operation
+            acquire_lock(&b.core.state)
+                .last_operation
                 .contains("reset"),
             "l'opération relayée est reset"
         );
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // A-04 : un chemin inconnu rend `404` avec un corps `ietf-restconf:errors` au type `yang-data`.
+    // A-04: an unknown path returns `404` with a body `ietf-restconf:errors` of type `yang-data`.
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_chemin_inconnu_404_corps_d_erreur() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        for chemin in [
+    async fn restconf_unknown_path_404_error_body() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        for path in [
             "/inconnu",
             "/restconf/inconnu",
             "/restconf/operations/ex:absente",
         ] {
-            let r = requete(
+            let r = send_request(
                 &b,
                 port,
                 "GET",
-                chemin,
-                identifiants(),
-                &[ACCEPTE_JSON],
+                path,
+                identifiers(),
+                &[ACCEPTED_JSON],
                 &[],
             )
             .await;
-            let r = if chemin.ends_with("absente") {
-                requete(
+            let r = if path.ends_with("absente") {
+                send_request(
                     &b,
                     port,
                     "POST",
-                    chemin,
-                    identifiants(),
-                    &[ACCEPTE_JSON],
+                    path,
+                    identifiers(),
+                    &[ACCEPTED_JSON],
                     &[],
                 )
                 .await
             } else {
                 r
             };
-            assert_eq!(r.statut, 404, "{chemin} : {}", r.corps);
+            assert_eq!(r.status, 404, "{path} : {}", r.body);
             assert!(
-                est_erreur_restconf(&r),
-                "corps d'erreur RESTCONF pour {chemin} : {}",
-                r.corps
+                is_restconf_error(&r),
+                "corps d'erreur RESTCONF pour {path} : {}",
+                r.body
             );
         }
-        assert_eq!(b.coeur.operations(), 0, "rien n'est exécuté");
-        serveur.arreter().await;
+        assert_eq!(b.core.operations(), 0, "rien n'est exécuté");
+        server.stop().await;
     }
 
-    // A-05 : une méthode non permise rend `405`, `Allow` et le corps d'erreur RESTCONF.
+    // A-05: a method not allowed returns `405`, `Allow` and the RESTCONF error body.
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_methode_non_permise_405() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let patch = requete(
+    async fn restconf_method_not_permitted_405() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let patch = send_request(
             &b,
             port,
             "PATCH",
             "/restconf/operations/ex:reset",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(patch.statut, 405, "PATCH sur /operations : {}", patch.corps);
-        let permis = patch.en_tete("allow").expect("en-tête Allow sur un 405");
+        assert_eq!(patch.status, 405, "PATCH sur /operations : {}", patch.body);
+        let permitted = patch.in_header("allow").expect("en-tête Allow sur un 405");
         assert!(
-            permis.contains("POST") && !permis.contains("PATCH"),
-            "Allow : {permis}"
+            permitted.contains("POST") && !permitted.contains("PATCH"),
+            "Allow : {permitted}"
         );
         assert!(
-            est_erreur_restconf(&patch),
+            is_restconf_error(&patch),
             "corps d'erreur RESTCONF : {}",
-            patch.corps
+            patch.body
         );
-        let trace = requete(
+        let trace = send_request(
             &b,
             port,
             "TRACE",
             "/restconf/data",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(trace.statut, 405, "TRACE : {}", trace.corps);
-        let permis = trace.en_tete("allow").expect("en-tête Allow sur un 405");
+        assert_eq!(trace.status, 405, "TRACE : {}", trace.body);
+        let permitted = trace.in_header("allow").expect("en-tête Allow sur un 405");
         assert!(
-            permis.contains("GET") && !permis.contains("TRACE"),
-            "Allow : {permis}"
+            permitted.contains("GET") && !permitted.contains("TRACE"),
+            "Allow : {permitted}"
         );
         assert!(
-            est_erreur_restconf(&trace),
+            is_restconf_error(&trace),
             "corps d'erreur RESTCONF : {}",
-            trace.corps
+            trace.body
         );
-        assert_eq!(b.coeur.operations(), 0, "rien n'est exécuté");
-        serveur.arreter().await;
+        assert_eq!(b.core.operations(), 0, "rien n'est exécuté");
+        server.stop().await;
     }
 
-    // A-06 : sans authentification `401` (avec `WWW-Authenticate`) pour data, operations et
-    // restconf-state ; `host-meta` reste accessible ; le cœur n'est jamais appelé.
+    // A-06: without authentication `401` (with `WWW-Authenticate`) for data, operations and
+    // restconf-state; `host-meta` remains accessible; the core is never called.
     // exigence: RFC8040-2.5-MUST-1, RFC8040-12-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_authentification_sauf_host_meta() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let protegees = [
+    async fn restconf_authentication_except_host_meta() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let protected_items = [
             ("GET", "/restconf/data"),
             ("GET", "/restconf/operations"),
             ("POST", "/restconf/operations/ex:reset"),
@@ -1116,359 +1116,359 @@ module ex {
                 "/restconf/data/ietf-restconf-monitoring:restconf-state",
             ),
         ];
-        for (methode, chemin) in protegees {
-            let r = requete(&b, port, methode, chemin, None, &[ACCEPTE_JSON], &[]).await;
+        for (method, path) in protected_items {
+            let r = send_request(&b, port, method, path, None, &[ACCEPTED_JSON], &[]).await;
             assert_eq!(
-                r.statut, 401,
-                "{methode} {chemin} sans authentification : {}",
-                r.corps
+                r.status, 401,
+                "{method} {path} sans authentification : {}",
+                r.body
             );
             assert!(
-                r.en_tete("www-authenticate")
+                r.in_header("www-authenticate")
                     .is_some_and(|v| v.to_lowercase().contains("basic")),
-                "{chemin} : WWW-Authenticate"
+                "{path} : WWW-Authenticate"
             );
-            let faux = requete(
+            let bogus = send_request(
                 &b,
                 port,
-                methode,
-                chemin,
-                Some((UTILISATEUR, "mauvais")),
-                &[ACCEPTE_JSON],
+                method,
+                path,
+                Some((USER, "mauvais")),
+                &[ACCEPTED_JSON],
                 &[],
             )
             .await;
             assert_eq!(
-                faux.statut, 401,
-                "{methode} {chemin} avec un mauvais mot de passe"
+                bogus.status, 401,
+                "{method} {path} avec un mauvais mot de passe"
             );
-            let inconnu = requete(
+            let unknown = send_request(
                 &b,
                 port,
-                methode,
-                chemin,
-                Some(("inconnu", MOT_DE_PASSE)),
-                &[ACCEPTE_JSON],
+                method,
+                path,
+                Some(("inconnu", PASSWORD)),
+                &[ACCEPTED_JSON],
                 &[],
             )
             .await;
             assert_eq!(
-                inconnu.statut, 401,
-                "{methode} {chemin} avec un utilisateur inconnu"
+                unknown.status, 401,
+                "{method} {path} avec un utilisateur inconnu"
             );
         }
         assert_eq!(
-            b.coeur.lectures_config(),
+            b.core.reads_config(),
             0,
             "aucune lecture sans authentification"
         );
         assert_eq!(
-            b.coeur.operations(),
+            b.core.operations(),
             0,
             "aucune opération sans authentification"
         );
-        let ouvert = requete(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
-        assert_eq!(ouvert.statut, 200, "host-meta sans authentification");
-        let bon = requete(
+        let is_open = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
+        assert_eq!(is_open.status, 200, "host-meta sans authentification");
+        let good = send_request(
             &b,
             port,
             "GET",
             "/restconf/data",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(bon.statut, 200, "avec authentification : {}", bon.corps);
-        serveur.arreter().await;
+        assert_eq!(good.status, 200, "avec authentification : {}", good.body);
+        server.stop().await;
     }
 
-    // A-07 : des octets HTTP en clair envoyés au port HTTPS ne ramènent aucune donnée.
+    // A-07: plain HTTP bytes sent to the HTTPS port return no data.
     // exigence: RFC8040-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_http_en_clair_refuse() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let mut flux = TcpStream::connect(("127.0.0.1", port))
+    async fn restconf_plain_http_refused() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let mut flow = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connexion TCP");
-        let demande = "GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n\
+        let request = "GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n\
                        GET /restconf/data HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic YWxpY2U6eA==\r\n\r\n";
-        let _ = flux.write_all(demande.as_bytes()).await;
-        let mut recu = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(5), flux.read_to_end(&mut recu)).await;
-        let texte = String::from_utf8_lossy(&recu).to_lowercase();
-        for interdit in ["http/1", "xrd", "restconf", "link", NOM_HOTE] {
+        let _ = flow.write_all(request.as_bytes()).await;
+        let mut received = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), flow.read_to_end(&mut received)).await;
+        let text = String::from_utf8_lossy(&received).to_lowercase();
+        for interdit in ["http/1", "xrd", "restconf", "link", HOST_NAME] {
             assert!(
-                !texte.contains(interdit),
-                "aucune donnée en clair ne revient ({interdit}) : {texte}"
+                !text.contains(interdit),
+                "aucune donnée en clair ne revient ({interdit}) : {text}"
             );
         }
-        assert_eq!(b.coeur.lectures_config(), 0, "le cœur n'est pas appelé");
-        // La porte continue de servir en TLS.
-        let r = requete(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
-        assert_eq!(r.statut, 200, "la porte HTTPS reste en service");
-        serveur.arreter().await;
+        assert_eq!(b.core.reads_config(), 0, "le cœur n'est pas appelé");
+        // The gate continues to serve over TLS.
+        let r = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
+        assert_eq!(r.status, 200, "la porte HTTPS reste en service");
+        server.stop().await;
     }
 
-    // A-08 : un paramètre inconnu rend `400` (décision de `requete::analyser`), sans lecture du cœur.
+    // A-08: an unknown parameter returns `400` (decision of `request::parse`), without reading the core.
     // exigence: RFC8040-4.8-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_parametre_inconnu_400() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let r = requete(
+    async fn restconf_unknown_parameter_400() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let r = send_request(
             &b,
             port,
             "GET",
             "/restconf/data?foo=1",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(r.statut, 400, "paramètre inconnu : {}", r.corps);
+        assert_eq!(r.status, 400, "paramètre inconnu : {}", r.body);
         assert!(
-            est_erreur_restconf(&r),
+            is_restconf_error(&r),
             "corps d'erreur RESTCONF : {}",
-            r.corps
+            r.body
         );
         assert_eq!(
-            b.coeur.lectures_config(),
+            b.core.reads_config(),
             0,
             "la requête n'est pas relayée au cœur"
         );
-        let bonne = requete(
+        let correct = send_request(
             &b,
             port,
             "GET",
             "/restconf/data?depth=1",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(bonne.statut, 200, "paramètre connu : {}", bonne.corps);
-        serveur.arreter().await;
+        assert_eq!(correct.status, 200, "paramètre connu : {}", correct.body);
+        server.stop().await;
     }
 
-    // A-09 : la racine, `yang-library-version` et `restconf-state` sont relayés à `decouverte::traiter`
-    // (le cœur ne lit aucune donnée pour eux).
+    // A-09: the root, `yang-library-version` and `restconf-state` are relayed to `discovery::process`
+    // (the core reads no data for them).
     // exigence: RFC8040-3.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_decouverte_relayee() {
-        let b = banc();
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let racine = requete(
+    async fn restconf_discovery_relayed() {
+        let b = bench();
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let root = send_request(
             &b,
             port,
             "GET",
             "/restconf",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(racine.statut, 200, "GET racine : {}", racine.corps);
-        for attendu in [
+        assert_eq!(root.status, 200, "GET racine : {}", root.body);
+        for expected in [
             "ietf-restconf:restconf",
             "data",
             "operations",
             "yang-library-version",
         ] {
             assert!(
-                racine.corps.contains(attendu),
-                "la racine annonce {attendu} : {}",
-                racine.corps
+                root.body.contains(expected),
+                "la racine annonce {expected} : {}",
+                root.body
             );
         }
-        let version = requete(
+        let version = send_request(
             &b,
             port,
             "GET",
             "/restconf/yang-library-version",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
         assert_eq!(
-            version.statut, 200,
+            version.status, 200,
             "yang-library-version : {}",
-            version.corps
+            version.body
         );
         assert!(
-            version.corps.contains("2019-01-04"),
+            version.body.contains("2019-01-04"),
             "version de la YANG library : {}",
-            version.corps
+            version.body
         );
-        let etat = requete(
+        let state = send_request(
             &b,
             port,
             "GET",
             "/restconf/data/ietf-restconf-monitoring:restconf-state",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
-        assert_eq!(etat.statut, 200, "restconf-state : {}", etat.corps);
+        assert_eq!(state.status, 200, "restconf-state : {}", state.body);
         assert!(
-            etat.corps
+            state.body
                 .contains("urn:ietf:params:restconf:capability:depth:1.0"),
             "capacités annoncées : {}",
-            etat.corps
+            state.body
         );
         assert_eq!(
-            b.coeur.lectures_config(),
+            b.core.reads_config(),
             0,
             "la découverte ne passe pas par donnees"
         );
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // A-10 : un corps plus grand que la limite rend `413` et rien n'est relayé ; la porte reste en service.
-    // La limite est abaissée à 4 Kio pour ne pas envoyer 16 Mio (valeur par défaut du contrat).
+    // A-10: a body larger than the limit returns `413` and nothing is relayed; the gate stays in service.
+    // The limit is lowered to 4 KiB so as not to send 16 MiB (contract default value).
     // exigence: BRIEF-TEST-7
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restconf_corps_trop_gros_413() {
-        let limites = LimitesPortes {
-            taille_message_max: 4096,
-            ..LimitesPortes::default()
+    async fn restconf_body_too_large_413() {
+        let limits = ListenerLimits {
+            message_max_size: 4096,
+            ..ListenerLimits::default()
         };
-        let b = banc_avec_limites(limites);
-        let serveur = https(&b).await;
-        let port = serveur.adresse_locale().port();
-        let gros = format!(
+        let b = bench_with_limits(limits);
+        let server = https(&b).await;
+        let port = server.local_address().port();
+        let bulk = format!(
             "{{\"ex:systeme\":{{\"nom-hote\":\"{}\"}}}}",
             "x".repeat(8000)
         );
-        let types = [("Content-Type", "application/yang-data+json"), ACCEPTE_JSON];
-        let ecriture = requete(
+        let types = [("Content-Type", "application/yang-data+json"), ACCEPTED_JSON];
+        let writing = send_request(
             &b,
             port,
             "PUT",
             "/restconf/data/ex:systeme",
-            identifiants(),
+            identifiers(),
             &types,
-            gros.as_bytes(),
+            bulk.as_bytes(),
         )
         .await;
         assert_eq!(
-            ecriture.statut, 413,
+            writing.status, 413,
             "corps trop gros sur data : {}",
-            ecriture.corps
+            writing.body
         );
-        let operation = requete(
+        let operation = send_request(
             &b,
             port,
             "POST",
             "/restconf/operations/ex:reset",
-            identifiants(),
+            identifiers(),
             &types,
-            gros.as_bytes(),
+            bulk.as_bytes(),
         )
         .await;
         assert_eq!(
-            operation.statut, 413,
+            operation.status, 413,
             "corps trop gros sur operations : {}",
-            operation.corps
+            operation.body
         );
-        assert_eq!(b.coeur.plans(), 0, "aucune écriture relayée");
-        assert_eq!(b.coeur.operations(), 0, "aucune opération relayée");
-        let apres = requete(
+        assert_eq!(b.core.plans(), 0, "aucune écriture relayée");
+        assert_eq!(b.core.operations(), 0, "aucune opération relayée");
+        let after = send_request(
             &b,
             port,
             "GET",
             "/restconf/data",
-            identifiants(),
-            &[ACCEPTE_JSON],
+            identifiers(),
+            &[ACCEPTED_JSON],
             &[],
         )
         .await;
         assert_eq!(
-            apres.statut, 200,
+            after.status, 200,
             "la porte reste en service : {}",
-            apres.corps
+            after.body
         );
-        serveur.arreter().await;
+        server.stop().await;
     }
 
     // ---------------------------------------------------------------------------------------
-    // Serveur NETCONF
+    // NETCONF server
     // ---------------------------------------------------------------------------------------
 
-    // N-01 : une session SSH sur le sous-système `netconf` : `hello`, puis `get-config` relayé aux
-    // opérations (le faux cœur est lu avec l'identité et le numéro de session).
+    // N-01 : an SSH session on the subsystem `netconf` : `hello`, then `get-config` relayed to the
+    // operations (the fake core is read with the identity and the session number).
     // exigence: RFC6241-2.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_get_config_relaye() {
-        let b = banc();
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
+    async fn netconf_get_config_relays() {
+        let b = bench();
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
         let mut session = netconf_ok(port).await;
         assert_ne!(session.id_session(), 0, "le serveur donne un session-id");
         let r = session
             .get_config(DatastoreClient::Running, None)
             .await
             .expect("get-config");
-        assert!(r.ok, "get-config réussit : {}", r.brut);
+        assert!(r.ok, "get-config réussit : {}", r.raw);
         assert!(
-            r.brut.contains(NOM_HOTE),
+            r.raw.contains(HOST_NAME),
             "la donnée du faux cœur est servie : {}",
-            r.brut
+            r.raw
         );
-        assert!(b.coeur.lectures_config() >= 1, "le faux cœur est appelé");
-        let vue = verrouiller(&b.coeur.etat).derniere_lecture.clone();
-        let (datastore, _cible, nom, porte, id) = vue.expect("une lecture notée");
+        assert!(b.core.reads_config() >= 1, "le faux cœur est appelé");
+        let view = acquire_lock(&b.core.state).last_read.clone();
+        let (datastore, _target, name, listener, id) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
-        assert_eq!((nom.as_str(), porte), (UTILISATEUR, Porte::Netconf));
+        assert_eq!((name.as_str(), listener), (USER, Listener::Netconf));
         assert_eq!(
             id,
             Some(session.id_session()),
             "l'identité porte le numéro de session"
         );
         let _ = session.close_session().await;
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // N-02 : le `hello` annonce `base:1.1`, `:candidate` et `:confirmed-commit:1.1` (écart voulu,
-    // décision J4-netconf-capacites) et toute la liste du contrat, sans `:url` ni `:startup`.
+    // N-02 : the `hello` advertises `base:1.1`, `:candidate` and `:confirmed-commit:1.1` (intended deviation,
+    // decision J4-netconf-capacites) and the whole contract list, without `:url` or `:startup`.
     // exigence: RFC6241-8.1-MUST-2, NSO-NB-NCCAPA-02
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_hello_candidate_et_confirmed_commit() {
-        let b = banc();
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
+    async fn netconf_hello_candidate_and_confirmed_commit() {
+        let b = bench();
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
         let session = netconf_ok(port).await;
-        let annoncees = session.capacites_serveur().to_vec();
-        for attendue in [
+        let announced_items = session.capabilities_server().to_vec();
+        for expected_value in [
             "urn:ietf:params:netconf:base:1.1",
             "urn:ietf:params:netconf:capability:candidate:1.0",
             "urn:ietf:params:netconf:capability:confirmed-commit:1.1",
         ] {
             assert!(
-                annoncees.iter().any(|c| c == attendue),
-                "{attendue} annoncée : {annoncees:?}"
+                announced_items.iter().any(|c| c == expected_value),
+                "{expected_value} annoncée : {announced_items:?}"
             );
         }
-        for contrat in capacites_annoncees("0") {
+        for contrat in capabilities_announced("0") {
             if contrat.contains("yang-library") {
                 continue;
             }
             assert!(
-                annoncees.contains(&contrat),
+                announced_items.contains(&contrat),
                 "capacité du contrat absente : {contrat}"
             );
         }
         assert!(
-            annoncees.iter().any(|c| c.starts_with(
+            announced_items.iter().any(|c| c.starts_with(
                 "urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-04&content-id="
             )),
-            "YANG library annoncée : {annoncees:?}"
+            "YANG library annoncée : {announced_items:?}"
         );
         assert_eq!(
             session.version_base(),
@@ -1477,260 +1477,260 @@ module ex {
         );
         for interdite in [":url", ":startup", ":notification", ":interleave"] {
             assert!(
-                !annoncees
+                !announced_items
                     .iter()
                     .any(|c| c.contains(&format!("capability{interdite}"))),
-                "{interdite} n'est pas annoncée en J4 : {annoncees:?}"
+                "{interdite} n'est pas annoncée en J4 : {announced_items:?}"
             );
         }
         assert_eq!(
-            annoncees.len(),
-            capacites_annoncees("0").len(),
-            "ni ajout ni retrait : {annoncees:?}"
+            announced_items.len(),
+            capabilities_announced("0").len(),
+            "ni ajout ni retrait : {announced_items:?}"
         );
         let _ = session.close_session().await;
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // N-03 : un utilisateur inconnu est refusé par SSH, sans aucun échange NETCONF ni session ouverte.
+    // N-03 : an unknown user is rejected by SSH, without any NETCONF exchange or open session.
     // exigence: RFC6242-6-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_utilisateur_inconnu_refuse() {
-        let b = banc();
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
-        let inconnu = netconf(port, "inconnu", MOT_DE_PASSE).await;
+    async fn netconf_unknown_user_refused() {
+        let b = bench();
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
+        let unknown = netconf(port, "inconnu", PASSWORD).await;
         assert!(
-            matches!(inconnu, Err(ErreurClient::Authentification { .. })),
+            matches!(unknown, Err(ClientError::Authentication { .. })),
             "utilisateur inconnu refusé à l'authentification"
         );
-        let faux = netconf(port, UTILISATEUR, "mauvais").await;
+        let bogus = netconf(port, USER, "mauvais").await;
         assert!(
-            matches!(faux, Err(ErreurClient::Authentification { .. })),
+            matches!(bogus, Err(ClientError::Authentication { .. })),
             "mauvais mot de passe refusé à l'authentification"
         );
         assert_eq!(
-            b.contexte.sessions.nombre(),
+            b.context.sessions.count(),
             0,
             "aucune session n'est ouverte"
         );
-        assert_eq!(b.coeur.lectures_config(), 0, "aucun échange avec le cœur");
-        // Le serveur sert toujours un utilisateur connu.
+        assert_eq!(b.core.reads_config(), 0, "aucun échange avec le cœur");
+        // The server always serves a known user.
         let session = netconf_ok(port).await;
         let _ = session.close_session().await;
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // N-04 : `shell` et `exec` sont refusés sur le port NETCONF.
+    // N-04 : `shell` and `exec` are rejected on the NETCONF port.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_shell_et_exec_refuses() {
-        let b = banc();
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
-        let poignee = connexion_ssh(port, UTILISATEUR, MOT_DE_PASSE)
+    async fn netconf_shell_and_exec_refused() {
+        let b = bench();
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
+        let handle = ssh_connection(port, USER, PASSWORD)
             .await
             .expect("connexion SSH authentifiée");
-        let mut canal = poignee
+        let mut channel = handle
             .channel_open_session()
             .await
             .expect("canal de session");
-        canal.request_shell(true).await.expect("demande de shell");
+        channel.request_shell(true).await.expect("demande de shell");
         assert!(
-            demande_refusee(&mut canal).await,
+            request_denied(&mut channel).await,
             "shell refusé sur le port NETCONF"
         );
-        let mut canal = poignee
+        let mut channel = handle
             .channel_open_session()
             .await
             .expect("canal de session");
-        canal
+        channel
             .exec(true, "show version")
             .await
             .expect("demande d'exec");
         assert!(
-            demande_refusee(&mut canal).await,
+            request_denied(&mut channel).await,
             "exec refusé sur le port NETCONF"
         );
-        assert_eq!(b.coeur.operations(), 0, "rien n'a été exécuté");
-        let _ = poignee
+        assert_eq!(b.core.operations(), 0, "rien n'a été exécuté");
+        let _ = handle
             .disconnect(Disconnect::ByApplication, "fin du test", "fr")
             .await;
-        serveur.arreter().await;
+        server.stop().await;
     }
 
-    // N-05 : à la fin d'une session (close-session, puis coupure brutale) les verrous du faux cœur
-    // sont libérés et la session sort du registre.
+    // N-05 : at the end of a session (close-session, then abrupt disconnect) the locks of the fake core
+    // are released and the session leaves the registry.
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_fin_de_session_libere_les_ressources() {
-        let b = banc();
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
+    async fn netconf_session_end_releases_resources() {
+        let b = bench();
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
 
         let mut session = netconf_ok(port).await;
         let id = session.id_session();
-        let verrou = session.lock(DatastoreClient::Running).await.expect("lock");
-        assert!(verrou.ok, "lock accepté : {}", verrou.brut);
+        let lock = session.lock(DatastoreClient::Running).await.expect("lock");
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
         assert_eq!(
-            b.coeur.verrous(),
+            b.core.locks(),
             vec![(id, Datastore::Running)],
             "le verrou est tenu par la session"
         );
-        let fin = session.close_session().await.expect("close-session");
-        assert!(fin.ok, "close-session accepté : {}", fin.brut);
-        attendre("verrou libéré après close-session", || {
-            b.coeur.verrous().is_empty()
+        let end = session.close_session().await.expect("close-session");
+        assert!(end.ok, "close-session accepté : {}", end.raw);
+        wait("verrou libéré après close-session", || {
+            b.core.locks().is_empty()
         })
         .await;
-        attendre("session_terminee après close-session", || {
-            b.coeur.terminees().contains(&id)
+        wait("session_terminee après close-session", || {
+            b.core.terminated_items().contains(&id)
         })
         .await;
-        attendre("registre vide après close-session", || {
-            b.contexte.sessions.nombre() == 0
+        wait("registre vide après close-session", || {
+            b.context.sessions.count() == 0
         })
         .await;
 
-        // Coupure sans close-session : la connexion est simplement abandonnée.
-        let mut coupee = netconf_ok(port).await;
-        let id2 = coupee.id_session();
+        // Disconnect without close-session: the connection is simply dropped.
+        let mut cut_entry = netconf_ok(port).await;
+        let id2 = cut_entry.id_session();
         assert_ne!(id, id2, "numéro de session jamais réutilisé tant qu'il vit");
-        let verrou = coupee.lock(DatastoreClient::Running).await.expect("lock");
-        assert!(verrou.ok, "lock accepté : {}", verrou.brut);
-        assert_eq!(b.coeur.verrous(), vec![(id2, Datastore::Running)]);
-        drop(coupee);
-        attendre("verrou libéré après coupure", || {
-            b.coeur.verrous().is_empty()
+        let lock = cut_entry.lock(DatastoreClient::Running).await.expect("lock");
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
+        assert_eq!(b.core.locks(), vec![(id2, Datastore::Running)]);
+        drop(cut_entry);
+        wait("verrou libéré après coupure", || {
+            b.core.locks().is_empty()
         })
         .await;
-        attendre("session_terminee après coupure", || {
-            b.coeur.terminees().contains(&id2)
+        wait("session_terminee après coupure", || {
+            b.core.terminated_items().contains(&id2)
         })
         .await;
-        attendre("registre vide après coupure", || {
-            b.contexte.sessions.nombre() == 0
+        wait("registre vide après coupure", || {
+            b.context.sessions.count() == 0
         })
         .await;
-        serveur.arreter().await;
+        server.stop().await;
     }
 
     // ---------------------------------------------------------------------------------------
     // CLI interactive
     // ---------------------------------------------------------------------------------------
 
-    // L-01 : l'invite du mode opérationnel s'affiche ; `show configuration` est relayé au faux cœur.
-    // La grammaire du contrat (§ 6) dit `show configuration` : c'est elle qui est employée.
+    // L-01 : the operational mode prompt is displayed; `show configuration` is relayed to the fake core.
+    // The grammar of the contract (§ 6) says `show configuration`: that is the one which is used.
     // exigence: NSO-CLI-MODE-02
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cli_invite_et_show_relayes() {
-        let b = banc();
-        let serveur = cli_demarree(&b).await;
-        let port = serveur.adresse_locale().port();
+    async fn cli_prompt_and_show_relayed() {
+        let b = bench();
+        let server = cli_started(&b).await;
+        let port = server.local_address().port();
         let mut t = terminal(port).await.expect("session CLI");
-        t.lire_jusqu_a("nos# ")
+        t.read_until("nos# ")
             .await
             .expect("invite du mode opérationnel");
         assert!(
-            !t.recu.contains("nos(config)#"),
+            !t.received.contains("nos(config)#"),
             "la CLI démarre en mode opérationnel : {}",
-            t.recu
+            t.received
         );
-        t.envoyer("show configuration\r").await;
-        t.lire_jusqu_a(NOM_HOTE)
+        t.send("show configuration\r").await;
+        t.read_until(HOST_NAME)
             .await
             .expect("la donnée du faux cœur est affichée");
-        assert!(b.coeur.lectures_config() >= 1, "le faux cœur est appelé");
-        let vue = verrouiller(&b.coeur.etat).derniere_lecture.clone();
-        let (datastore, _cible, nom, porte, session) = vue.expect("une lecture notée");
+        assert!(b.core.reads_config() >= 1, "le faux cœur est appelé");
+        let view = acquire_lock(&b.core.state).last_read.clone();
+        let (datastore, _target, name, listener, session) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
-        assert_eq!((nom.as_str(), porte), (UTILISATEUR, Porte::Cli));
+        assert_eq!((name.as_str(), listener), (USER, Listener::Cli));
         assert!(
             session.is_some_and(|s| s != 0),
             "la CLI a un numéro de session"
         );
-        t.fermer().await;
-        serveur.arreter().await;
+        t.close().await;
+        server.stop().await;
     }
 
-    // L-02 : un utilisateur inconnu est refusé par SSH, sans invite ni session.
+    // L-02 : an unknown user is rejected by SSH, without prompt or session.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cli_utilisateur_inconnu_refuse() {
-        let b = banc();
-        let serveur = cli_demarree(&b).await;
-        let port = serveur.adresse_locale().port();
-        let refus = connexion_ssh(port, "inconnu", MOT_DE_PASSE).await;
-        assert!(refus.is_err(), "utilisateur inconnu refusé");
-        let refus = connexion_ssh(port, UTILISATEUR, "mauvais").await;
-        assert!(refus.is_err(), "mauvais mot de passe refusé");
-        assert_eq!(b.contexte.sessions.nombre(), 0, "aucune session ouverte");
-        assert_eq!(b.coeur.lectures_config(), 0, "aucun appel du cœur");
+    async fn cli_unknown_user_refused() {
+        let b = bench();
+        let server = cli_started(&b).await;
+        let port = server.local_address().port();
+        let denial = ssh_connection(port, "inconnu", PASSWORD).await;
+        assert!(denial.is_err(), "utilisateur inconnu refusé");
+        let denial = ssh_connection(port, USER, "mauvais").await;
+        assert!(denial.is_err(), "mauvais mot de passe refusé");
+        assert_eq!(b.context.sessions.count(), 0, "aucune session ouverte");
+        assert_eq!(b.core.reads_config(), 0, "aucun appel du cœur");
         let mut t = terminal(port)
             .await
             .expect("un utilisateur connu est servi");
-        t.lire_jusqu_a("nos# ")
+        t.read_until("nos# ")
             .await
             .expect("invite pour un utilisateur connu");
-        t.fermer().await;
-        serveur.arreter().await;
+        t.close().await;
+        server.stop().await;
     }
 
-    // L-03 : `exit` ferme la session proprement : le client voit la fin du canal, le registre et le
-    // faux cœur sont avertis.
+    // L-03 : `exit` closes the session cleanly: the client sees the end of the channel, the registry and the
+    // fake core are notified.
     // exigence: NSO-CLI-MODE-08
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cli_exit_ferme_proprement() {
-        let b = banc();
-        let serveur = cli_demarree(&b).await;
-        let port = serveur.adresse_locale().port();
+    async fn cli_exit_closed_cleanly() {
+        let b = bench();
+        let server = cli_started(&b).await;
+        let port = server.local_address().port();
         let mut t = terminal(port).await.expect("session CLI");
-        t.lire_jusqu_a("nos# ").await.expect("invite");
-        let ouvertes = b.contexte.sessions.lister();
-        assert_eq!(ouvertes.len(), 1, "une session ouverte");
-        let id = ouvertes[0].id;
-        t.envoyer("exit\r").await;
-        assert!(t.attendre_fin().await, "le canal est fermé après exit");
-        attendre("session_terminee après exit", || {
-            b.coeur.terminees().contains(&id)
+        t.read_until("nos# ").await.expect("invite");
+        let opened_items = b.context.sessions.list_entries();
+        assert_eq!(opened_items.len(), 1, "une session ouverte");
+        let id = opened_items[0].id;
+        t.send("exit\r").await;
+        assert!(t.wait_end().await, "le canal est fermé après exit");
+        wait("session_terminee après exit", || {
+            b.core.terminated_items().contains(&id)
         })
         .await;
-        attendre("registre vide après exit", || {
-            b.contexte.sessions.nombre() == 0
+        wait("registre vide après exit", || {
+            b.context.sessions.count() == 0
         })
         .await;
-        t.fermer().await;
-        serveur.arreter().await;
+        t.close().await;
+        server.stop().await;
     }
 
-    // L-04 : NETCONF et CLI démarrés ensemble avec la même configuration SSH (même clé d'hôte, mêmes
-    // algorithmes), une session de chacun en même temps, sans interférence.
+    // L-04 : NETCONF and CLI started together with the same SSH configuration (same host key, same
+    // algorithms), one session of each at the same time, without interference.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn netconf_et_cli_meme_configuration_ssh() {
-        let b = banc();
-        let modele = b.config_ssh(0);
-        let serveur_netconf = nos_north::netconf_serveur::demarrer(&modele, b.contexte.clone())
+    async fn netconf_and_cli_same_ssh_configuration() {
+        let b = bench();
+        let model = b.config_ssh(0);
+        let server_netconf = nos_north::netconf_server::start(&model, b.context.clone())
             .await
             .expect("porte NETCONF");
-        let serveur_cli = nos_north::cli_interactive::demarrer(&modele, b.contexte.clone())
+        let server_cli = nos_north::cli_interactive::start(&model, b.context.clone())
             .await
             .expect("porte CLI");
         let (port_netconf, port_cli) = (
-            serveur_netconf.adresse_locale().port(),
-            serveur_cli.adresse_locale().port(),
+            server_netconf.local_address().port(),
+            server_cli.local_address().port(),
         );
         assert_ne!(port_netconf, port_cli, "deux ports distincts");
 
         let mut netconf = netconf_ok(port_netconf).await;
         let mut t = terminal(port_cli).await.expect("session CLI");
-        t.lire_jusqu_a("nos# ").await.expect("invite");
+        t.read_until("nos# ").await.expect("invite");
         assert_eq!(
-            b.contexte.sessions.nombre(),
+            b.context.sessions.count(),
             2,
             "deux sessions en même temps"
         );
-        let ids: Vec<u32> = b.contexte.sessions.lister().iter().map(|i| i.id).collect();
+        let ids: Vec<u32> = b.context.sessions.list_entries().iter().map(|i| i.id).collect();
         assert_ne!(
             ids[0], ids[1],
             "numéros de session distincts (registre partagé)"
@@ -1741,52 +1741,52 @@ module ex {
             .await
             .expect("get-config");
         assert!(
-            r.ok && r.brut.contains(NOM_HOTE),
+            r.ok && r.raw.contains(HOST_NAME),
             "NETCONF répond : {}",
-            r.brut
+            r.raw
         );
-        t.envoyer("show configuration\r").await;
-        t.lire_jusqu_a(NOM_HOTE)
+        t.send("show configuration\r").await;
+        t.read_until(HOST_NAME)
             .await
             .expect("la CLI répond en même temps");
 
-        // Fermer l'une ne touche pas l'autre.
+        // Closing one does not affect the other.
         let _ = netconf.close_session().await;
-        attendre("session NETCONF retirée", || {
-            b.contexte.sessions.nombre() == 1
+        wait("session NETCONF retirée", || {
+            b.context.sessions.count() == 1
         })
         .await;
-        t.envoyer("show configuration\r").await;
-        t.lire_jusqu_a(NOM_HOTE)
+        t.send("show configuration\r").await;
+        t.read_until(HOST_NAME)
             .await
             .expect("la CLI répond encore");
-        t.fermer().await;
-        serveur_netconf.arreter().await;
-        serveur_cli.arreter().await;
+        t.close().await;
+        server_netconf.stop().await;
+        server_cli.stop().await;
     }
 
     // ---------------------------------------------------------------------------------------
-    // Cycle de vie commun
+    // Common lifecycle
     // ---------------------------------------------------------------------------------------
 
-    // S-01 : à l'arrêt, les sessions des trois portes sont fermées (verrous libérés), les écouteurs
-    // rendus, plus aucune connexion acceptée.
+    // S-01 : on shutdown, the sessions of the three listeners are closed (locks released), the listeners
+    // released, and no more connections accepted.
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn arret_propre_de_toutes_les_portes() {
-        let b = banc();
-        let portes: Portes = borne(
+    async fn stop_clean_all_listeners() {
+        let b = bench();
+        let listeners: Listeners = bound(
             "démarrage des portes",
-            demarrer_portes(&b.config_portes(0, 0, 0), b.contexte.clone()),
+            start_listeners(&b.config_listeners(0, 0, 0), b.context.clone()),
         )
         .await
         .expect("démarrage des trois portes");
         let (https_a, netconf_a, cli_a) = (
-            portes.adresse_https(),
-            portes.adresse_netconf(),
-            portes.adresse_cli(),
+            listeners.https_address(),
+            listeners.netconf_address(),
+            listeners.cli_address(),
         );
-        let ouvert = requete(
+        let is_open = send_request(
             &b,
             https_a.port(),
             "GET",
@@ -1796,33 +1796,33 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(ouvert.statut, 200, "la porte HTTPS sert avant l'arrêt");
+        assert_eq!(is_open.status, 200, "la porte HTTPS sert avant l'arrêt");
         let mut session = netconf_ok(netconf_a.port()).await;
         let id_netconf = session.id_session();
-        let verrou = session.lock(DatastoreClient::Running).await.expect("lock");
-        assert!(verrou.ok, "lock accepté : {}", verrou.brut);
+        let lock = session.lock(DatastoreClient::Running).await.expect("lock");
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
         let mut t = terminal(cli_a.port()).await.expect("session CLI");
-        t.lire_jusqu_a("nos# ").await.expect("invite");
-        assert_eq!(b.contexte.sessions.nombre(), 2);
+        t.read_until("nos# ").await.expect("invite");
+        assert_eq!(b.context.sessions.count(), 2);
         let id_cli = b
-            .contexte
+            .context
             .sessions
-            .lister()
+            .list_entries()
             .iter()
             .map(|i| i.id)
             .find(|i| *i != id_netconf)
             .expect("session de la CLI");
 
-        borne("arrêt des portes", portes.arreter()).await;
+        bound("arrêt des portes", listeners.stop()).await;
 
-        for (nom, a) in [("HTTPS", https_a), ("NETCONF", netconf_a), ("CLI", cli_a)] {
+        for (name, a) in [("HTTPS", https_a), ("NETCONF", netconf_a), ("CLI", cli_a)] {
             assert!(
                 TcpStream::connect(a).await.is_err(),
-                "plus aucune connexion acceptée sur la porte {nom}"
+                "plus aucune connexion acceptée sur la porte {name}"
             );
             assert!(
                 std::net::TcpListener::bind(a).is_ok(),
-                "l'écouteur de la porte {nom} est rendu"
+                "l'écouteur de la porte {name} est rendu"
             );
         }
         assert!(
@@ -1832,184 +1832,184 @@ module ex {
                 .is_err(),
             "la session NETCONF est fermée"
         );
-        assert!(t.attendre_fin().await, "la session CLI est fermée");
-        attendre("sessions terminées", || {
-            let fin = b.coeur.terminees();
-            fin.contains(&id_netconf) && fin.contains(&id_cli)
+        assert!(t.wait_end().await, "la session CLI est fermée");
+        wait("sessions terminées", || {
+            let end = b.core.terminated_items();
+            end.contains(&id_netconf) && end.contains(&id_cli)
         })
         .await;
-        assert!(b.coeur.verrous().is_empty(), "les verrous sont libérés");
-        attendre("registre vide", || b.contexte.sessions.nombre() == 0).await;
+        assert!(b.core.locks().is_empty(), "les verrous sont libérés");
+        wait("registre vide", || b.context.sessions.count() == 0).await;
     }
 
-    // S-02 : une porte sans son matériel de chiffrement (certificat, clé privée ou clé d'hôte absents)
-    // refuse de démarrer avec une erreur typée, sans jamais écouter en clair.
+    // S-02 : a listener without its encryption material (certificate, private key or host key missing)
+    // refuses to start, with a typed error, without ever listening in clear.
     // exigence: BRIEF-SEC-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn porte_sans_materiel_de_chiffrement_refusee() {
-        let b = banc();
-        let absent = b.dossier.fichier("absent");
+    async fn listener_without_encryption_hardware_denied() {
+        let b = bench();
+        let absent = b.folder.file("absent");
 
-        // HTTPS : certificat absent, puis clé privée absente.
-        let mut sans_certificat = b.tls.clone();
-        sans_certificat.certificat = absent.clone();
-        let mut sans_cle = b.tls.clone();
-        sans_cle.cle_privee = absent.clone();
-        for (quoi, tls) in [("certificat", sans_certificat), ("clé privée", sans_cle)] {
-            let port = port_libre();
-            let r = demarrer_https(adresse(port), &tls, b.contexte.clone()).await;
-            assert!(est_tls(&r), "HTTPS sans {quoi} : erreur Tls attendue");
+        // HTTPS: certificate missing, then private key missing.
+        let mut without_certificate = b.tls.clone();
+        without_certificate.certificate = absent.clone();
+        let mut without_key = b.tls.clone();
+        without_key.private_key = absent.clone();
+        for (what, tls) in [("certificat", without_certificate), ("clé privée", without_key)] {
+            let port = port_free();
+            let r = start_https(address(port), &tls, b.context.clone()).await;
+            assert!(is_tls(&r), "HTTPS sans {what} : erreur Tls attendue");
             assert!(
-                TcpStream::connect(adresse(port)).await.is_err(),
-                "aucun repli en clair sur HTTPS sans {quoi}"
+                TcpStream::connect(address(port)).await.is_err(),
+                "aucun repli en clair sur HTTPS sans {what}"
             );
         }
 
-        // SSH : aucune clé d'hôte, puis clé d'hôte illisible, pour NETCONF et pour la CLI.
-        let sans_cle_hote = ConfigSsh::nouvelle(adresse(port_libre()), Vec::new());
-        let cle_absente = ConfigSsh::nouvelle(
-            adresse(port_libre()),
-            vec![CleHote {
-                algorithme: "ssh-ed25519".to_owned(),
-                chemin: absent.clone(),
+        // SSH: no host key, then unreadable host key, for NETCONF and for the CLI.
+        let without_host_key = ConfigSsh::new_value(address(port_free()), Vec::new());
+        let absent_key = ConfigSsh::new_value(
+            address(port_free()),
+            vec![HostKey {
+                algorithm: "ssh-ed25519".to_owned(),
+                path: absent.clone(),
             }],
         );
-        for (quoi, config) in [
-            ("aucune clé d'hôte", sans_cle_hote),
-            ("clé d'hôte absente", cle_absente),
+        for (what, config) in [
+            ("aucune clé d'hôte", without_host_key),
+            ("clé d'hôte absente", absent_key),
         ] {
-            let r = nos_north::netconf_serveur::demarrer(&config, b.contexte.clone()).await;
-            assert!(est_tls(&r), "NETCONF avec {quoi} : erreur Tls attendue");
+            let r = nos_north::netconf_server::start(&config, b.context.clone()).await;
+            assert!(is_tls(&r), "NETCONF avec {what} : erreur Tls attendue");
             assert!(
-                TcpStream::connect(config.adresse).await.is_err(),
-                "aucune écoute sur NETCONF avec {quoi}"
+                TcpStream::connect(config.address).await.is_err(),
+                "aucune écoute sur NETCONF avec {what}"
             );
-            let r = nos_north::cli_interactive::demarrer(&config, b.contexte.clone()).await;
-            assert!(est_tls(&r), "CLI avec {quoi} : erreur Tls attendue");
+            let r = nos_north::cli_interactive::start(&config, b.context.clone()).await;
+            assert!(is_tls(&r), "CLI avec {what} : erreur Tls attendue");
             assert!(
-                TcpStream::connect(config.adresse).await.is_err(),
-                "aucune écoute sur la CLI avec {quoi}"
+                TcpStream::connect(config.address).await.is_err(),
+                "aucune écoute sur la CLI avec {what}"
             );
         }
 
-        // Démarrage groupé : la clé d'hôte de la CLI manque ; les portes déjà ouvertes sont arrêtées.
-        let (p_https, p_netconf, p_cli) = (port_libre(), port_libre(), port_libre());
-        let mut config = b.config_portes(p_https, p_netconf, p_cli);
-        config.cli = ConfigSsh::nouvelle(adresse(p_cli), Vec::new());
-        let r = demarrer_portes(&config, b.contexte.clone()).await;
+        // Grouped start: the CLI host key is missing; the listeners already open are stopped.
+        let (p_https, p_netconf, p_cli) = (port_free(), port_free(), port_free());
+        let mut config = b.config_listeners(p_https, p_netconf, p_cli);
+        config.cli = ConfigSsh::new_value(address(p_cli), Vec::new());
+        let r = start_listeners(&config, b.context.clone()).await;
         assert!(
-            est_tls(&r),
+            is_tls(&r),
             "démarrage groupé sans clé d'hôte de la CLI : erreur Tls attendue"
         );
-        for (nom, p) in [("HTTPS", p_https), ("NETCONF", p_netconf), ("CLI", p_cli)] {
+        for (name, p) in [("HTTPS", p_https), ("NETCONF", p_netconf), ("CLI", p_cli)] {
             assert!(
-                TcpStream::connect(adresse(p)).await.is_err(),
-                "la porte {nom} n'écoute pas après l'échec du démarrage groupé"
+                TcpStream::connect(address(p)).await.is_err(),
+                "la porte {name} n'écoute pas après l'échec du démarrage groupé"
             );
         }
     }
 
-    // S-03 : un port déjà pris rend une erreur typée qui nomme la porte, et les portes déjà démarrées
-    // sont arrêtées (leurs ports sont libres).
+    // S-03 : a port already taken returns a typed error that names the listener, and the listeners already started
+    // are stopped (their ports are free).
     // exigence: BRIEF-TEST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn port_deja_pris_arrete_les_autres() {
-        let b = banc();
+    async fn port_already_taken_stops_others() {
+        let b = bench();
 
-        // La CLI est la dernière porte démarrée : HTTPS et NETCONF doivent être arrêtées.
-        let occupe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
-        let p_cli = occupe.local_addr().expect("adresse du port occupé").port();
-        let (p_https, p_netconf) = (port_libre(), port_libre());
-        let r = demarrer_portes(
-            &b.config_portes(p_https, p_netconf, p_cli),
-            b.contexte.clone(),
+        // The CLI is the last listener started: HTTPS and NETCONF must be stopped.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
+        let p_cli = occupied.local_addr().expect("adresse du port occupé").port();
+        let (p_https, p_netconf) = (port_free(), port_free());
+        let r = start_listeners(
+            &b.config_listeners(p_https, p_netconf, p_cli),
+            b.context.clone(),
         )
         .await;
         match r {
-            Err(ErreurNord::Tls { raison }) => assert!(
-                raison.to_lowercase().contains("cli"),
-                "l'erreur nomme la porte CLI : {raison}"
+            Err(NorthError::Tls { reason }) => assert!(
+                reason.to_lowercase().contains("cli"),
+                "l'erreur nomme la porte CLI : {reason}"
             ),
-            Err(autre) => panic!("erreur Tls attendue pour un port pris : {autre}"),
+            Err(other) => panic!("erreur Tls attendue pour un port pris : {other}"),
             Ok(_) => panic!("le démarrage sur un port pris doit échouer"),
         }
-        for (nom, p) in [("HTTPS", p_https), ("NETCONF", p_netconf)] {
+        for (name, p) in [("HTTPS", p_https), ("NETCONF", p_netconf)] {
             assert!(
-                TcpStream::connect(adresse(p)).await.is_err(),
-                "la porte {nom} déjà démarrée est arrêtée"
+                TcpStream::connect(address(p)).await.is_err(),
+                "la porte {name} déjà démarrée est arrêtée"
             );
             assert!(
-                std::net::TcpListener::bind(adresse(p)).is_ok(),
-                "le port de la porte {nom} est rendu"
+                std::net::TcpListener::bind(address(p)).is_ok(),
+                "le port de la porte {name} est rendu"
             );
         }
-        drop(occupe);
+        drop(occupied);
 
-        // NETCONF pris : HTTPS, démarrée avant, est arrêtée ; la CLI n'est pas démarrée.
-        let occupe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
-        let p_netconf = occupe.local_addr().expect("adresse du port occupé").port();
-        let (p_https, p_cli) = (port_libre(), port_libre());
-        let r = demarrer_portes(
-            &b.config_portes(p_https, p_netconf, p_cli),
-            b.contexte.clone(),
+        // NETCONF taken: HTTPS, started before, is stopped; the CLI is not started.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
+        let p_netconf = occupied.local_addr().expect("adresse du port occupé").port();
+        let (p_https, p_cli) = (port_free(), port_free());
+        let r = start_listeners(
+            &b.config_listeners(p_https, p_netconf, p_cli),
+            b.context.clone(),
         )
         .await;
         match r {
-            Err(ErreurNord::Tls { raison }) => assert!(
-                raison.to_lowercase().contains("netconf"),
-                "l'erreur nomme la porte NETCONF : {raison}"
+            Err(NorthError::Tls { reason }) => assert!(
+                reason.to_lowercase().contains("netconf"),
+                "l'erreur nomme la porte NETCONF : {reason}"
             ),
-            Err(autre) => panic!("erreur Tls attendue pour un port pris : {autre}"),
+            Err(other) => panic!("erreur Tls attendue pour un port pris : {other}"),
             Ok(_) => panic!("le démarrage sur un port pris doit échouer"),
         }
-        for (nom, p) in [("HTTPS", p_https), ("CLI", p_cli)] {
+        for (name, p) in [("HTTPS", p_https), ("CLI", p_cli)] {
             assert!(
-                TcpStream::connect(adresse(p)).await.is_err(),
-                "la porte {nom} n'écoute pas après l'échec"
+                TcpStream::connect(address(p)).await.is_err(),
+                "la porte {name} n'écoute pas après l'échec"
             );
         }
-        drop(occupe);
+        drop(occupied);
     }
 
-    // S-04 : au-delà de la limite de sessions SSH, la connexion en trop est refusée proprement et les
-    // sessions existantes continuent ; une place libérée peut être reprise.
+    // S-04 : beyond the SSH session limit, the excess connection is refused cleanly and the existing
+    // sessions continue; a freed slot can be taken again.
     // exigence: BRIEF-TEST-7
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn limite_de_sessions_ssh() {
-        let limites = LimitesPortes {
+    async fn ssh_session_limit() {
+        let limits = ListenerLimits {
             sessions_max: 2,
-            ..LimitesPortes::default()
+            ..ListenerLimits::default()
         };
-        let b = banc_avec_limites(limites);
-        let serveur = netconf_demarre(&b).await;
-        let port = serveur.adresse_locale().port();
+        let b = bench_with_limits(limits);
+        let server = netconf_starts(&b).await;
+        let port = server.local_address().port();
 
-        let mut premiere = netconf_ok(port).await;
-        let seconde = netconf_ok(port).await;
-        assert_eq!(b.contexte.sessions.nombre(), 2, "deux sessions ouvertes");
-        let en_trop = netconf(port, UTILISATEUR, MOT_DE_PASSE).await;
-        assert!(en_trop.is_err(), "la troisième session est refusée");
+        let mut first_one = netconf_ok(port).await;
+        let second = netconf_ok(port).await;
+        assert_eq!(b.context.sessions.count(), 2, "deux sessions ouvertes");
+        let too_many = netconf(port, USER, PASSWORD).await;
+        assert!(too_many.is_err(), "la troisième session est refusée");
         assert_eq!(
-            b.contexte.sessions.nombre(),
+            b.context.sessions.count(),
             2,
             "la session en trop n'est pas comptée"
         );
-        let r = premiere
+        let r = first_one
             .get_config(DatastoreClient::Running, None)
             .await
             .expect("les sessions existantes continuent");
-        assert!(r.ok, "get-config sur une session existante : {}", r.brut);
+        assert!(r.ok, "get-config sur une session existante : {}", r.raw);
 
-        let _ = seconde.close_session().await;
-        attendre("place libérée", || b.contexte.sessions.nombre() == 1).await;
-        let reprise = netconf_ok(port).await;
+        let _ = second.close_session().await;
+        wait("place libérée", || b.context.sessions.count() == 1).await;
+        let resumption = netconf_ok(port).await;
         assert_eq!(
-            b.contexte.sessions.nombre(),
+            b.context.sessions.count(),
             2,
             "la place libérée est reprise"
         );
-        let _ = reprise.close_session().await;
-        let _ = premiere.close_session().await;
-        serveur.arreter().await;
+        let _ = resumption.close_session().await;
+        let _ = first_one.close_session().await;
+        server.stop().await;
     }
 }

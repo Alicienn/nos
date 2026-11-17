@@ -123,7 +123,7 @@ class Enum(object):
         self.string = string
         self.value = value
 
-    def _entier(self, other):
+    def _integer(self, other):
         if isinstance(other, Enum):
             return other.value
         if isinstance(other, int) and not isinstance(other, bool):
@@ -133,26 +133,26 @@ class Enum(object):
     def __eq__(self, other):
         if isinstance(other, str):
             return self.string == other
-        n = self._entier(other)
+        n = self._integer(other)
         return n is not None and n == self.value
 
     def __ne__(self, other):
         return not self.__eq__(other)
 
     def __lt__(self, other):
-        n = self._entier(other)
+        n = self._integer(other)
         return NotImplemented if n is None else self.value < n
 
     def __le__(self, other):
-        n = self._entier(other)
+        n = self._integer(other)
         return NotImplemented if n is None else self.value <= n
 
     def __gt__(self, other):
-        n = self._entier(other)
+        n = self._integer(other)
         return NotImplemented if n is None else self.value > n
 
     def __ge__(self, other):
-        n = self._entier(other)
+        n = self._integer(other)
         return NotImplemented if n is None else self.value >= n
 
     def __hash__(self):
@@ -261,7 +261,7 @@ class Node(object):
         self._backend = backend
         self._cs_node = cs_node
         self._parent = parent
-        self._name = getattr(cs_node, "nom", "")
+        self._name = getattr(cs_node, "name", "")
         self._module = _module_for(cs_node, parent)
         self._path = "/" if is_root else _child_path(parent, self._name, self._module)
         self._schema_path = "/" if is_root else _schema_child_path(parent, self._name, self._module)
@@ -325,7 +325,7 @@ class Node(object):
     def _make_child(self, cs_node, module):
         if getattr(cs_node, "type_yang", "") == "choice":
             return Choice(self._backend, cs_node, cs_node, self)
-        kind = getattr(cs_node, "genre", 0)
+        kind = getattr(cs_node, "kind", 0)
         if kind == 1:
             cls = PresenceContainer if cs_node.presence else Container
         elif kind == 2:
@@ -479,7 +479,7 @@ class Leaf(Node):
         try:
             self._maapi().set_elem2(self._th(), text, self._path)
         except _pont.ErreurPont as exc:
-            raise _pont.convertir_erreur(exc)
+            raise _pont.convert_error(exc)
 
     def exists(self):
         """Dit si la feuille existe.
@@ -507,21 +507,21 @@ class Leaf(Node):
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-04. Voir fiche `ncs.maagic`, methode `NonEmptyLeaf.get_value_object`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Leaf.get_value_object")
+        raise _pont.unsupported("ncs.maagic.Leaf.get_value_object")
 
     def set_cache(self, value):
         """Fixe la valeur en cache.
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-04. Voir fiche `ncs.maagic`, methode `NonEmptyLeaf.set_cache`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Leaf.set_cache")
+        raise _pont.unsupported("ncs.maagic.Leaf.set_cache")
 
     def update_cache(self, force=False):
         """Rafraichit la valeur en cache.
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-04. Voir fiche `ncs.maagic`, methode `NonEmptyLeaf.update_cache`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Leaf.update_cache")
+        raise _pont.unsupported("ncs.maagic.Leaf.update_cache")
 
 
 class LeafList(Node):
@@ -624,7 +624,7 @@ class List(Node):
         Statut : J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-10. Voir fiche `ncs.maagic`, methode `List.filter`.
         """
         if xpath_expr is not None or secondary_index is not None:
-            raise _pont.non_pris_en_charge("ncs.maagic.List.filter XPath")
+            raise _pont.unsupported("ncs.maagic.List.filter XPath")
         return (self._element(values) for values in _iter_list_keys(self))
 
     def keys(self, xpath_expr=None, secondary_index=None):
@@ -633,7 +633,7 @@ class List(Node):
         Statut : J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-10. Voir fiche `ncs.maagic`, methode `List.keys`.
         """
         if xpath_expr is not None or secondary_index is not None:
-            raise _pont.non_pris_en_charge("ncs.maagic.List.keys XPath")
+            raise _pont.unsupported("ncs.maagic.List.keys XPath")
         return [values[0] if len(values) == 1 else tuple(values) for values in _list_keys(self)]
 
     def move(self, key, where, to=None):
@@ -641,7 +641,7 @@ class List(Node):
 
         Statut : J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-11. Voir fiche `ncs.maagic`, methode `List.move`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.List.move")
+        raise _pont.unsupported("ncs.maagic.List.move")
 
     def __getitem__(self, key):
         """Rend l'entree de cle `key` (`KeyError` si absente).
@@ -730,14 +730,14 @@ class Choice(Node):
 
         Statut : J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-08. Voir fiche `ncs.maagic`, methode `Choice.get_value`.
         """
-        for case_name in self._cs_node.enfants:
+        for case_name in self._cs_node.children:
             case_node = _schema(self._schema_path + "/" + case_name, self._backend)
-            for child_name in case_node.enfants:
+            for child_name in case_node.children:
                 local = child_name.split(":", 1)[-1].replace("-", "_")
                 module = child_name.split(":", 1)[0] if ":" in child_name else self._module
                 child = self._parent._lookup_child(module + "__" + local if module != self._parent._module else local)
                 if isinstance(child, Leaf) and child.exists():
-                    return case_node.nom
+                    return case_node.name
         return None
 
 
@@ -750,7 +750,7 @@ class Case(Node):
     def __init__(self, backend, cs_node, cs_case, parent):
         Node.__init__(self, backend, cs_node, parent)
         self._case = cs_case
-        self._name = cs_case.nom
+        self._name = cs_case.name
         self._schema_path = parent._schema_path.rstrip("/") + "/" + _schema_name(cs_case, parent._module)
         self._path = parent._path
 
@@ -783,24 +783,24 @@ def _schema(path, backend):
             _SCHEMA_CACHE_GENERATION = generation
         key = (generation, path)
         if key not in _SCHEMA_CACHE:
-            from ncs._proto import pont_python_pb2 as pb
+            from ncs._proto import pont_python_pb2 as problem
             transaction = backend.th if hasattr(backend, "th") else 0
             client = _pont.client()
-            response = client.appeler(
-                "Schema", pb.SchemaDemande(contexte=client.contexte(transaction), chemin=path))
-            _SCHEMA_CACHE[key] = response.noeud
+            response = client.call(
+                "Schema", problem.SchemaDemande(context=client.context(transaction), path=path))
+            _SCHEMA_CACHE[key] = response.node
         return _SCHEMA_CACHE[key]
 
 
 def _schema_name(cs_node, inherited_module):
-    name = cs_node.nom
+    name = cs_node.name
     if ":" in name:
         return name
     return (inherited_module + ":" if inherited_module else "") + name
 
 
 def _module_for(cs_node, parent):
-    name = getattr(cs_node, "nom", "")
+    name = getattr(cs_node, "name", "")
     if ":" in name:
         return name.split(":", 1)[0]
     return getattr(parent, "_module", "") if parent is not None else ""
@@ -820,7 +820,7 @@ def _schema_child_path(parent, name, module):
 def _resolve_child(cs_node, requested, inherited_module):
     wanted_module, wanted_name = (requested.split(":", 1) if ":" in requested else (None, requested))
     candidates = []
-    for child_name in cs_node.enfants:
+    for child_name in cs_node.children:
         module, local = child_name.split(":", 1) if ":" in child_name else (inherited_module, child_name)
         if local == wanted_name and (wanted_module is None or module == wanted_module):
             candidates.append((child_name, module))
@@ -851,7 +851,7 @@ def _normalize_keys(args, cs_node):
         values = tuple(args[0])
     else:
         values = tuple(args)
-    if len(values) != len(cs_node.cles):
+    if len(values) != len(cs_node.keys):
         raise ValueError("nombre de cles invalide")
     return values
 
@@ -861,21 +861,21 @@ def _list_keys(node):
 
 
 def _iter_list_keys(node):
-    from ncs._proto import pont_python_pb2 as pb
+    from ncs._proto import pont_python_pb2 as problem
     client = _pont.client()
     transaction = node._th()
-    resume = None
+    summary = None
     while True:
-        request = pb.ListerClesDemande(contexte=client.contexte(transaction), chemin=node._path, taille_lot=100)
-        if resume is not None:
-            request.depuis.valeurs.extend(resume)
-        response = client.appeler("ListerCles", request)
-        values = [tuple(key.valeurs) for key in response.cles]
+        request = problem.ListerClesDemande(context=client.context(transaction), path=node._path, batch_size=100)
+        if summary is not None:
+            request.since.values.extend(summary)
+        response = client.call("ListKeys", request)
+        values = [tuple(key.values) for key in response.keys]
         for value in values:
             yield value
-        if not response.suite:
+        if not response.sequence:
             break
-        resume = tuple(response.reprise.valeurs)
+        summary = tuple(response.resumption.values)
 
 
 def _convert_value(value, yang_type):
@@ -994,13 +994,13 @@ def get_trans(node_or_trans):
     raise BackendError("objet sans transaction")
 
 
-def get_maapi(obj):
+def get_maapi(obj_ref):
     """Rend l'objet `Maapi` d'un noeud ; `BackendError` si l'objet n'en a pas.
 
     Statut : J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-16. Voir fiche `ncs.maagic`, fonction `get_maapi`.
     """
-    if isinstance(obj, Node):
-        maapi = obj._maapi()
+    if isinstance(obj_ref, Node):
+        maapi = obj_ref._maapi()
         if maapi is not None:
             return maapi
     raise BackendError("objet sans Maapi")
@@ -1014,7 +1014,7 @@ def get_node_path(node):
     return node._path or "/"
 
 
-def as_pyval(mobj, name_type=3, include_oper=False, enum_as_string=True):
+def as_pyval(mobj, name_type=3, include_operations=False, enum_as_string=True):
     """Convertit un objet `maagic` en valeurs Python : liste, dictionnaire, valeur, booleen pour `empty`.
 
     `name_type` regle les noms des cles (`NODE_NAME_*`) ; sans `include_oper`, un noeud
@@ -1036,12 +1036,12 @@ def as_pyval(mobj, name_type=3, include_oper=False, enum_as_string=True):
     if isinstance(mobj, LeafList):
         return mobj.as_list()
     if isinstance(mobj, List):
-        return [as_pyval(entry, name_type, include_oper, enum_as_string) for entry in mobj]
+        return [as_pyval(entry, name_type, include_operations, enum_as_string) for entry in mobj]
     if isinstance(mobj, PresenceContainer) and not mobj.exists():
         return None
     if isinstance(mobj, (Container, PresenceContainer, ListElement, Root, Case)):
         result = {}
-        for child_name in mobj._cs_node.enfants:
+        for child_name in mobj._cs_node.children:
             if ":" in child_name:
                 module, raw = child_name.split(":", 1)
             else:
@@ -1052,10 +1052,10 @@ def as_pyval(mobj, name_type=3, include_oper=False, enum_as_string=True):
                 continue
             if isinstance(child, Choice) or isinstance(child, Case):
                 continue
-            if not include_oper and not getattr(child._cs_node, "config", True):
+            if not include_operations and not getattr(child._cs_node, "config", True):
                 continue
             key = _output_name(child, name_type)
-            result[key] = as_pyval(child, name_type, include_oper, enum_as_string)
+            result[key] = as_pyval(child, name_type, include_operations, enum_as_string)
         return result
     if isinstance(mobj, Choice):
         value = mobj.get_value()
@@ -1063,7 +1063,7 @@ def as_pyval(mobj, name_type=3, include_oper=False, enum_as_string=True):
     raise TypeError("objet maagic non pris en charge")
 
 
-# Squelettes hors `__all__` : le nom existe pour que l'appel echoue proprement.
+# Stubs outside `__all__`: the name exists so that the call fails cleanly.
 
 
 def get_memory_node(backend_or_node, path):
@@ -1071,7 +1071,7 @@ def get_memory_node(backend_or_node, path):
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-14. Voir fiche `ncs.maagic`, fonction `get_memory_node`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.get_memory_node")
+    raise _pont.unsupported("ncs.maagic.get_memory_node")
 
 
 def get_memory_root(backend_or_node):
@@ -1079,23 +1079,23 @@ def get_memory_root(backend_or_node):
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-14. Voir fiche `ncs.maagic`, fonction `get_memory_root`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.get_memory_root")
+    raise _pont.unsupported("ncs.maagic.get_memory_root")
 
 
-def set_memory_tree(node, trans_obj=None):
+def set_memory_tree(node, transaction_obj=None):
     """Ecrire un arbre en memoire dans la transaction.
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-14. Voir fiche `ncs.maagic`, fonction `set_memory_tree`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.set_memory_tree")
+    raise _pont.unsupported("ncs.maagic.set_memory_tree")
 
 
-def shared_set_memory_tree(node, trans_obj=None):
+def shared_set_memory_tree(node, transaction_obj=None):
     """Ecrire un arbre en memoire (variante de service).
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-14. Voir fiche `ncs.maagic`, fonction `shared_set_memory_tree`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.shared_set_memory_tree")
+    raise _pont.unsupported("ncs.maagic.shared_set_memory_tree")
 
 
 def get_tagvalues(node):
@@ -1103,7 +1103,7 @@ def get_tagvalues(node):
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-14. Voir fiche `ncs.maagic`, fonction `get_tagvalues`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.get_tagvalues")
+    raise _pont.unsupported("ncs.maagic.get_tagvalues")
 
 
 def set_values_xml(node, xml):
@@ -1111,7 +1111,7 @@ def set_values_xml(node, xml):
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-15. Voir fiche `ncs.maagic`, fonction `set_values_xml`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.set_values_xml")
+    raise _pont.unsupported("ncs.maagic.set_values_xml")
 
 
 def shared_set_values_xml(node, xml):
@@ -1119,7 +1119,7 @@ def shared_set_values_xml(node, xml):
 
     Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-15. Voir fiche `ncs.maagic`, fonction `shared_set_values_xml`.
     """
-    raise _pont.non_pris_en_charge("ncs.maagic.shared_set_values_xml")
+    raise _pont.unsupported("ncs.maagic.shared_set_values_xml")
 
 
 class ActionParams(object):
@@ -1129,7 +1129,7 @@ class ActionParams(object):
     """
 
     def __init__(self, cs_node=None, parent=None, output=False):
-        raise _pont.non_pris_en_charge("ncs.maagic.ActionParams")
+        raise _pont.unsupported("ncs.maagic.ActionParams")
 
 
 class Action(object):
@@ -1139,25 +1139,25 @@ class Action(object):
     """
 
     def __init__(self, backend=None, cs_node=None, parent=None):
-        raise _pont.non_pris_en_charge("ncs.maagic.Action")
+        raise _pont.unsupported("ncs.maagic.Action")
 
     def get_input(self):
         """Arbre des parametres d'entree.
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-17. Voir fiche `ncs.maagic`, methode `Action.get_input`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Action.get_input")
+        raise _pont.unsupported("ncs.maagic.Action.get_input")
 
     def get_output(self):
         """Arbre des parametres de sortie.
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-17. Voir fiche `ncs.maagic`, methode `Action.get_output`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Action.get_output")
+        raise _pont.unsupported("ncs.maagic.Action.get_output")
 
     def request(self, params=None):
         """Executer l'action.
 
         Statut : squelette. Exigence : NSO-PYAPI-MAAGIC-17. Voir fiche `ncs.maagic`, methode `Action.request`.
         """
-        raise _pont.non_pris_en_charge("ncs.maagic.Action.request")
+        raise _pont.unsupported("ncs.maagic.Action.request")

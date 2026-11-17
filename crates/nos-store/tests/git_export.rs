@@ -1,4 +1,4 @@
-//! Tests d'acceptation WP719T pour l'export local dans Git.
+//! WP719T acceptance tests for local export to Git.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -6,16 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_store::audit::{IdentiteActeur, PorteEntree, ReglesMasquage};
-use nos_store::erreurs::ErreurGit;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_store::audit::{ActorIdentity, EntryListener, MaskingRules};
+use nos_store::errors::GitError;
 use nos_store::git_export::{
-    ArbreConfig, ConfigExportGit, ExportGit, FileExportGit, IdService, InstantaneConfig,
-    ObservateurExport, SourceInstantanes,
+    ConfigTree, ConfigExportGit, ExportGit, GitFileExport, IdService, SnapshotConfig,
+    ExportObserver, SnapshotSource,
 };
-use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const SCHEMA: &str = r#"
 module t-git-export {
@@ -29,280 +29,280 @@ module t-git-export {
 "#;
 
 // exigence: BRIEF-SIG-3
-fn contexte() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn context() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
     Arc::clone(C.get_or_init(|| {
-        let constructeur = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(SCHEMA, FormatSource::Yang)
+        let builder = ContextBuilder::new()
+            .add_module_text(SCHEMA, FormatSource::Yang)
             .unwrap_or_else(|e| panic!("module YANG de test invalide: {e:?}"));
         Arc::new(
-            constructeur
-                .compiler()
+            builder
+                .compile()
                 .unwrap_or_else(|e| panic!("compilation du module YANG de test: {e:?}")),
         )
     }))
 }
 
 // exigence: BRIEF-SIG-3
-fn reussi<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    match resultat {
-        Ok(valeur) => valeur,
-        Err(erreur) => panic!("{contexte}: {erreur:?}"),
+fn succeeded<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    match outcome {
+        Ok(value) => value,
+        Err(error) => panic!("{context}: {error:?}"),
     }
 }
 
 // exigence: BRIEF-SEC-5
-fn arbre(nom: &str, mot_de_passe: Option<&str>, cle: Option<&str>) -> ArbreDonnees {
-    let mut arbre = ArbreDonnees::nouveau(contexte());
-    for (chemin, valeur) in [
-        ("/t-git-export:systeme/nom-hote", Some(nom)),
-        ("/t-git-export:systeme/mot-de-passe", mot_de_passe),
-        ("/t-git-export:systeme/cle-partagee", cle),
+fn tree(name: &str, password: Option<&str>, key: Option<&str>) -> DataTree {
+    let mut tree = DataTree::new(context());
+    for (path, value) in [
+        ("/t-git-export:systeme/nom-hote", Some(name)),
+        ("/t-git-export:systeme/mot-de-passe", password),
+        ("/t-git-export:systeme/cle-partagee", key),
     ] {
-        if let Some(valeur) = valeur {
-            let chemin = CheminDonnees::analyser(chemin)
+        if let Some(value) = value {
+            let path = DataPath::parse(path)
                 .unwrap_or_else(|e| panic!("chemin YANG de test: {e:?}"));
-            arbre
-                .definir_texte(&chemin, valeur)
+            tree
+                .define_text(&path, value)
                 .unwrap_or_else(|e| panic!("valeur YANG de test: {e:?}"));
         }
     }
-    arbre
+    tree
 }
 
 // exigence: BRIEF-SIG-3
-fn temporaire(nom: &str) -> PathBuf {
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-    let numero = COMPTEUR.fetch_add(1, Ordering::Relaxed);
-    let horodatage = SystemTime::now()
+fn temporary(name: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let number_value = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    std::env::temp_dir().join(format!("nos-wp719t-{nom}-{horodatage}-{numero}"))
+    std::env::temp_dir().join(format!("nos-wp719t-{name}-{timestamp}-{number_value}"))
 }
 
 // exigence: BRIEF-SIG-3
-fn export(nom: &str) -> (ExportGit, PathBuf) {
-    let chemin = temporaire(nom);
-    let depot = ExportGit::nouveau(ConfigExportGit::nouvelle(chemin.clone()))
+fn export(name: &str) -> (ExportGit, PathBuf) {
+    let path = temporary(name);
+    let repository = ExportGit::new(ConfigExportGit::new_value(path.clone()))
         .unwrap_or_else(|e| panic!("création du dépôt de test: {e:?}"));
-    (depot, chemin)
+    (repository, path)
 }
 
 // exigence: BRIEF-SIG-3
-fn acteur() -> IdentiteActeur {
-    IdentiteActeur::nouvelle("operateur-test", PorteEntree::Interne)
+fn actor() -> ActorIdentity {
+    ActorIdentity::new_value("operateur-test", EntryListener::Internal)
         .unwrap_or_else(|e| panic!("identité de test: {e:?}"))
 }
 
 // exigence: BRIEF-SIG-3
-fn instantane(numero: u64, nom: &str) -> InstantaneConfig {
-    let mut arbre_config = ArbreConfig::default();
-    arbre_config.equipements.insert(
-        reussi(
-            IdEquipement::nouveau("routeur-test"),
+fn snapshot(number_value: u64, name: &str) -> SnapshotConfig {
+    let mut tree_config = ConfigTree::default();
+    tree_config.devices.insert(
+        succeeded(
+            DeviceId::new("routeur-test"),
             "identifiant statique valide",
         ),
-        Some(arbre(nom, None, None)),
+        Some(tree(name, None, None)),
     );
-    InstantaneConfig {
-        commit: NumeroCommit(numero),
-        horodatage: Horodatage(1_800_000_000_000 + numero),
-        transaction: Some(format!("txn-{numero}")),
-        trace: Some(format!("trace-{numero}")),
-        arbre: arbre_config,
+    SnapshotConfig {
+        commit: CommitNumber(number_value),
+        timestamp: Timestamp(1_800_000_000_000 + number_value),
+        transaction: Some(format!("txn-{number_value}")),
+        trace: Some(format!("trace-{number_value}")),
+        tree: tree_config,
     }
 }
 
 #[derive(Clone)]
-struct SourceFixe {
-    instantanes: BTreeMap<u64, InstantaneConfig>,
+struct FixedSource {
+    snapshots: BTreeMap<u64, SnapshotConfig>,
 }
 
-impl SourceInstantanes for SourceFixe {
+impl SnapshotSource for FixedSource {
     // exigence: BRIEF-TEST-6
-    fn dernier_commit(&self) -> Result<Option<NumeroCommit>, ErreurGit> {
+    fn last_commit(&self) -> Result<Option<CommitNumber>, GitError> {
         Ok(self
-            .instantanes
+            .snapshots
             .keys()
             .next_back()
             .copied()
-            .map(NumeroCommit))
+            .map(CommitNumber))
     }
 
     // exigence: BRIEF-TEST-6
-    fn instantane(
+    fn snapshot(
         &self,
-        numero: NumeroCommit,
-    ) -> Result<(InstantaneConfig, IdentiteActeur, String), ErreurGit> {
-        self.instantanes
-            .get(&numero.0)
+        number_value: CommitNumber,
+    ) -> Result<(SnapshotConfig, ActorIdentity, String), GitError> {
+        self.snapshots
+            .get(&number_value.0)
             .cloned()
-            .map(|i| (i, acteur(), format!("export {}", numero.0)))
-            .ok_or_else(|| ErreurGit::Source {
-                message: format!("instantané de test absent: {}", numero.0),
+            .map(|i| (i, actor(), format!("export {}", number_value.0)))
+            .ok_or_else(|| GitError::Source {
+                message: format!("instantané de test absent: {}", number_value.0),
             })
     }
 }
 
 // exigence: BRIEF-TEST-6
-fn source_jusqua(nombre: u64) -> SourceFixe {
-    SourceFixe {
-        instantanes: (1..=nombre)
-            .map(|n| (n, instantane(n, &format!("configuration-{n}"))))
+fn source_until(count: u64) -> FixedSource {
+    FixedSource {
+        snapshots: (1..=count)
+            .map(|n| (n, snapshot(n, &format!("configuration-{n}"))))
             .collect(),
     }
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_trois_transactions_ordonnees() {
-    let (depot, _chemin) = export("ordre");
+fn test_git_three_transactions_ordered() {
+    let (repository, _path) = export("ordre");
     for n in 1..=3 {
-        let resultat = depot
-            .exporter(
-                &instantane(n, &format!("valeur-{n}")),
-                &acteur(),
+        let outcome = repository
+            .export(
+                &snapshot(n, &format!("valeur-{n}")),
+                &actor(),
                 &format!("commit {n}"),
             )
             .expect("export de la transaction");
-        assert!(resultat.commit_git.is_some());
+        assert!(outcome.commit_git.is_some());
     }
-    let historique = depot.lister(None, 10).expect("lecture de l'historique");
-    assert_eq!(historique.len(), 3);
+    let history_log = repository.list_entries(None, 10).expect("lecture de l'historique");
+    assert_eq!(history_log.len(), 3);
     assert_eq!(
-        historique
+        history_log
             .iter()
             .map(|r| r.commit_nos.0)
             .collect::<Vec<_>>(),
         vec![3, 2, 1]
     );
     assert_eq!(
-        depot.dernier_exporte().expect("tête exportée"),
-        Some(NumeroCommit(3))
+        repository.last_exported().expect("tête exportée"),
+        Some(CommitNumber(3))
     );
-    let depot_git = gix::open(_chemin).expect("ouverture du dépôt avec gix");
-    for rapport in &historique {
-        let identifiant = rapport
+    let git_repository = gix::open(_path).expect("ouverture du dépôt avec gix");
+    for report in &history_log {
+        let identifier = report
             .commit_git
             .as_deref()
             .expect("chaque transaction modifie la configuration");
-        let objet = gix::ObjectId::from_hex(identifiant.as_bytes()).expect("OID valide");
-        let commit = depot_git
-            .find_object(objet)
-            .and_then(|objet| objet.try_into_commit())
+        let object_value = gix::ObjectId::from_hex(identifier.as_bytes()).expect("OID valide");
+        let commit = git_repository
+            .find_object(object_value)
+            .and_then(|object_value| object_value.try_into_commit())
             .expect("commit Git lisible");
-        let auteur = commit.author().expect("auteur Git");
+        let author = commit.author().expect("auteur Git");
         let message = commit.message_raw().expect("message Git").to_string();
-        assert_eq!(auteur.name.to_string(), "operateur-test");
-        assert!(message.contains(&format!("nos-commit: {}", rapport.commit_nos.0)));
-        assert!(message.contains(&format!("nos-transaction: txn-{}", rapport.commit_nos.0)));
-        assert!(message.contains(&format!("nos-trace: trace-{}", rapport.commit_nos.0)));
+        assert_eq!(author.name.to_string(), "operateur-test");
+        assert!(message.contains(&format!("nos-commit: {}", report.commit_nos.0)));
+        assert!(message.contains(&format!("nos-transaction: txn-{}", report.commit_nos.0)));
+        assert!(message.contains(&format!("nos-trace: trace-{}", report.commit_nos.0)));
     }
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_arborescence_fichiers() {
-    let (depot, _chemin) = export("arborescence");
-    let mut contenu = instantane(1, "routeur-cible");
-    contenu.arbre.services.insert(
+fn test_git_tree_files() {
+    let (repository, _path) = export("arborescence");
+    let mut content = snapshot(1, "routeur-cible");
+    content.tree.services.insert(
         IdService {
             type_service: "liaison".into(),
             instance: "site-a".into(),
         },
-        Some(arbre("site-a", None, None)),
+        Some(tree("site-a", None, None)),
     );
-    let resultat = depot
-        .exporter(&contenu, &acteur(), "ajout ciblé")
+    let outcome = repository
+        .export(&content, &actor(), "ajout ciblé")
         .expect("export");
     assert_eq!(
-        resultat.fichiers_modifies,
+        outcome.modified_files,
         vec![
             "equipements/routeur-test.xml",
             "services/liaison/site-a.xml"
         ]
     );
-    let fichiers = depot
-        .lire_branche("nos-config")
+    let files = repository
+        .read_branch("nos-config")
         .expect("lecture des fichiers");
-    assert_eq!(fichiers.fichiers.len(), 2);
+    assert_eq!(files.files.len(), 2);
     assert!(
-        fichiers
-            .fichiers
+        files
+            .files
             .contains_key("equipements/routeur-test.xml")
     );
     assert!(
-        fichiers
-            .fichiers
+        files
+            .files
             .contains_key("services/liaison/site-a.xml")
     );
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_determinisme_octets() {
+fn test_git_determinism_bytes() {
     let (a, _pa) = export("determinisme-a");
     let (b, _pb) = export("determinisme-b");
-    let contenu = instantane(7, "meme-configuration");
+    let content = snapshot(7, "meme-configuration");
     let ra = a
-        .exporter(&contenu, &acteur(), "même demande")
+        .export(&content, &actor(), "même demande")
         .expect("export A");
     let rb = b
-        .exporter(&contenu, &acteur(), "même demande")
+        .export(&content, &actor(), "même demande")
         .expect("export B");
-    let fa = a.lire_branche("nos-config").expect("fichiers A");
-    let fb = b.lire_branche("nos-config").expect("fichiers B");
+    let fa = a.read_branch("nos-config").expect("fichiers A");
+    let fb = b.read_branch("nos-config").expect("fichiers B");
     assert_eq!(fa, fb);
     assert_eq!(ra.commit_git, rb.commit_git);
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_transaction_sans_changement() {
-    let (depot, _chemin) = export("sans-changement");
-    let initial = instantane(1, "stable");
+fn test_git_transaction_without_change() {
+    let (repository, _path) = export("sans-changement");
+    let initial = snapshot(1, "stable");
     assert!(
-        depot
-            .exporter(&initial, &acteur(), "premier")
+        repository
+            .export(&initial, &actor(), "premier")
             .expect("premier export")
             .commit_git
             .is_some()
     );
-    let vide = InstantaneConfig {
-        commit: NumeroCommit(2),
-        horodatage: Horodatage(2),
+    let empty = SnapshotConfig {
+        commit: CommitNumber(2),
+        timestamp: Timestamp(2),
         transaction: None,
         trace: None,
-        arbre: ArbreConfig::default(),
+        tree: ConfigTree::default(),
     };
-    let resultat = depot
-        .exporter(&vide, &acteur(), "sans delta")
+    let outcome = repository
+        .export(&empty, &actor(), "sans delta")
         .expect("export vide");
-    assert_eq!(resultat.commit_git, None);
-    assert_eq!(depot.lister(None, 10).expect("historique").len(), 1);
+    assert_eq!(outcome.commit_git, None);
+    assert_eq!(repository.list_entries(None, 10).expect("historique").len(), 1);
 }
 
 #[test]
 // exigence: BRIEF-SEC-1
 // exigence: BRIEF-SEC-5
-fn test_git_masquage_secrets_absolu() {
-    let (depot, _chemin) = export("secrets");
-    let mut contenu = instantane(1, "routeur-secret");
-    contenu.arbre.equipements.insert(
-        reussi(IdEquipement::nouveau("routeur-test"), "identifiant valide"),
-        Some(arbre(
+fn test_git_masking_secrets_absolute() {
+    let (repository, _path) = export("secrets");
+    let mut content = snapshot(1, "routeur-secret");
+    content.tree.devices.insert(
+        succeeded(DeviceId::new("routeur-test"), "identifiant valide"),
+        Some(tree(
             "routeur-secret",
             Some("valeur-confidentielle-a"),
             Some("valeur-confidentielle-b"),
         )),
     );
-    let resultat = depot
-        .exporter(&contenu, &acteur(), "configuration protégée")
+    let outcome = repository
+        .export(&content, &actor(), "configuration protégée")
         .expect("export secret");
-    assert!(resultat.commit_git.is_some());
-    let fichiers = depot.lire_branche("nos-config").expect("lecture branche");
-    let xml = String::from_utf8(fichiers.fichiers["equipements/routeur-test.xml"].clone())
+    assert!(outcome.commit_git.is_some());
+    let files = repository.read_branch("nos-config").expect("lecture branche");
+    let xml = String::from_utf8(files.files["equipements/routeur-test.xml"].clone())
         .expect("XML UTF-8");
     assert!(xml.contains("***"));
     assert!(!xml.contains("valeur-confidentielle-a"));
@@ -311,42 +311,42 @@ fn test_git_masquage_secrets_absolu() {
 
 #[test]
 // exigence: BRIEF-TEST-6
-fn test_git_rattrapage_apres_arret() {
-    let (depot, _chemin) = export("rattrapage");
-    let source = source_jusqua(2);
-    let rapports = depot.rattraper(&source).expect("rattrapage");
+fn test_git_catch_up_after_stop() {
+    let (repository, _path) = export("rattrapage");
+    let source = source_until(2);
+    let reports = repository.catch_up(&source).expect("rattrapage");
     assert_eq!(
-        rapports.iter().map(|r| r.commit_nos.0).collect::<Vec<_>>(),
+        reports.iter().map(|r| r.commit_nos.0).collect::<Vec<_>>(),
         vec![1, 2]
     );
     assert_eq!(
-        depot.dernier_exporte().expect("tête"),
-        Some(NumeroCommit(2))
+        repository.last_exported().expect("tête"),
+        Some(CommitNumber(2))
     );
     assert!(
-        depot
-            .rattraper(&source)
+        repository
+            .catch_up(&source)
             .expect("rattrapage idempotent")
             .is_empty()
     );
 }
 
-struct EcritureBloquee {
-    etat: Arc<(Mutex<(bool, bool)>, Condvar)>,
+struct BlockedWrite {
+    state: Arc<(Mutex<(bool, bool)>, Condvar)>,
 }
 
-impl ObservateurExport for EcritureBloquee {
+impl ExportObserver for BlockedWrite {
     // exigence: BRIEF-SIG-3
-    fn avant_ecriture(&self, _commit: NumeroCommit) {
-        let (verrou, condvar) = &*self.etat;
-        let mut etat = verrou
+    fn before_write(&self, _commit: CommitNumber) {
+        let (lock, condvar) = &*self.state;
+        let mut state = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        etat.0 = true;
+        state.0 = true;
         condvar.notify_all();
-        while !etat.1 {
-            etat = condvar
-                .wait(etat)
+        while !state.1 {
+            state = condvar
+                .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
@@ -354,112 +354,112 @@ impl ObservateurExport for EcritureBloquee {
 
 #[tokio::test]
 // exigence: BRIEF-SIG-3
-async fn test_git_asynchronisme_non_bloquant() {
-    let (depot, _chemin) = export("asynchrone");
-    let etat = Arc::new((Mutex::new((false, false)), Condvar::new()));
-    let depot = Arc::new(depot.avec_observateur(Arc::new(EcritureBloquee {
-        etat: Arc::clone(&etat),
+async fn test_git_asynchrony_non_blocking() {
+    let (repository, _path) = export("asynchrone");
+    let state = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let repository = Arc::new(repository.with_observer(Arc::new(BlockedWrite {
+        state: Arc::clone(&state),
     })));
-    let source = Arc::new(SourceFixe {
-        instantanes: [(1, instantane(1, "arrière-plan"))].into(),
+    let source = Arc::new(FixedSource {
+        snapshots: [(1, snapshot(1, "arrière-plan"))].into(),
     });
-    let file = FileExportGit::demarrer(Arc::clone(&depot), source).expect("démarrage de la file");
-    file.soumettre(NumeroCommit(1)).expect("soumission rapide");
-    let (verrou, condvar) = &*etat;
+    let file = GitFileExport::start(Arc::clone(&repository), source).expect("démarrage de la file");
+    file.submit(CommitNumber(1)).expect("soumission rapide");
+    let (lock, condvar) = &*state;
     {
-        let mut actif = verrou.lock().expect("verrou de test");
-        let limite = Instant::now() + Duration::from_secs(2);
-        while !actif.0 {
-            let restant = limite.saturating_duration_since(Instant::now());
-            assert!(!restant.is_zero(), "l'écriture Git de fond n'a pas démarré");
-            let (nouveau, resultat) = condvar
-                .wait_timeout(actif, restant)
+        let mut active = lock.lock().expect("verrou de test");
+        let limit = Instant::now() + Duration::from_secs(2);
+        while !active.0 {
+            let remaining = limit.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "l'écriture Git de fond n'a pas démarré");
+            let (new, outcome) = condvar
+                .wait_timeout(active, remaining)
                 .expect("attente bornée");
-            actif = nouveau;
+            active = new;
             assert!(
-                !resultat.timed_out() || actif.0,
+                !outcome.timed_out() || active.0,
                 "délai d'observation dépassé"
             );
         }
     }
-    let debut = Instant::now();
-    file.soumettre(NumeroCommit(1))
+    let start = Instant::now();
+    file.submit(CommitNumber(1))
         .expect("deuxième soumission non bloquante");
-    assert!(debut.elapsed() < Duration::from_millis(50));
+    assert!(start.elapsed() < Duration::from_millis(50));
     {
-        let mut actif = verrou.lock().expect("verrou de test");
-        actif.1 = true;
+        let mut active = lock.lock().expect("verrou de test");
+        active.1 = true;
         condvar.notify_all();
     }
-    file.arreter().await.expect("arrêt propre de la file");
+    file.stop().await.expect("arrêt propre de la file");
 }
 
 #[test]
 // exigence: BRIEF-TEST-6
-fn test_git_resilience_depot_verrouille() {
-    let (depot, chemin) = export("verrouille");
-    std::fs::write(chemin.join(".git/index.lock"), b"verrou de test").expect("création du verrou");
-    let resultat = depot.exporter(&instantane(1, "apres-verrou"), &acteur(), "essai");
-    assert!(matches!(resultat, Err(ErreurGit::Verrouille { .. })));
-    assert_eq!(depot.dernier_exporte().expect("tête après échec"), None);
-    std::fs::remove_file(chemin.join(".git/index.lock")).expect("libération du verrou");
+fn test_git_resilience_locked_repository() {
+    let (repository, path) = export("verrouille");
+    std::fs::write(path.join(".git/index.lock"), b"verrou de test").expect("création du verrou");
+    let outcome = repository.export(&snapshot(1, "apres-verrou"), &actor(), "essai");
+    assert!(matches!(outcome, Err(GitError::Locked { .. })));
+    assert_eq!(repository.last_exported().expect("tête après échec"), None);
+    std::fs::remove_file(path.join(".git/index.lock")).expect("libération du verrou");
     assert!(
-        depot
-            .exporter(&instantane(1, "apres-verrou"), &acteur(), "reprise")
+        repository
+            .export(&snapshot(1, "apres-verrou"), &actor(), "reprise")
             .is_ok()
     );
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_export_historique_existant() {
-    let (depot, _chemin) = export("historique-long");
-    let source = source_jusqua(1_000);
-    let debut = Instant::now();
-    let rapports = depot.rattraper(&source).expect("export de l'historique");
-    let duree = debut.elapsed();
-    assert_eq!(rapports.len(), 1_000);
-    assert_eq!(rapports.first().map(|r| r.commit_nos.0), Some(1));
-    assert_eq!(rapports.last().map(|r| r.commit_nos.0), Some(1_000));
+fn test_git_export_existing_history() {
+    let (repository, _path) = export("historique-long");
+    let source = source_until(1_000);
+    let start = Instant::now();
+    let reports = repository.catch_up(&source).expect("export de l'historique");
+    let duration = start.elapsed();
+    assert_eq!(reports.len(), 1_000);
+    assert_eq!(reports.first().map(|r| r.commit_nos.0), Some(1));
+    assert_eq!(reports.last().map(|r| r.commit_nos.0), Some(1_000));
     assert!(
-        duree < Duration::from_secs(60),
-        "export de 1 000 versions trop long: {duree:?}"
+        duration < Duration::from_secs(60),
+        "export de 1 000 versions trop long: {duration:?}"
     );
 }
 
 #[test]
 // exigence: BRIEF-SIG-3
-fn test_git_rollback_ajoute_commit() {
-    let (depot, _chemin) = export("rollback");
-    let premier = instantane(1, "configuration-initiale");
-    let seconde = instantane(2, "configuration-modifiée");
-    depot
-        .exporter(&premier, &acteur(), "état initial")
+fn test_git_rollback_adds_commit() {
+    let (repository, _path) = export("rollback");
+    let first = snapshot(1, "configuration-initiale");
+    let second = snapshot(2, "configuration-modifiée");
+    repository
+        .export(&first, &actor(), "état initial")
         .expect("premier export");
-    depot
-        .exporter(&seconde, &acteur(), "modification")
+    repository
+        .export(&second, &actor(), "modification")
         .expect("second export");
-    let retour = InstantaneConfig {
-        commit: NumeroCommit(3),
-        horodatage: Horodatage(3),
+    let returned = SnapshotConfig {
+        commit: CommitNumber(3),
+        timestamp: Timestamp(3),
         transaction: Some("txn-retour".into()),
         trace: None,
-        arbre: premier.arbre,
+        tree: first.tree,
     };
-    let resultat = depot
-        .exporter(&retour, &acteur(), "retour arrière")
+    let outcome = repository
+        .export(&returned, &actor(), "retour arrière")
         .expect("export du retour");
-    assert!(resultat.commit_git.is_some());
-    assert_eq!(depot.lister(None, 10).expect("historique additif").len(), 3);
+    assert!(outcome.commit_git.is_some());
+    assert_eq!(repository.list_entries(None, 10).expect("historique additif").len(), 3);
     assert_eq!(
-        depot.dernier_exporte().expect("tête après retour"),
-        Some(NumeroCommit(3))
+        repository.last_exported().expect("tête après retour"),
+        Some(CommitNumber(3))
     );
-    let depot_git = gix::open(_chemin).expect("ouverture du dépôt avec gix");
-    let identifiant = resultat.commit_git.expect("OID du commit de retour");
-    let commit = depot_git
-        .find_object(gix::ObjectId::from_hex(identifiant.as_bytes()).expect("OID valide"))
-        .and_then(|objet| objet.try_into_commit())
+    let git_repository = gix::open(_path).expect("ouverture du dépôt avec gix");
+    let identifier = outcome.commit_git.expect("OID du commit de retour");
+    let commit = git_repository
+        .find_object(gix::ObjectId::from_hex(identifier.as_bytes()).expect("OID valide"))
+        .and_then(|object_value| object_value.try_into_commit())
         .expect("commit de retour lisible");
     assert_eq!(commit.parent_ids().count(), 1);
 }
@@ -467,90 +467,90 @@ fn test_git_rollback_ajoute_commit() {
 #[test]
 // exigence: BRIEF-SEC-1
 // exigence: BRIEF-SEC-5
-fn test_git_interdiction_push_distant() {
-    let (depot, chemin) = export("sans-distant");
-    let resultat = depot
-        .exporter(&instantane(1, "locale"), &acteur(), "local seulement")
+fn test_git_prohibition_push_remote() {
+    let (repository, path) = export("sans-distant");
+    let outcome = repository
+        .export(&snapshot(1, "locale"), &actor(), "local seulement")
         .expect("export local");
-    assert!(resultat.commit_git.is_some());
+    assert!(outcome.commit_git.is_some());
     let config =
-        std::fs::read_to_string(chemin.join(".git/config")).expect("configuration Git locale");
+        std::fs::read_to_string(path.join(".git/config")).expect("configuration Git locale");
     assert!(!config.contains("[remote "));
-    assert!(depot.lire_branche("nos-config").is_ok());
+    assert!(repository.read_branch("nos-config").is_ok());
 }
 
 #[test]
 // exigence: BRIEF-PERF-8
-fn test_git_limites_preparation_avant_allocation() {
-    let mut arbre_config = ArbreConfig::default();
+fn test_git_limits_prepare_before_allocation() {
+    let mut tree_config = ConfigTree::default();
     for n in 0..20_001 {
-        let nom = format!("equipement-{n:05}");
-        arbre_config.equipements.insert(
-            IdEquipement::nouveau(&nom).expect("identifiant généré valide"),
+        let name = format!("equipement-{n:05}");
+        tree_config.devices.insert(
+            DeviceId::new(&name).expect("identifiant généré valide"),
             None,
         );
     }
-    let erreur = nos_store::git_export::DisposeFichiers::preparer(
-        &arbre_config,
-        &ReglesMasquage::par_defaut(),
+    let error = nos_store::git_export::DisposeFiles::prepare(
+        &tree_config,
+        &MaskingRules::by_default(),
     )
     .expect_err("la limite de chemins doit être refusée");
-    assert!(matches!(erreur, ErreurGit::LimiteDepassee { .. }));
+    assert!(matches!(error, GitError::LimitExceeded { .. }));
 
-    let schema_charge = r#"
+    let schema_load = r#"
 module t-git-charge {
   yang-version 1.1; namespace "urn:nos:test:git-charge"; prefix tgc;
   container charge { list feuille { key id; leaf id { type uint16; } leaf valeur { type string; } } }
 }
 "#;
-    let contexte_charge = Arc::new(
-        ConstructeurContexte::nouveau()
-            .ajouter_module_texte(schema_charge, FormatSource::Yang)
+    let loaded_context = Arc::new(
+        ContextBuilder::new()
+            .add_module_text(schema_load, FormatSource::Yang)
             .expect("module YANG de charge valide")
-            .compiler()
+            .compile()
             .expect("compilation du module YANG de charge"),
     );
-    let construire_arbre_charge = |nombre_feuilles: usize, taille_feuille: usize| {
-        let mut arbre = ArbreDonnees::nouveau(Arc::clone(&contexte_charge));
-        let valeur = "x".repeat(taille_feuille);
-        for n in 0..nombre_feuilles {
-            let chemin =
-                CheminDonnees::analyser(&format!("/t-git-charge:charge/feuille[id='{n}']/valeur"))
+    let build_loaded_tree = |leaf_count: usize, leaf_size: usize| {
+        let mut tree = DataTree::new(Arc::clone(&loaded_context));
+        let value = "x".repeat(leaf_size);
+        for n in 0..leaf_count {
+            let path =
+                DataPath::parse(&format!("/t-git-charge:charge/feuille[id='{n}']/valeur"))
                     .expect("chemin de feuille de charge valide");
-            arbre
-                .definir_texte(&chemin, &valeur)
+            tree
+                .define_text(&path, &value)
                 .expect("valeur de feuille sous la limite de nos-data");
         }
-        arbre
+        tree
     };
 
-    let mut arbre_config = ArbreConfig::default();
-    arbre_config.equipements.insert(
-        reussi(
-            IdEquipement::nouveau("fichier-trop-grand"),
+    let mut tree_config = ConfigTree::default();
+    tree_config.devices.insert(
+        succeeded(
+            DeviceId::new("fichier-trop-grand"),
             "identifiant valide",
         ),
-        Some(construire_arbre_charge(17, 1024 * 1024)),
+        Some(build_loaded_tree(17, 1024 * 1024)),
     );
-    let erreur = nos_store::git_export::DisposeFichiers::preparer(
-        &arbre_config,
-        &ReglesMasquage::par_defaut(),
+    let error = nos_store::git_export::DisposeFiles::prepare(
+        &tree_config,
+        &MaskingRules::by_default(),
     )
     .expect_err("la limite par fichier doit être refusée");
-    assert!(matches!(erreur, ErreurGit::LimiteDepassee { .. }));
+    assert!(matches!(error, GitError::LimitExceeded { .. }));
 
-    let mut arbre_config = ArbreConfig::default();
+    let mut tree_config = ConfigTree::default();
     for n in 0..17 {
-        let nom = format!("fichier-total-{n:02}");
-        arbre_config.equipements.insert(
-            reussi(IdEquipement::nouveau(&nom), "identifiant valide"),
-            Some(construire_arbre_charge(16, 990_000)),
+        let name = format!("fichier-total-{n:02}");
+        tree_config.devices.insert(
+            succeeded(DeviceId::new(&name), "identifiant valide"),
+            Some(build_loaded_tree(16, 990_000)),
         );
     }
-    let erreur = nos_store::git_export::DisposeFichiers::preparer(
-        &arbre_config,
-        &ReglesMasquage::par_defaut(),
+    let error = nos_store::git_export::DisposeFiles::prepare(
+        &tree_config,
+        &MaskingRules::by_default(),
     )
     .expect_err("la limite totale doit être refusée");
-    assert!(matches!(erreur, ErreurGit::LimiteDepassee { .. }));
+    assert!(matches!(error, GitError::LimitExceeded { .. }));
 }

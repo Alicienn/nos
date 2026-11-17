@@ -1,27 +1,27 @@
-//! Propriétés (WP316T) du calcul du cycle de vie d'un service : `CycleServices::calculer`, sans réseau,
-//! sans magasin, sans simulateur. Une instance `vpn` pose une interface par équipement ; la config
-//! réseau de départ est tirée au hasard (1 à 4 équipements).
+//! Properties (WP316T) of the service lifecycle computation: `CycleServices::compute`, with no network,
+//! no store, no simulator. An instance `vpn` sets one interface per device; the starting network
+//! config is drawn at random (1 to 4 devices).
 //!
-//! Le module `tailf-ncs` ci-dessous est une écriture minimale inventée (il ne définit que l'extension
-//! `servicepoint`) ; aucun modèle de Cisco n'est lu ni versionné.
+//! The module `tailf-ncs` below is an invented minimal write-up (it only defines the extension
+//! `servicepoint`); no Cisco model is read or versioned.
 //!
-//! Ces propriétés dépendent de WP316 (corps du cycle), de WP315 (mémoire), de WP313 / WP314 (templates),
-//! de WP319 (registre) et de WP310 (`point_de_service`) : elles échouent tant qu'un de ces corps est en
+//! These properties depend on WP316 (lifecycle body), WP315 (memory), WP313 / WP314 (templates),
+//! WP319 (registry) and WP310 (`service_point`): they fail as long as one of these bodies is in
 //! `unimplemented!`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
-use nos_services::cycle::{CycleServices, EntreeCycle, OperationService, PlanService};
-use nos_services::erreurs::ErreurService;
-use nos_services::memoire::{EtatEquipements, IdInstance, MemoireService};
-use nos_services::servicepoint::{Implementation, RegistreServicePoint};
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_services::cycle::{CycleServices, CycleEntry, OperationService, PlanService};
+use nos_services::errors::ServiceError;
+use nos_services::memory::{DevicesState, IdInstance, ServiceMemory};
+use nos_services::servicepoint::{Implementation, ServicePointRegistry};
 use nos_services::template::Template;
-use nos_services::template::evaluation::FournisseurSchemas;
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_services::template::evaluation::SchemasProvider;
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
 const NS: &str = "urn:nos:wp316t";
@@ -46,7 +46,7 @@ const MODULE_YANG: &str = r#"module nos-wp316t {
 }
 "#;
 
-/// Écriture minimale inventée du module qui définit `servicepoint` (aucun modèle de Cisco).
+/// Invented minimal write-up of the module that defines `servicepoint` (no Cisco model).
 const MODULE_NCS: &str = r#"module tailf-ncs {
   yang-version 1.1;
   namespace "http://tail-f.com/ns/ncs";
@@ -95,68 +95,68 @@ const TEMPLATE_VPN: &str = r#"<config-template xmlns="http://tail-f.com/ns/confi
 </config-template>
 "#;
 
-/// Interfaces possibles d'une instance : les deux premières préexistent dans la config de départ.
+/// Possible interfaces of an instance: the first two already exist in the starting config.
 const INTERFACES: [&str; 4] = ["eth0", "eth1", "svc1", "svc2"];
 const DESCRIPTIONS: [&str; 3] = ["ancienne", "fibre", "x"];
 const MTUS: [u32; 2] = [1500, 9000];
 const DESC_SERVICE: [&str; 3] = ["ancienne", "vpn-a", "d2"];
 
 // ---------------------------------------------------------------------------------------
-// Aides (sans unwrap ni expect)
+// Helpers (no unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn compiler(modules: &[&str]) -> Arc<ContexteYang> {
-    let mut constructeur = ConstructeurContexte::nouveau();
-    for texte in modules {
-        constructeur = ok(
-            constructeur.ajouter_module_texte(texte, FormatSource::Yang),
+fn compile(modules: &[&str]) -> Arc<YangContext> {
+    let mut builder = ContextBuilder::new();
+    for text in modules {
+        builder = ok(
+            builder.add_module_text(text, FormatSource::Yang),
             "module de test",
         );
     }
-    Arc::new(ok(constructeur.compiler(), "compilation des modules"))
+    Arc::new(ok(builder.compile(), "compilation des modules"))
 }
 
-fn decoder(schema: &Arc<ContexteYang>, xml: &str) -> ArbreDonnees {
+fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
     if xml.is_empty() {
-        return ArbreDonnees::nouveau(Arc::clone(schema));
+        return DataTree::new(Arc::clone(schema));
     }
     ok(
-        decoder_xml(schema, xml.as_bytes(), &OptionsDecodage::default()),
+        decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
         "décodage",
     )
 }
 
 struct SchemasTest {
-    schema: Arc<ContexteYang>,
-    noms: Vec<String>,
+    schema: Arc<YangContext>,
+    names: Vec<String>,
 }
 
-impl FournisseurSchemas for SchemasTest {
-    fn schema(&self, equipement: &str) -> Option<Arc<ContexteYang>> {
-        self.noms
+impl SchemasProvider for SchemasTest {
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+        self.names
             .iter()
-            .any(|n| n == equipement)
+            .any(|n| n == device)
             .then(|| Arc::clone(&self.schema))
     }
 
-    fn profil(&self, equipement: &str) -> Option<String> {
-        self.noms
+    fn profile(&self, device: &str) -> Option<String> {
+        self.names
             .iter()
-            .any(|n| n == equipement)
+            .any(|n| n == device)
             .then(|| "p-test".to_owned())
     }
 
-    fn equipements(&self) -> Vec<String> {
-        self.noms.clone()
+    fn devices(&self) -> Vec<String> {
+        self.names.clone()
     }
 }
 
-/// Config d'un équipement : une entrée par (interface, description, mtu).
-fn arbre_conf(schema: &Arc<ContexteYang>, interfaces: &[(String, String, u32)]) -> ArbreDonnees {
+/// Device config: one entry per (interface, description, mtu).
+fn tree_conf(schema: &Arc<YangContext>, interfaces: &[(String, String, u32)]) -> DataTree {
     let mut xml = format!("<conf xmlns=\"{NS}\">");
     for (n, d, m) in interfaces {
         xml.push_str(&format!(
@@ -167,88 +167,88 @@ fn arbre_conf(schema: &Arc<ContexteYang>, interfaces: &[(String, String, u32)]) 
     decoder(schema, &xml)
 }
 
-/// La config réseau tirée au hasard : pour chaque équipement, (description, mtu) de `eth0` et `eth1`.
-type Reseau = Vec<[(usize, usize); 2]>;
+/// The randomly drawn network config: for each device, (description, mtu) of `eth0` and `eth1`.
+type Network = Vec<[(usize, usize); 2]>;
 
-/// Une instance : description et, par équipement (indice), (interface, mtu).
+/// An instance: description and, per device (index), (interface, mtu).
 #[derive(Debug, Clone)]
-struct Parametres {
+struct Parameters {
     desc: usize,
     eps: BTreeMap<usize, (usize, u32)>,
 }
 
-struct Monde {
+struct World {
     cycle: CycleServices,
-    eq: Arc<ContexteYang>,
-    svc: Arc<ContexteYang>,
+    eq: Arc<YangContext>,
+    svc: Arc<YangContext>,
     n: usize,
-    reseau: Reseau,
+    network: Network,
 }
 
-fn nom_equipement(i: usize) -> String {
+fn device_name(i: usize) -> String {
     format!("r{}", i + 1)
 }
 
-fn monde(reseau: &Reseau) -> Monde {
-    let eq = compiler(&[MODULE_YANG]);
-    let noms: Vec<String> = (0..reseau.len()).map(nom_equipement).collect();
-    let schemas: Arc<dyn FournisseurSchemas> = Arc::new(SchemasTest {
+fn world(network: &Network) -> World {
+    let eq = compile(&[MODULE_YANG]);
+    let names: Vec<String> = (0..network.len()).map(device_name).collect();
+    let schemas: Arc<dyn SchemasProvider> = Arc::new(SchemasTest {
         schema: Arc::clone(&eq),
-        noms,
+        names,
     });
-    let registre = RegistreServicePoint::nouveau();
-    let template = ok(Template::analyser("vpn", TEMPLATE_VPN), "template");
+    let registry = ServicePointRegistry::new();
+    let template = ok(Template::parse("vpn", TEMPLATE_VPN), "template");
     ok(
-        registre.enregistrer("vpn-p1", Implementation::TemplateSeul(Arc::new(template))),
+        registry.record("vpn-p1", Implementation::OnlyTemplate(Arc::new(template))),
         "enregistrement du point",
     );
-    Monde {
-        cycle: CycleServices::nouveau(Arc::new(registre), schemas),
+    World {
+        cycle: CycleServices::new(Arc::new(registry), schemas),
         eq,
-        svc: compiler(&[MODULE_NCS, MODULE_SVC]),
-        n: reseau.len(),
-        reseau: reseau.clone(),
+        svc: compile(&[MODULE_NCS, MODULE_SVC]),
+        n: network.len(),
+        network: network.clone(),
     }
 }
 
-impl Monde {
-    /// Configs de départ : eth0 et eth1 de chaque équipement.
-    fn configs(&self) -> EtatEquipements {
+impl World {
+    /// Starting configs: eth0 and eth1 of each device.
+    fn configs(&self) -> DevicesState {
         (0..self.n)
             .map(|i| {
-                let [(d0, m0), (d1, m1)] = self.reseau[i];
+                let [(d0, m0), (d1, m1)] = self.network[i];
                 let interfaces = vec![
                     ("eth0".to_owned(), DESCRIPTIONS[d0].to_owned(), MTUS[m0]),
                     ("eth1".to_owned(), DESCRIPTIONS[d1].to_owned(), MTUS[m1]),
                 ];
-                (nom_equipement(i), arbre_conf(&self.eq, &interfaces))
+                (device_name(i), tree_conf(&self.eq, &interfaces))
             })
             .collect()
     }
 
-    /// Terminaisons effectives d'une instance : l'indice tiré est ramené à un équipement du
-    /// monde (`% n`) ; `device` est la clé de la liste `ep`, donc la première terminaison
-    /// gagne quand deux indices tombent sur le même équipement.
-    fn eps(&self, p: &Parametres) -> BTreeMap<usize, (usize, u32)> {
+    /// Effective endpoints of an instance: the drawn index is mapped back to a device of the
+    /// world (`% n`); `device` is the key of the list `ep`, so the first endpoint
+    /// wins when two indices fall on the same device.
+    fn eps(&self, p: &Parameters) -> BTreeMap<usize, (usize, u32)> {
         let mut eps = BTreeMap::new();
-        for (appareil, ep) in &p.eps {
-            eps.entry(appareil % self.n).or_insert(*ep);
+        for (device, ep) in &p.eps {
+            eps.entry(device % self.n).or_insert(*ep);
         }
         eps
     }
 
-    /// Vue de données avec ces instances `(nom, paramètres)`.
-    fn donnees(&self, instances: &[(&str, &Parametres)]) -> ArbreDonnees {
+    /// Data view with these instances `(name, paramètres)`.
+    fn data(&self, instances: &[(&str, &Parameters)]) -> DataTree {
         let mut xml = String::new();
-        for (nom, p) in instances {
+        for (name, p) in instances {
             xml.push_str(&format!(
-                "<vpn xmlns=\"{NS_SVC}\"><name>{nom}</name><desc>{}</desc>",
+                "<vpn xmlns=\"{NS_SVC}\"><name>{name}</name><desc>{}</desc>",
                 DESC_SERVICE[p.desc]
             ));
-            for (appareil, (iface, mtu)) in &self.eps(p) {
+            for (device, (iface, mtu)) in &self.eps(p) {
                 xml.push_str(&format!(
                     "<ep><device>{}</device><iface>{}</iface><mtu>{mtu}</mtu></ep>",
-                    nom_equipement(appareil % self.n),
+                    device_name(device % self.n),
                     INTERFACES[*iface]
                 ));
             }
@@ -257,70 +257,70 @@ impl Monde {
         decoder(&self.svc, &xml)
     }
 
-    fn calculer(
+    fn compute(
         &self,
-        donnees: &ArbreDonnees,
-        configs: &EtatEquipements,
-        memoire: &MemoireService,
+        data: &DataTree,
+        configs: &DevicesState,
+        memory: &ServiceMemory,
         operations: &[OperationService],
-    ) -> Result<PlanService, ErreurService> {
-        self.cycle.calculer(&EntreeCycle {
-            donnees,
+    ) -> Result<PlanService, ServiceError> {
+        self.cycle.compute(&CycleEntry {
+            data,
             configs,
-            memoire,
+            memory,
             operations,
         })
     }
 }
 
-fn id(nom: &str) -> IdInstance {
-    IdInstance::depuis_chemin(&ok(
-        CheminDonnees::analyser(&format!("/svc-wp316t:vpn[name='{nom}']")),
+fn id(name: &str) -> IdInstance {
+    IdInstance::from_path(&ok(
+        DataPath::parse(&format!("/svc-wp316t:vpn[name='{name}']")),
         "chemin",
     ))
 }
 
-fn creer(nom: &str) -> OperationService {
-    OperationService::Creer {
-        instance: id(nom),
+fn create(name: &str) -> OperationService {
+    OperationService::Create {
+        instance: id(name),
         point: "vpn-p1".to_owned(),
     }
 }
 
-fn modifier(nom: &str) -> OperationService {
-    OperationService::Modifier {
-        instance: id(nom),
+fn modify(name: &str) -> OperationService {
+    OperationService::Modify {
+        instance: id(name),
         point: "vpn-p1".to_owned(),
     }
 }
 
-fn supprimer(nom: &str) -> OperationService {
-    OperationService::Supprimer { instance: id(nom) }
+fn delete(name: &str) -> OperationService {
+    OperationService::Delete { instance: id(name) }
 }
 
-/// Les cibles remplacent les copies, comme le fait l'application sur les équipements.
-fn avec_cibles(configs: &EtatEquipements, plan: &PlanService) -> EtatEquipements {
-    let mut suite = configs.clone();
-    for (equipement, cible) in plan.cibles() {
-        suite.insert(equipement.clone(), cible.clone());
+/// The targets replace the copies, as the application does on the devices.
+fn with_targets(configs: &DevicesState, plan: &PlanService) -> DevicesState {
+    let mut sequence = configs.clone();
+    for (device, target) in plan.targets() {
+        sequence.insert(device.clone(), target.clone());
     }
-    suite
+    sequence
 }
 
 // ---------------------------------------------------------------------------------------
-// Stratégies
+// Strategies
 // ---------------------------------------------------------------------------------------
 
-fn reseau() -> impl Strategy<Value = Reseau> {
+fn network() -> impl Strategy<Value = Network> {
     proptest::collection::vec([(0usize..3, 0usize..2), (0usize..3, 0usize..2)], 1..=4)
 }
 
-fn parametres() -> impl Strategy<Value = Parametres> {
+fn parameters() -> impl Strategy<Value = Parameters> {
     (
         0usize..3,
         proptest::collection::btree_map(0usize..4, (0usize..4, 1u32..=9000), 1..=4),
     )
-        .prop_map(|(desc, eps)| Parametres { desc, eps })
+        .prop_map(|(desc, eps)| Parameters { desc, eps })
 }
 
 fn config() -> ProptestConfig {
@@ -337,128 +337,128 @@ proptest! {
     // exigence: BRIEF-TEST-2
     // exigence: NSO-SERVICE-DELETE-01
     #[test]
-    fn prop_cycle_creer_supprimer_identite(r in reseau(), p in parametres()) {
-        let m = monde(&r);
-        let depart = m.configs();
-        let memoire = MemoireService::nouvelle();
+    fn prop_cycle_creer_supprimer_identite(r in network(), p in parameters()) {
+        let m = world(&r);
+        let departure = m.configs();
+        let memory = ServiceMemory::new_value();
         let creation = ok(
-            m.calculer(&m.donnees(&[("v", &p)]), &depart, &memoire, &[creer("v")]),
+            m.compute(&m.data(&[("v", &p)]), &departure, &memory, &[create("v")]),
             "création",
         );
-        let apres_creation = avec_cibles(&depart, &creation);
-        // la suppression défait tout : configs et mémoire
-        let suppression = ok(
-            m.calculer(
-                &m.donnees(&[]),
-                &apres_creation,
-                creation.memoire_apres(),
-                &[supprimer("v")],
+        let after_creation = with_targets(&departure, &creation);
+        // deletion undoes everything: configs and memory
+        let deletion = ok(
+            m.compute(
+                &m.data(&[]),
+                &after_creation,
+                creation.memory_after(),
+                &[delete("v")],
             ),
             "suppression",
         );
-        prop_assert_eq!(avec_cibles(&apres_creation, &suppression), depart);
-        prop_assert!(suppression.memoire_apres() == &memoire);
+        prop_assert_eq!(with_targets(&after_creation, &deletion), departure);
+        prop_assert!(deletion.memory_after() == &memory);
     }
 
     // exigence: BRIEF-TEST-2
     // exigence: NSO-SERVICE-FASTMAP-04
     #[test]
     fn prop_cycle_modifier_equivalent_recreation(
-        r in reseau(),
-        p1 in parametres(),
-        p2 in parametres(),
+        r in network(),
+        p1 in parameters(),
+        p2 in parameters(),
     ) {
-        let m = monde(&r);
-        let depart = m.configs();
-        let vide = MemoireService::nouvelle();
-        let premiere = ok(
-            m.calculer(&m.donnees(&[("v", &p1)]), &depart, &vide, &[creer("v")]),
+        let m = world(&r);
+        let departure = m.configs();
+        let empty = ServiceMemory::new_value();
+        let first_one = ok(
+            m.compute(&m.data(&[("v", &p1)]), &departure, &empty, &[create("v")]),
             "création avec P1",
         );
-        let apres_p1 = avec_cibles(&depart, &premiere);
-        // modifier de P1 à P2
-        let donnees_p2 = m.donnees(&[("v", &p2)]);
+        let apres_p1 = with_targets(&departure, &first_one);
+        // modify from P1 to P2
+        let donnees_p2 = m.data(&[("v", &p2)]);
         let modification = ok(
-            m.calculer(&donnees_p2, &apres_p1, premiere.memoire_apres(), &[modifier("v")]),
+            m.compute(&donnees_p2, &apres_p1, first_one.memory_after(), &[modify("v")]),
             "modification",
         );
-        // créer directement avec P2
+        // create directly with P2
         let directe = ok(
-            m.calculer(&donnees_p2, &depart, &vide, &[creer("v")]),
+            m.compute(&donnees_p2, &departure, &empty, &[create("v")]),
             "création avec P2",
         );
         prop_assert_eq!(
-            avec_cibles(&apres_p1, &modification),
-            avec_cibles(&depart, &directe)
+            with_targets(&apres_p1, &modification),
+            with_targets(&departure, &directe)
         );
     }
 
     // exigence: BRIEF-TEST-2
     // exigence: NSO-SERVICE-FASTMAP-03
     #[test]
-    fn prop_cycle_calcul_deterministe(r in reseau(), p1 in parametres(), p2 in parametres()) {
-        let m = monde(&r);
-        let depart = m.configs();
-        let memoire = MemoireService::nouvelle();
-        let donnees = m.donnees(&[("va", &p1), ("vb", &p2)]);
-        let operations = [creer("vb"), creer("va")];
-        let a = ok(m.calculer(&donnees, &depart, &memoire, &operations), "premier calcul");
-        let b = ok(m.calculer(&donnees, &depart, &memoire, &operations), "second calcul");
+    fn prop_cycle_calcul_deterministe(r in network(), p1 in parameters(), p2 in parameters()) {
+        let m = world(&r);
+        let departure = m.configs();
+        let memory = ServiceMemory::new_value();
+        let data = m.data(&[("va", &p1), ("vb", &p2)]);
+        let operations = [create("vb"), create("va")];
+        let a = ok(m.compute(&data, &departure, &memory, &operations), "premier calcul");
+        let b = ok(m.compute(&data, &departure, &memory, &operations), "second calcul");
         prop_assert_eq!(a.operations(), b.operations());
-        prop_assert_eq!(a.cibles(), b.cibles());
-        prop_assert!(a.memoire_apres() == b.memoire_apres());
-        prop_assert_eq!(a.memoire_modifiee(), b.memoire_modifiee());
-        prop_assert_eq!(a.avertissements(), b.avertissements());
-        prop_assert_eq!(a.donnees_instances(), b.donnees_instances());
+        prop_assert_eq!(a.targets(), b.targets());
+        prop_assert!(a.memory_after() == b.memory_after());
+        prop_assert_eq!(a.memory_modified(), b.memory_modified());
+        prop_assert_eq!(a.warnings(), b.warnings());
+        prop_assert_eq!(a.data_instances(), b.data_instances());
         prop_assert_eq!(a.differences().len(), b.differences().len());
-        for (equipement, difference) in a.differences() {
-            let autre = b.differences().get(equipement);
-            prop_assert!(autre.is_some_and(|d| d.changements() == difference.changements()));
+        for (device, difference) in a.differences() {
+            let other = b.differences().get(device);
+            prop_assert!(other.is_some_and(|d| d.changes() == difference.changes()));
         }
     }
 
     // exigence: BRIEF-TEST-2
     // exigence: BRIEF-PERF-5
     #[test]
-    fn prop_cycle_equipements_touches_ssi_delta_non_vide(r in reseau(), p in parametres()) {
-        let m = monde(&r);
-        let depart = m.configs();
+    fn prop_cycle_equipements_touches_ssi_delta_non_vide(r in network(), p in parameters()) {
+        let m = world(&r);
+        let departure = m.configs();
         let plan = ok(
-            m.calculer(
-                &m.donnees(&[("v", &p)]),
-                &depart,
-                &MemoireService::nouvelle(),
-                &[creer("v")],
+            m.compute(
+                &m.data(&[("v", &p)]),
+                &departure,
+                &ServiceMemory::new_value(),
+                &[create("v")],
             ),
             "création",
         );
-        // oracle : un équipement est touché si une de ses terminaisons diffère de sa config de départ
-        let mut attendus = BTreeSet::new();
-        for (appareil, (iface, mtu)) in &m.eps(&p) {
-            let i = appareil % m.n;
-            let identique = INTERFACES[*iface]
+        // oracle: a device is touched if one of its endpoints differs from its starting config
+        let mut expected_all = BTreeSet::new();
+        for (device, (iface, mtu)) in &m.eps(&p) {
+            let i = device % m.n;
+            let identical = INTERFACES[*iface]
                 .strip_prefix("eth")
                 .and_then(|s| s.parse::<usize>().ok())
                 .is_some_and(|k| {
-                    let (d, mt) = m.reseau[i][k];
+                    let (d, mt) = m.network[i][k];
                     DESCRIPTIONS[d] == DESC_SERVICE[p.desc] && MTUS[mt] == *mtu
                 });
-            if !identique {
-                attendus.insert(nom_equipement(i));
+            if !identical {
+                expected_all.insert(device_name(i));
             }
         }
-        prop_assert_eq!(plan.equipements_touches(), attendus.clone());
-        prop_assert_eq!(plan.est_vide(), attendus.is_empty());
-        // exactement les équipements dont la différence nette n'est pas vide
+        prop_assert_eq!(plan.touched_devices(), expected_all.clone());
+        prop_assert_eq!(plan.is_empty(), expected_all.is_empty());
+        // exactly the devices whose net diff is not empty
         let avec_difference: BTreeSet<String> = plan
             .differences()
             .iter()
-            .filter(|(_, d)| !d.est_vide())
+            .filter(|(_, d)| !d.is_empty())
             .map(|(e, _)| e.clone())
             .collect();
-        prop_assert_eq!(&avec_difference, &attendus);
-        prop_assert_eq!(plan.differences().len(), attendus.len());
-        let cibles: BTreeSet<String> = plan.cibles().keys().cloned().collect();
-        prop_assert_eq!(cibles, attendus);
+        prop_assert_eq!(&avec_difference, &expected_all);
+        prop_assert_eq!(plan.differences().len(), expected_all.len());
+        let targets: BTreeSet<String> = plan.targets().keys().cloned().collect();
+        prop_assert_eq!(targets, expected_all);
     }
 }

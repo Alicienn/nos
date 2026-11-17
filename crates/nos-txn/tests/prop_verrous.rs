@@ -1,26 +1,26 @@
-//! Propriétés (`proptest`, WP214T) des verrous fins : équipements disjoints jamais bloqués,
-//! exclusion mutuelle, absence d'interblocage et de famine, état vide au repos.
+//! Properties (`proptest`, WP214T) of fine-grained locks: disjoint devices never blocked,
+//! mutual exclusion, no deadlock and no starvation, empty state at rest.
 //!
-//! Runtime `tokio` **multi-fil** (un par cas). « Tenir un temps borné » = rendre la main quelques
-//! fois (`yield_now`) : aucune horloge réelle n'est lue pour tenir un verrou. Les bornes de temps
-//! (`timeout`) ne servent qu'à transformer un interblocage en échec du test.
+//! **Multi-thread** `tokio` runtime (one per case). "Holding for a bounded time" = yielding a few
+//! times (`yield_now`): no real clock is read to hold a lock. The time bounds
+//! (`timeout`) only serve to turn a deadlock into a test failure.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nos_store::moteur::IdEquipement;
-use nos_txn::erreurs::ErreurTxn;
-use nos_txn::suivi::IdTransaction;
-use nos_txn::verrous::GestionnaireVerrous;
+use nos_store::engine::DeviceId;
+use nos_txn::errors::TxnError;
+use nos_txn::tracked::IdTransaction;
+use nos_txn::locks::LockManager;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
-const NB_CLES: usize = 5;
-const BORNE: Duration = Duration::from_secs(10);
+const KEY_COUNT: usize = 5;
+const BOUND: Duration = Duration::from_secs(10);
 
-fn echec<E: std::fmt::Debug>(e: E) -> TestCaseError {
+fn failure<E: std::fmt::Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
@@ -29,56 +29,56 @@ fn runtime() -> Result<tokio::runtime::Runtime, TestCaseError> {
         .worker_threads(4)
         .enable_time()
         .build()
-        .map_err(echec)
+        .map_err(failure)
 }
 
-fn cle(i: usize) -> Result<IdEquipement, TestCaseError> {
-    IdEquipement::nouveau(&format!("k{i}")).map_err(echec)
+fn key(i: usize) -> Result<DeviceId, TestCaseError> {
+    DeviceId::new(&format!("k{i}")).map_err(failure)
 }
 
-/// Indices des clés décrites par un masque de bits (bit `i` : clé `ki`).
-fn indices(masque: u8) -> Vec<usize> {
-    (0..NB_CLES).filter(|i| masque & (1 << i) != 0).collect()
+/// Indices of the keys described by a bit mask (bit `i`: key `ki`).
+fn indices(masked: u8) -> Vec<usize> {
+    (0..KEY_COUNT).filter(|i| masked & (1 << i) != 0).collect()
 }
 
-/// Ensemble de clés décrit par un masque de bits.
-fn ensemble(masque: u8) -> Result<BTreeSet<IdEquipement>, TestCaseError> {
-    indices(masque).into_iter().map(cle).collect()
+/// Set of keys described by a bit mask.
+fn set(masked: u8) -> Result<BTreeSet<DeviceId>, TestCaseError> {
+    indices(masked).into_iter().map(key).collect()
 }
 
 fn t(n: u64) -> IdTransaction {
-    IdTransaction::depuis_valeur(n)
+    IdTransaction::from_value(n)
 }
 
-async fn tenir(yields: usize) {
+async fn hold(yields: usize) {
     for _ in 0..yields {
         tokio::task::yield_now().await;
     }
 }
 
-/// Une tâche : acquiert `cles` (sans délai), vérifie l'exclusion sur `compteurs`, tient `yields`
-/// tours, libère.
-fn tache_exclusion(
-    v: GestionnaireVerrous,
-    cles: BTreeSet<IdEquipement>,
+/// A task: acquires `keys` (without delay), checks exclusion on `counters`, holds `yields`
+/// turns, releases.
+fn task_exclusion(
+    v: LockManager,
+    keys: BTreeSet<DeviceId>,
     idx: Vec<usize>,
     id: u64,
     yields: usize,
-    compteurs: Arc<Vec<AtomicUsize>>,
+    counters: Arc<Vec<AtomicUsize>>,
     violation: Arc<AtomicBool>,
-) -> tokio::task::JoinHandle<Result<(), ErreurTxn>> {
+) -> tokio::task::JoinHandle<Result<(), TxnError>> {
     tokio::spawn(async move {
-        let garde = v.acquerir(&cles, t(id), None).await?;
+        let guard = v.acquire(&keys, t(id), None).await?;
         for i in &idx {
-            if compteurs[*i].fetch_add(1, Ordering::SeqCst) != 0 {
+            if counters[*i].fetch_add(1, Ordering::SeqCst) != 0 {
                 violation.store(true, Ordering::SeqCst);
             }
         }
-        tenir(yields).await;
+        hold(yields).await;
         for i in &idx {
-            compteurs[*i].fetch_sub(1, Ordering::SeqCst);
+            counters[*i].fetch_sub(1, Ordering::SeqCst);
         }
-        drop(garde);
+        drop(guard);
         Ok(())
     })
 }
@@ -89,68 +89,68 @@ proptest! {
     // exigence: BRIEF-TEST-2, NSO-TXN-CONCURRENCE-06
     #[test]
     fn prop_equipements_differents_ne_se_bloquent_jamais(
-        affectation in proptest::collection::vec(0u8..3, 1..=NB_CLES),
+        assignment in proptest::collection::vec(0u8..3, 1..=KEY_COUNT),
     ) {
-        // clé i : 0 = aucune, 1 = E1, 2 = E2 (disjoints par construction)
+        // key i: 0 = none, 1 = E1, 2 = E2 (disjoint by construction)
         let mut m1 = 0u8;
         let mut m2 = 0u8;
-        for (i, a) in affectation.iter().enumerate() {
+        for (i, a) in assignment.iter().enumerate() {
             if *a == 1 { m1 |= 1 << i; }
             if *a == 2 { m2 |= 1 << i; }
         }
-        let e1 = ensemble(m1)?;
-        let e2 = ensemble(m2)?;
+        let e1 = set(m1)?;
+        let e2 = set(m2)?;
         let rt = runtime()?;
-        let v = GestionnaireVerrous::nouveau();
-        let resultat = rt.block_on(async {
-            let g1 = v.acquerir(&e1, t(1), Some(Duration::ZERO)).await.map_err(echec)?;
-            // T1 tient E1 jusqu'à la fin du test : T2 doit obtenir E2 sans attendre un instant
-            let g2 = tokio::time::timeout(BORNE, v.acquerir(&e2, t(2), Some(Duration::ZERO)))
+        let v = LockManager::new();
+        let outcome = rt.block_on(async {
+            let g1 = v.acquire(&e1, t(1), Some(Duration::ZERO)).await.map_err(failure)?;
+            // T1 holds E1 until the end of the test: T2 must obtain E2 without waiting an instant
+            let g2 = tokio::time::timeout(BOUND, v.acquire(&e2, t(2), Some(Duration::ZERO)))
                 .await
-                .map_err(echec)?
-                .map_err(echec)?;
+                .map_err(failure)?
+                .map_err(failure)?;
             Ok::<_, TestCaseError>((g1, g2))
         });
-        let (g1, g2) = resultat?;
-        prop_assert_eq!(g1.cles(), &e1);
-        prop_assert_eq!(g2.cles(), &e2);
-        prop_assert_eq!(v.etat().detenteurs.len(), e1.len() + e2.len());
+        let (g1, g2) = outcome?;
+        prop_assert_eq!(g1.keys(), &e1);
+        prop_assert_eq!(g2.keys(), &e2);
+        prop_assert_eq!(v.state().holders.len(), e1.len() + e2.len());
     }
 
     // exigence: RFC6241-7.5-MUST-1, BRIEF-TEST-2
     #[test]
     fn prop_exclusion_mutuelle(
-        taches in proptest::collection::vec((0u8..32, 0usize..4), 2..=12),
+        tasks in proptest::collection::vec((0u8..32, 0usize..4), 2..=12),
     ) {
         let rt = runtime()?;
-        let v = GestionnaireVerrous::nouveau();
-        let compteurs: Arc<Vec<AtomicUsize>> =
-            Arc::new((0..NB_CLES).map(|_| AtomicUsize::new(0)).collect());
+        let v = LockManager::new();
+        let counters: Arc<Vec<AtomicUsize>> =
+            Arc::new((0..KEY_COUNT).map(|_| AtomicUsize::new(0)).collect());
         let violation = Arc::new(AtomicBool::new(false));
-        let sorties = rt.block_on(async {
+        let outputs = rt.block_on(async {
             let mut hs = Vec::new();
-            for (n, (masque, yields)) in taches.iter().enumerate() {
-                hs.push(tache_exclusion(
+            for (n, (masked, yields)) in tasks.iter().enumerate() {
+                hs.push(task_exclusion(
                     v.clone(),
-                    ensemble(*masque)?,
-                    indices(*masque),
+                    set(*masked)?,
+                    indices(*masked),
                     n as u64 + 1,
                     *yields,
-                    compteurs.clone(),
+                    counters.clone(),
                     violation.clone(),
                 ));
             }
-            let mut sorties = Vec::new();
+            let mut outputs = Vec::new();
             for h in hs {
-                sorties.push(tokio::time::timeout(BORNE, h).await);
+                outputs.push(tokio::time::timeout(BOUND, h).await);
             }
-            Ok::<_, TestCaseError>(sorties)
+            Ok::<_, TestCaseError>(outputs)
         })?;
-        for s in sorties {
-            s.map_err(echec)?.map_err(echec)?.map_err(echec)?;
+        for s in outputs {
+            s.map_err(failure)?.map_err(failure)?.map_err(failure)?;
         }
         prop_assert!(!violation.load(Ordering::SeqCst), "une clé a eu deux détenteurs");
-        for c in compteurs.iter() {
+        for c in counters.iter() {
             prop_assert_eq!(c.load(Ordering::SeqCst), 0);
         }
     }
@@ -158,147 +158,147 @@ proptest! {
     // exigence: BRIEF-TEST-2, BRIEF-TEST-6
     #[test]
     fn prop_pas_d_interblocage(
-        taches in proptest::collection::vec((0u8..32, 0usize..4, 0u8..32), 2..=12),
+        tasks in proptest::collection::vec((0u8..32, 0usize..4, 0u8..32), 2..=12),
     ) {
-        // chaque tâche prend un premier ensemble puis, après l'avoir rendu, un second
+        // each task takes a first set then, after releasing it, a second
         let rt = runtime()?;
-        let v = GestionnaireVerrous::nouveau();
-        let sorties = rt.block_on(async {
+        let v = LockManager::new();
+        let outputs = rt.block_on(async {
             let mut hs = Vec::new();
-            for (n, (m1, yields, m2)) in taches.iter().enumerate() {
+            for (n, (m1, yields, m2)) in tasks.iter().enumerate() {
                 let v = v.clone();
-                let c1 = ensemble(*m1)?;
-                let c2 = ensemble(*m2)?;
+                let c1 = set(*m1)?;
+                let c2 = set(*m2)?;
                 let (y, id) = (*yields, n as u64 + 1);
                 hs.push(tokio::spawn(async move {
-                    let g = v.acquerir(&c1, t(id), None).await?;
-                    tenir(y).await;
+                    let g = v.acquire(&c1, t(id), None).await?;
+                    hold(y).await;
                     drop(g);
-                    let g = v.acquerir(&c2, t(id + 100), None).await?;
-                    tenir(y).await;
+                    let g = v.acquire(&c2, t(id + 100), None).await?;
+                    hold(y).await;
                     drop(g);
-                    Ok::<(), ErreurTxn>(())
+                    Ok::<(), TxnError>(())
                 }));
             }
-            let mut sorties = Vec::new();
+            let mut outputs = Vec::new();
             for h in hs {
-                sorties.push(tokio::time::timeout(BORNE, h).await);
+                outputs.push(tokio::time::timeout(BOUND, h).await);
             }
-            Ok::<_, TestCaseError>(sorties)
+            Ok::<_, TestCaseError>(outputs)
         })?;
-        for s in sorties {
+        for s in outputs {
             s.map_err(|_| TestCaseError::fail("interblocage : borne de temps dépassée"))?
-                .map_err(echec)?
-                .map_err(echec)?;
+                .map_err(failure)?
+                .map_err(failure)?;
         }
-        prop_assert!(v.etat().est_vide());
+        prop_assert!(v.state().is_empty());
     }
 
     // exigence: BRIEF-TEST-2, BRIEF-TEST-6
     #[test]
     fn prop_pas_de_famine(
-        attendue in 1u8..32,
-        flux in proptest::collection::vec((0u8..32, 0usize..4, 1usize..4), 0..=10),
-        tenue in 0usize..6,
+        expected_value in 1u8..32,
+        flow in proptest::collection::vec((0u8..32, 0usize..4, 1usize..4), 0..=10),
+        held in 0usize..6,
     ) {
         let rt = runtime()?;
-        let v = GestionnaireVerrous::nouveau();
-        let (rw, sorties) = rt.block_on(async {
-            let s = ensemble(attendue)?;
-            // un détenteur tient tout S ; la tâche attendue W se met en file derrière lui
-            let h0 = v.acquerir(&s, t(1), Some(Duration::ZERO)).await.map_err(echec)?;
+        let v = LockManager::new();
+        let (rw, outputs) = rt.block_on(async {
+            let s = set(expected_value)?;
+            // a holder holds all of S; the expected task W gets queued behind it
+            let h0 = v.acquire(&s, t(1), Some(Duration::ZERO)).await.map_err(failure)?;
             let vw = v.clone();
             let w = tokio::spawn(async move {
-                let g = vw.acquerir(&s, t(2), None).await?;
-                tenir(1).await;
+                let g = vw.acquire(&s, t(2), None).await?;
+                hold(1).await;
                 drop(g);
-                Ok::<(), ErreurTxn>(())
+                Ok::<(), TxnError>(())
             });
-            // attendre que W soit dans la file avant le flux (elle est « plus ancienne »)
-            let debut = tokio::time::timeout(BORNE, async {
-                while v.etat().attentes.is_empty() {
+            // wait until W is in the queue before the flow (it is "older")
+            let start = tokio::time::timeout(BOUND, async {
+                while v.state().waits.is_empty() {
                     tokio::task::yield_now().await;
                 }
             })
             .await;
-            debut.map_err(|_| TestCaseError::fail("W n'est jamais entrée dans la file"))?;
-            // flux de demandes plus récentes, qui se répètent
+            start.map_err(|_| TestCaseError::fail("W n'est jamais entrée dans la file"))?;
+            // flow of more recent requests, which repeat
             let mut hs = Vec::new();
-            for (n, (masque, yields, tours)) in flux.iter().enumerate() {
+            for (n, (masked, yields, turns)) in flow.iter().enumerate() {
                 let v = v.clone();
-                let c = ensemble(*masque)?;
-                let (y, tr, id) = (*yields, *tours, 10 + 10 * n as u64);
+                let c = set(*masked)?;
+                let (y, tr, id) = (*yields, *turns, 10 + 10 * n as u64);
                 hs.push(tokio::spawn(async move {
                     for k in 0..tr {
-                        let g = v.acquerir(&c, t(id + k as u64), None).await?;
-                        tenir(y).await;
+                        let g = v.acquire(&c, t(id + k as u64), None).await?;
+                        hold(y).await;
                         drop(g);
                     }
-                    Ok::<(), ErreurTxn>(())
+                    Ok::<(), TxnError>(())
                 }));
             }
-            tenir(tenue).await;
+            hold(held).await;
             drop(h0);
-            let rw = tokio::time::timeout(BORNE, w).await;
-            let mut sorties = Vec::new();
+            let rw = tokio::time::timeout(BOUND, w).await;
+            let mut outputs = Vec::new();
             for h in hs {
-                sorties.push(tokio::time::timeout(BORNE, h).await);
+                outputs.push(tokio::time::timeout(BOUND, h).await);
             }
-            Ok::<_, TestCaseError>((rw, sorties))
+            Ok::<_, TestCaseError>((rw, outputs))
         })?;
         rw.map_err(|_| TestCaseError::fail("famine : W n'a jamais obtenu ses clés"))?
-            .map_err(echec)?
-            .map_err(echec)?;
-        for s in sorties {
+            .map_err(failure)?
+            .map_err(failure)?;
+        for s in outputs {
             s.map_err(|_| TestCaseError::fail("flux bloqué"))?
-                .map_err(echec)?
-                .map_err(echec)?;
+                .map_err(failure)?
+                .map_err(failure)?;
         }
-        prop_assert!(v.etat().est_vide());
+        prop_assert!(v.state().is_empty());
     }
 
     // exigence: BRIEF-TEST-2
     #[test]
     fn prop_etat_vide_au_repos(
-        taches in proptest::collection::vec(
+        tasks in proptest::collection::vec(
             (0u8..32, 0usize..4, proptest::option::of(0usize..6)),
             1..=12,
         ),
     ) {
-        // certaines tâches sont annulées après un nombre quelconque de tours
+        // some tasks are cancelled after any number of turns
         let rt = runtime()?;
-        let v = GestionnaireVerrous::nouveau();
+        let v = LockManager::new();
         rt.block_on(async {
             let mut hs = Vec::new();
-            for (n, (masque, yields, annulation)) in taches.iter().enumerate() {
+            for (n, (masked, yields, cancellation)) in tasks.iter().enumerate() {
                 let v = v.clone();
-                let c = ensemble(*masque)?;
+                let c = set(*masked)?;
                 let (y, id) = (*yields, n as u64 + 1);
                 let h = tokio::spawn(async move {
-                    let g = v.acquerir(&c, t(id), None).await?;
-                    tenir(y).await;
+                    let g = v.acquire(&c, t(id), None).await?;
+                    hold(y).await;
                     drop(g);
-                    Ok::<(), ErreurTxn>(())
+                    Ok::<(), TxnError>(())
                 });
-                hs.push((h, *annulation));
+                hs.push((h, *cancellation));
             }
-            for (h, annulation) in hs {
-                if let Some(tours) = annulation {
-                    tenir(tours).await;
+            for (h, cancellation) in hs {
+                if let Some(turns) = cancellation {
+                    hold(turns).await;
                     h.abort();
-                    // annulée ou déjà finie : les deux sont permis
-                    let _ = tokio::time::timeout(BORNE, h)
+                    // cancelled or already finished: both are allowed
+                    let _ = tokio::time::timeout(BOUND, h)
                         .await
                         .map_err(|_| TestCaseError::fail("tâche bloquée"))?;
                 } else {
-                    let r = tokio::time::timeout(BORNE, h)
+                    let r = tokio::time::timeout(BOUND, h)
                         .await
                         .map_err(|_| TestCaseError::fail("tâche bloquée"))?;
-                    r.map_err(echec)?.map_err(echec)?;
+                    r.map_err(failure)?.map_err(failure)?;
                 }
             }
             Ok::<_, TestCaseError>(())
         })?;
-        prop_assert!(v.etat().est_vide(), "{:?}", v.etat());
+        prop_assert!(v.state().is_empty(), "{:?}", v.state());
     }
 }

@@ -1,11 +1,11 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 6242 (NETCONF sur SSH), par le serveur SSH réel
-//! (`demarrer_serveur_ssh`, contrat WP402 §2 et §4) et un client SSH brut (`russh`).
+//! Locked conformance tests (WP422T): RFC 6242 (NETCONF over SSH), through the real SSH server
+//! (`start_ssh_server`, WP402 contract §2 and §4) and a raw SSH client (`russh`).
 //!
-//! Banc en mémoire : `Coeur` de test derrière `OperationsNetconf`, serveur SSH sur un port libre de
-//! `127.0.0.1`, clé d'hôte générée pendant le test. Le client brut écrit les octets des trames
-//! (`]]>]]>` en 1.0, morceaux en 1.1) à la main : il ne dépend d'aucun code du serveur.
+//! In-memory bench: `Core` test behind `OperationsNetconf`, SSH server on a free port of
+//! `127.0.0.1`, host key generated during the test. The raw client writes the frame bytes
+//! (`]]>]]>` in 1.0, chunks in 1.1) by hand: it depends on no server code.
 
-// exigence-na: RFC6242-6-MUST-1 règle du client (vérifier la clé d'hôte du serveur) : aucune règle côté serveur
+// exigence-na: RFC6242-6-MUST-1 client rule (verify the server's host key): no server-side rule
 
 #[cfg(test)]
 mod tests {
@@ -17,35 +17,35 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::time::Duration;
 
-    use nos_connect::profil::ReglagesEffectifs;
-    use nos_data::arbre::{ArbreDonnees, IdDatastore};
-    use nos_data::chemin::{CheminDonnees, Predicat};
+    use nos_connect::profile::EffectiveSettings;
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_data::path::{DataPath, Predicate};
     use nos_data::codec_json::{
-        ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, decoder_operation_json,
+        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
     };
-    use nos_data::defauts::ModeDefauts;
-    use nos_data::erreurs::ErreurDonnees;
-    use nos_data::fusion::{OperationParDefaut, Suppression, appliquer_edition};
-    use nos_data::validation::{OptionsValidationComplete, Portee, valider_complet};
-    use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-    use nos_north::netconf_serveur::operations::OperationsNetconf;
-    use nos_north::netconf_serveur::session::{
-        AlgorithmesSsh, CleHote, ConfigSsh, ServeurSsh, SousSysteme, TraitementRpc,
-        demarrer_serveur_ssh,
+    use nos_data::defaults::DefaultMode;
+    use nos_data::errors::DataError;
+    use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
+    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_north::netconf_server::operations::OperationsNetconf;
+    use nos_north::netconf_server::session::{
+        SshAlgorithms, HostKey, ConfigSsh, SshServer, Subsystem, RpcProcessing,
+        start_ssh_server,
     };
 
     use nos_north::tls::{
-        ActionAcces, Authentificateur, CibleNord, Coeur, ConfirmeNord, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
+        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
+        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::{ConfigStockee, Horodatage, IdEquipement, NumeroCommit};
+    use nos_store::history_log::CommitSummary;
+    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
 
-    use nos_txn::erreurs::ErreurTxn;
-    use nos_txn::plan::{CibleModification, EmpreintePlan, Plan, calculer_plan};
-    use nos_txn::suivi::IdTransaction;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_txn::errors::TxnError;
+    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, compute_plan};
+    use nos_txn::tracked::IdTransaction;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use russh::keys::PrivateKey;
     use russh::keys::ssh_key::LineEnding;
     use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -55,16 +55,16 @@ mod tests {
     const NS_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
     const NS_YANG: &str = "urn:ietf:params:xml:ns:yang:1";
     const NS_WD: &str = "urn:ietf:params:xml:ns:netconf:default:1.0";
-    const NS_EX: &str = "urn:nos:ex422";
+    const NS_EXAMPLE: &str = "urn:nos:ex422";
 
-    const MOT_DE_PASSE: &str = "mdp-test-wp422t";
+    const PASSWORD: &str = "mdp-test-wp422t";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ sample YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
-    const EX_YANG: &str = r#"module ex {
+    /// Server module: container, leaf with `default` and range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPC with and without input or output.
+    const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
   prefix ex;
@@ -156,9 +156,9 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix at module change) and identity from another
     /// module (RFC 7951 §6.8).
-    const EX_AUG_YANG: &str = r#"module ex-aug {
+    const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
   namespace "urn:nos:ex422-aug";
   prefix exa;
@@ -171,8 +171,8 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
-    const EX_DEV_YANG: &str = r#"module ex-dev {
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
+    const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
   prefix exd;
@@ -184,7 +184,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -200,8 +200,8 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
-    const EQ_YANG: &str = r#"module eq {
+    /// Schema of a device.
+    const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
   prefix eq;
@@ -220,27 +220,27 @@ mod tests {
 "#;
 
     struct Schemas {
-        serveur: Arc<ContexteYang>,
-        equipement: Arc<ContexteYang>,
+        server: Arc<YangContext>,
+        device: Arc<YangContext>,
     }
 
-    fn compiler_serveur(supplement: Option<&str>) -> Arc<ContexteYang> {
-        let mut c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(EX_YANG, FormatSource::Yang)
-            .and_then(|c| c.ajouter_module_texte(EX_AUG_YANG, FormatSource::Yang))
-            .and_then(|c| c.ajouter_module_texte(EX_DEV_YANG, FormatSource::Yang))
-            .and_then(|c| c.ajouter_module_texte(NCS_YANG, FormatSource::Yang))
+    fn compile_server(supplement: Option<&str>) -> Arc<YangContext> {
+        let mut c = ContextBuilder::new()
+            .add_module_text(EXAMPLE_YANG, FormatSource::Yang)
+            .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
+            .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
+            .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
             .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
-        if let Some(texte) = supplement {
+        if let Some(text) = supplement {
             c = c
-                .ajouter_module_texte(texte, FormatSource::Yang)
+                .add_module_text(text, FormatSource::Yang)
                 .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
-            if texte.contains("feature extra-fn") {
-                c = c.activer_fonctionnalites("ex-extra", &["extra-fn"]);
+            if text.contains("feature extra-fn") {
+                c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
-            c.compiler()
+            c.compile()
                 .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
@@ -248,590 +248,590 @@ mod tests {
     fn schemas() -> &'static Schemas {
         static SCHEMAS: OnceLock<Schemas> = OnceLock::new();
         SCHEMAS.get_or_init(|| {
-            let equipement = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(EQ_YANG, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            let device = ContextBuilder::new()
+                .add_module_text(DEVICE_YANG, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
-                serveur: compiler_serveur(None),
-                equipement: Arc::new(equipement),
+                server: compile_server(None),
+                device: Arc::new(device),
             }
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
-    fn ch(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).unwrap_or_else(|e| panic!("chemin « {texte} » : {e:?}"))
+    fn cur_path(text: &str) -> DataPath {
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
-    fn poser(arbre: &mut ArbreDonnees, chemin: &str, valeur: &str) {
-        arbre
-            .definir_texte(&ch(chemin), valeur)
-            .unwrap_or_else(|e| panic!("poser {chemin} = {valeur} : {e:?}"));
+    fn set(tree: &mut DataTree, path: &str, value: &str) {
+        tree
+            .define_text(&cur_path(path), value)
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
-    fn creer_noeud(arbre: &mut ArbreDonnees, chemin: &str) {
-        arbre
-            .creer(&ch(chemin))
-            .unwrap_or_else(|e| panic!("créer {chemin} : {e:?}"));
+    fn create_node(tree: &mut DataTree, path: &str) {
+        tree
+            .create(&cur_path(path))
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
-    fn texte_de(arbre: &ArbreDonnees, chemin: &str) -> Option<String> {
-        arbre
-            .obtenir(&ch(chemin))
-            .and_then(|v| v.valeur().map(|x| x.canonique()))
+    fn text_of(tree: &DataTree, path: &str) -> Option<String> {
+        tree
+            .obtain(&cur_path(path))
+            .and_then(|v| v.value().map(|x| x.canonical_form()))
     }
 
-    /// Contenu initial de `running` du serveur.
-    fn peupler_serveur(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/nom", "coeur");
-        creer_noeud(a, "/ex:top/tags[.='rouge']");
-        creer_noeud(a, "/ex:top/tags[.='vert']");
-        poser(a, "/ex:top/a", "1");
-        poser(a, "/ex:top/b", "2");
-        poser(a, "/ex:top/item[name='eth0']/mtu", "1500");
-        poser(a, "/ex:top/item[name='eth0']/desc", "uplink");
-        poser(a, "/ex:top/item[name='eth1']/mtu", "9000");
-        poser(a, "/ex:top/item[name='eth1']/desc", "peer");
-        poser(a, "/ex:top/item[name='eth2']/mtu", "1500");
-        poser(a, "/ex:top/item[name='eth2']/desc", "autre");
-        poser(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
-        poser(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
-        poser(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
-        poser(a, "/ex:top/paire[k1='b'][k2='a']/val", "ba");
-        poser(a, "/ex:top/ordre[id='x']/val", "vx");
-        poser(a, "/ex:top/ordre[id='y']/val", "vy");
-        poser(a, "/ex:top/simple[id='a']/valeur", "va");
-        poser(a, "/ex:top/simple[id='a']/note", "na");
-        poser(a, "/ex:top/simple[id='b']/valeur", "vb");
-        poser(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
-        poser(a, "/ex:top/simple[id='a/b']/valeur", "barre");
-        poser(a, "/ex:top/simple[id='x%41']/valeur", "pct");
-        poser(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
-        creer_noeud(a, "/ex:top/tags[.='a/b']");
-        creer_noeud(a, "/ncs:devices/device[name='sim1']");
-        creer_noeud(a, "/ncs:devices/device[name='sim2']");
+    /// Initial content of `running` on the server.
+    fn populate_server(a: &mut DataTree) {
+        set(a, "/ex:top/nom", "coeur");
+        create_node(a, "/ex:top/tags[.='rouge']");
+        create_node(a, "/ex:top/tags[.='vert']");
+        set(a, "/ex:top/a", "1");
+        set(a, "/ex:top/b", "2");
+        set(a, "/ex:top/item[name='eth0']/mtu", "1500");
+        set(a, "/ex:top/item[name='eth0']/desc", "uplink");
+        set(a, "/ex:top/item[name='eth1']/mtu", "9000");
+        set(a, "/ex:top/item[name='eth1']/desc", "peer");
+        set(a, "/ex:top/item[name='eth2']/mtu", "1500");
+        set(a, "/ex:top/item[name='eth2']/desc", "autre");
+        set(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
+        set(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
+        set(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
+        set(a, "/ex:top/paire[k1='b'][k2='a']/val", "ba");
+        set(a, "/ex:top/ordre[id='x']/val", "vx");
+        set(a, "/ex:top/ordre[id='y']/val", "vy");
+        set(a, "/ex:top/simple[id='a']/valeur", "va");
+        set(a, "/ex:top/simple[id='a']/note", "na");
+        set(a, "/ex:top/simple[id='b']/valeur", "vb");
+        set(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
+        set(a, "/ex:top/simple[id='a/b']/valeur", "barre");
+        set(a, "/ex:top/simple[id='x%41']/valeur", "pct");
+        set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
+        create_node(a, "/ex:top/tags[.='a/b']");
+        create_node(a, "/ncs:devices/device[name='sim1']");
+        create_node(a, "/ncs:devices/device[name='sim2']");
     }
 
-    fn peupler_etat(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/etat/compteur", "42");
-        poser(a, "/ex:top/etat/mode", "auto");
+    fn populate_state(a: &mut DataTree) {
+        set(a, "/ex:top/etat/compteur", "42");
+        set(a, "/ex:top/etat/mode", "auto");
     }
 
-    fn peupler_equipement(a: &mut ArbreDonnees) {
-        poser(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
+    fn populate_device(a: &mut DataTree) {
+        set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
-    type Res<T> = Result<T, ErreurNord>;
+    type Res<T> = Result<T, NorthError>;
 
     fn usage<T>(message: &str) -> Res<T> {
-        Err(ErreurNord::Usage {
+        Err(NorthError::Usage {
             message: message.to_owned(),
         })
     }
 
-    fn id_equipement(nom: &str) -> IdEquipement {
-        IdEquipement::nouveau(nom).unwrap_or_else(|e| panic!("équipement {nom} : {e:?}"))
+    fn device_id(name: &str) -> DeviceId {
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
-    fn reglages_test() -> ReglagesEffectifs {
-        ReglagesEffectifs {
-            cible: IdDatastore::Running,
-            verrouiller: false,
-            valider: false,
-            suppression: Suppression::Delete,
-            operation_par_defaut: OperationParDefaut::Fusion,
-            mode_defauts: ModeDefauts::Explicite,
-            filtres_lecture: Vec::new(),
+    fn test_settings() -> EffectiveSettings {
+        EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: Vec::new(),
         }
     }
 
     fn protocole(
-        type_erreur: TypeErreur,
-        etiquette: EtiquetteErreur,
+        error_type: ErrorType,
+        label: ErrorLabel,
         message: &str,
         app_tag: Option<&str>,
         info: Vec<(String, String)>,
-    ) -> ErreurNord {
-        ErreurNord::Protocole {
-            type_erreur,
-            etiquette,
-            chemin: None,
+    ) -> NorthError {
+        NorthError::Protocol {
+            error_type,
+            label,
+            path: None,
             message: message.to_owned(),
             app_tag: app_tag.map(str::to_owned),
             info,
         }
     }
 
-    fn en_cours_par(session: u32) -> Vec<(String, String)> {
+    fn in_progress_by(session: u32) -> Vec<(String, String)> {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// Datastore configuration: server tree and copy of each device.
     #[derive(Clone)]
-    struct Jeu {
-        serveur: ArbreDonnees,
-        equipements: BTreeMap<IdEquipement, ArbreDonnees>,
+    struct Set {
+        server: DataTree,
+        devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
-        echeance: u64,
+        deadline: u64,
         session: Option<u32>,
-        utilisateur: String,
-        avant: Jeu,
+        user: String,
+        prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `appliquer_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
-        empreinte: EmpreintePlan,
-        voulue: Jeu,
-        depuis_candidate: bool,
+        fingerprint: PlanFingerprint,
+        desired: Set,
+        from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `appliquer_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
-    struct Applique {
+    struct Applied {
         message: String,
-        equipements: Vec<IdEquipement>,
-        charge: Vec<u8>,
-        confirme: Option<ConfirmeNord>,
-        empreinte: EmpreintePlan,
+        devices: Vec<DeviceId>,
+        load: Vec<u8>,
+        confirmed: Option<ConfirmedNorthbound>,
+        fingerprint: PlanFingerprint,
         transaction: IdTransaction,
     }
 
-    impl std::fmt::Debug for Applique {
+    impl std::fmt::Debug for Applied {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Applique")
                 .field("message", &self.message)
-                .field("equipements", &self.equipements)
-                .field("charge", &self.charge.len())
-                .field("confirme", &self.confirme)
-                .field("empreinte", &self.empreinte)
+                .field("equipements", &self.devices)
+                .field("charge", &self.load.len())
+                .field("confirme", &self.confirmed)
+                .field("empreinte", &self.fingerprint)
                 .field("transaction", &self.transaction)
                 .finish()
         }
     }
 
-    struct EtatCoeur {
-        running: Jeu,
-        candidate: Jeu,
+    struct CoreState {
+        running: Set,
+        candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
-        candidate_modifie_par: Option<u32>,
-        etat: ArbreDonnees,
-        verrous: BTreeMap<&'static str, VerrouNord>,
+        /// Session that modified `candidate` since the last sync.
+        candidate_modified_by: Option<u32>,
+        state: DataTree,
+        locks: BTreeMap<&'static str, NorthboundLock>,
         confirmation: Option<Confirmation>,
-        maintenant: u64,
-        refuses: BTreeSet<IdEquipement>,
-        transaction_en_cours: bool,
-        dernier: Option<Prepare>,
-        appels: Vec<String>,
-        appliques: Vec<Applique>,
-        retours: usize,
-        historique: Vec<ResumeCommit>,
+        now: u64,
+        refused_items: BTreeSet<DeviceId>,
+        transaction_in_progress: bool,
+        last: Option<Prepare>,
+        calls: Vec<String>,
+        applied_list: Vec<Applied>,
+        returns: usize,
+        history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
-    fn noter_commit(etat: &mut EtatCoeur, auteur: &str, message: &str) {
-        let numero = etat.version_running;
-        etat.historique.push(ResumeCommit {
-            numero: NumeroCommit(numero),
-            auteur: auteur.to_owned(),
-            horodatage: Horodatage(1_800_000_000_000 + numero * 3_600_000),
+    /// One more commit in the history (number = version of `running`).
+    fn note_commit(state: &mut CoreState, author: &str, message: &str) {
+        let number_value = state.version_running;
+        state.history_log.push(CommitSummary {
+            number_value: CommitNumber(number_value),
+            author: author.to_owned(),
+            timestamp: Timestamp(1_800_000_000_000 + number_value * 3_600_000),
             message: message.to_owned(),
-            equipements: Vec::new(),
+            devices: Vec::new(),
         });
     }
 
-    struct CoeurTest {
-        schema_serveur: Mutex<Arc<ContexteYang>>,
-        etat: Mutex<EtatCoeur>,
+    struct TestCore {
+        schema_server: Mutex<Arc<YangContext>>,
+        state: Mutex<CoreState>,
     }
 
-    /// Extrait du `chemin` de `arbre` (ancêtres compris). `None` : le nœud n'existe pas.
-    fn extraire_chemin(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<ArbreDonnees> {
-        if chemin.est_racine() {
-            return Some(arbre.clone());
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
+    fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
+        if path.is_root() {
+            return Some(tree.clone());
         }
-        let direct = arbre.extraire(std::slice::from_ref(chemin));
-        if !direct.est_vide() {
+        let direct = tree.extract(std::slice::from_ref(path));
+        if !direct.is_empty() {
             return Some(direct);
         }
-        let dernier = chemin.derniere_etape()?;
-        if dernier.predicat != Predicat::Aucun {
+        let last = path.last_step()?;
+        if last.predicate != Predicate::NoneValue {
             return None;
         }
-        let parent = chemin.parent()?;
-        let extrait = if parent.est_racine() {
-            arbre.clone()
+        let parent = path.parent()?;
+        let extracted = if parent.is_root() {
+            tree.clone()
         } else {
-            arbre.extraire(std::slice::from_ref(&parent))
+            tree.extract(std::slice::from_ref(&parent))
         };
-        let a_des_entrees = if parent.est_racine() {
-            extrait.racines().iter().any(|v| v.nom() == dernier.nom)
+        let has_entries = if parent.is_root() {
+            extracted.roots().iter().any(|v| v.name() == last.name)
         } else {
-            extrait
-                .obtenir(&parent)
-                .is_some_and(|v| v.enfants().iter().any(|e| e.nom() == dernier.nom))
+            extracted
+                .obtain(&parent)
+                .is_some_and(|v| v.children().iter().any(|e| e.name() == last.name))
         };
-        a_des_entrees.then_some(extrait)
+        has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `Tout` parce que `forme_complete` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
-            portee: Portee::Tout,
+            scope: Scope::All,
             ..OptionsValidationComplete::default()
         }
     }
 
-    fn valider_arbre(arbre: &ArbreDonnees) -> Res<()> {
-        valider_complet(arbre, &options_validation())
-            .map_err(|r| ErreurNord::Donnees(Box::new(ErreurDonnees::Validation(r))))
+    fn validate_tree(tree: &DataTree) -> Res<()> {
+        validate_complete(tree, &options_validation())
+            .map_err(|r| NorthError::Data(Box::new(DataError::Validation(r))))
     }
 
-    fn valider_jeu(jeu: &Jeu) -> Res<()> {
-        valider_arbre(&jeu.serveur)?;
-        for arbre in jeu.equipements.values() {
-            valider_arbre(arbre)?;
+    fn validate_set(set: &Set) -> Res<()> {
+        validate_tree(&set.server)?;
+        for tree in set.devices.values() {
+            validate_tree(tree)?;
         }
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
-    fn appliquer_modifications(jeu: &mut Jeu, modifications: Vec<ModificationNord>) -> Res<()> {
+    /// Applies changes to a set (without validating).
+    fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
-            let arbre = match &m.equipement {
-                None => &mut jeu.serveur,
-                Some(id) => match jeu.equipements.get_mut(id) {
+            let tree = match &m.device {
+                None => &mut set.server,
+                Some(id) => match set.devices.get_mut(id) {
                     Some(a) => a,
                     None => {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementInconnu {
-                                equipement: id.clone(),
+                        return Err(NorthError::Transaction(Box::new(
+                            TxnError::UnknownDevice {
+                                device: id.clone(),
                             },
                         )));
                     }
                 },
             };
-            match m.cible {
-                CibleModification::Voulue(voulue) => *arbre = voulue,
-                CibleModification::Edition(edition) => {
-                    appliquer_edition(arbre, &edition, OperationParDefaut::Fusion)
-                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+            match m.target {
+                ModificationTarget::Wanted(desired) => *tree = desired,
+                ModificationTarget::Edition(edition) => {
+                    apply_edition(tree, &edition, DefaultOperation::Merge)
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
                 }
             }
         }
         Ok(())
     }
 
-    fn calculer(
-        id: &IdEquipement,
-        base: &ArbreDonnees,
-        voulue: &ArbreDonnees,
+    fn compute(
+        id: &DeviceId,
+        base: &DataTree,
+        desired: &DataTree,
         version: u64,
     ) -> Res<Plan> {
-        let stockee = ConfigStockee {
-            empreinte_schema: base.empreinte_schema(),
-            arbre: base.clone(),
-            version: NumeroCommit(version),
+        let stored = ConfigStored {
+            fingerprint_schema: base.fingerprint_schema(),
+            tree: base.clone(),
+            version: CommitNumber(version),
         };
-        calculer_plan(id, &stockee, voulue, &reglages_test())
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+        compute_plan(id, &stored, desired, &test_settings())
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_aussi`).
-    fn verifier_ecriture(etat: &EtatCoeur, identite: &Identite, candidate_aussi: bool) -> Res<()> {
-        let mut noms = vec!["running"];
-        if candidate_aussi {
-            noms.push("candidate");
+    /// Writes are refused if **another** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
+    fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
+        let mut names = vec!["running"];
+        if candidate_also {
+            names.push("candidate");
         }
-        for nom in noms {
-            if let Some(v) = etat.verrous.get(nom)
-                && identite.session != Some(v.session)
+        for name in names {
+            if let Some(v) = state.locks.get(name)
+                && identity.session != Some(v.session)
             {
                 return Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "le datastore est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ));
             }
         }
         Ok(())
     }
 
-    fn retour_arriere(etat: &mut EtatCoeur) {
-        if let Some(c) = etat.confirmation.take() {
-            etat.running = c.avant;
-            etat.version_running += 1;
-            noter_commit(etat, "systeme", "retour arrière");
-            etat.retours += 1;
-            if etat.candidate_modifie_par.is_none() {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
+    fn rollback(state: &mut CoreState) {
+        if let Some(c) = state.confirmation.take() {
+            state.running = c.prior;
+            state.version_running += 1;
+            note_commit(state, "systeme", "retour arrière");
+            state.returns += 1;
+            if state.candidate_modified_by.is_none() {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
             }
         }
     }
 
-    impl CoeurTest {
-        fn nouveau() -> CoeurTest {
+    impl TestCore {
+        fn new() -> TestCore {
             let s = schemas();
-            let mut serveur = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_serveur(&mut serveur);
-            let mut equipements = BTreeMap::new();
-            for nom in ["sim1", "sim2"] {
-                let mut copie = ArbreDonnees::nouveau(Arc::clone(&s.equipement));
-                peupler_equipement(&mut copie);
-                equipements.insert(id_equipement(nom), copie);
+            let mut server = DataTree::new(Arc::clone(&s.server));
+            populate_server(&mut server);
+            let mut devices = BTreeMap::new();
+            for name in ["sim1", "sim2"] {
+                let mut copy = DataTree::new(Arc::clone(&s.device));
+                populate_device(&mut copy);
+                devices.insert(device_id(name), copy);
             }
-            let jeu = Jeu {
-                serveur,
-                equipements,
+            let set = Set {
+                server,
+                devices,
             };
-            let mut etat_donnees = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_etat(&mut etat_donnees);
-            let coeur = CoeurTest {
-                schema_serveur: Mutex::new(Arc::clone(&s.serveur)),
-                etat: Mutex::new(EtatCoeur {
-                    running: jeu.clone(),
-                    candidate: jeu,
+            let mut data_state = DataTree::new(Arc::clone(&s.server));
+            populate_state(&mut data_state);
+            let core = TestCore {
+                schema_server: Mutex::new(Arc::clone(&s.server)),
+                state: Mutex::new(CoreState {
+                    running: set.clone(),
+                    candidate: set,
                     version_running: 1,
                     base_candidate: 1,
-                    candidate_modifie_par: None,
-                    etat: etat_donnees,
-                    verrous: BTreeMap::new(),
+                    candidate_modified_by: None,
+                    state: data_state,
+                    locks: BTreeMap::new(),
                     confirmation: None,
-                    maintenant: 0,
-                    refuses: BTreeSet::new(),
-                    transaction_en_cours: false,
-                    dernier: None,
-                    appels: Vec::new(),
-                    appliques: Vec::new(),
-                    retours: 0,
-                    historique: Vec::new(),
+                    now: 0,
+                    refused_items: BTreeSet::new(),
+                    transaction_in_progress: false,
+                    last: None,
+                    calls: Vec::new(),
+                    applied_list: Vec::new(),
+                    returns: 0,
+                    history_log: Vec::new(),
                 }),
             };
-            noter_commit(
-                &mut coeur.verrouiller(),
+            note_commit(
+                &mut core.acquire_lock(),
                 "systeme",
                 "configuration initiale",
             );
-            coeur
+            core
         }
 
-        fn verrouiller(&self) -> MutexGuard<'_, EtatCoeur> {
-            self.etat.lock().unwrap_or_else(|e| e.into_inner())
+        fn acquire_lock(&self) -> MutexGuard<'_, CoreState> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
-        fn valeur_running(&self, chemin: &str) -> Option<String> {
-            texte_de(&self.verrouiller().running.serveur, chemin)
+        fn value_running(&self, path: &str) -> Option<String> {
+            text_of(&self.acquire_lock().running.server, path)
         }
 
-        fn appliques(&self) -> Vec<Applique> {
-            self.verrouiller().appliques.clone()
+        fn applied_list(&self) -> Vec<Applied> {
+            self.acquire_lock().applied_list.clone()
         }
 
-        fn verrou(&self, datastore: Datastore) -> Option<VerrouNord> {
-            self.verrouiller().verrous.get(datastore.nom()).cloned()
+        fn lock(&self, datastore: Datastore) -> Option<NorthboundLock> {
+            self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        // ---- écriture
+        // ---- write
 
-        fn preparer_jeu(
-            etat: &mut EtatCoeur,
-            voulue: Jeu,
-            depuis_candidate: bool,
-        ) -> Res<PlanNord> {
-            valider_jeu(&voulue)?;
-            let version = etat.version_running;
-            let mut plans: Vec<(Option<IdEquipement>, Plan)> = Vec::new();
+        fn prepare_set(
+            state: &mut CoreState,
+            desired: Set,
+            from_candidate: bool,
+        ) -> Res<NorthPlan> {
+            validate_set(&desired)?;
+            let version = state.version_running;
+            let mut plans: Vec<(Option<DeviceId>, Plan)> = Vec::new();
             plans.push((
                 None,
-                calculer(
-                    &id_equipement("serveur"),
-                    &etat.running.serveur,
-                    &voulue.serveur,
+                compute(
+                    &device_id("serveur"),
+                    &state.running.server,
+                    &desired.server,
                     version,
                 )?,
             ));
-            for (id, arbre) in &voulue.equipements {
-                let Some(base) = etat.running.equipements.get(id) else {
-                    return Err(ErreurNord::Transaction(Box::new(
-                        ErreurTxn::EquipementInconnu {
-                            equipement: id.clone(),
+            for (id, tree) in &desired.devices {
+                let Some(base) = state.running.devices.get(id) else {
+                    return Err(NorthError::Transaction(Box::new(
+                        TxnError::UnknownDevice {
+                            device: id.clone(),
                         },
                     )));
                 };
-                plans.push((Some(id.clone()), calculer(id, base, arbre, version)?));
+                plans.push((Some(id.clone()), compute(id, base, tree, version)?));
             }
-            let vide = plans.iter().all(|(_, p)| p.est_vide());
-            let equipements: Vec<IdEquipement> = plans
+            let empty = plans.iter().all(|(_, p)| p.is_empty());
+            let devices: Vec<DeviceId> = plans
                 .iter()
-                .filter(|(id, p)| id.is_some() && !p.est_vide())
+                .filter(|(id, p)| id.is_some() && !p.is_empty())
                 .filter_map(|(id, _)| id.clone())
                 .collect();
-            let choisi = plans.iter().position(|(_, p)| !p.est_vide()).unwrap_or(0);
-            let (_, plan) = plans.swap_remove(choisi);
-            let empreinte = plan.empreinte;
-            etat.dernier = Some(Prepare {
-                empreinte,
-                voulue,
-                depuis_candidate,
+            let chosen = plans.iter().position(|(_, p)| !p.is_empty()).unwrap_or(0);
+            let (_, plan) = plans.swap_remove(chosen);
+            let fingerprint = plan.fingerprint;
+            state.last = Some(Prepare {
+                fingerprint,
+                desired,
+                from_candidate,
             });
-            Ok(PlanNord {
+            Ok(NorthPlan {
                 plan,
-                empreinte,
-                equipements,
-                vide,
+                fingerprint,
+                devices,
+                empty,
             })
         }
 
-        fn preparer(
+        fn prepare(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> Res<PlanNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("preparer_plan".to_owned());
-            verifier_ecriture(&etat, identite, false)?;
-            let mut voulue = etat.running.clone();
-            appliquer_modifications(&mut voulue, modifications)?;
-            Self::preparer_jeu(&mut etat, voulue, false)
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> Res<NorthPlan> {
+            let mut state = self.acquire_lock();
+            state.calls.push("prepare_plan".to_owned());
+            verify_write(&state, identity, false)?;
+            let mut desired = state.running.clone();
+            apply_modifications(&mut desired, modifications)?;
+            Self::prepare_set(&mut state, desired, false)
         }
 
-        fn preparer_candidate(&self, identite: &Identite) -> Res<PlanNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("preparer_plan_candidate".to_owned());
-            verifier_ecriture(&etat, identite, true)?;
-            if etat.base_candidate != etat.version_running {
+        fn prepare_candidate_state(&self, identity: &Identity) -> Res<NorthPlan> {
+            let mut state = self.acquire_lock();
+            state.calls.push("preparer_plan_candidate".to_owned());
+            verify_write(&state, identity, true)?;
+            if state.base_candidate != state.version_running {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
             }
-            let voulue = etat.candidate.clone();
-            Self::preparer_jeu(&mut etat, voulue, true)
+            let desired = state.candidate.clone();
+            Self::prepare_set(&mut state, desired, true)
         }
 
-        fn appliquer(
+        fn apply(
             &self,
-            identite: &Identite,
-            plan: &PlanNord,
-            options: &OptionsCommitNord,
-        ) -> Res<ResultatCommitNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("appliquer_plan".to_owned());
-            let Some(prepare) = etat.dernier.take() else {
+            identity: &Identity,
+            plan: &NorthPlan,
+            options: &NorthCommitOptions,
+        ) -> Res<NorthboundCommitResult> {
+            let mut state = self.acquire_lock();
+            state.calls.push("apply_plan".to_owned());
+            let Some(prepare) = state.last.take() else {
                 return usage("appliquer_plan sans preparer_plan");
             };
-            verifier_ecriture(&etat, identite, prepare.depuis_candidate)?;
-            if prepare.empreinte != plan.empreinte {
+            verify_write(&state, identity, prepare.from_candidate)?;
+            if prepare.fingerprint != plan.fingerprint {
                 return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
-            if options.sans_effet {
-                return Ok(ResultatCommitNord {
+            if options.without_effect {
+                return Ok(NorthboundCommitResult {
                     transaction: plan.plan.id,
                     version: None,
-                    plan_texte: Some(plan.plan.afficher()),
+                    plan_text: Some(plan.plan.display()),
                 });
             }
-            if plan.vide {
-                return Ok(ResultatCommitNord {
+            if plan.empty {
+                return Ok(NorthboundCommitResult {
                     transaction: plan.plan.id,
                     version: None,
-                    plan_texte: None,
+                    plan_text: None,
                 });
             }
-            if let Some(refuse) = plan
-                .equipements
+            if let Some(refused) = plan
+                .devices
                 .iter()
-                .find(|id| etat.refuses.contains(*id))
+                .find(|id| state.refused_items.contains(*id))
             {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
-                    &format!("l'équipement {refuse} a refusé la modification"),
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
             }
-            let avant = etat
+            let prior = state
                 .confirmation
                 .as_ref()
-                .map_or_else(|| etat.running.clone(), |c| c.avant.clone());
-            etat.running = prepare.voulue;
-            etat.version_running += 1;
-            noter_commit(&mut etat, &identite.nom, &options.message);
-            if prepare.depuis_candidate {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
-                etat.candidate_modifie_par = None;
-            } else if etat.candidate_modifie_par.is_none() {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
+                .map_or_else(|| state.running.clone(), |c| c.prior.clone());
+            state.running = prepare.desired;
+            state.version_running += 1;
+            note_commit(&mut state, &identity.name, &options.message);
+            if prepare.from_candidate {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
+                state.candidate_modified_by = None;
+            } else if state.candidate_modified_by.is_none() {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
             }
-            if let Some(confirme) = &options.confirme {
-                etat.confirmation = Some(Confirmation {
-                    persist: confirme.persist.clone(),
-                    echeance: etat.maintenant + confirme.delai.as_secs(),
-                    session: identite.session,
-                    utilisateur: identite.nom.clone(),
-                    avant,
+            if let Some(confirmed) = &options.confirmed {
+                state.confirmation = Some(Confirmation {
+                    persist: confirmed.persist.clone(),
+                    deadline: state.now + confirmed.timeout.as_secs(),
+                    session: identity.session,
+                    user: identity.name.clone(),
+                    prior,
                 });
             }
-            etat.appliques.push(Applique {
+            state.applied_list.push(Applied {
                 message: options.message.clone(),
-                equipements: plan.equipements.clone(),
-                charge: plan.plan.charge.clone(),
-                confirme: options.confirme.clone(),
-                empreinte: plan.empreinte,
+                devices: plan.devices.clone(),
+                load: plan.plan.load.clone(),
+                confirmed: options.confirmed.clone(),
+                fingerprint: plan.fingerprint,
                 transaction: plan.plan.id,
             });
-            let numero = NumeroCommit(etat.version_running);
-            Ok(ResultatCommitNord {
+            let number_value = CommitNumber(state.version_running);
+            Ok(NorthboundCommitResult {
                 transaction: plan.plan.id,
-                version: Some(numero),
-                plan_texte: None,
+                version: Some(number_value),
+                plan_text: None,
             })
         }
 
-        fn confirmer_ou_annuler(
+        fn confirm_or_cancel(
             &self,
-            identite: &Identite,
+            identity: &Identity,
             persist_id: Option<&str>,
-            annuler: bool,
+            cancel: bool,
         ) -> Res<()> {
-            let mut etat = self.verrouiller();
-            let Some(confirmation) = etat.confirmation.as_ref() else {
+            let mut state = self.acquire_lock();
+            let Some(confirmation) = state.confirmation.as_ref() else {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
             };
             match (&confirmation.persist, persist_id) {
-                (Some(attendu), Some(recu)) if attendu == recu => {}
+                (Some(expected), Some(received)) if expected == received => {}
                 (Some(_), _) => {
                     return Err(protocole(
-                        TypeErreur::Protocol,
-                        EtiquetteErreur::InvalidValue,
+                        ErrorType::Protocol,
+                        ErrorLabel::InvalidValue,
                         "persist-id incorrect",
                         None,
                         Vec::new(),
@@ -839,18 +839,18 @@ mod tests {
                 }
                 (None, Some(_)) => {
                     return Err(protocole(
-                        TypeErreur::Protocol,
-                        EtiquetteErreur::InvalidValue,
+                        ErrorType::Protocol,
+                        ErrorLabel::InvalidValue,
                         "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
                 }
                 (None, None) => {
-                    if confirmation.session != identite.session {
+                    if confirmation.session != identity.session {
                         return Err(protocole(
-                            TypeErreur::Application,
-                            EtiquetteErreur::OperationFailed,
+                            ErrorType::Application,
+                            ErrorLabel::OperationFailed,
                             "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
@@ -858,311 +858,311 @@ mod tests {
                     }
                 }
             }
-            if annuler {
-                retour_arriere(&mut etat);
+            if cancel {
+                rollback(&mut state);
             } else {
-                etat.confirmation = None;
+                state.confirmation = None;
             }
             Ok(())
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
-    impl Coeur for CoeurTest {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for TestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             Arc::clone(
                 &self
-                    .schema_serveur
+                    .schema_server
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()),
             )
         }
 
-        fn schema_equipement(&self, id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            let resultat = if self.verrouiller().running.equipements.contains_key(id) {
-                Ok(Arc::clone(&schemas().equipement))
+        fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            let outcome = if self.acquire_lock().running.devices.contains_key(id) {
+                Ok(Arc::clone(&schemas().device))
             } else {
-                Err(ErreurNord::Transaction(Box::new(
-                    ErreurTxn::EquipementInconnu {
-                        equipement: id.clone(),
+                Err(NorthError::Transaction(Box::new(
+                    TxnError::UnknownDevice {
+                        device: id.clone(),
                     },
                 )))
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
             let ids = self
-                .verrouiller()
+                .acquire_lock()
                 .running
-                .equipements
+                .devices
                 .keys()
                 .cloned()
                 .collect();
             Box::pin(ready(Ok(ids)))
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             datastore: Datastore,
-            cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let etat = self.verrouiller();
-            let jeu = match datastore {
-                Datastore::Running => &etat.running,
-                Datastore::Candidate => &etat.candidate,
+            target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let state = self.acquire_lock();
+            let set = match datastore {
+                Datastore::Running => &state.running,
+                Datastore::Candidate => &state.candidate,
             };
-            let resultat = match cible {
-                CibleNord::Serveur(chemin) => Ok(extraire_chemin(&jeu.serveur, chemin)),
-                CibleNord::Equipement { id, chemin } => match jeu.equipements.get(id) {
-                    Some(a) => Ok(extraire_chemin(a, chemin)),
-                    None => Err(ErreurNord::Transaction(Box::new(
-                        ErreurTxn::EquipementInconnu {
-                            equipement: id.clone(),
+            let outcome = match target {
+                NorthboundTarget::Server(path) => Ok(extract_path(&set.server, path)),
+                NorthboundTarget::Device { id, path } => match set.devices.get(id) {
+                    Some(a) => Ok(extract_path(a, path)),
+                    None => Err(NorthError::Transaction(Box::new(
+                        TxnError::UnknownDevice {
+                            device: id.clone(),
                         },
                     ))),
                 },
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let resultat = match cible {
-                CibleNord::Serveur(chemin) => Ok(extraire_chemin(&self.verrouiller().etat, chemin)),
-                CibleNord::Equipement { .. } => Ok(None),
+            _identity: &Identity,
+            target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let outcome = match target {
+                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Device { .. } => Ok(None),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(ready(self.preparer(identite, modifications)))
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            Box::pin(ready(self.prepare(identity, modifications)))
         }
 
-        fn preparer_plan_candidate(&self, identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(ready(self.preparer_candidate(identite)))
+        fn prepare_candidate_plan(&self, identity: &Identity) -> FutureCore<'_, NorthPlan> {
+            Box::pin(ready(self.prepare_candidate_state(identity)))
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            identite: &Identite,
-            plan: &PlanNord,
-            options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            Box::pin(ready(self.appliquer(identite, plan, options)))
+            identity: &Identity,
+            plan: &NorthPlan,
+            options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            Box::pin(ready(self.apply(identity, plan, options)))
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("modifier_candidate".to_owned());
-            if let Some(v) = etat.verrous.get("candidate")
-                && identite.session != Some(v.session)
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("modifier_candidate".to_owned());
+            if let Some(v) = state.locks.get("candidate")
+                && identity.session != Some(v.session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "candidate est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
-            let mut copie = etat.candidate.clone();
-            let resultat = appliquer_modifications(&mut copie, modifications);
-            if resultat.is_ok() {
-                etat.candidate = copie;
-                etat.candidate_modifie_par = Some(identite.session.unwrap_or(0));
+            let mut copy = state.candidate.clone();
+            let outcome = apply_modifications(&mut copy, modifications);
+            if outcome.is_ok() {
+                state.candidate = copy;
+                state.candidate_modified_by = Some(identity.session.unwrap_or(0));
             }
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn valider(&self, _identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push(format!("valider {}", datastore.nom()));
-            let resultat = match datastore {
-                Datastore::Running => valider_jeu(&etat.running),
-                Datastore::Candidate => valider_jeu(&etat.candidate),
+        fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push(format!("valider {}", datastore.name()));
+            let outcome = match datastore {
+                Datastore::Running => validate_set(&state.running),
+                Datastore::Candidate => validate_set(&state.candidate),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn annuler_candidate(&self, identite: &Identite) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("annuler_candidate".to_owned());
-            if let Some(v) = etat.verrous.get("candidate")
-                && identite.session != Some(v.session)
+        fn cancel_candidate(&self, identity: &Identity) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("annuler_candidate".to_owned());
+            if let Some(v) = state.locks.get("candidate")
+                && identity.session != Some(v.session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "candidate est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
-            etat.candidate = etat.running.clone();
-            etat.base_candidate = etat.version_running;
-            etat.candidate_modifie_par = None;
+            state.candidate = state.running.clone();
+            state.base_candidate = state.version_running;
+            state.candidate_modified_by = None;
             Box::pin(ready(Ok(())))
         }
 
-        fn poser_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let Some(session) = identite.session else {
+        fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let Some(session) = identity.session else {
                 return Box::pin(ready(usage("session exigée")));
             };
-            let mut etat = self.verrouiller();
-            etat.appels
-                .push(format!("poser_verrou {}", datastore.nom()));
-            if etat.transaction_en_cours {
+            let mut state = self.acquire_lock();
+            state.calls
+                .push(format!("poser_verrou {}", datastore.name()));
+            if state.transaction_in_progress {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "une transaction est en cours",
                     None,
-                    en_cours_par(0),
+                    in_progress_by(0),
                 ))));
             }
-            if let Some(v) = etat.verrous.get(datastore.nom()) {
+            if let Some(v) = state.locks.get(datastore.name()) {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "verrou déjà tenu",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
             if datastore == Datastore::Candidate
-                && etat.candidate_modifie_par.is_some_and(|s| s != session)
+                && state.candidate_modified_by.is_some_and(|s| s != session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "candidate contient des changements d'une autre session",
                     None,
-                    en_cours_par(0),
+                    in_progress_by(0),
                 ))));
             }
-            etat.verrous.insert(
-                datastore.nom(),
-                VerrouNord {
+            state.locks.insert(
+                datastore.name(),
+                NorthboundLock {
                     datastore,
                     session,
-                    utilisateur: identite.nom.clone(),
+                    user: identity.name.clone(),
                 },
             );
             Box::pin(ready(Ok(())))
         }
 
-        fn liberer_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels
-                .push(format!("liberer_verrou {}", datastore.nom()));
-            let tenu = etat
-                .verrous
-                .get(datastore.nom())
-                .is_some_and(|v| Some(v.session) == identite.session);
-            if tenu {
-                etat.verrous.remove(datastore.nom());
+        fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls
+                .push(format!("liberer_verrou {}", datastore.name()));
+            let is_held = state
+                .locks
+                .get(datastore.name())
+                .is_some_and(|v| Some(v.session) == identity.session);
+            if is_held {
+                state.locks.remove(datastore.name());
                 return Box::pin(ready(Ok(())));
             }
             Box::pin(ready(Err(protocole(
-                TypeErreur::Protocol,
-                EtiquetteErreur::OperationFailed,
+                ErrorType::Protocol,
+                ErrorLabel::OperationFailed,
                 "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
         }
 
-        fn session_terminee(&self, session: u32) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("session_terminee".to_owned());
-            etat.verrous.retain(|_, v| v.session != session);
-            if etat
+        fn session_terminated(&self, session: u32) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("session_terminee".to_owned());
+            state.locks.retain(|_, v| v.session != session);
+            if state
                 .confirmation
                 .as_ref()
                 .is_some_and(|c| c.session == Some(session) && c.persist.is_none())
             {
-                retour_arriere(&mut etat);
+                rollback(&mut state);
             }
             Box::pin(ready(Ok(())))
         }
 
-        fn tenant_verrou(&self, datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            Box::pin(ready(Ok(self.verrou(datastore))))
+        fn holding_lock(&self, datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            Box::pin(ready(Ok(self.lock(datastore))))
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
-            let etat = self.verrouiller();
-            let c = etat.confirmation.as_ref().map(|c| EtatConfirmationNord {
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+            let state = self.acquire_lock();
+            let c = state.confirmation.as_ref().map(|c| NorthConfirmationState {
                 persist: c.persist.clone(),
-                secondes_restantes: c.echeance.saturating_sub(etat.maintenant),
-                utilisateur: c.utilisateur.clone(),
+                seconds_remaining: c.deadline.saturating_sub(state.now),
+                user: c.user.clone(),
             });
             Box::pin(ready(Ok(c)))
         }
 
-        fn confirmer(&self, identite: &Identite, persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
+        fn confirm(&self, identity: &Identity, persist_id: Option<&str>) -> FutureCore<'_, ()> {
             Box::pin(ready(
-                self.confirmer_ou_annuler(identite, persist_id, false),
+                self.confirm_or_cancel(identity, persist_id, false),
             ))
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            identite: &Identite,
+            identity: &Identity,
             persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
-            Box::pin(ready(self.confirmer_ou_annuler(identite, persist_id, true)))
+        ) -> FutureCore<'_, ()> {
+            Box::pin(ready(self.confirm_or_cancel(identity, persist_id, true)))
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            let operation = entree.operation.to_string();
-            self.verrouiller()
-                .appels
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            let operation = entry.operation.to_string();
+            self.acquire_lock()
+                .calls
                 .push(format!("operation {operation}"));
-            let sortie = |json: &str| {
+            let output = |json: &str| {
                 decoder_operation_json(
-                    &entree.schema,
+                    &entry.schema,
                     json.as_bytes(),
-                    &ContexteDecodageJson::SortieOperation(entree.operation.clone()),
-                    &OptionsDecodageJson::default(),
+                    &JsonDecodingContext::OperationOutput(entry.operation.clone()),
+                    &JsonDecodingOptions::default(),
                 )
                 .map(Some)
-                .map_err(|e| ErreurNord::Donnees(Box::new(e)))
+                .map_err(|e| NorthError::Data(Box::new(e)))
             };
             let r = match operation.as_str() {
                 "/ex:redemarrer" => Ok(None),
-                "/ex:calculer" => sortie(r#"{"ex:output":{"resultat":42}}"#),
-                "/ex:ping" => sortie(r#"{"ex:output":{"pong":"pong"}}"#),
+                "/ex:calculer" => output(r#"{"ex:output":{"resultat":42}}"#),
+                "/ex:ping" => output(r#"{"ex:output":{"pong":"pong"}}"#),
                 "/ex:echouer" => Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationNotSupported,
+                    ErrorType::Application,
+                    ErrorLabel::OperationNotSupported,
                     "opération inconnue",
                     None,
                     Vec::new(),
@@ -1171,288 +1171,288 @@ mod tests {
             Box::pin(ready(r))
         }
 
-        fn source_module(&self, nom: &str, revision: Option<&str>) -> FuturCoeur<'_, String> {
-            let inconnu = || {
+        fn source_module(&self, name: &str, revision: Option<&str>) -> FutureCore<'_, String> {
+            let unknown = || {
                 protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::InvalidValue,
+                    ErrorType::Application,
+                    ErrorLabel::InvalidValue,
                     "module non servi",
                     None,
                     Vec::new(),
                 )
             };
-            let texte = match nom {
-                "ex" => Some((EX_YANG, "2025-01-10")),
-                "ex-aug" => Some((EX_AUG_YANG, "2025-01-10")),
-                "ex-dev" => Some((EX_DEV_YANG, "2025-02-01")),
+            let text = match name {
+                "ex" => Some((EXAMPLE_YANG, "2025-01-10")),
+                "ex-aug" => Some((EXAMPLE_AUG_YANG, "2025-01-10")),
+                "ex-dev" => Some((EXAMPLE_DEV_YANG, "2025-02-01")),
                 "ncs" => Some((NCS_YANG, "2025-01-10")),
                 _ => None,
             };
-            let resultat = match texte {
+            let outcome = match text {
                 Some((t, rev)) if revision.is_none_or(|r| r == rev) => Ok(t.to_owned()),
-                Some(_) => Err(inconnu()),
-                None if nom.starts_with("ietf-") => Ok(format!(
-                    "module {nom} {{ }}
+                Some(_) => Err(unknown()),
+                None if name.starts_with("ietf-") => Ok(format!(
+                    "module {name} {{ }}
 "
                 )),
-                None => Err(inconnu()),
+                None => Err(unknown()),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            _identity: &Identity,
+            limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
             let h = self
-                .verrouiller()
-                .historique
+                .acquire_lock()
+                .history_log
                 .iter()
                 .rev()
-                .take(limite)
+                .take(limit)
                 .cloned()
                 .collect();
             Box::pin(ready(Ok(h)))
         }
 
-        fn autoriser(
+        fn authorize(
             &self,
-            _identite: &Identite,
-            _action: ActionAcces,
-            _cible: &CibleNord,
-        ) -> Result<(), ErreurNord> {
+            _identity: &Identity,
+            _action: AccessAction,
+            _target: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
             Ok(())
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
-    struct AuthentificateurTest;
+    /// Test authenticator: a single password for all names.
+    struct TestAuthenticator;
 
-    impl Authentificateur for AuthentificateurTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for TestAuthenticator {
+        fn verify_password(
             &self,
-            nom: &str,
-            mot_de_passe: &str,
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            if mot_de_passe == MOT_DE_PASSE {
-                Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+            name: &str,
+            password: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            if password == PASSWORD {
+                Ok(Identity::new_value(name, Method::Password, address, listener))
             } else {
-                Err(ErreurNord::Authentification {
-                    raison: "refusé".to_owned(),
+                Err(NorthError::Authentication {
+                    reason: "refusé".to_owned(),
                 })
             }
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading XML of the responses
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the bench
 
-    struct Banc {
-        coeur: Arc<CoeurTest>,
-        contexte: Arc<ContextePortes>,
+    struct Bench {
+        core: Arc<TestCore>,
+        context: Arc<ListenersContext>,
         ops: Arc<OperationsNetconf>,
     }
 
-    impl std::fmt::Debug for Banc {
+    impl std::fmt::Debug for Bench {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Banc")
-                .field("contexte", &self.contexte)
+                .field("contexte", &self.context)
                 .field("ops", &self.ops)
                 .finish_non_exhaustive()
         }
     }
 
-    impl Banc {
-        fn avec_limites(limites: LimitesPortes) -> Banc {
-            let coeur = Arc::new(CoeurTest::nouveau());
-            let contexte = Arc::new(ContextePortes::nouveau(
-                Arc::clone(&coeur) as Arc<dyn Coeur>,
-                Arc::new(AuthentificateurTest),
-                limites,
+    impl Bench {
+        fn with_limits(limits: ListenerLimits) -> Bench {
+            let core = Arc::new(TestCore::new());
+            let context = Arc::new(ListenersContext::new(
+                Arc::clone(&core) as Arc<dyn Core>,
+                Arc::new(TestAuthenticator),
+                limits,
             ));
-            let ops = Arc::new(OperationsNetconf::nouvelles(Arc::clone(&contexte)));
-            Banc {
-                coeur,
-                contexte,
+            let ops = Arc::new(OperationsNetconf::new_items(Arc::clone(&context)));
+            Bench {
+                core,
+                context,
                 ops,
             }
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
-    fn edit_config(cible: &str, options: &str, contenu: &str) -> String {
+    fn edit_config(target: &str, options: &str, content: &str) -> String {
         format!(
-            "<edit-config><target><{cible}/></target>{options}<config xmlns:nc=\"{NS_BASE}\" xmlns:yang=\"{NS_YANG}\" xmlns:wd=\"{NS_WD}\">{contenu}</config></edit-config>"
+            "<edit-config><target><{target}/></target>{options}<config xmlns:nc=\"{NS_BASE}\" xmlns:yang=\"{NS_YANG}\" xmlns:wd=\"{NS_WD}\">{content}</config></edit-config>"
         )
     }
 
-    fn edit_top(cible: &str, options: &str, interieur: &str) -> String {
+    fn edit_top(target: &str, options: &str, inner: &str) -> String {
         edit_config(
-            cible,
+            target,
             options,
-            &format!("<top xmlns=\"{NS_EX}\">{interieur}</top>"),
+            &format!("<top xmlns=\"{NS_EXAMPLE}\">{inner}</top>"),
         )
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH bench
 
-    struct BancSsh {
-        banc: Banc,
-        serveur: ServeurSsh,
-        dossier: PathBuf,
+    struct SshBench {
+        bench: Bench,
+        server: SshServer,
+        folder: PathBuf,
     }
 
-    impl std::fmt::Debug for BancSsh {
+    impl std::fmt::Debug for SshBench {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("BancSsh")
-                .field("banc", &self.banc)
-                .field("serveur", &self.serveur)
-                .field("dossier", &self.dossier)
+                .field("banc", &self.bench)
+                .field("serveur", &self.server)
+                .field("dossier", &self.folder)
                 .finish()
         }
     }
 
-    static DOSSIERS: AtomicU64 = AtomicU64::new(0);
+    static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
-    fn ecrire_cle_hote() -> (PathBuf, PathBuf) {
-        let dossier = std::env::temp_dir().join(format!(
+    fn write_host_key() -> (PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!(
             "nos-wp422t-{}-{}",
             std::process::id(),
-            DOSSIERS.fetch_add(1, Ordering::SeqCst)
+            FOLDERS.fetch_add(1, Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&dossier).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
-        let paire = Ed25519Keypair::from_seed(&[7_u8; 32]);
-        let cle = PrivateKey::new(KeypairData::Ed25519(paire), "wp422t")
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
+        let pair = Ed25519Keypair::from_seed(&[7_u8; 32]);
+        let key = PrivateKey::new(KeypairData::Ed25519(pair), "wp422t")
             .unwrap_or_else(|e| panic!("clé d'hôte : {e}"));
-        let texte = cle
+        let text = key
             .to_openssh(LineEnding::LF)
             .unwrap_or_else(|e| panic!("clé d'hôte au format OpenSSH : {e}"));
-        let chemin = dossier.join("hote_ed25519");
-        std::fs::write(&chemin, texte.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
-        (dossier, chemin)
+        let path = folder.join("hote_ed25519");
+        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
+        (folder, path)
     }
 
-    impl BancSsh {
-        async fn demarrer() -> BancSsh {
-            BancSsh::demarrer_avec(LimitesPortes::default()).await
+    impl SshBench {
+        async fn start() -> SshBench {
+            SshBench::start_with(ListenerLimits::default()).await
         }
 
-        async fn demarrer_avec(limites: LimitesPortes) -> BancSsh {
-            let banc = Banc::avec_limites(limites);
-            let (dossier, chemin) = ecrire_cle_hote();
-            let mut config = ConfigSsh::nouvelle(
+        async fn start_with(limits: ListenerLimits) -> SshBench {
+            let bench = Bench::with_limits(limits);
+            let (folder, path) = write_host_key();
+            let mut config = ConfigSsh::new_value(
                 ([127, 0, 0, 1], 0).into(),
-                vec![CleHote {
-                    algorithme: "ssh-ed25519".to_owned(),
-                    chemin,
+                vec![HostKey {
+                    algorithm: "ssh-ed25519".to_owned(),
+                    path,
                 }],
             );
-            config.algorithmes = AlgorithmesSsh::par_defaut()
-                .restreindre(None, None, Some(&["ssh-ed25519".to_owned()]), None)
+            config.algorithms = SshAlgorithms::by_default()
+                .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
                 .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
-            let traitement: Arc<dyn TraitementRpc> =
-                Arc::clone(&banc.ops) as Arc<dyn TraitementRpc>;
-            let serveur = demarrer_serveur_ssh(
+            let processing: Arc<dyn RpcProcessing> =
+                Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
+            let server = start_ssh_server(
                 &config,
-                Arc::new(AuthentificateurTest),
-                SousSysteme::Netconf(traitement),
-                Arc::clone(&banc.contexte.sessions),
-                &banc.contexte.limites,
+                Arc::new(TestAuthenticator),
+                Subsystem::Netconf(processing),
+                Arc::clone(&bench.context.sessions),
+                &bench.context.limits,
             )
             .await
             .unwrap_or_else(|e| panic!("démarrage du serveur SSH : {e:?}"));
-            BancSsh {
-                banc,
-                serveur,
-                dossier,
+            SshBench {
+                bench,
+                server,
+                folder,
             }
         }
 
         fn port(&self) -> u16 {
-            self.serveur.adresse_locale().port()
+            self.server.local_address().port()
         }
 
-        async fn arreter(self) {
-            self.serveur.arreter().await;
-            let _ = std::fs::remove_dir_all(&self.dossier);
+        async fn stop(self) {
+            self.server.stop().await;
+            let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
 
-    // ------------------------------------------------------------------ client SSH brut
+    // ------------------------------------------------------------------ raw SSH client
 
-    struct Poignee;
+    struct Handle;
 
-    impl russh::client::Handler for Poignee {
+    impl russh::client::Handler for Handle {
         type Error = russh::Error;
 
         async fn check_server_key(
             &mut self,
-            _cle: &russh::keys::PublicKeyOrCertificate,
+            _key: &russh::keys::PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
     }
 
-    const FIN_10: &[u8] = b"]]>]]>";
+    const END_10: &[u8] = b"]]>]]>";
 
-    /// Connexion SSH authentifiée par mot de passe ; `Err` si elle échoue.
-    async fn ouvrir_ssh(
+    /// SSH connection authenticated by password; `Err` if it fails.
+    async fn open_ssh(
         port: u16,
-        nom: &str,
-        mot_de_passe: &str,
-    ) -> Result<russh::client::Handle<Poignee>, String> {
-        ouvrir_ssh_avec(port, nom, mot_de_passe, russh::Preferred::default()).await
+        name: &str,
+        password: &str,
+    ) -> Result<russh::client::Handle<Handle>, String> {
+        open_ssh_with(port, name, password, russh::Preferred::default()).await
     }
 
-    /// Comme `ouvrir_ssh`, avec les algorithmes que le client propose.
-    async fn ouvrir_ssh_avec(
+    /// Same as `open_ssh`, with the algorithms the client proposes.
+    async fn open_ssh_with(
         port: u16,
-        nom: &str,
-        mot_de_passe: &str,
+        name: &str,
+        password: &str,
         preferred: russh::Preferred,
-    ) -> Result<russh::client::Handle<Poignee>, String> {
+    ) -> Result<russh::client::Handle<Handle>, String> {
         let config = Arc::new(russh::client::Config {
             preferred,
             ..Default::default()
         });
         let mut handle = tokio::time::timeout(
             Duration::from_secs(15),
-            russh::client::connect(config, ("127.0.0.1", port), Poignee),
+            russh::client::connect(config, ("127.0.0.1", port), Handle),
         )
         .await
         .map_err(|_| "délai de connexion".to_owned())?
         .map_err(|e| format!("connexion : {e}"))?;
         match tokio::time::timeout(
             Duration::from_secs(15),
-            handle.authenticate_password(nom, mot_de_passe),
+            handle.authenticate_password(name, password),
         )
         .await
         {
@@ -1463,48 +1463,48 @@ mod tests {
         }
     }
 
-    /// Un canal SSH sur le sous-système `netconf` et tout ce qui y est reçu.
-    struct Brut {
-        _handle: russh::client::Handle<Poignee>,
-        canal: russh::Channel<russh::client::Msg>,
-        tout: Vec<u8>,
-        fin: bool,
+    /// An SSH channel on subsystem `netconf` and everything received on it.
+    struct Raw {
+        _handle: russh::client::Handle<Handle>,
+        channel: russh::Channel<russh::client::Msg>,
+        everything: Vec<u8>,
+        end: bool,
     }
 
-    impl Brut {
-        async fn netconf(port: u16, nom: &str, mot_de_passe: &str) -> Result<Brut, String> {
-            let handle = ouvrir_ssh(port, nom, mot_de_passe).await?;
-            let canal = handle
+    impl Raw {
+        async fn netconf(port: u16, name: &str, password: &str) -> Result<Raw, String> {
+            let handle = open_ssh(port, name, password).await?;
+            let channel = handle
                 .channel_open_session()
                 .await
                 .map_err(|e| format!("canal : {e}"))?;
-            canal
+            channel
                 .request_subsystem(true, "netconf")
                 .await
                 .map_err(|e| format!("sous-système : {e}"))?;
-            Ok(Brut {
+            Ok(Raw {
                 _handle: handle,
-                canal,
-                tout: Vec::new(),
-                fin: false,
+                channel,
+                everything: Vec::new(),
+                end: false,
             })
         }
 
-        /// Attend un message du canal (au plus `delai`) ; `false` après un délai sans rien.
-        async fn pomper(&mut self, delai: Duration) -> bool {
-            match tokio::time::timeout(delai, self.canal.wait()).await {
+        /// Waits for a channel message (at most `timeout`); `false` after a timeout with nothing.
+        async fn pump(&mut self, timeout: Duration) -> bool {
+            match tokio::time::timeout(timeout, self.channel.wait()).await {
                 Err(_) => false,
                 Ok(None) => {
-                    self.fin = true;
+                    self.end = true;
                     true
                 }
                 Ok(Some(message)) => {
                     match message {
                         russh::ChannelMsg::Data { data }
                         | russh::ChannelMsg::ExtendedData { data, .. } => {
-                            self.tout.extend_from_slice(&data);
+                            self.everything.extend_from_slice(&data);
                         }
-                        russh::ChannelMsg::Eof | russh::ChannelMsg::Close => self.fin = true,
+                        russh::ChannelMsg::Eof | russh::ChannelMsg::Close => self.end = true,
                         _ => {}
                     }
                     true
@@ -1512,105 +1512,105 @@ mod tests {
             }
         }
 
-        async fn envoyer(&self, octets: &[u8]) -> bool {
-            self.canal.data(octets).await.is_ok()
+        async fn send(&self, bytes: &[u8]) -> bool {
+            self.channel.data(bytes).await.is_ok()
         }
 
-        /// Attend que le flux reçu contienne `marque` ou que le canal finisse.
-        async fn attendre_marque(&mut self, marque: &[u8], delai: Duration) -> bool {
-            let limite = std::time::Instant::now() + delai;
-            while !self.tout.windows(marque.len()).any(|f| f == marque) && !self.fin {
-                let reste = limite.saturating_duration_since(std::time::Instant::now());
-                if reste.is_zero() {
+        /// Waits until the received stream contains `brand` or the channel ends.
+        async fn wait_marker(&mut self, brand: &[u8], timeout: Duration) -> bool {
+            let limit = std::time::Instant::now() + timeout;
+            while !self.everything.windows(brand.len()).any(|f| f == brand) && !self.end {
+                let remains = limit.saturating_duration_since(std::time::Instant::now());
+                if remains.is_zero() {
                     return false;
                 }
-                self.pomper(reste).await;
+                self.pump(remains).await;
             }
-            self.tout.windows(marque.len()).any(|f| f == marque)
+            self.everything.windows(brand.len()).any(|f| f == brand)
         }
 
-        /// Attend la fin du canal ; vrai si elle arrive avant `delai`.
-        async fn attendre_fin(&mut self, delai: Duration) -> bool {
-            let limite = std::time::Instant::now() + delai;
-            while !self.fin {
-                let reste = limite.saturating_duration_since(std::time::Instant::now());
-                if reste.is_zero() {
+        /// Waits for the channel to end; true if it happens before `timeout`.
+        async fn wait_end(&mut self, timeout: Duration) -> bool {
+            let limit = std::time::Instant::now() + timeout;
+            while !self.end {
+                let remains = limit.saturating_duration_since(std::time::Instant::now());
+                if remains.is_zero() {
                     return false;
                 }
-                self.pomper(reste).await;
+                self.pump(remains).await;
             }
             true
         }
 
-        fn recu(&self) -> String {
-            String::from_utf8_lossy(&self.tout).into_owned()
+        fn received(&self) -> String {
+            String::from_utf8_lossy(&self.everything).into_owned()
         }
     }
 
-    fn hello_client(capacites: &[&str]) -> String {
+    fn hello_client(capabilities: &[&str]) -> String {
         let mut h = format!("<hello xmlns=\"{NS_BASE}\"><capabilities>");
-        for c in capacites {
+        for c in capabilities {
             h.push_str(&format!("<capability>{c}</capability>"));
         }
         h.push_str("</capabilities></hello>");
         h
     }
 
-    fn rpc_brut(id: &str, contenu: &str) -> String {
-        format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{contenu}</rpc>")
+    fn rpc_raw(id: &str, content: &str) -> String {
+        format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>")
     }
 
-    async fn attendre_marques(brut: &mut Brut, n: usize, delai: Duration) -> bool {
-        let limite = std::time::Instant::now() + delai;
+    async fn wait_marks(raw: &mut Raw, n: usize, timeout: Duration) -> bool {
+        let limit = std::time::Instant::now() + timeout;
         loop {
-            if brut.recu().matches("]]>]]>").count() >= n {
+            if raw.received().matches("]]>]]>").count() >= n {
                 return true;
             }
-            let reste = limite.saturating_duration_since(std::time::Instant::now());
-            if brut.fin || reste.is_zero() {
+            let remains = limit.saturating_duration_since(std::time::Instant::now());
+            if raw.end || remains.is_zero() {
                 return false;
             }
-            brut.pomper(reste).await;
+            raw.pump(remains).await;
         }
     }
 
     const BASE_10: &str = "urn:ietf:params:netconf:base:1.0";
     const BASE_11: &str = "urn:ietf:params:netconf:base:1.1";
 
-    impl BancSsh {
-        /// Canal brut sur le sous-système, hello du serveur lu, `hello` du client envoyé.
-        async fn dialogue(&self, nom: &str, capacites: &[&str]) -> Brut {
-            let mut brut = Brut::netconf(self.port(), nom, MOT_DE_PASSE)
+    impl SshBench {
+        /// Raw channel on the subsystem, server hello read, client `hello` sent.
+        async fn dialog(&self, name: &str, capabilities: &[&str]) -> Raw {
+            let mut raw = Raw::netconf(self.port(), name, PASSWORD)
                 .await
                 .unwrap_or_else(|e| panic!("connexion brute : {e}"));
             assert!(
-                brut.attendre_marque(FIN_10, Duration::from_secs(10)).await,
+                raw.wait_marker(END_10, Duration::from_secs(10)).await,
                 "hello du serveur : {}",
-                brut.recu()
+                raw.received()
             );
-            let mut hello = hello_client(capacites).into_bytes();
-            hello.extend_from_slice(FIN_10);
-            assert!(brut.envoyer(&hello).await);
-            brut
+            let mut hello = hello_client(capabilities).into_bytes();
+            hello.extend_from_slice(END_10);
+            assert!(raw.send(&hello).await);
+            raw
         }
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
-    fn must_de_la_rfc(numero: &str) -> Vec<String> {
-        let chemin = format!(
-            "{}/../../connaissances/exigences/rfc/RFC{numero}.md",
+    /// Identifiers `MUST` of the RFC requirements file.
+    fn must_rfc(number_value: &str) -> Vec<String> {
+        let path = format!(
+            "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
             env!("CARGO_MANIFEST_DIR")
         );
-        let contenu = std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"));
-        let prefixe = format!("RFC{numero}-");
-        let mut ids: Vec<String> = contenu
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
+        let path_prefix = format!("RFC{number_value}-");
+        let mut ids: Vec<String> = content
             .lines()
             .filter_map(|l| l.strip_prefix("| "))
             .filter_map(|l| l.split(" |").next())
             .map(str::trim)
-            .filter(|id| id.starts_with(&prefixe) && id.contains("-MUST-"))
+            .filter(|id| id.starts_with(&path_prefix) && id.contains("-MUST-"))
             .map(str::to_owned)
             .collect();
         ids.sort();
@@ -1618,39 +1618,39 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
-    fn citations_du_fichier(nom: &str) -> BTreeSet<String> {
-        let chemin = format!("{}/tests/{nom}", env!("CARGO_MANIFEST_DIR"));
-        let contenu = std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"));
+    /// Identifiers cited in the test file by the citation comments.
+    fn file_quotes(name: &str) -> BTreeSet<String> {
+        let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
         let mut cites = BTreeSet::new();
-        for ligne in contenu.lines() {
-            let Some(reste) = ligne.trim_start().strip_prefix("//") else {
+        for line in content.lines() {
+            let Some(remains) = line.trim_start().strip_prefix("//") else {
                 continue;
             };
-            let reste = reste.trim_start();
-            let Some(liste) = reste
+            let remains = remains.trim_start();
+            let Some(list) = remains
                 .strip_prefix("exigence-na:")
-                .or_else(|| reste.strip_prefix("exigence:"))
+                .or_else(|| remains.strip_prefix("exigence:"))
             else {
                 continue;
             };
-            for mot in liste.split([',', ';', ' ', '\t']) {
-                if !mot.is_empty() {
-                    cites.insert(mot.to_owned());
+            for word in list.split([',', ';', ' ', '\t']) {
+                if !word.is_empty() {
+                    cites.insert(word.to_owned());
                 }
             }
         }
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
-    fn exiger_inventaire(numero: &str) {
-        let cites = citations_du_fichier(&format!("conformite_rfc{numero}.rs"));
-        let manquants: Vec<String> = must_de_la_rfc(numero)
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
+    fn require_inventory(number_value: &str) {
+        let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
+        let missing_list: Vec<String> = must_rfc(number_value)
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(manquants.is_empty(), "MUST non cités : {manquants:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 6242
@@ -1658,264 +1658,264 @@ mod tests {
     // exigence: RFC6242-3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_3_must_1() {
-        let banc = BancSsh::demarrer().await;
-        // Témoin : un nom ordinaire obtient son hello.
-        let temoin = banc.dialogue("alice", &[BASE_10, BASE_11]).await;
-        assert!(temoin.recu().contains("<session-id>"), "{}", temoin.recu());
-        // Un nom que XML ne sait pas représenter (octet de contrôle, `<`) coupe la session.
-        for nom in ["ali\u{1}ce", "ali<ce"] {
-            let mut hello_recu = false;
-            if let Ok(mut brut) = Brut::netconf(banc.port(), nom, MOT_DE_PASSE).await {
-                hello_recu = brut.attendre_marque(FIN_10, Duration::from_secs(3)).await
-                    && brut.recu().contains("<hello");
+        let bench = SshBench::start().await;
+        // Witness: a plain name gets its hello.
+        let probe = bench.dialog("alice", &[BASE_10, BASE_11]).await;
+        assert!(probe.received().contains("<session-id>"), "{}", probe.received());
+        // A name that XML cannot represent (control byte, `<`) cuts the session.
+        for name in ["ali\u{1}ce", "ali<ce"] {
+            let mut hello_received = false;
+            if let Ok(mut raw) = Raw::netconf(bench.port(), name, PASSWORD).await {
+                hello_received = raw.wait_marker(END_10, Duration::from_secs(3)).await
+                    && raw.received().contains("<hello");
                 assert!(
-                    brut.attendre_fin(Duration::from_secs(5)).await,
-                    "la session de {nom:?} doit être coupée"
+                    raw.wait_end(Duration::from_secs(5)).await,
+                    "la session de {name:?} doit être coupée"
                 );
             }
-            assert!(!hello_recu, "aucun hello pour le nom {nom:?}");
+            assert!(!hello_received, "aucun hello pour le nom {name:?}");
         }
-        banc.arreter().await;
+        bench.stop().await;
     }
 
     // exigence: RFC6242-3-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_3_must_2() {
         assert_eq!(nos_north::tls::PORT_NETCONF, 830);
-        let banc = BancSsh::demarrer().await;
-        // Le sous-système `netconf` ouvre une session NETCONF...
-        let brut = banc.dialogue("alice", &[BASE_10, BASE_11]).await;
-        assert!(brut.recu().contains("<hello"), "{}", brut.recu());
-        // ... un autre sous-système est refusé.
-        let handle = ouvrir_ssh(banc.port(), "alice", MOT_DE_PASSE)
+        let bench = SshBench::start().await;
+        // The subsystem `netconf` opens a NETCONF session...
+        let raw = bench.dialog("alice", &[BASE_10, BASE_11]).await;
+        assert!(raw.received().contains("<hello"), "{}", raw.received());
+        // ... another subsystem is refused.
+        let handle = open_ssh(bench.port(), "alice", PASSWORD)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        let canal = handle
+        let channel = handle
             .channel_open_session()
             .await
             .unwrap_or_else(|e| panic!("canal : {e}"));
-        let demande = canal.request_subsystem(true, "sftp").await;
-        let mut autre = Brut {
+        let request = channel.request_subsystem(true, "sftp").await;
+        let mut other = Raw {
             _handle: handle,
-            canal,
-            tout: Vec::new(),
-            fin: false,
+            channel,
+            everything: Vec::new(),
+            end: false,
         };
-        autre.attendre_fin(Duration::from_secs(5)).await;
+        other.wait_end(Duration::from_secs(5)).await;
         assert!(
-            demande.is_err() || autre.fin || !autre.recu().contains("<hello"),
+            request.is_err() || other.end || !other.received().contains("<hello"),
             "sous-système sftp refusé"
         );
-        assert!(!autre.recu().contains("<hello"), "{}", autre.recu());
-        banc.arreter().await;
+        assert!(!other.received().contains("<hello"), "{}", other.received());
+        bench.stop().await;
     }
 
     // exigence: RFC6242-4.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_4_1_must_1() {
-        let banc = BancSsh::demarrer().await;
-        let mut brut = Brut::netconf(banc.port(), "alice", MOT_DE_PASSE)
+        let bench = SshBench::start().await;
+        let mut raw = Raw::netconf(bench.port(), "alice", PASSWORD)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(
-            brut.attendre_marque(FIN_10, Duration::from_secs(10)).await,
+            raw.wait_marker(END_10, Duration::from_secs(10)).await,
             "hello du serveur : {}",
-            brut.recu()
+            raw.received()
         );
-        let recu = brut.recu();
-        assert!(recu.contains("<hello"), "{recu}");
-        assert!(recu.trim_end().ends_with("]]>]]>"), "{recu}");
-        assert_eq!(recu.matches("]]>]]>").count(), 1, "{recu}");
-        banc.arreter().await;
+        let received = raw.received();
+        assert!(received.contains("<hello"), "{received}");
+        assert!(received.trim_end().ends_with("]]>]]>"), "{received}");
+        assert_eq!(received.matches("]]>]]>").count(), 1, "{received}");
+        bench.stop().await;
     }
 
     // exigence: RFC6242-4.2-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_4_2_must_1() {
-        let banc = BancSsh::demarrer().await;
-        let cas: [(&str, &[u8]); 5] = [
+        let bench = SshBench::start().await;
+        let case: [(&str, &[u8]); 5] = [
             ("taille 0", b"\n#0\n"),
             ("taille > 4294967295", b"\n#4294967296\n"),
             ("taille négative", b"\n#-5\n"),
             ("taille vide", b"\n#\n"),
             ("pas d'en-tête de morceau", b"<rpc/>"),
         ];
-        for (nom, octets) in cas {
-            let mut brut = banc.dialogue("alice", &[BASE_10, BASE_11]).await;
-            assert!(brut.envoyer(octets).await);
+        for (name, bytes) in case {
+            let mut raw = bench.dialog("alice", &[BASE_10, BASE_11]).await;
+            assert!(raw.send(bytes).await);
             assert!(
-                brut.attendre_fin(Duration::from_secs(8)).await,
-                "{nom} : le canal doit se fermer"
+                raw.wait_end(Duration::from_secs(8)).await,
+                "{name} : le canal doit se fermer"
             );
-            assert!(!brut.recu().contains("<ok/>"), "{nom}");
+            assert!(!raw.received().contains("<ok/>"), "{name}");
         }
-        banc.arreter().await;
+        bench.stop().await;
     }
 
     // exigence: RFC6242-4.2-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_4_2_must_2() {
-        let limites = LimitesPortes {
-            taille_message_max: 4096,
-            ..LimitesPortes::default()
+        let limits = ListenerLimits {
+            message_max_size: 4096,
+            ..ListenerLimits::default()
         };
-        let banc = BancSsh::demarrer_avec(limites).await;
-        let bloc = vec![b'a'; 5000];
-        for cas in ["taille maximale annoncée", "un gros morceau", "mode 1.0"] {
-            let capacites: &[&str] = if cas == "mode 1.0" {
+        let bench = SshBench::start_with(limits).await;
+        let block = vec![b'a'; 5000];
+        for case in ["taille maximale annoncée", "un gros morceau", "mode 1.0"] {
+            let capabilities: &[&str] = if case == "mode 1.0" {
                 &[BASE_10]
             } else {
                 &[BASE_10, BASE_11]
             };
-            let mut brut = banc.dialogue("alice", capacites).await;
-            let marque = brut.tout.len();
-            match cas {
+            let mut raw = bench.dialog("alice", capabilities).await;
+            let brand = raw.everything.len();
+            match case {
                 "taille maximale annoncée" => {
-                    brut.envoyer(b"\n#4294967295\n").await;
-                    brut.envoyer(&bloc).await;
-                    brut.envoyer(&bloc).await;
+                    raw.send(b"\n#4294967295\n").await;
+                    raw.send(&block).await;
+                    raw.send(&block).await;
                 }
                 "un gros morceau" => {
-                    brut.envoyer(b"\n#100000\n").await;
+                    raw.send(b"\n#100000\n").await;
                     for _ in 0..20 {
-                        if !brut.envoyer(&bloc).await {
+                        if !raw.send(&block).await {
                             break;
                         }
                     }
                 }
                 _ => {
                     for _ in 0..5 {
-                        if !brut.envoyer(&bloc).await {
+                        if !raw.send(&block).await {
                             break;
                         }
                     }
                 }
             }
             assert!(
-                brut.attendre_fin(Duration::from_secs(10)).await,
-                "{cas} : la session doit se fermer, sans débordement"
+                raw.wait_end(Duration::from_secs(10)).await,
+                "{case} : la session doit se fermer, sans débordement"
             );
-            let recu = String::from_utf8_lossy(&brut.tout[marque..]).into_owned();
-            assert!(!recu.contains("<ok/>"), "{cas}");
-            if recu.contains("rpc-error") {
-                assert!(recu.contains("too-big"), "{cas} : {recu}");
+            let received = String::from_utf8_lossy(&raw.everything[brand..]).into_owned();
+            assert!(!received.contains("<ok/>"), "{case}");
+            if received.contains("rpc-error") {
+                assert!(received.contains("too-big"), "{case} : {received}");
             }
         }
-        banc.arreter().await;
+        bench.stop().await;
     }
 
     // exigence: RFC6242-4.3-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_4_3_must_1() {
-        let banc = BancSsh::demarrer().await;
-        // Le client n'annonce que `base:1.0` : le serveur parle en 1.0, chaque message finit par ]]>]]>.
-        let mut brut = banc.dialogue("alice", &[BASE_10]).await;
+        let bench = SshBench::start().await;
+        // The client announces only `base:1.0`: the server speaks 1.0, each message ends with ]]>]]>.
+        let mut raw = bench.dialog("alice", &[BASE_10]).await;
         for (n, id) in ["1", "2"].into_iter().enumerate() {
-            let mut message = rpc_brut(id, "<get/>").into_bytes();
-            message.extend_from_slice(FIN_10);
-            assert!(brut.envoyer(&message).await);
+            let mut message = rpc_raw(id, "<get/>").into_bytes();
+            message.extend_from_slice(END_10);
+            assert!(raw.send(&message).await);
             assert!(
-                attendre_marques(&mut brut, n + 2, Duration::from_secs(10)).await,
+                wait_marks(&mut raw, n + 2, Duration::from_secs(10)).await,
                 "réponse {id} : {}",
-                brut.recu()
+                raw.received()
             );
         }
-        let recu = brut.recu();
-        assert_eq!(recu.matches("<rpc-reply").count(), 2, "{recu}");
-        assert_eq!(recu.matches("]]>]]>").count(), 3, "hello et deux réponses");
-        assert!(recu.trim_end().ends_with("]]>]]>"), "{recu}");
-        banc.arreter().await;
+        let received = raw.received();
+        assert_eq!(received.matches("<rpc-reply").count(), 2, "{received}");
+        assert_eq!(received.matches("]]>]]>").count(), 3, "hello et deux réponses");
+        assert!(received.trim_end().ends_with("]]>]]>"), "{received}");
+        bench.stop().await;
     }
 
-    /// `close-session` suivi, dans la même écriture, d'une écriture de configuration.
-    async fn close_session_puis_ecriture(banc: &BancSsh) -> Brut {
-        let mut brut = banc.dialogue("alice", &[BASE_10]).await;
-        let mut lot = rpc_brut("1", "<close-session/>").into_bytes();
-        lot.extend_from_slice(FIN_10);
-        lot.extend_from_slice(
-            rpc_brut("2", &edit_top("running", "", "<nom>pirate</nom>")).as_bytes(),
+    /// `close-session` followed, in the same write, by a configuration write.
+    async fn close_session_then_write(bench: &SshBench) -> Raw {
+        let mut raw = bench.dialog("alice", &[BASE_10]).await;
+        let mut batch = rpc_raw("1", "<close-session/>").into_bytes();
+        batch.extend_from_slice(END_10);
+        batch.extend_from_slice(
+            rpc_raw("2", &edit_top("running", "", "<nom>pirate</nom>")).as_bytes(),
         );
-        lot.extend_from_slice(FIN_10);
-        assert!(brut.envoyer(&lot).await);
+        batch.extend_from_slice(END_10);
+        assert!(raw.send(&batch).await);
         assert!(
-            brut.attendre_fin(Duration::from_secs(8)).await,
+            raw.wait_end(Duration::from_secs(8)).await,
             "le canal doit se fermer après close-session"
         );
-        brut
+        raw
     }
 
     // exigence: RFC6242-5-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_5_must_1() {
-        let banc = BancSsh::demarrer().await;
-        let brut = close_session_puis_ecriture(&banc).await;
-        // Le serveur répond `<ok/>` à close-session, puis ferme la session.
-        let recu = brut.recu();
-        assert!(recu.contains("message-id=\"1\""), "{recu}");
-        assert!(recu.contains("<ok/>"), "{recu}");
-        banc.arreter().await;
+        let bench = SshBench::start().await;
+        let raw = close_session_then_write(&bench).await;
+        // The server answers `<ok/>` to close-session, then closes the session.
+        let received = raw.received();
+        assert!(received.contains("message-id=\"1\""), "{received}");
+        assert!(received.contains("<ok/>"), "{received}");
+        bench.stop().await;
     }
 
     // exigence: RFC6242-5-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_5_must_2() {
-        let banc = BancSsh::demarrer().await;
-        let brut = close_session_puis_ecriture(&banc).await;
-        let recu = brut.recu();
-        assert!(recu.contains("<ok/>"), "{recu}");
+        let bench = SshBench::start().await;
+        let raw = close_session_then_write(&bench).await;
+        let received = raw.received();
+        assert!(received.contains("<ok/>"), "{received}");
         assert!(
-            !recu.contains("message-id=\"2\""),
-            "aucune autre réponse : {recu}"
+            !received.contains("message-id=\"2\""),
+            "aucune autre réponse : {received}"
         );
-        // Rien n'a été traité après close-session.
+        // Nothing was processed after close-session.
         assert_eq!(
-            banc.banc.coeur.valeur_running("/ex:top/nom").as_deref(),
+            bench.bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
         );
-        assert!(banc.banc.coeur.appliques().is_empty());
-        banc.arreter().await;
+        assert!(bench.bench.core.applied_list().is_empty());
+        bench.stop().await;
     }
 
     // exigence: RFC6242-6-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6242_6_must_2() {
-        let banc = BancSsh::demarrer().await;
-        for faux in ["faux-1", "faux-2"] {
-            let resultat = ouvrir_ssh(banc.port(), "alice", faux).await;
-            assert!(resultat.is_err(), "mauvais mot de passe refusé");
+        let bench = SshBench::start().await;
+        for bogus in ["faux-1", "faux-2"] {
+            let outcome = open_ssh(bench.port(), "alice", bogus).await;
+            assert!(outcome.is_err(), "mauvais mot de passe refusé");
         }
-        // Aucun échange de données avant l'authentification : aucune session, aucun hello.
-        assert_eq!(banc.banc.contexte.sessions.nombre(), 0);
+        // No data exchange before authentication: no session, no hello.
+        assert_eq!(bench.bench.context.sessions.count(), 0);
         let config = Arc::new(russh::client::Config::default());
-        let mut handle = russh::client::connect(config, ("127.0.0.1", banc.port()), Poignee)
+        let mut handle = russh::client::connect(config, ("127.0.0.1", bench.port()), Handle)
             .await
             .unwrap_or_else(|e| panic!("connexion : {e}"));
-        let essai = handle.authenticate_password("alice", "faux-3").await;
-        assert!(essai.map(|r| !r.success()).unwrap_or(true));
-        if let Ok(canal) = handle.channel_open_session().await {
-            let _ = canal.request_subsystem(true, "netconf").await;
-            let mut brut = Brut {
+        let attempt = handle.authenticate_password("alice", "faux-3").await;
+        assert!(attempt.map(|r| !r.success()).unwrap_or(true));
+        if let Ok(channel) = handle.channel_open_session().await {
+            let _ = channel.request_subsystem(true, "netconf").await;
+            let mut raw = Raw {
                 _handle: handle,
-                canal,
-                tout: Vec::new(),
-                fin: false,
+                channel,
+                everything: Vec::new(),
+                end: false,
             };
-            while brut.pomper(Duration::from_millis(1500)).await {}
-            assert!(brut.tout.is_empty(), "{}", brut.recu());
+            while raw.pump(Duration::from_millis(1500)).await {}
+            assert!(raw.everything.is_empty(), "{}", raw.received());
         }
-        // Témoin : avec le bon mot de passe, la session s'ouvre.
-        let ok = banc.dialogue("alice", &[BASE_10, BASE_11]).await;
-        assert!(ok.recu().contains("<hello"));
-        banc.arreter().await;
+        // Witness: with the right password, the session opens.
+        let ok = bench.dialog("alice", &[BASE_10, BASE_11]).await;
+        assert!(ok.received().contains("<hello"));
+        bench.stop().await;
     }
 
     // exigence: RFC6242-6-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn inventaire_rfc6242() {
-        let banc = BancSsh::demarrer().await;
-        let brut = banc.dialogue("alice", &[BASE_10, BASE_11]).await;
-        assert!(brut.recu().contains("<hello"));
-        banc.arreter().await;
-        exiger_inventaire("6242");
+    async fn inventory_rfc6242() {
+        let bench = SshBench::start().await;
+        let raw = bench.dialog("alice", &[BASE_10, BASE_11]).await;
+        assert!(raw.received().contains("<hello"));
+        bench.stop().await;
+        require_inventory("6242");
     }
 }

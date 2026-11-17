@@ -28,49 +28,49 @@ from pathlib import Path
 import grpc
 import pytest
 
-# Le paquet `ncs` est dans `crates/nos-compat/python` (dossier parent de `tests`).
-_RACINE_PYTHON = str(Path(__file__).resolve().parent.parent)
-if _RACINE_PYTHON not in sys.path:
-    sys.path.insert(0, _RACINE_PYTHON)
+# The package `ncs` is in `crates/nos-compat/python` (parent folder of `tests`).
+_PYTHON_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PYTHON_ROOT not in sys.path:
+    sys.path.insert(0, _PYTHON_ROOT)
 
 from google.protobuf import json_format  # noqa: E402
 
-from ncs._proto import pont_python_pb2 as pb  # noqa: E402
+from ncs._proto import pont_python_pb2 as problem  # noqa: E402
 
 _SERVICE = "nos.pont.v1.Serveur"
-_METADONNEE_JETON = "nos-jeton"
+_TOKEN_METADATA = "nos-jeton"
 
-# Appels qui doivent citer l'identifiant d'une transaction ouverte.
-_APPELS_DE_TRANSACTION = frozenset(
-    ["FermerTransaction", "Lire", "Ecrire", "Creer", "Supprimer", "Existe", "ListerCles", "Schema",
-     "AppliquerTemplate", "Valider", "Appliquer", "Abandonner"]
+# Calls that must cite the identifier of an open transaction.
+_TRANSACTION_CALLS = frozenset(
+    ["CloseTransaction", "Read", "Write", "Create", "Delete", "Exists", "ListKeys", "Schema",
+     "ApplyTemplate", "Validate", "Apply", "Abandon"]
 )
 
-_GENRES = {
-    "autre": pb.GENRE_NOEUD_AUTRE,
-    "conteneur": pb.GENRE_NOEUD_CONTENEUR,
-    "liste": pb.GENRE_NOEUD_LISTE,
-    "feuille": pb.GENRE_NOEUD_FEUILLE,
-    "liste_de_feuilles": pb.GENRE_NOEUD_LISTE_DE_FEUILLES,
+_KINDS = {
+    "autre": problem.NODE_KIND_OTHER,
+    "conteneur": problem.NODE_KIND_CONTAINER,
+    "liste": problem.NODE_KIND_LIST,
+    "feuille": problem.NODE_KIND_LEAF,
+    "liste_de_feuilles": problem.NODE_KIND_LEAF_LIST,
 }
 
-_CLE_ENTRE_ACCOLADES = re.compile(r'\{(?:"[^"]*"|[^}])*\}')
+_KEY_IN_BRACES = re.compile(r'\{(?:"[^"]*"|[^}])*\}')
 
 
-def _est_repete(champ):
+def _is_repeated(champ):
     est = getattr(champ, "is_repeated", None)
     if est is not None:
         return bool(est)
     return champ.label == champ.LABEL_REPEATED
 
 
-def _valeur_simple(champ, valeur):
+def _simple_value(champ, value):
     if champ.enum_type is not None:
-        return champ.enum_type.values_by_number[valeur].name
-    return valeur
+        return champ.enum_type.values_by_number[value].name
+    return value
 
 
-def en_dict(message):
+def as_dict(message):
     """Rend les champs d'un message du pont sous forme de dictionnaire (noms du `.proto`).
 
     Les enumerations sont rendues par leur nom ; un sous-message absent n'est pas rendu ; un
@@ -78,27 +78,27 @@ def en_dict(message):
     """
     res = {}
     for champ in message.DESCRIPTOR.fields:
-        nom = champ.name
-        if champ.containing_oneof is not None and message.WhichOneof(champ.containing_oneof.name) != nom:
+        name = champ.name
+        if champ.containing_oneof is not None and message.WhichOneof(champ.containing_oneof.name) != name:
             continue
-        valeur = getattr(message, nom)
-        if _est_repete(champ):
+        value = getattr(message, name)
+        if _is_repeated(champ):
             if champ.message_type is not None:
-                res[nom] = [en_dict(x) for x in valeur]
+                res[name] = [as_dict(x) for x in value]
             else:
-                res[nom] = [_valeur_simple(champ, x) for x in valeur]
+                res[name] = [_simple_value(champ, x) for x in value]
         elif champ.message_type is not None:
-            if message.HasField(nom):
-                res[nom] = en_dict(valeur)
+            if message.HasField(name):
+                res[name] = as_dict(value)
         else:
-            res[nom] = _valeur_simple(champ, valeur)
+            res[name] = _simple_value(champ, value)
     return res
 
 
-def _serialiser(reponse):
-    if isinstance(reponse, (bytes, bytearray)):
-        return bytes(reponse)
-    return reponse.SerializeToString()
+def _serialize(response):
+    if isinstance(response, (bytes, bytearray)):
+        return bytes(response)
+    return response.SerializeToString()
 
 
 class FauxServeur(object):
@@ -113,359 +113,359 @@ class FauxServeur(object):
     arreter().
     """
 
-    def __init__(self, dossier):
-        self.dossier = dossier
-        self.chemin = os.path.join(dossier, "p.sock")
-        # `NOS_PONT_ADRESSE` : le chemin de la socket Unix (sans prefixe).
-        self.adresse = self.chemin
+    def __init__(self, folder):
+        self.folder = folder
+        self.path = os.path.join(folder, "p.sock")
+        # `NOS_PONT_ADRESSE`: the path of the Unix socket (without prefix).
+        self.address = self.path
         self.jeton = secrets.token_hex(32)  # 64 caracteres hexadecimaux, comme le vrai jeton
         self.vm = "vm-test"
         self.appels = []  # couples (nom de RPC, champs de la requete)
-        self.metadonnees = []  # metadonnees de chaque appel, meme ordre que `appels`
-        self.donnees = {}  # chemin -> valeur texte
+        self.metadata = []  # metadonnees de chaque appel, meme ordre que `appels`
+        self.data = {}  # chemin -> valeur texte
         self.refus = 0  # appels refuses pour jeton faux ou absent (non comptes dans `appels`)
         self.commits = 0  # Appliquer sans dry-run
-        self.resultat_dry_run = "ce0 : set leaf 7"
-        self.avertissements = []
-        self.reponses_rappels = []
+        self.dry_run_result = "ce0 : set leaf 7"
+        self.warnings = []
+        self.callback_responses = []
         self.ids_sessions = []
         self.ids_transactions = []
         self._sessions = {}
         self._transactions = {}
         self._abandonnees = set()
-        self._modele = {}
+        self._model = {}
         self._injections = {}
-        self._retards = {}
-        self._consommes = {}
-        self._verrou = threading.RLock()
-        self._cond = threading.Condition(self._verrou)
-        self._compteur_session = itertools.count(101)
-        self._compteur_transaction = itertools.count(7001)
-        self._compteur_demande = itertools.count(1)
-        self._file_rappels = queue.Queue()
-        self._arrete = False
-        self._serveur = grpc.server(futures.ThreadPoolExecutor(max_workers=16))
-        self._serveur.add_generic_rpc_handlers((self._gestionnaires(),))
-        if self._serveur.add_insecure_port("unix:" + self.chemin) == 0:
+        self._delays = {}
+        self._consumed = {}
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._session_counter = itertools.count(101)
+        self._transaction_counter = itertools.count(7001)
+        self._request_counter = itertools.count(1)
+        self._callback_queue = queue.Queue()
+        self._stopped = False
+        self._server = grpc.server(futures.ThreadPoolExecutor(max_workers=16))
+        self._server.add_generic_rpc_handlers((self._gestionnaires(),))
+        if self._server.add_insecure_port("unix:" + self.path) == 0:
             raise RuntimeError("le faux serveur n'a pas pu ouvrir sa socket Unix")
 
-    # ------------------------------------------------------------------ cycle de vie
+    # ------------------------------------------------------------------ life cycle
 
-    def demarrer(self):
-        self._serveur.start()
+    def start(self):
+        self._server.start()
 
-    def arreter(self):
+    def stop(self):
         """Arrete le serveur ; les appels suivants du client echouent (UNAVAILABLE)."""
-        self._arrete = True
-        self._file_rappels.put(None)
-        self._serveur.stop(0).wait(5)
+        self._stopped = True
+        self._callback_queue.put(None)
+        self._server.stop(0).wait(5)
 
-    # ------------------------------------------------------------------ interface de test
+    # ------------------------------------------------------------------ test interface
 
     @property
-    def sessions_ouvertes(self):
-        with self._verrou:
+    def sessions_open(self):
+        with self._lock:
             return dict(self._sessions)
 
     @property
-    def transactions_ouvertes(self):
-        with self._verrou:
+    def open_transactions(self):
+        with self._lock:
             return dict(self._transactions)
 
-    def noms(self, depuis=0):
+    def names(self, since=0):
         """Noms des RPC recus, dans l'ordre (a partir de l'indice `depuis`)."""
-        with self._verrou:
-            return [n for n, _ in self.appels[depuis:]]
+        with self._lock:
+            return [n for n, _ in self.appels[since:]]
 
-    def champs(self, nom, depuis=0):
+    def fields(self, name, since=0):
         """Champs des requetes recues pour le RPC `nom`, dans l'ordre."""
-        with self._verrou:
-            return [c for n, c in self.appels[depuis:] if n == nom]
+        with self._lock:
+            return [c for n, c in self.appels[since:] if n == name]
 
-    def compter(self, nom):
-        return len(self.champs(nom))
+    def count_items(self, name):
+        return len(self.fields(name))
 
-    def charger_modele(self, schema):
+    def load_model(self, schema):
         """Charge un schema : dictionnaire `chemin sans cles -> description`.
 
         Une description a les cles : `nom`, `espace_de_noms`, `genre` (`autre`, `conteneur`,
         `liste`, `feuille`, `liste_de_feuilles`), `type_yang`, `cles`, `enfants`, `presence`, `config`.
         """
-        with self._verrou:
-            self._modele = dict(schema)
+        with self._lock:
+            self._model = dict(schema)
 
-    def injecter_erreur(self, rpc, code, message, fois=1):
+    def inject_error(self, rpc, code, message, times=1):
         """Fait echouer les `fois` prochains appels du RPC `rpc`.
 
         `code` : un `grpc.StatusCode` (faute de protocole, statut gRPC) ; ou un nom de
         `CodeErreur` sans prefixe (`"DONNEES"`, `"CONFLIT"`, `"DELAI"`, `"NON_SUPPORTE"`,
         `"INTERNE"`...) ou son entier (erreur metier rendue dans le champ `erreur`).
         """
-        with self._verrou:
+        with self._lock:
             self._injections.setdefault(rpc, []).append(
-                {"code": code, "message": message, "octets": None, "restant": fois})
+                {"code": code, "message": message, "octets": None, "restant": times})
 
-    def injecter_octets(self, rpc, octets, fois=1):
+    def inject_bytes(self, rpc, octets, times=1):
         """Fait repondre `octets` (un message mal forme) aux `fois` prochains appels de `rpc`."""
-        with self._verrou:
+        with self._lock:
             self._injections.setdefault(rpc, []).append(
-                {"code": None, "message": "", "octets": bytes(octets), "restant": fois})
+                {"code": None, "message": "", "octets": bytes(octets), "restant": times})
 
-    def retarder(self, rpc, secondes):
+    def retarder(self, rpc, seconds):
         """Fait attendre `secondes` avant de repondre a chaque appel de `rpc`."""
-        with self._verrou:
-            self._retards[rpc] = secondes
+        with self._lock:
+            self._delays[rpc] = seconds
 
-    def attendre_appel(self, nom, delai=5):
+    def wait_call(self, name, timeout=5):
         """Attend un appel `nom` pas encore rendu ; rend ses champs ; `AssertionError` au delai."""
-        fin = time.monotonic() + delai
+        fin = time.monotonic() + timeout
         with self._cond:
             while True:
-                vus = self._consommes.get(nom, 0)
-                trouves = [c for n, c in self.appels if n == nom]
-                if len(trouves) > vus:
-                    self._consommes[nom] = vus + 1
-                    return trouves[vus]
+                seen_items = self._consumed.get(name, 0)
+                found_all = [c for n, c in self.appels if n == name]
+                if len(found_all) > seen_items:
+                    self._consumed[name] = seen_items + 1
+                    return found_all[seen_items]
                 reste = fin - time.monotonic()
                 if reste <= 0:
-                    raise AssertionError("aucun appel %s recu en %s s" % (nom, delai))
+                    raise AssertionError("aucun appel %s recu en %s s" % (name, timeout))
                 self._cond.wait(reste)
 
-    def envoyer_rappel(self, genre, **champs):
+    def send_callback(self, kind, **fields):
         """Envoie a la VM, sur le flux `Rappels`, une demande `create`, `modification` ou `arret`.
 
         `champs` : champs du message (noms du `.proto`, enumerations par leur nom). Rend `id_demande`.
         """
-        message = pb.MessageServeur()
-        message.id_demande = next(self._compteur_demande)
-        sous = getattr(message, genre)
+        message = problem.MessageServeur()
+        message.id_demande = next(self._request_counter)
+        sous = getattr(message, kind)
         sous.SetInParent()
-        json_format.ParseDict(champs, sous)
-        self._file_rappels.put(message)
+        json_format.ParseDict(fields, sous)
+        self._callback_queue.put(message)
         return message.id_demande
 
     # ------------------------------------------------------------------ service
 
     def _gestionnaires(self):
-        service = pb.DESCRIPTOR.services_by_name["Serveur"]
+        service = problem.DESCRIPTOR.services_by_name["Server"]
         gestionnaires = {}
-        for methode in service.methods:
-            requete = getattr(pb, methode.input_type.name)
-            if methode.client_streaming or methode.server_streaming:
-                gestionnaires[methode.name] = grpc.stream_stream_rpc_method_handler(
-                    self._flux, request_deserializer=requete.FromString, response_serializer=_serialiser)
+        for method in service.methods:
+            request = getattr(problem, method.input_type.name)
+            if method.client_streaming or method.server_streaming:
+                gestionnaires[method.name] = grpc.stream_stream_rpc_method_handler(
+                    self._flow, request_deserializer=request.FromString, response_serializer=_serialize)
             else:
-                gestionnaires[methode.name] = grpc.unary_unary_rpc_method_handler(
-                    functools.partial(self._traiter, methode.name),
-                    request_deserializer=requete.FromString, response_serializer=_serialiser)
+                gestionnaires[method.name] = grpc.unary_unary_rpc_method_handler(
+                    functools.partial(self._process, method.name),
+                    request_deserializer=request.FromString, response_serializer=_serialize)
         return grpc.method_handlers_generic_handler(_SERVICE, gestionnaires)
 
-    def _jeton_valide(self, contexte):
-        meta = dict((m[0], m[1]) for m in contexte.invocation_metadata())
-        return meta.get(_METADONNEE_JETON) == self.jeton, meta
+    def _valid_token(self, context):
+        meta = dict((m[0], m[1]) for m in context.invocation_metadata())
+        return meta.get(_TOKEN_METADATA) == self.jeton, meta
 
-    def _prendre_injection(self, nom):
-        with self._verrou:
-            for inj in self._injections.get(nom, []):
+    def _take_injection(self, name):
+        with self._lock:
+            for inj in self._injections.get(name, []):
                 if inj["restant"] > 0:
                     inj["restant"] -= 1
                     return inj
         return None
 
-    def _traiter(self, nom, requete, contexte):
-        valide, meta = self._jeton_valide(contexte)
-        if not valide:
-            with self._verrou:
+    def _process(self, name, request, context):
+        valid, meta = self._valid_token(context)
+        if not valid:
+            with self._lock:
                 self.refus += 1
-            contexte.abort(grpc.StatusCode.UNAUTHENTICATED, "jeton refuse")
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "jeton refuse")
         with self._cond:
-            self.appels.append((nom, en_dict(requete)))
-            self.metadonnees.append(meta)
+            self.appels.append((name, as_dict(request)))
+            self.metadata.append(meta)
             self._cond.notify_all()
-        retard = self._retards.get(nom)
-        if retard:
-            time.sleep(retard)
-        injection = self._prendre_injection(nom)
+        delay = self._delays.get(name)
+        if delay:
+            time.sleep(delay)
+        injection = self._take_injection(name)
         if injection is not None:
             if injection["octets"] is not None:
                 return injection["octets"]
             if isinstance(injection["code"], grpc.StatusCode):
-                contexte.abort(injection["code"], injection["message"])
-            reponse = getattr(pb, self._classe_reponse(nom))()
-            if "erreur" in reponse.DESCRIPTOR.fields_by_name:
+                context.abort(injection["code"], injection["message"])
+            response = getattr(problem, self._response_class(name))()
+            if "error" in response.DESCRIPTOR.fields_by_name:
                 code = injection["code"]
                 if isinstance(code, str):
-                    code = pb.CodeErreur.Value("CODE_ERREUR_" + code)
-                reponse.erreur.code = code
-                reponse.erreur.classe = "ErreurFaux"
-                reponse.erreur.message = injection["message"]
-            return reponse
-        if getattr(requete, "contexte", None) is not None and requete.contexte.vm != self.vm:
-            contexte.abort(grpc.StatusCode.PERMISSION_DENIED, "vm differente de celle du jeton")
-        if nom in _APPELS_DE_TRANSACTION:
-            transaction = requete.contexte.transaction
-            with self._verrou:
-                connue = transaction in self._transactions or (
-                    nom == "FermerTransaction" and transaction in self._abandonnees)
-            if not connue:
-                contexte.abort(grpc.StatusCode.FAILED_PRECONDITION, "transaction inconnue")
-        with self._verrou:
-            fonction = getattr(self, "_rpc_" + nom, None)
-            if fonction is None:
-                return getattr(pb, self._classe_reponse(nom))()
-            return fonction(requete, contexte)
+                    code = problem.CodeErreur.Value("CODE_ERREUR_" + code)
+                response.error.code = code
+                response.error.class_name = "ErreurFaux"
+                response.error.message = injection["message"]
+            return response
+        if getattr(request, "context", None) is not None and request.context.vm != self.vm:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "vm differente de celle du jeton")
+        if name in _TRANSACTION_CALLS:
+            transaction = request.context.transaction
+            with self._lock:
+                known_entry = transaction in self._transactions or (
+                    name == "CloseTransaction" and transaction in self._abandonnees)
+            if not known_entry:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "transaction inconnue")
+        with self._lock:
+            function = getattr(self, "_rpc_" + name, None)
+            if function is None:
+                return getattr(problem, self._response_class(name))()
+            return function(request, context)
 
     @staticmethod
-    def _classe_reponse(nom):
-        service = pb.DESCRIPTOR.services_by_name["Serveur"]
-        return service.methods_by_name[nom].output_type.name
+    def _response_class(name):
+        service = problem.DESCRIPTOR.services_by_name["Server"]
+        return service.methods_by_name[name].output_type.name
 
     @staticmethod
-    def _erreur(reponse, code, message):
-        reponse.erreur.code = pb.CodeErreur.Value("CODE_ERREUR_" + code)
-        reponse.erreur.classe = "ErreurFaux"
-        reponse.erreur.message = message
-        return reponse
+    def _error(response, code, message):
+        response.error.code = problem.CodeErreur.Value("CODE_ERREUR_" + code)
+        response.error.class_name = "ErreurFaux"
+        response.error.message = message
+        return response
 
-    # -- sessions et transactions
+    # -- sessions and transactions
 
-    def _rpc_Bonjour(self, requete, contexte):
-        reponse = pb.BonjourReponse(version_protocole=1, version_ncs_emulee="6.1.21")
-        if requete.version_protocole != 1:
-            self._erreur(reponse, "VERSION_PROTOCOLE", "version refusee")
-        return reponse
+    def _rpc_Hello(self, request, context):
+        response = problem.BonjourReponse(version_protocole=1, emulated_ncs_version="6.1.21")
+        if request.version_protocole != 1:
+            self._error(response, "VERSION_PROTOCOL", "version refusee")
+        return response
 
-    def _rpc_OuvrirSession(self, requete, contexte):
-        identifiant = next(self._compteur_session)
-        self._sessions[identifiant] = {"utilisateur": requete.utilisateur, "contexte": requete.nom_contexte}
+    def _rpc_OuvrirSession(self, request, context):
+        identifiant = next(self._session_counter)
+        self._sessions[identifiant] = {"user": request.user, "context": request.nom_contexte}
         self.ids_sessions.append(identifiant)
-        return pb.OuvrirSessionReponse(session=identifiant)
+        return problem.OuvrirSessionReponse(session=identifiant)
 
-    def _rpc_FermerSession(self, requete, contexte):
-        reponse = pb.FermerSessionReponse()
-        if requete.session not in self._sessions:
-            return self._erreur(reponse, "DONNEES", "session inconnue")
-        del self._sessions[requete.session]
-        return reponse
+    def _rpc_FermerSession(self, request, context):
+        response = problem.FermerSessionReponse()
+        if request.session not in self._sessions:
+            return self._error(response, "DONNEES", "session inconnue")
+        del self._sessions[request.session]
+        return response
 
-    def _rpc_OuvrirTransaction(self, requete, contexte):
-        if requete.session not in self._sessions:
-            contexte.abort(grpc.StatusCode.FAILED_PRECONDITION, "session inconnue")
-        identifiant = next(self._compteur_transaction)
-        cible = requete.WhichOneof("cible")
+    def _rpc_OuvrirTransaction(self, request, context):
+        if request.session not in self._sessions:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "session inconnue")
+        identifiant = next(self._transaction_counter)
+        target = request.WhichOneof("target")
         self._transactions[identifiant] = {
-            "session": requete.session,
-            "mode": requete.mode,
-            "base": requete.base if cible == "base" else None,
+            "session": request.session,
+            "mode": request.mode,
+            "base": request.base if target == "base" else None,
         }
         self.ids_transactions.append(identifiant)
-        return pb.OuvrirTransactionReponse(transaction=identifiant)
+        return problem.OuvrirTransactionReponse(transaction=identifiant)
 
-    def _rpc_FermerTransaction(self, requete, contexte):
-        self._transactions.pop(requete.contexte.transaction, None)
-        self._abandonnees.discard(requete.contexte.transaction)
-        return pb.FermerTransactionReponse()
+    def _rpc_FermerTransaction(self, request, context):
+        self._transactions.pop(request.context.transaction, None)
+        self._abandonnees.discard(request.context.transaction)
+        return problem.FermerTransactionReponse()
 
-    def _rpc_Abandonner(self, requete, contexte):
-        identifiant = requete.contexte.transaction
+    def _rpc_Abandon(self, request, context):
+        identifiant = request.context.transaction
         self._transactions.pop(identifiant, None)
         self._abandonnees.add(identifiant)
-        return pb.AbandonnerReponse()
+        return problem.AbandonnerReponse()
 
-    # -- donnees
+    # -- data
 
-    def _existe(self, chemin):
-        return chemin in self.donnees or any(
-            cle.startswith(chemin + "/") for cle in self.donnees)
+    def _exists(self, path):
+        return path in self.data or any(
+            key.startswith(path + "/") for key in self.data)
 
-    def _rpc_Lire(self, requete, contexte):
-        if requete.chemin in self.donnees:
-            return pb.LireReponse(present=True, valeur=self.donnees[requete.chemin])
-        return pb.LireReponse(present=False)
+    def _rpc_Read(self, request, context):
+        if request.path in self.data:
+            return problem.LireReponse(present=True, value=self.data[request.path])
+        return problem.LireReponse(present=False)
 
-    def _rpc_Ecrire(self, requete, contexte):
-        reponse = pb.EcrireReponse()
-        transaction = self._transactions[requete.contexte.transaction]
-        if transaction["mode"] != pb.MODE_ECRITURE:
-            return self._erreur(reponse, "DONNEES", "transaction de lecture")
-        self.donnees[requete.chemin] = requete.valeur
-        return reponse
+    def _rpc_Write(self, request, context):
+        response = problem.EcrireReponse()
+        transaction = self._transactions[request.context.transaction]
+        if transaction["mode"] != problem.MODE_ECRITURE:
+            return self._error(response, "DONNEES", "transaction de lecture")
+        self.data[request.path] = request.value
+        return response
 
-    def _rpc_Creer(self, requete, contexte):
-        reponse = pb.CreerReponse()
-        if self._existe(requete.chemin):
-            return self._erreur(reponse, "DONNEES", "l'element existe deja")
-        self.donnees[requete.chemin] = ""
-        return reponse
+    def _rpc_Create(self, request, context):
+        response = problem.CreerReponse()
+        if self._exists(request.path):
+            return self._error(response, "DONNEES", "l'element existe deja")
+        self.data[request.path] = ""
+        return response
 
-    def _rpc_Supprimer(self, requete, contexte):
-        reponse = pb.SupprimerReponse()
-        if not self._existe(requete.chemin):
-            return self._erreur(reponse, "DONNEES", "l'element n'existe pas")
-        for cle in [c for c in self.donnees if c == requete.chemin or c.startswith(requete.chemin + "/")]:
-            del self.donnees[cle]
-        return reponse
+    def _rpc_Delete(self, request, context):
+        response = problem.SupprimerReponse()
+        if not self._exists(request.path):
+            return self._error(response, "DONNEES", "l'element n'existe pas")
+        for key in [c for c in self.data if c == request.path or c.startswith(request.path + "/")]:
+            del self.data[key]
+        return response
 
-    def _rpc_Existe(self, requete, contexte):
-        return pb.ExisteReponse(existe=self._existe(requete.chemin))
+    def _rpc_Exists(self, request, context):
+        return problem.ExisteReponse(exists=self._exists(request.path))
 
-    def _rpc_Schema(self, requete, contexte):
-        reponse = pb.SchemaReponse()
-        sans_cles = _CLE_ENTRE_ACCOLADES.sub("", requete.chemin)
-        description = self._modele.get(sans_cles)
+    def _rpc_Schema(self, request, context):
+        response = problem.SchemaReponse()
+        without_keys = _KEY_IN_BRACES.sub("", request.path)
+        description = self._model.get(without_keys)
         if description is None:
-            return self._erreur(reponse, "DONNEES", "noeud inconnu")
-        noeud = reponse.noeud
-        noeud.nom = description.get("nom", sans_cles.rsplit("/", 1)[-1])
-        noeud.espace_de_noms = description.get("espace_de_noms", "")
-        noeud.genre = _GENRES[description.get("genre", "autre")]
-        noeud.type_yang = description.get("type_yang", "")
-        noeud.cles.extend(description.get("cles", []))
-        noeud.enfants.extend(description.get("enfants", []))
-        noeud.presence = bool(description.get("presence", False))
-        noeud.config = bool(description.get("config", True))
-        return reponse
+            return self._error(response, "DONNEES", "noeud inconnu")
+        node = response.node
+        node.name = description.get("name", without_keys.rsplit("/", 1)[-1])
+        node.namespace = description.get("namespace", "")
+        node.kind = _KINDS[description.get("kind", "autre")]
+        node.type_yang = description.get("type_yang", "")
+        node.keys.extend(description.get("keys", []))
+        node.children.extend(description.get("children", []))
+        node.presence = bool(description.get("presence", False))
+        node.config = bool(description.get("config", True))
+        return response
 
-    def _rpc_Valider(self, requete, contexte):
-        return pb.ValiderReponse(avertissements=list(self.avertissements))
+    def _rpc_Validate(self, request, context):
+        return problem.ValiderReponse(warnings=list(self.warnings))
 
-    def _rpc_Appliquer(self, requete, contexte):
-        if requete.parametres.dry_run:
-            return pb.AppliquerReponse(resultat=self.resultat_dry_run)
+    def _rpc_Apply(self, request, context):
+        if request.parameters.dry_run:
+            return problem.AppliquerReponse(outcome=self.dry_run_result)
         self.commits += 1
-        return pb.AppliquerReponse()
+        return problem.AppliquerReponse()
 
-    # ------------------------------------------------------------------ flux Rappels
+    # ------------------------------------------------------------------ Callbacks flow
 
-    def _flux(self, iterateur, contexte):
-        valide, _ = self._jeton_valide(contexte)
-        if not valide:
-            with self._verrou:
+    def _flow(self, iterateur, context):
+        valid, _ = self._valid_token(context)
+        if not valid:
+            with self._lock:
                 self.refus += 1
-            contexte.abort(grpc.StatusCode.UNAUTHENTICATED, "jeton refuse")
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "jeton refuse")
         premier = next(iterateur, None)
         with self._cond:
-            self.appels.append(("Rappels", en_dict(premier) if premier is not None else {}))
-            self.metadonnees.append({})
+            self.appels.append(("Callbacks", as_dict(premier) if premier is not None else {}))
+            self.metadata.append({})
             self._cond.notify_all()
-        fini = threading.Event()
+        finished = threading.Event()
 
-        def lire():
+        def read():
             try:
                 for message in iterateur:
-                    if message.WhichOneof("corps") == "reponse":
+                    if message.WhichOneof("body") == "response":
                         with self._cond:
-                            self.reponses_rappels.append(en_dict(message.reponse))
+                            self.callback_responses.append(as_dict(message.response))
                             self._cond.notify_all()
             except Exception:  # le flux se ferme : rien a rapporter
                 pass
             finally:
-                fini.set()
+                finished.set()
 
-        threading.Thread(target=lire, daemon=True).start()
-        while not fini.is_set() and contexte.is_active() and not self._arrete:
+        threading.Thread(target=read, daemon=True).start()
+        while not finished.is_set() and context.is_active() and not self._stopped:
             try:
-                message = self._file_rappels.get(timeout=0.1)
+                message = self._callback_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
             if message is None:
@@ -474,37 +474,37 @@ class FauxServeur(object):
 
 
 @pytest.fixture
-def faux_serveur(tmp_path_factory):
+def fake_server(tmp_path_factory):
     """Un faux serveur du pont, demarre, sur une socket Unix temporaire ; arrete a la fin du test."""
-    dossier = str(tmp_path_factory.mktemp("s"))
-    if len(os.path.join(dossier, "p.sock")) > 100:  # limite des noms de socket Unix (108 octets)
-        dossier = tempfile.mkdtemp(prefix="nos")
-    serveur = FauxServeur(dossier)
-    serveur.demarrer()
+    folder = str(tmp_path_factory.mktemp("s"))
+    if len(os.path.join(folder, "p.sock")) > 100:  # limite des noms de socket Unix (108 octets)
+        folder = tempfile.mkdtemp(prefix="nos")
+    serveur = FauxServeur(folder)
+    serveur.start()
     try:
         yield serveur
     finally:
-        serveur.arreter()
-        shutil.rmtree(dossier, ignore_errors=True)
+        serveur.stop()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
-def _remettre_a_zero_pont():
+def _reset_bridge():
     import ncs._pont as pont
 
     try:
-        pont.reinitialiser()
+        pont.reset()
     except NotImplementedError:
-        # Squelette de WP602 : rien a remettre a zero ; le test echouera sur le vrai appel.
+        # WP602 stub: nothing to reset; the test will fail on the real call.
         pass
 
 
 @pytest.fixture
-def environnement_pont(faux_serveur, monkeypatch):
+def bridge_environment(fake_server, monkeypatch):
     """Pose l'environnement que le serveur donne a la VM et remet a zero le client unique."""
-    monkeypatch.setenv("NOS_PONT_ADRESSE", faux_serveur.adresse)
-    monkeypatch.setenv("NOS_PONT_JETON", faux_serveur.jeton)
-    monkeypatch.setenv("NOS_VM_NOM", faux_serveur.vm)
+    monkeypatch.setenv("NOS_PONT_ADRESSE", fake_server.address)
+    monkeypatch.setenv("NOS_PONT_JETON", fake_server.jeton)
+    monkeypatch.setenv("NOS_VM_NOM", fake_server.vm)
     monkeypatch.delenv("TRACEPARENT", raising=False)
-    _remettre_a_zero_pont()
-    yield faux_serveur
-    _remettre_a_zero_pont()
+    _reset_bridge()
+    yield fake_server
+    _reset_bridge()

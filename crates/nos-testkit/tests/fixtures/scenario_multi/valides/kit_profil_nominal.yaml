@@ -1,6 +1,6 @@
 version: 1
-nom: kit_profil_nominal
-description: "Étape kit : audit partiel (KIT-01 et KIT-02) d'un profil nominal inventé"
+name: kit_profil_nominal
+description: "Étape kit : audit partiel (KIT-01 et KIT-02) d'un profile nominal inventé"
 exigences: [BRIEF-TEST-4, BRIEF-PROD-4]
 cibles:
   eq:
@@ -11,17 +11,17 @@ cibles:
           interface:
             - name: eth1
               config: {name: eth1, mtu: 1500, description: lien}
-etapes:
-  - nom: audit_sans_attendu
-    cible: eq
+steps:
+  - name: audit_sans_attendu
+    target: eq
     kit:
-      profil: profils/nominal
+      profile: profils/nominal
       controles: [KIT-01, KIT-02]
-  - nom: audit_avec_verdicts
-    cible: eq
+  - name: audit_avec_verdicts
+    target: eq
     kit:
-      profil: profils/nominal
+      profile: profils/nominal
       controles: [KIT-01, KIT-02]
-    attendu:
+    expected:
       verdicts_kit: {KIT-01: reussi, KIT-02: reussi}
       niveau_atteint: communautaire

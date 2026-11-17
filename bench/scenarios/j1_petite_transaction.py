@@ -109,7 +109,7 @@ def main() -> None:
             " loop { tokio::time::sleep(Duration::from_secs(3600)).await; }\n}\n"
         )
 
-            # Ce binaire local utilise le simulateur nos-testkit WP014 avec un module YANG temporaire.
+            # This local binary uses the WP014 nos-testkit simulator with a temporary YANG module.
         port = reserver_port()
         sim_build = subprocess.Popen(
             ["cargo", "run", "--quiet", "--release", "--manifest-path", str(harness / "Cargo.toml"), "--", str(port)],
@@ -129,7 +129,7 @@ def main() -> None:
                     raise RuntimeError(f"simulateur local terminé au démarrage\n{out}\n{err}")
                 ready = subprocess.run(["bash", "-lc", f"</dev/tcp/127.0.0.1/{port}"], capture_output=True)
                 if ready.returncode == 0:
-                    # stdout est émis après le bind; lire la première ligne sans attendre la fin du processus.
+                    # stdout is emitted after the bind; read the first line without waiting for the process to end.
                     import selectors
 
                     selector = selectors.DefaultSelector()

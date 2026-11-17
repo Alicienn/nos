@@ -1,4 +1,4 @@
-# Compilation du serveur. Les outils de construction restent dans cette étape.
+# Server build. The build tools remain in this stage.
 FROM rust:1.99.1-bookworm AS construction
 
 RUN apt-get update \
@@ -10,7 +10,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 RUN cargo build --locked --release -p nos-server
 
-# Exécution minimale : aucun dépôt de paquets, certificat ou secret n'est copié.
+# Minimal runtime: no package repository, certificate or secret is copied.
 FROM ubuntu:24.04 AS execution
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -38,8 +38,8 @@ VOLUME ["/var/lib/nos"]
 EXPOSE 830 2024 8888 9464 9333
 USER nos:nos
 
-# L'exporteur Prometheus est local dans le conteneur. La configuration et les
-# certificats nécessaires au démarrage sont fournis par montage.
+# The Prometheus exporter is local to the container. The configuration and
+# certificates needed at startup are provided by mounting.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
   CMD ["python", "-c", "import socket,sys; s=socket.socket(); s.settimeout(2); sys.exit(0 if s.connect_ex(('127.0.0.1',9464)) == 0 else 1)"]
 

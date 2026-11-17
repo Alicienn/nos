@@ -1,5 +1,5 @@
 version: 1
-nom: parallele_limites
+name: parallele_limites
 description: "Limites permises : 1000 répétitions, 16 branches"
 exigences: [BRIEF-TEST-7, BRIEF-TEST-6]
 cibles:
@@ -7,34 +7,34 @@ cibles:
     type: http
     hote: 127.0.0.1
     port: 8888
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
     hote: 127.0.0.1
     port: 2024
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_MOT_DE_PASSE}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-etapes:
-  - nom: concurrence
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+steps:
+  - name: concurrence
     parallele:
       repetitions: 1000
       branches:
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b0}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b1}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b2}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b3}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b4}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b5}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b6}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b7}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b8}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b9}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b10}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b11}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b12}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b13}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b14}, attendu: {statut: 200}}
-        - {cible: nos, restconf: {methode: GET, chemin: /restconf/data/ex:b15}, attendu: {statut: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b0}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b1}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b2}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b3}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b4}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b5}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b6}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b7}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b8}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b9}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b10}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b11}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b12}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b13}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b14}, expected: {status: 200}}
+        - {target: nos, restconf: {methode: GET, path: /restconf/data/ex:b15}, expected: {status: 200}}

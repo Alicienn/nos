@@ -1,5 +1,5 @@
-# Topologie de démonstration à trois processus. L'image J8 de ce checkout
-# n'expose pas encore d'API de configuration Raft ; ces nœuds restent isolés.
+# Three-process demo topology. The J8 image of this checkout
+# does not yet expose a Raft configuration API; these nodes remain isolated.
 services:
   nos-1:
     image: nos-server:essai

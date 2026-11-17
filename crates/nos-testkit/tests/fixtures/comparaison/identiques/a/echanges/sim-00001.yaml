@@ -1,12 +1,12 @@
 - session_id: 1
-  sens: recu
+  direction: recu
   instant_ms: 0
   xml: '<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.1</capability></capabilities></hello>'
 - session_id: 1
-  sens: recu
+  direction: recu
   instant_ms: 5
   xml: '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="101"><edit-config><target><running/></target><config><interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces></config></edit-config></rpc>'
 - session_id: 1
-  sens: envoye
+  direction: envoye
   instant_ms: 6
   xml: '<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="101"><ok/></rpc-reply>'

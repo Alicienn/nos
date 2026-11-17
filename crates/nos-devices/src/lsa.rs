@@ -11,10 +11,10 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 
-use nos_store::moteur::IdEquipement;
+use nos_store::engine::DeviceId;
 use thiserror::Error;
 
-use crate::inventaire::Equipement;
+use crate::inventory::Device;
 
 /// Profile name reserved for lower NOS nodes mounted as NETCONF devices in the top node inventory.
 pub const NOS_LOWER_PROFILE: &str = "nos-lower";
@@ -57,12 +57,12 @@ impl LowerNodeId {
         &self.0
     }
 
-    /// Converts this identifier into an inventory [`IdEquipement`].
+    /// Converts this identifier into an inventory [`DeviceId`].
     ///
     /// # Errors
     ///
-    /// Returns [`LsaError::InvalidLowerNodeId`] if the identifier violates `IdEquipement` rules.
-    pub fn to_device_id(&self) -> Result<IdEquipement, LsaError> {
+    /// Returns [`LsaError::InvalidLowerNodeId`] if the identifier violates `DeviceId` rules.
+    pub fn to_device_id(&self) -> Result<DeviceId, LsaError> {
         unimplemented!("WP1011")
     }
 }
@@ -124,7 +124,7 @@ pub struct LowerNodeEntry {
     /// Logical identifier of the lower node.
     pub id: LowerNodeId,
     /// Inventory device identifier on the top node (defaults to `id` when `device` is omitted).
-    pub inventory_device: IdEquipement,
+    pub inventory_device: DeviceId,
     /// Optional management host/IP recorded in `lsa.yaml`.
     pub address: Option<String>,
     /// Expected Raft cluster name of the lower node (must differ from the top cluster name).
@@ -141,7 +141,7 @@ pub struct Placement {
     /// Target lower node identifier.
     pub lower_node: LowerNodeId,
     /// Original network device identifiers assigned to this lower node, in order of first appearance.
-    pub devices: Vec<IdEquipement>,
+    pub devices: Vec<DeviceId>,
 }
 
 /// Declarative placement map associating network devices with lower NOS nodes.
@@ -166,7 +166,7 @@ impl LowerNodeMap {
     /// Parses and validates a `lsa.yaml` document (at most [`MAX_MAP_YAML_BYTES`]).
     ///
     /// Rejects duplicate node names, unknown keys, missing required fields, and any secret-bearing
-    /// key (`password`, `secret`, `token`, `key`, `mot_de_passe`, `private_key`, `passphrase`)
+    /// key (`password`, `secret`, `token`, `key`, `private_key`, `passphrase`)
     /// without echoing secret values in errors.
     ///
     /// # Errors
@@ -202,7 +202,7 @@ impl LowerNodeMap {
     ///
     /// Returns [`LsaError::NoLowerNode`] if no lower node matches `device`, or
     /// [`LsaError::AmbiguousPlacement`] if two or more lower nodes match `device`.
-    pub fn lower_node_for(&self, _device: &IdEquipement) -> Result<&LowerNodeEntry, LsaError> {
+    pub fn lower_node_for(&self, _device: &DeviceId) -> Result<&LowerNodeEntry, LsaError> {
         unimplemented!("WP1011")
     }
 
@@ -213,10 +213,7 @@ impl LowerNodeMap {
     ///
     /// Fails atomically with [`LsaError::NoLowerNode`] or [`LsaError::AmbiguousPlacement`] if any
     /// device cannot be uniquely placed.
-    pub fn group_by_lower_node(
-        &self,
-        _devices: &[IdEquipement],
-    ) -> Result<Vec<Placement>, LsaError> {
+    pub fn group_by_lower_node(&self, _devices: &[DeviceId]) -> Result<Vec<Placement>, LsaError> {
         unimplemented!("WP1011")
     }
 
@@ -282,7 +279,7 @@ impl ReloadableLowerNodeMap {
 /// # Errors
 ///
 /// Returns [`LsaError::DirectDeviceInTopInventory`] on the first device with a different profile.
-pub fn validate_top_inventory(_devices: &[Equipement]) -> Result<(), LsaError> {
+pub fn validate_top_inventory(_devices: &[Device]) -> Result<(), LsaError> {
     unimplemented!("WP1011")
 }
 
@@ -337,14 +334,14 @@ pub enum LsaError {
     #[error("device '{device}' has no matching lower node in LSA map")]
     NoLowerNode {
         /// Unplaced device identifier.
-        device: IdEquipement,
+        device: DeviceId,
     },
 
     /// Target device matched multiple lower nodes.
     #[error("device '{device}' matches multiple lower nodes: '{first}' and '{second}'")]
     AmbiguousPlacement {
         /// Ambiguous device identifier.
-        device: IdEquipement,
+        device: DeviceId,
         /// First matching lower node.
         first: LowerNodeId,
         /// Second matching lower node.
@@ -357,7 +354,7 @@ pub enum LsaError {
     )]
     DirectDeviceInTopInventory {
         /// Offending device identifier.
-        device: IdEquipement,
+        device: DeviceId,
         /// Configured profile of that device.
         profile: String,
     },

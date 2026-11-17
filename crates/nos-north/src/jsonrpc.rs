@@ -1,48 +1,48 @@
-//! API JSON-RPC compatible NSO (contrat de WP402, J4) : une seule URL `/jsonrpc` (et
-//! `/jsonrpc/<n'importe quoi>`, non interprété : `NSO-NB-JSONRPC-01`), JSON-RPC 2.0, cookie de
-//! session `sessionid` (`NSO-NB-JSONRPC-23`).
+//! JSON-RPC API compatible with NSO (contract of WP402,
+//! J4): a single URL `/jsonrpc` (and `/jsonrpc/<n'importe what>`, not interpreted:
+//! `NSO-NB-JSONRPC-01`), JSON-RPC 2.0, session cookie `sessionid` (`NSO-NB-JSONRPC-23`).
 //!
-//! # Cycle de vie d'une session
+//! # Session lifecycle
 //!
-//! 1. **Connexion** : HTTPS seulement (même serveur que RESTCONF, port 8888). Aucun appel sauf `login`
-//!    n'est permis sans cookie valide.
-//! 2. **Authentification** : `login` (`user`, `passwd`) vérifié par l'`Authentificateur` unique ;
-//!    succès : une session est ouverte dans le `RegistreSessions` (numéro unique partagé avec NETCONF
-//!    et la CLI, au plus `sessions_jsonrpc_max`) et un jeton aléatoire de 256 bits (32 octets, encodé
-//!    en hexadécimal) est rendu dans `Set-Cookie: sessionid=<jeton>; HttpOnly; Secure;
-//!    SameSite=Strict; Path=/`. Refus : erreur d'application `rpc.method.failed`. Toute requête doit
-//!    porter `Content-Type: application/json` (sinon `415`) : un formulaire d'un autre site ne peut
-//!    donc pas déclencher d'appel.
-//! 3. **Requêtes** : chaque requête (ou lot) porte le cookie ; la session compte ses requêtes (au plus
-//!    `requetes_par_session_max`, sinon `session.overload`) et son dernier accès (inactivité 30 minutes,
-//!    sinon la session est supprimée et l'erreur est `session.invalid_sessionid`).
-//! 4. **Transactions** : `new_trans` ouvre une transaction logique (`th`) rattachée à la session (au
-//!    plus `transactions_logiques_max` par session) ; les écritures s'accumulent, `validate_commit`
-//!    puis `commit` les envoient par `Coeur::preparer_plan` et `appliquer_plan` : **une** transaction
-//!    M4 (message `jsonrpc commit`), **sans passer par `candidate`**, qui reste partagé et protégé par
-//!    les verrous. Le résultat porte `transaction_id`. Une transaction logique garde une base (la
-//!    version de `running` vue à `new_trans`) : un `commit` est refusé si `running` a changé depuis.
-//! 5. **Fermeture** : `logout`, `kick_user`, inactivité : les transactions logiques ouvertes sont
-//!    abandonnées, les verrous pris par `new_trans` exclusif sont libérés, le cookie est invalidé.
+//! 1. **Connection**: HTTPS only (same server as RESTCONF, port 8888). No call except `login`
+//!    is allowed without a valid cookie.
+//! 2. **Authentication**: `login` (`user`, `passwd`) checked by the single `Authenticator`;
+//!    success: a session is opened in the `SessionRegistry` (unique number shared with NETCONF
+//!    and the CLI, at most `sessions_jsonrpc_max`) and a random 256-bit token (32 bytes, encoded
+//!    in hexadecimal) is returned in `Set-Cookie: sessionid=<token>; HttpOnly; Secure;
+//!    SameSite=Strict; Path=/`. Denial : error d'application `rpc.method.failed`. Every request must
+//!    carry `Content-Type: application/json` (otherwise `415`): a form from another site therefore
+//!    cannot trigger a call.
+//! 3. **Requests**: each request (or batch) carries the cookie; the session counts its requests (at most
+//!    `max_requests_per_session`, otherwise `session.overload`) and its last access (inactivity 30 minutes,
+//!    otherwise the session is deleted and the error is `session.invalid_sessionid`).
+//! 4. **Transactions**: `new_trans` opens a logical transaction (`th`) attached to the session (at
+//!    most `transactions_logical_max` per session); writes accumulate, `validate_commit`
+//!    then `commit` send them via `Core::prepare_plan` and `apply_plan`: **one** transaction
+//!    M4 (`jsonrpc commit` message), **without going through `candidate`**, which remains shared and protected by
+//!    the locks. The result carries `transaction_id`. A logical transaction keeps a base (the
+//!    version of `running` seen at `new_trans`): a `commit` is refused if `running` has changed since.
+//! 5. **Closing**: `logout`, `kick_user`, inactivity: open logical transactions are
+//!    abandoned, locks taken by `new_trans` exclusive are released, the cookie is invalidated.
 //!
-//! # Méthodes de J4
+//! # J4 methods
 //!
-//! [`MethodeRpc`] liste celles de J4 ; les abonnements (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
-//! sont en J7 (`NSO-NB-JSONRPC-19`, `-22`) ; `comet` est hors J4.
-//! Une méthode inconnue ou hors J4 : `-32601`.
+//! [`RpcMethod`] lists those of J4; the subscriptions (`subscribe_*`, `unsubscribe`, `get_subscriptions`)
+//! are in J7 (`NSO-NB-JSONRPC-19`, `-22`); `comet` is outside J4.
+//! An unknown or non-J4 method: `-32601`.
 //!
-//! Corps : WP417.
+//! Body: WP417.
 //!
 //! ```
-//! use nos_north::jsonrpc::MethodeRpc;
+//! use nos_north::jsonrpc::RpcMethod;
 //!
-//! assert_eq!(MethodeRpc::depuis_nom("new_trans"), Some(MethodeRpc::NewTrans));
+//! assert_eq!(RpcMethod::from_name("new_trans"), Some(RpcMethod::NewTrans));
 //! ```
 
 use std::net::IpAddr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::tls::ContextePortes;
+use crate::tls::ListenersContext;
 
 macro_rules! rpc_try {
     ($e:expr) => {
@@ -52,28 +52,28 @@ macro_rules! rpc_try {
         }
     };
 }
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
 use nos_data::codec_json::{
-    ContexteDecodageJson, OptionsDecodageJson, OptionsEncodageJson, decoder_operation_json,
-    encoder_json_cible, encoder_operation_json,
+    JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, decoder_operation_json,
+    encode_json_target, encoder_operation_json,
 };
 use nos_data::diff::diff;
-use nos_data::fusion::Suppression;
-use nos_txn::plan::CibleModification;
-use nos_txn::plan::EmpreintePlan;
+use nos_data::merge::Deletion;
+use nos_txn::plan::ModificationTarget;
+use nos_txn::plan::PlanFingerprint;
 use serde_json::{Value, json};
 use sha2::Digest;
 
-/// Une méthode JSON-RPC de J4.
+/// One J4 JSON-RPC method.
 ///
 /// ```
-/// use nos_north::jsonrpc::MethodeRpc;
+/// use nos_north::jsonrpc::RpcMethod;
 ///
-/// assert_eq!(MethodeRpc::Login.nom(), "login");
+/// assert_eq!(RpcMethod::Login.name(), "login");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MethodeRpc {
+pub enum RpcMethod {
     /// `login`.
     Login,
     /// `logout`.
@@ -156,169 +156,169 @@ pub enum MethodeRpc {
     UnhideSchema,
 }
 
-impl MethodeRpc {
-    /// Toutes les méthodes de J4, dans l'ordre de la déclaration.
-    pub const TOUTES: [MethodeRpc; 40] = [
-        MethodeRpc::Login,
-        MethodeRpc::Logout,
-        MethodeRpc::KickUser,
-        MethodeRpc::NewTrans,
-        MethodeRpc::GetTrans,
-        MethodeRpc::DeleteTrans,
-        MethodeRpc::SetTransComment,
-        MethodeRpc::SetTransLabel,
-        MethodeRpc::ValidateCommit,
-        MethodeRpc::ClearValidateLock,
-        MethodeRpc::Commit,
-        MethodeRpc::ConfirmCommit,
-        MethodeRpc::AbortCommit,
-        MethodeRpc::Create,
-        MethodeRpc::Delete,
-        MethodeRpc::Exists,
-        MethodeRpc::GetCase,
-        MethodeRpc::ShowConfig,
-        MethodeRpc::GetValue,
-        MethodeRpc::GetValues,
-        MethodeRpc::SetValue,
-        MethodeRpc::GetAttrs,
-        MethodeRpc::SetAttrs,
-        MethodeRpc::Deref,
-        MethodeRpc::GetLeafrefValues,
-        MethodeRpc::RenameListEntry,
-        MethodeRpc::MoveListEntry,
-        MethodeRpc::CountListKeys,
-        MethodeRpc::GetListKeys,
-        MethodeRpc::Query,
-        MethodeRpc::StartQuery,
-        MethodeRpc::RunQuery,
-        MethodeRpc::ResetQuery,
-        MethodeRpc::StopQuery,
-        MethodeRpc::Comet,
-        MethodeRpc::GetSystemSetting,
-        MethodeRpc::RunAction,
-        MethodeRpc::GetSchema,
-        MethodeRpc::HideSchema,
-        MethodeRpc::UnhideSchema,
+impl RpcMethod {
+    /// All methods of J4, in declaration order.
+    pub const ALL_ITEMS: [RpcMethod; 40] = [
+        RpcMethod::Login,
+        RpcMethod::Logout,
+        RpcMethod::KickUser,
+        RpcMethod::NewTrans,
+        RpcMethod::GetTrans,
+        RpcMethod::DeleteTrans,
+        RpcMethod::SetTransComment,
+        RpcMethod::SetTransLabel,
+        RpcMethod::ValidateCommit,
+        RpcMethod::ClearValidateLock,
+        RpcMethod::Commit,
+        RpcMethod::ConfirmCommit,
+        RpcMethod::AbortCommit,
+        RpcMethod::Create,
+        RpcMethod::Delete,
+        RpcMethod::Exists,
+        RpcMethod::GetCase,
+        RpcMethod::ShowConfig,
+        RpcMethod::GetValue,
+        RpcMethod::GetValues,
+        RpcMethod::SetValue,
+        RpcMethod::GetAttrs,
+        RpcMethod::SetAttrs,
+        RpcMethod::Deref,
+        RpcMethod::GetLeafrefValues,
+        RpcMethod::RenameListEntry,
+        RpcMethod::MoveListEntry,
+        RpcMethod::CountListKeys,
+        RpcMethod::GetListKeys,
+        RpcMethod::Query,
+        RpcMethod::StartQuery,
+        RpcMethod::RunQuery,
+        RpcMethod::ResetQuery,
+        RpcMethod::StopQuery,
+        RpcMethod::Comet,
+        RpcMethod::GetSystemSetting,
+        RpcMethod::RunAction,
+        RpcMethod::GetSchema,
+        RpcMethod::HideSchema,
+        RpcMethod::UnhideSchema,
     ];
 
-    /// Nom de la méthode dans la requête. Fonction écrite (table pure).
+    /// Name of the method in the request. Written function (pure table).
     ///
     /// ```
-    /// use nos_north::jsonrpc::MethodeRpc;
+    /// use nos_north::jsonrpc::RpcMethod;
     ///
-    /// assert_eq!(MethodeRpc::ValidateCommit.nom(), "validate_commit");
+    /// assert_eq!(RpcMethod::ValidateCommit.name(), "validate_commit");
     /// ```
-    pub fn nom(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            MethodeRpc::Login => "login",
-            MethodeRpc::Logout => "logout",
-            MethodeRpc::KickUser => "kick_user",
-            MethodeRpc::NewTrans => "new_trans",
-            MethodeRpc::GetTrans => "get_trans",
-            MethodeRpc::DeleteTrans => "delete_trans",
-            MethodeRpc::SetTransComment => "set_trans_comment",
-            MethodeRpc::SetTransLabel => "set_trans_label",
-            MethodeRpc::ValidateCommit => "validate_commit",
-            MethodeRpc::ClearValidateLock => "clear_validate_lock",
-            MethodeRpc::Commit => "commit",
-            MethodeRpc::ConfirmCommit => "confirm_commit",
-            MethodeRpc::AbortCommit => "abort_commit",
-            MethodeRpc::Create => "create",
-            MethodeRpc::Delete => "delete",
-            MethodeRpc::Exists => "exists",
-            MethodeRpc::GetCase => "get_case",
-            MethodeRpc::ShowConfig => "show_config",
-            MethodeRpc::GetValue => "get_value",
-            MethodeRpc::GetValues => "get_values",
-            MethodeRpc::SetValue => "set_value",
-            MethodeRpc::GetAttrs => "get_attrs",
-            MethodeRpc::SetAttrs => "set_attrs",
-            MethodeRpc::Deref => "deref",
-            MethodeRpc::GetLeafrefValues => "get_leafref_values",
-            MethodeRpc::RenameListEntry => "rename_list_entry",
-            MethodeRpc::MoveListEntry => "move_list_entry",
-            MethodeRpc::CountListKeys => "count_list_keys",
-            MethodeRpc::GetListKeys => "get_list_keys",
-            MethodeRpc::Query => "query",
-            MethodeRpc::StartQuery => "start_query",
-            MethodeRpc::RunQuery => "run_query",
-            MethodeRpc::ResetQuery => "reset_query",
-            MethodeRpc::StopQuery => "stop_query",
-            MethodeRpc::Comet => "comet",
-            MethodeRpc::GetSystemSetting => "get_system_setting",
-            MethodeRpc::RunAction => "run_action",
-            MethodeRpc::GetSchema => "get_schema",
-            MethodeRpc::HideSchema => "hide_schema",
-            MethodeRpc::UnhideSchema => "unhide_schema",
+            RpcMethod::Login => "login",
+            RpcMethod::Logout => "logout",
+            RpcMethod::KickUser => "kick_user",
+            RpcMethod::NewTrans => "new_trans",
+            RpcMethod::GetTrans => "get_trans",
+            RpcMethod::DeleteTrans => "delete_trans",
+            RpcMethod::SetTransComment => "set_trans_comment",
+            RpcMethod::SetTransLabel => "set_trans_label",
+            RpcMethod::ValidateCommit => "validate_commit",
+            RpcMethod::ClearValidateLock => "clear_validate_lock",
+            RpcMethod::Commit => "commit",
+            RpcMethod::ConfirmCommit => "confirm_commit",
+            RpcMethod::AbortCommit => "abort_commit",
+            RpcMethod::Create => "create",
+            RpcMethod::Delete => "delete",
+            RpcMethod::Exists => "exists",
+            RpcMethod::GetCase => "get_case",
+            RpcMethod::ShowConfig => "show_config",
+            RpcMethod::GetValue => "get_value",
+            RpcMethod::GetValues => "get_values",
+            RpcMethod::SetValue => "set_value",
+            RpcMethod::GetAttrs => "get_attrs",
+            RpcMethod::SetAttrs => "set_attrs",
+            RpcMethod::Deref => "deref",
+            RpcMethod::GetLeafrefValues => "get_leafref_values",
+            RpcMethod::RenameListEntry => "rename_list_entry",
+            RpcMethod::MoveListEntry => "move_list_entry",
+            RpcMethod::CountListKeys => "count_list_keys",
+            RpcMethod::GetListKeys => "get_list_keys",
+            RpcMethod::Query => "query",
+            RpcMethod::StartQuery => "start_query",
+            RpcMethod::RunQuery => "run_query",
+            RpcMethod::ResetQuery => "reset_query",
+            RpcMethod::StopQuery => "stop_query",
+            RpcMethod::Comet => "comet",
+            RpcMethod::GetSystemSetting => "get_system_setting",
+            RpcMethod::RunAction => "run_action",
+            RpcMethod::GetSchema => "get_schema",
+            RpcMethod::HideSchema => "hide_schema",
+            RpcMethod::UnhideSchema => "unhide_schema",
         }
     }
 
-    /// Cherche une méthode par son nom exact. Fonction écrite.
+    /// Looks up a method by its exact name. Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::MethodeRpc;
+    /// use nos_north::jsonrpc::RpcMethod;
     ///
-    /// assert_eq!(MethodeRpc::depuis_nom("login"), Some(MethodeRpc::Login));
-    /// assert_eq!(MethodeRpc::depuis_nom("inconnue"), None);
+    /// assert_eq!(RpcMethod::from_name("login"), Some(RpcMethod::Login));
+    /// assert_eq!(RpcMethod::from_name("inconnue"), None);
     /// ```
-    pub fn depuis_nom(nom: &str) -> Option<MethodeRpc> {
-        MethodeRpc::TOUTES
+    pub fn from_name(name: &str) -> Option<RpcMethod> {
+        RpcMethod::ALL_ITEMS
             .into_iter()
-            .find(|methode| methode.nom() == nom)
+            .find(|method| method.name() == name)
     }
 }
 
-/// Erreur JSON-RPC rendue au client. Les erreurs standard ont les codes -32700 à -32603 ; les
-/// erreurs d'application ont **toujours** le code -32000 et un champ `type` littéral à préférer au
-/// code (`NSO-NB-JSONRPC-02`).
+/// JSON-RPC error returned to the client. Standard errors have codes
+/// -32700 to -32603; application errors **always** have code -32000 and
+/// a literal `type` field, to be preferred over the code (`NSO-NB-JSONRPC-02`).
 ///
 /// ```
-/// use nos_north::jsonrpc::ErreurJsonRpc;
+/// use nos_north::jsonrpc::JsonRpcError;
 ///
-/// let e = ErreurJsonRpc::methode_inconnue("zzz");
+/// let e = JsonRpcError::unknown_method("zzz");
 /// assert_eq!(e.code, -32601);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
-pub struct ErreurJsonRpc {
-    /// Code numérique (-32700, -32600, -32601, -32602, -32603 ou -32000).
+pub struct JsonRpcError {
+    /// Numeric code (-32700, -32600, -32601, -32602, -32603 or -32000).
     pub code: i32,
-    /// Type littéral d'une erreur d'application (`rpc.method.failed`, `session.invalid_sessionid`,
-    /// `session.overload`, `db.locked`, `trans.confirmed_commit_in_progress`, `comet.duplicated_channel`...) ;
-    /// vide pour une erreur standard.
+    /// Literal type of an application error (`rpc.method.failed`, `session.invalid_sessionid`,
+    /// `session.overload`, `db.locked`, `trans.confirmed_commit_in_progress`, `comet.duplicated_channel`...);
+    /// empty for a standard error.
     pub type_: String,
-    /// Message court, sans secret.
+    /// Short message, without secrets.
     pub message: String,
-    /// Détails (`data`) : `null` quand il n'y en a pas.
+    /// Details (`data`): `null` when there are none.
     pub data: serde_json::Value,
 }
 
-impl ErreurJsonRpc {
-    /// Erreur « méthode inconnue » (-32601). Fonction écrite.
+impl JsonRpcError {
+    /// Unknown-method error (-32601). Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::ErreurJsonRpc;
+    /// use nos_north::jsonrpc::JsonRpcError;
     ///
-    /// assert_eq!(ErreurJsonRpc::methode_inconnue("x").type_, "");
+    /// assert_eq!(JsonRpcError::unknown_method("x").type_, "");
     /// ```
-    pub fn methode_inconnue(nom: &str) -> ErreurJsonRpc {
-        ErreurJsonRpc {
+    pub fn unknown_method(name: &str) -> JsonRpcError {
+        JsonRpcError {
             code: -32601,
             type_: String::new(),
-            message: format!("méthode inconnue : {nom}"),
+            message: format!("méthode inconnue : {name}"),
             data: serde_json::Value::Null,
         }
     }
 
-    /// Erreur d'application : code -32000 et `type_` donné. Fonction écrite.
+    /// Application error: code -32000 and the given `type_`. Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::ErreurJsonRpc;
+    /// use nos_north::jsonrpc::JsonRpcError;
     ///
-    /// let e = ErreurJsonRpc::application("session.invalid_sessionid", "session inconnue");
+    /// let e = JsonRpcError::application("session.invalid_sessionid", "session inconnue");
     /// assert_eq!(e.code, -32000);
     /// ```
-    pub fn application(type_: &str, message: &str) -> ErreurJsonRpc {
-        ErreurJsonRpc {
+    pub fn application(type_: &str, message: &str) -> JsonRpcError {
+        JsonRpcError {
             code: -32000,
             type_: type_.to_owned(),
             message: message.to_owned(),
@@ -327,93 +327,93 @@ impl ErreurJsonRpc {
     }
 }
 
-/// Identifiant d'une requête JSON-RPC (nombre, texte ou `null`), recopié dans la réponse.
+/// Identifier of a JSON-RPC request (number, text or `null`), copied into the response.
 pub type IdJsonRpc = serde_json::Value;
 
-/// Résultat de la lecture d'un élément d'un lot : la requête, ou l'`id` lu et l'erreur à rendre.
-pub type LectureRequete = Result<RequeteRpc, (IdJsonRpc, ErreurJsonRpc)>;
+/// Result of reading one batch element: the request, or the `id` read and the error to return.
+pub type ReadRequest = Result<RpcRequest, (IdJsonRpc, JsonRpcError)>;
 
-/// Une requête JSON-RPC lue. Le `Debug` est écrit à la main : il ne montre pas `params` (mots de
-/// passe de `login`, valeurs de configuration).
+/// A read JSON-RPC request. The `Debug` is written by hand: it does
+/// not show `params` (passwords of `login`, configuration values).
 ///
 /// ```
-/// use nos_north::jsonrpc::{MethodeRpc, RequeteRpc};
+/// use nos_north::jsonrpc::{RpcMethod, RpcRequest};
 ///
-/// let r = RequeteRpc { id: serde_json::json!(1), methode: MethodeRpc::Logout, params: serde_json::Value::Null };
-/// assert_eq!(r.methode, MethodeRpc::Logout);
+/// let r = RpcRequest { id: serde_json::json!(1), method: RpcMethod::Logout, params: serde_json::Value::Null };
+/// assert_eq!(r.method, RpcMethod::Logout);
 /// ```
 #[derive(Clone, PartialEq)]
-pub struct RequeteRpc {
+pub struct RpcRequest {
     /// `id`.
     pub id: IdJsonRpc,
-    /// Méthode.
-    pub methode: MethodeRpc,
-    /// `params` (objet, ou `null`).
+    /// Method.
+    pub method: RpcMethod,
+    /// `params` (object, or `null`).
     pub params: serde_json::Value,
 }
 
-impl std::fmt::Debug for RequeteRpc {
-    /// `id` et méthode, jamais `params`.
+impl std::fmt::Debug for RpcRequest {
+    /// `id` and method, never `params`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteRpc")
             .field("id", &self.id)
-            .field("methode", &self.methode)
+            .field("methode", &self.method)
             .finish_non_exhaustive()
     }
 }
 
-/// Lit le corps d'une requête HTTP : une requête ou un lot (tableau). Chaque élément est lu à part
-/// (une erreur sur un élément n'empêche pas les autres). Fonction **pure**, cible de fuzzing
-/// (`BRIEF-TEST-7`). Erreurs : JSON invalide (-32700), élément qui n'est pas une requête (-32600),
-/// méthode inconnue (-32601), `params` d'un mauvais type (-32602), lot vide (-32600), corps plus
-/// grand que 16 Mio. Corps : WP417.
+/// Reads the body of an HTTP request: one request or a batch (array). Each element
+/// is read separately (an error on one element does not prevent the others).
+/// **Pure** function, fuzzing target (`BRIEF-TEST-7`). Errors: invalid JSON (-32700), element
+/// that is not a request (-32600), unknown method (-32601), `params` of a wrong type
+/// (-32602), empty batch (-32600), body larger than 16 MiB. Body: WP417.
 ///
 /// ```no_run
-/// use nos_north::jsonrpc::analyser_requetes;
+/// use nos_north::jsonrpc::parse_requests;
 ///
-/// let lues = analyser_requetes(br#"{"jsonrpc":"2.0","id":1,"method":"logout"}"#);
-/// assert!(lues.is_ok());
+/// let read_items = parse_requests(br#"{"jsonrpc":"2.0","id":1,"method":"logout"}"#);
+/// assert!(read_items.is_ok());
 /// ```
-pub fn analyser_requetes(corps: &[u8]) -> Result<Vec<LectureRequete>, ErreurJsonRpc> {
-    analyser_requetes_avec_lot(corps).map(|(lectures, _)| lectures)
+pub fn parse_requests(body: &[u8]) -> Result<Vec<ReadRequest>, JsonRpcError> {
+    parse_requests_with_batch(body).map(|(reads, _)| reads)
 }
 
-fn analyser_requetes_avec_lot(corps: &[u8]) -> Result<(Vec<LectureRequete>, bool), ErreurJsonRpc> {
-    if corps.len() > 16 * 1024 * 1024 {
-        return Err(ErreurJsonRpc::application(
+fn parse_requests_with_batch(body: &[u8]) -> Result<(Vec<ReadRequest>, bool), JsonRpcError> {
+    if body.len() > 16 * 1024 * 1024 {
+        return Err(JsonRpcError::application(
             "rpc.request.too_big",
             "le corps JSON-RPC dépasse la limite",
         ));
     }
-    let valeur: Value = serde_json::from_slice(corps).map_err(|_| ErreurJsonRpc {
+    let value: Value = serde_json::from_slice(body).map_err(|_| JsonRpcError {
         code: -32700,
         type_: "rpc.request.parse_error".into(),
         message: "JSON mal formé".into(),
         data: Value::Null,
     })?;
-    let batch = valeur.is_array();
-    let elements = match valeur {
+    let batch = value.is_array();
+    let elements = match value {
         Value::Array(v) if v.is_empty() => {
-            return Err(erreur_standard(
+            return Err(standard_error(
                 -32600,
                 "rpc.request.invalid",
                 "un lot JSON-RPC ne peut pas être vide",
             ));
         }
         Value::Array(v) if v.len() > 128 => {
-            return Err(ErreurJsonRpc::application(
+            return Err(JsonRpcError::application(
                 "rpc.request.too_big",
                 "le lot JSON-RPC contient trop d'éléments",
             ));
         }
         Value::Array(v) => v,
-        autre => vec![autre],
+        other => vec![other],
     };
-    Ok((elements.into_iter().map(lire_requete).collect(), batch))
+    Ok((elements.into_iter().map(read_request).collect(), batch))
 }
 
-fn erreur_standard(code: i32, type_: &str, message: &str) -> ErreurJsonRpc {
-    ErreurJsonRpc {
+fn standard_error(code: i32, type_: &str, message: &str) -> JsonRpcError {
+    JsonRpcError {
         code,
         type_: type_.into(),
         message: message.into(),
@@ -421,12 +421,12 @@ fn erreur_standard(code: i32, type_: &str, message: &str) -> ErreurJsonRpc {
     }
 }
 
-fn lire_requete(v: Value) -> LectureRequete {
+fn read_request(v: Value) -> ReadRequest {
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     let Some(o) = v.as_object() else {
         return Err((
             id,
-            erreur_standard(
+            standard_error(
                 -32600,
                 "rpc.request.invalid",
                 "la requête doit être un objet",
@@ -441,39 +441,39 @@ fn lire_requete(v: Value) -> LectureRequete {
     {
         return Err((
             id,
-            erreur_standard(
+            standard_error(
                 -32600,
                 "rpc.request.invalid",
                 "version ou identifiant JSON-RPC invalide",
             ),
         ));
     }
-    let Some(nom) = o.get("method").and_then(Value::as_str) else {
+    let Some(name) = o.get("method").and_then(Value::as_str) else {
         return Err((
             id,
-            erreur_standard(-32600, "rpc.request.invalid", "method doit être une chaîne"),
+            standard_error(-32600, "rpc.request.invalid", "method doit être une chaîne"),
         ));
     };
-    let Some(methode) = MethodeRpc::depuis_nom(if nom == "get_trans_changes" {
+    let Some(method) = RpcMethod::from_name(if name == "get_trans_changes" {
         "get_trans"
     } else {
-        nom
+        name
     }) else {
-        let mut e = ErreurJsonRpc::methode_inconnue(nom);
+        let mut e = JsonRpcError::unknown_method(name);
         e.type_ = "rpc.method.not_found".into();
         return Err((id, e));
     };
     if matches!(
-        methode,
-        MethodeRpc::Comet | MethodeRpc::GetCase | MethodeRpc::RenameListEntry
+        method,
+        RpcMethod::Comet | RpcMethod::GetCase | RpcMethod::RenameListEntry
     ) {
-        return Err((id, methode_introuvable(nom)));
+        return Err((id, missing_method(name)));
     }
     let params = o.get("params").cloned().unwrap_or_else(|| json!({}));
     if !params.is_object() && !params.is_null() {
         return Err((
             id,
-            erreur_standard(
+            standard_error(
                 -32602,
                 "rpc.method.invalid_params",
                 "params doit être un objet ou null",
@@ -482,22 +482,22 @@ fn lire_requete(v: Value) -> LectureRequete {
     }
     let params = if params.is_null() { json!({}) } else { params };
     if let Some(obj) = params.as_object() {
-        let allowed: &[&str] = match methode {
-            MethodeRpc::Login => &["user", "passwd"],
-            MethodeRpc::GetValue
-            | MethodeRpc::Exists
-            | MethodeRpc::ShowConfig
-            | MethodeRpc::Create
-            | MethodeRpc::Delete => &["th", "path"],
-            MethodeRpc::SetValue => &["th", "path", "value", "dryrun"],
-            MethodeRpc::NewTrans => &["db", "mode", "conf_mode", "tag", "th"],
-            MethodeRpc::SetTransComment => &["th", "comment"],
-            MethodeRpc::SetTransLabel => &["th", "label"],
-            MethodeRpc::ValidateCommit | MethodeRpc::Commit => &["th", "flags", "timeout"],
-            MethodeRpc::GetValues => &["th", "path", "leafs"],
-            MethodeRpc::GetListKeys | MethodeRpc::CountListKeys => &["th", "path"],
-            MethodeRpc::GetSystemSetting => &["operation"],
-            MethodeRpc::Comet => &["comet_id", "timeout", "messages"],
+        let allowed: &[&str] = match method {
+            RpcMethod::Login => &["user", "passwd"],
+            RpcMethod::GetValue
+            | RpcMethod::Exists
+            | RpcMethod::ShowConfig
+            | RpcMethod::Create
+            | RpcMethod::Delete => &["th", "path"],
+            RpcMethod::SetValue => &["th", "path", "value", "dryrun"],
+            RpcMethod::NewTrans => &["db", "mode", "conf_mode", "tag", "th"],
+            RpcMethod::SetTransComment => &["th", "comment"],
+            RpcMethod::SetTransLabel => &["th", "label"],
+            RpcMethod::ValidateCommit | RpcMethod::Commit => &["th", "flags", "timeout"],
+            RpcMethod::GetValues => &["th", "path", "leafs"],
+            RpcMethod::GetListKeys | RpcMethod::CountListKeys => &["th", "path"],
+            RpcMethod::GetSystemSetting => &["operation"],
+            RpcMethod::Comet => &["comet_id", "timeout", "messages"],
             _ => &[
                 "th",
                 "path",
@@ -514,7 +514,7 @@ fn lire_requete(v: Value) -> LectureRequete {
             ],
         };
         if let Some(extra) = obj.keys().find(|k| !allowed.contains(&k.as_str())) {
-            let mut e = erreur_standard(
+            let mut e = standard_error(
                 -32602,
                 "rpc.method.unexpected_params",
                 "paramètre inattendu",
@@ -523,135 +523,135 @@ fn lire_requete(v: Value) -> LectureRequete {
             return Err((id, e));
         }
     }
-    Ok(RequeteRpc {
+    Ok(RpcRequest {
         id,
-        methode,
+        method,
         params,
     })
 }
 
-/// Une requête HTTP vers `/jsonrpc`, déjà bornée en taille. Le `Debug` ne montre ni en-têtes (cookie
-/// `sessionid`) ni corps.
+/// An HTTP request to `/jsonrpc`, already size-bounded. The
+/// `Debug` shows neither headers (cookie `sessionid`) nor body.
 ///
 /// ```
-/// use nos_north::jsonrpc::RequeteHttp;
+/// use nos_north::jsonrpc::HttpRequest;
 ///
-/// let r = RequeteHttp {
-///     methode: "POST".to_owned(),
-///     chemin: "/jsonrpc".to_owned(),
-///     en_tetes: Vec::new(),
-///     corps: Vec::new(),
-///     adresse: std::net::IpAddr::from([192, 0, 2, 7]),
+/// let r = HttpRequest {
+///     method: "POST".to_owned(),
+///     path: "/jsonrpc".to_owned(),
+///     in_headers: Vec::new(),
+///     body: Vec::new(),
+///     address: std::net::IpAddr::from([192, 0, 2, 7]),
 /// };
 /// assert_eq!(r.cookie("sessionid"), None);
 /// ```
 #[derive(Clone)]
-pub struct RequeteHttp {
-    /// Méthode HTTP (seule `POST` est servie ; sinon `405`).
-    pub methode: String,
-    /// Chemin (`/jsonrpc` ou `/jsonrpc/...`).
-    pub chemin: String,
-    /// En-têtes.
-    pub en_tetes: Vec<(String, String)>,
-    /// Corps.
-    pub corps: Vec<u8>,
-    /// Adresse du client.
-    pub adresse: IpAddr,
+pub struct HttpRequest {
+    /// HTTP method (only `POST` is served; otherwise `405`).
+    pub method: String,
+    /// Path (`/jsonrpc` or `/jsonrpc/...`).
+    pub path: String,
+    /// Headers.
+    pub in_headers: Vec<(String, String)>,
+    /// Body.
+    pub body: Vec<u8>,
+    /// Client address.
+    pub address: IpAddr,
 }
 
-impl std::fmt::Debug for RequeteHttp {
-    /// Méthode, chemin, nombre d'en-têtes, taille du corps, adresse.
+impl std::fmt::Debug for HttpRequest {
+    /// Method, path, number of headers, body size, address.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteHttp")
-            .field("methode", &self.methode)
-            .field("chemin", &self.chemin)
-            .field("en_tetes", &self.en_tetes.len())
-            .field("corps", &self.corps.len())
-            .field("adresse", &self.adresse)
+            .field("methode", &self.method)
+            .field("chemin", &self.path)
+            .field("en_tetes", &self.in_headers.len())
+            .field("corps", &self.body.len())
+            .field("adresse", &self.address)
             .finish()
     }
 }
 
-impl RequeteHttp {
-    /// Valeur d'un cookie de l'en-tête `Cookie`. Fonction écrite.
+impl HttpRequest {
+    /// Value of a cookie from the `Cookie` header. Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::RequeteHttp;
+    /// use nos_north::jsonrpc::HttpRequest;
     ///
-    /// let r = RequeteHttp {
-    ///     methode: "POST".to_owned(),
-    ///     chemin: "/jsonrpc".to_owned(),
-    ///     en_tetes: vec![("Cookie".to_owned(), "a=1; sessionid=abc".to_owned())],
-    ///     corps: Vec::new(),
-    ///     adresse: std::net::IpAddr::from([127, 0, 0, 1]),
+    /// let r = HttpRequest {
+    ///     method: "POST".to_owned(),
+    ///     path: "/jsonrpc".to_owned(),
+    ///     in_headers: vec![("Cookie".to_owned(), "a=1; sessionid=abc".to_owned())],
+    ///     body: Vec::new(),
+    ///     address: std::net::IpAddr::from([127, 0, 0, 1]),
     /// };
     /// assert_eq!(r.cookie("sessionid"), Some("abc"));
     /// ```
-    pub fn cookie(&self, nom: &str) -> Option<&str> {
-        self.cookies(nom).into_iter().next()
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies(name).into_iter().next()
     }
 
-    fn cookies(&self, nom: &str) -> Vec<&str> {
-        self.en_tetes
+    fn cookies(&self, name: &str) -> Vec<&str> {
+        self.in_headers
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case("cookie"))
-            .flat_map(|(_, valeur)| valeur.split(';'))
-            .filter_map(|paire| paire.trim().split_once('='))
-            .filter(|(n, _)| *n == nom)
-            .map(|(_, valeur)| valeur)
+            .flat_map(|(_, value)| value.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .filter(|(n, _)| *n == name)
+            .map(|(_, value)| value)
             .collect()
     }
 }
 
-/// Une réponse HTTP de `/jsonrpc`. Le `Debug` ne montre ni en-têtes (`Set-Cookie`) ni corps.
+/// An HTTP response from `/jsonrpc`. The `Debug` shows neither headers (`Set-Cookie`) nor body.
 ///
 /// ```
-/// use nos_north::jsonrpc::ReponseHttp;
+/// use nos_north::jsonrpc::HttpResponse;
 ///
-/// let r = ReponseHttp { statut: 200, en_tetes: Vec::new(), corps: b"{}".to_vec() };
-/// assert_eq!(r.statut, 200);
+/// let r = HttpResponse { status: 200, in_headers: Vec::new(), body: b"{}".to_vec() };
+/// assert_eq!(r.status, 200);
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct ReponseHttp {
-    /// Statut HTTP (200 même pour une erreur JSON-RPC ; table `statut_http` pour les refus HTTP).
-    pub statut: u16,
-    /// En-têtes (`Content-Type: application/json`, `Set-Cookie`).
-    pub en_tetes: Vec<(String, String)>,
-    /// Corps JSON.
-    pub corps: Vec<u8>,
+pub struct HttpResponse {
+    /// HTTP status (200 even for a JSON-RPC error; `status_http` table for HTTP refusals).
+    pub status: u16,
+    /// Headers (`Content-Type: application/json`, `Set-Cookie`).
+    pub in_headers: Vec<(String, String)>,
+    /// JSON body.
+    pub body: Vec<u8>,
 }
 
-impl std::fmt::Debug for ReponseHttp {
-    /// Statut, nombre d'en-têtes, taille du corps.
+impl std::fmt::Debug for HttpResponse {
+    /// Status, number of headers, body size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseHttp")
-            .field("statut", &self.statut)
-            .field("en_tetes", &self.en_tetes.len())
-            .field("corps", &self.corps.len())
+            .field("statut", &self.status)
+            .field("en_tetes", &self.in_headers.len())
+            .field("corps", &self.body.len())
             .finish()
     }
 }
 
-/// L'état des sessions JSON-RPC, partagé entre les requêtes du serveur HTTPS. Il contient, par jeton
-/// de cookie : le numéro de session du `RegistreSessions`, l'identité authentifiée, le nombre de
-/// requêtes (borné par `requetes_par_session_max`), l'instant du dernier accès (inactivité), les
-/// transactions logiques (`th`) avec leur base, leurs modifications en attente et leur commentaire,
-/// les requêtes de `start_query` et les canaux `comet`. Bornes : `sessions_jsonrpc_max` sessions,
-/// `transactions_logiques_max` transactions par session. Le jeton n'est jamais écrit dans un
-/// journal ni un `Debug`. Les champs sont ajoutés par WP417 (aujourd'hui : jeton vers compteur de
-/// requêtes).
+/// The state of JSON-RPC sessions, shared between requests of the HTTPS
+/// server. It holds, per cookie token: the session number of the `SessionRegistry`, the
+/// authenticated identity, the number of requests (bounded by `max_requests_per_session`), the
+/// instant of last access (inactivity), the logical transactions (`th`) with
+/// their base, their pending changes and their comment, the requests of `start_query`
+/// and the `comet` channels. Bounds: `sessions_jsonrpc_max` sessions, `transactions_logical_max` transactions per
+/// session. The token is never written to a log nor to a `Debug`. The fields
+/// are added by WP417 (today: token to request counter).
 ///
 /// ```
-/// use nos_north::jsonrpc::EtatJsonRpc;
+/// use nos_north::jsonrpc::JsonRpcState;
 ///
-/// let etat = EtatJsonRpc::nouveau();
-/// assert_eq!(etat.nombre_sessions(), 0);
+/// let state = JsonRpcState::new();
+/// assert_eq!(state.session_count(), 0);
 /// ```
 #[derive(Default)]
-pub struct EtatJsonRpc {
+pub struct JsonRpcState {
     sessions: std::sync::Mutex<std::collections::HashMap<String, SessionRpc>>,
-    /// Instant de la dernière purge des sessions de CET état (pas du processus).
-    derniere_purge: std::sync::Mutex<Option<Instant>>,
+    /// Instant of the last purge of the sessions of THIS state (not of the process).
+    last_purge: std::sync::Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -660,30 +660,30 @@ struct TransactionRpc {
     db: crate::tls::Datastore,
     mode: String,
     conf_mode: String,
-    base: std::sync::Arc<ArbreDonnees>,
-    courant: std::sync::Arc<ArbreDonnees>,
+    base: std::sync::Arc<DataTree>,
+    current: std::sync::Arc<DataTree>,
     version: u64,
-    editions_en_cours: usize,
-    commit_en_cours: bool,
-    changements: Vec<Value>,
-    valide: bool,
-    empreinte_validee: Option<EmpreintePlan>,
-    no_networking_valide: bool,
-    verrou_candidate: bool,
-    commentaire: Option<String>,
-    etiquette: Option<String>,
+    revisions_in_progress: usize,
+    commit_in_progress: bool,
+    changes: Vec<Value>,
+    valid: bool,
+    fingerprint_validated: Option<PlanFingerprint>,
+    no_networking_valid: bool,
+    lock_candidate: bool,
+    comment: Option<String>,
+    label: Option<String>,
     trace: Option<String>,
 }
 struct TransactionCommitSnapshot {
     db: crate::tls::Datastore,
     mode: String,
-    base: std::sync::Arc<ArbreDonnees>,
-    courant: std::sync::Arc<ArbreDonnees>,
-    valide: bool,
-    empreinte_validee: Option<EmpreintePlan>,
-    no_networking_valide: bool,
-    commentaire: Option<String>,
-    etiquette: Option<String>,
+    base: std::sync::Arc<DataTree>,
+    current: std::sync::Arc<DataTree>,
+    valid: bool,
+    fingerprint_validated: Option<PlanFingerprint>,
+    no_networking_valid: bool,
+    comment: Option<String>,
+    label: Option<String>,
     version: u64,
 }
 
@@ -693,92 +693,92 @@ impl From<&TransactionRpc> for TransactionCommitSnapshot {
             db: transaction.db,
             mode: transaction.mode.clone(),
             base: transaction.base.clone(),
-            courant: transaction.courant.clone(),
-            valide: transaction.valide,
-            empreinte_validee: transaction.empreinte_validee,
-            no_networking_valide: transaction.no_networking_valide,
-            commentaire: transaction.commentaire.clone(),
-            etiquette: transaction.etiquette.clone(),
+            current: transaction.current.clone(),
+            valid: transaction.valid,
+            fingerprint_validated: transaction.fingerprint_validated,
+            no_networking_valid: transaction.no_networking_valid,
+            comment: transaction.comment.clone(),
+            label: transaction.label.clone(),
             version: transaction.version,
         }
     }
 }
 struct SessionRpc {
     id: u32,
-    identite: crate::tls::Identite,
-    requetes: u64,
-    dernier_acces: Instant,
+    identity: crate::tls::Identity,
+    requests: u64,
+    last_access: Instant,
     transactions: std::collections::HashMap<u64, TransactionRpc>,
     queries: std::collections::HashMap<u64, QueryRpc>,
-    /// Sérialise, dans la session, « compter les détenteurs du verrou `candidate` puis le poser ou
-    /// le libérer » (jamais « vérifier » puis « poser » en deux temps séparés).
-    verrou: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Serializes, in the session, "count the holders of lock `candidate`, then take or
+    /// release it" (never "check" then "take" in two separate steps).
+    lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
-/// Avance d'une requête `run_query` appliquée seulement quand la réponse est sûre d'être envoyée.
-struct AvanceQuery {
+/// Advances a `run_query` request, applied only when the response is certain to be sent.
+struct AdvanceQuery {
     cookie: String,
     qh: u64,
-    debut: usize,
-    fin: usize,
+    start: usize,
+    end: usize,
 }
-/// Remet `commit_en_cours` à `false` dans tous les cas (succès, erreur, requête annulée).
-struct GardeCommit<'a> {
-    etat: &'a EtatJsonRpc,
+/// Resets `commit_in_progress` to `false` in all cases (success, error, cancelled request).
+struct CommitGuard<'a> {
+    state: &'a JsonRpcState,
     cookie: &'a str,
     th: u64,
 }
-impl Drop for GardeCommit<'_> {
+impl Drop for CommitGuard<'_> {
     fn drop(&mut self) {
         if let Some(transaction) = self
-            .etat
+            .state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(self.cookie)
             .and_then(|session| session.transactions.get_mut(&self.th))
         {
-            transaction.commit_en_cours = false;
+            transaction.commit_in_progress = false;
         }
     }
 }
-/// Compte les octets JSON écrits sans les stocker.
-struct CompteurOctets(usize);
-impl std::io::Write for CompteurOctets {
-    fn write(&mut self, tampon: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(tampon.len());
-        Ok(tampon.len())
+/// Counts the JSON bytes written without storing them.
+struct ByteCounter(usize);
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buffer.len());
+        Ok(buffer.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }
-fn taille_json(valeur: &Value) -> usize {
-    let mut compteur = CompteurOctets(0);
-    if serde_json::to_writer(&mut compteur, valeur).is_err() {
+fn json_size(value: &Value) -> usize {
+    let mut counter = ByteCounter(0);
+    if serde_json::to_writer(&mut counter, value).is_err() {
         return usize::MAX;
     }
-    compteur.0
+    counter.0
 }
-/// Budget d'octets d'un résultat : la construction s'arrête dès qu'il est dépassé.
+/// Byte budget of a result: construction stops as soon as it is exceeded.
 struct Budget {
-    restant: usize,
+    remaining: usize,
     elements: usize,
 }
 impl Budget {
-    /// `gabarit` : la réponse JSON-RPC complète avec un résultat vide (enveloppes comprises).
-    fn nouveau(maximum: usize, gabarit: &Value) -> Budget {
+    /// `template`: the full JSON-RPC response with an empty result (envelopes included).
+    fn new(maximum: usize, template: &Value) -> Budget {
         Budget {
-            restant: maximum.saturating_sub(taille_json(gabarit)),
+            remaining: maximum.saturating_sub(json_size(template)),
             elements: 0,
         }
     }
-    /// Compte un élément (virgule comprise) ; `false` si le budget est dépassé.
-    fn ajouter(&mut self, element: &Value) -> bool {
-        let taille = taille_json(element).saturating_add(usize::from(self.elements > 0));
-        if taille > self.restant {
+    /// Counts an element (comma included); `false` if the budget is exceeded.
+    fn add(&mut self, element: &Value) -> bool {
+        let size = json_size(element).saturating_add(usize::from(self.elements > 0));
+        if size > self.remaining {
             return false;
         }
-        self.restant -= taille;
+        self.remaining -= size;
         self.elements += 1;
         true
     }
@@ -790,117 +790,117 @@ struct QueryRpc {
     chunk_size: usize,
     truncated: bool,
 }
-static PROCHAIN_TH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static PROCHAINE_REQUETE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_TH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const MODIFICATIONS_TRANSACTION_MAX: usize = 256;
-const REQUETES_OUVERTES_MAX: usize = 16;
-/// Octets de lignes qu'un `start_query` garde en mémoire au plus.
-const STOCKAGE_REQUETE_MAX: usize = 64 * 1024 * 1024;
-const INTERVALLE_PURGE_SESSIONS: std::time::Duration = std::time::Duration::from_secs(60);
+const OPEN_REQUESTS_MAX: usize = 16;
+/// Bytes of lines that a `start_query` keeps in memory at most.
+const STORAGE_REQUEST_MAX: usize = 64 * 1024 * 1024;
+const SESSION_PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl std::fmt::Debug for EtatJsonRpc {
-    /// Le nombre de sessions seulement : jamais un jeton.
+impl std::fmt::Debug for JsonRpcState {
+    /// The number of sessions only: never a token.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EtatJsonRpc")
-            .field("sessions", &self.nombre_sessions())
+            .field("sessions", &self.session_count())
             .finish()
     }
 }
 
-impl EtatJsonRpc {
-    /// État vide. Fonction écrite.
+impl JsonRpcState {
+    /// Empty state. Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::EtatJsonRpc;
+    /// use nos_north::jsonrpc::JsonRpcState;
     ///
-    /// let _ = EtatJsonRpc::nouveau();
+    /// let _ = JsonRpcState::new();
     /// ```
-    pub fn nouveau() -> EtatJsonRpc {
-        EtatJsonRpc::default()
+    pub fn new() -> JsonRpcState {
+        JsonRpcState::default()
     }
 
-    /// Nombre de sessions ouvertes (un verrou empoisonné compte pour zéro). Fonction écrite.
+    /// Number of open sessions (a poisoned lock counts as zero). Written function.
     ///
     /// ```
-    /// use nos_north::jsonrpc::EtatJsonRpc;
+    /// use nos_north::jsonrpc::JsonRpcState;
     ///
-    /// assert_eq!(EtatJsonRpc::nouveau().nombre_sessions(), 0);
+    /// assert_eq!(JsonRpcState::new().session_count(), 0);
     /// ```
-    pub fn nombre_sessions(&self) -> usize {
+    pub fn session_count(&self) -> usize {
         self.sessions.lock().map(|s| s.len()).unwrap_or(0)
     }
 }
 
-/// Traite une requête HTTP vers `/jsonrpc` : vérifie la méthode (`POST`), lit le corps
-/// ([`analyser_requetes`]), authentifie par le cookie (sauf `login`), exécute chaque requête, écrit la
-/// réponse (un objet, ou un tableau pour un lot). Ne rend jamais d'erreur Rust. Corps : WP417.
+/// Processes an HTTP request to `/jsonrpc`: checks the method (`POST`), reads the body
+/// ([`parse_requests`]), authenticates by cookie (except `login`), executes each request, writes the
+/// response (an object, or an array for a batch). Never returns a Rust error. Body: WP417.
 ///
 /// ```no_run
-/// use nos_north::jsonrpc::{traiter, EtatJsonRpc, RequeteHttp};
+/// use nos_north::jsonrpc::{process, JsonRpcState, HttpRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ContextePortes, r: &RequeteHttp) {
-/// let etat = EtatJsonRpc::nouveau();
-/// let reponse = traiter(c, &etat, r).await;
-/// println!("{}", reponse.statut);
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &HttpRequest) {
+/// let state = JsonRpcState::new();
+/// let response = process(c, &state, r).await;
+/// println!("{}", response.status);
 /// # }
 /// ```
-pub async fn traiter(
-    contexte: &ContextePortes,
-    etat: &EtatJsonRpc,
-    requete: &RequeteHttp,
-) -> ReponseHttp {
+pub async fn process(
+    context: &ListenersContext,
+    state: &JsonRpcState,
+    request: &HttpRequest,
+) -> HttpResponse {
     let headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-    if !requete.methode.eq_ignore_ascii_case("POST") {
-        return ReponseHttp {
-            statut: 405,
-            en_tetes: headers,
-            corps: Vec::new(),
+    if !request.method.eq_ignore_ascii_case("POST") {
+        return HttpResponse {
+            status: 405,
+            in_headers: headers,
+            body: Vec::new(),
         };
     }
-    if requete.corps.len() > contexte.limites.taille_message_max {
+    if request.body.len() > context.limits.message_max_size {
         return response(
-            json!({"jsonrpc":"2.0","id":null,"error":erreur_json(&ErreurJsonRpc::application("rpc.request.too_big","corps trop volumineux"))}),
+            json!({"jsonrpc":"2.0","id":null,"error":json_error(&JsonRpcError::application("rpc.request.too_big","corps trop volumineux"))}),
             headers,
             413,
         );
     }
-    let content_types: Vec<&str> = requete
-        .en_tetes
+    let content_types: Vec<&str> = request
+        .in_headers
         .iter()
         .filter(|(key, _)| key.eq_ignore_ascii_case("content-type"))
         .map(|(_, value)| value.as_str())
         .collect();
-    if content_types.is_empty() || content_types.iter().any(|ct| !est_content_type_json(ct)) {
-        return ReponseHttp {
-            statut: 415,
-            en_tetes: headers,
-            corps: Vec::new(),
+    if content_types.is_empty() || content_types.iter().any(|ct| !is_json_content_type(ct)) {
+        return HttpResponse {
+            status: 415,
+            in_headers: headers,
+            body: Vec::new(),
         };
     }
-    let (lectures, batch) = match analyser_requetes_avec_lot(&requete.corps) {
+    let (reads, batch) = match parse_requests_with_batch(&request.body) {
         Ok(x) => x,
         Err(e) => {
             return response(
-                json!({"jsonrpc":"2.0","id":null,"error":erreur_json(&e)}),
+                json!({"jsonrpc":"2.0","id":null,"error":json_error(&e)}),
                 headers,
                 200,
             );
         }
     };
     let mut responses = Vec::new();
-    let mut taille_reponses = 2usize;
-    let mut trop_gros = false;
-    let mut login_vu = false;
+    let mut response_sizes = 2usize;
+    let mut too_huge = false;
+    let mut login_seen = false;
     let mut set_cookie = None;
-    let mut avances: Vec<AvanceQuery> = Vec::new();
-    for lecture in lectures {
-        let avances_avant_element = avances.len();
-        let (id, resultat) = match lecture {
+    let mut advanced: Vec<AdvanceQuery> = Vec::new();
+    for reading in reads {
+        let advanced_before_item = advanced.len();
+        let (id, outcome) = match reading {
             Ok(r) => {
                 let id = r.id.clone();
-                let est_login = r.methode == MethodeRpc::Login;
-                let (v, c) = if !methode_de_lot_executable(est_login, login_vu, trop_gros) {
-                    if trop_gros {
+                let is_login = r.method == RpcMethod::Login;
+                let (v, c) = if !executable_batch_method(is_login, login_seen, too_huge) {
+                    if too_huge {
                         (
                             Err(app(
                                 "rpc.request.too_big",
@@ -915,10 +915,10 @@ pub async fn traiter(
                         )
                     }
                 } else {
-                    if est_login {
-                        login_vu = true;
+                    if is_login {
+                        login_seen = true;
                     }
-                    executer(contexte, etat, requete, r, &mut avances).await
+                    execute(context, state, request, r, &mut advanced).await
                 };
                 if c.is_some() {
                     set_cookie = c;
@@ -927,41 +927,41 @@ pub async fn traiter(
             }
             Err((id, e)) => (id, Err(e)),
         };
-        let avances_avant = avances_avant_element;
-        let mut response = if trop_gros {
-            json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))})
+        let advanced_before = advanced_before_item;
+        let mut response = if too_huge {
+            json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))})
         } else {
-            match resultat {
+            match outcome {
                 Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
-                Err(e) => json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&e)}),
+                Err(e) => json!({"jsonrpc":"2.0","id":id,"error":json_error(&e)}),
             }
         };
         let mut response_size =
             serde_json::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
         let separator = usize::from(!responses.is_empty());
-        if !trop_gros
-            && reponse_depasse_limite(
-                &mut taille_reponses,
+        if !too_huge
+            && response_exceeded_limit(
+                &mut response_sizes,
                 separator,
                 response_size,
-                contexte.limites.taille_reponse_max,
+                context.limits.max_response_size,
             )
         {
-            trop_gros = true;
-            // La réponse de cet élément est remplacée par `too_big` : aucune requête n'avance.
-            avances.truncate(avances_avant);
+            too_huge = true;
+            // The response of this item is replaced by `too_big`: no request advances.
+            advanced.truncate(advanced_before);
             let rejected_size = response_size;
-            response = json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))});
+            response = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))});
             response_size = serde_json::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
-            taille_reponses = taille_reponses
+            response_sizes = response_sizes
                 .saturating_sub(separator)
                 .saturating_sub(rejected_size);
-            taille_reponses = taille_reponses
+            response_sizes = response_sizes
                 .saturating_add(separator)
                 .saturating_add(response_size);
-        } else if trop_gros {
-            // Chaque élément après la limite reçoit explicitement `too_big`.
-            taille_reponses = taille_reponses
+        } else if too_huge {
+            // Each item beyond the limit explicitly receives `too_big`.
+            response_sizes = response_sizes
                 .saturating_add(separator)
                 .saturating_add(response_size);
         }
@@ -974,91 +974,91 @@ pub async fn traiter(
     let mut body = if batch {
         Value::Array(responses)
     } else {
-        responses.into_iter().next().unwrap_or_else(|| json!({"jsonrpc":"2.0","id":null,"error":erreur_json(&erreur_standard(-32600,"rpc.request.invalid","requête vide"))}))
+        responses.into_iter().next().unwrap_or_else(|| json!({"jsonrpc":"2.0","id":null,"error":json_error(&standard_error(-32600,"rpc.request.invalid","requête vide"))}))
     };
-    let mut remplacee = false;
+    let mut replaced_entry = false;
     if serde_json::to_vec(&body).map_or(true, |bytes| {
-        bytes.len() > contexte.limites.taille_reponse_max
+        bytes.len() > context.limits.max_response_size
     }) {
-        remplacee = true;
+        replaced_entry = true;
         if batch {
             body = json!([]);
         } else {
             let id = body.get("id").cloned().unwrap_or(Value::Null);
-            body = json!({"jsonrpc":"2.0","id":id,"error":erreur_json(&app("rpc.request.too_big", "la réponse dépasse la taille maximale"))});
+            body = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la réponse dépasse la taille maximale"))});
             if serde_json::to_vec(&body).map_or(true, |bytes| {
-                bytes.len() > contexte.limites.taille_reponse_max
+                bytes.len() > context.limits.max_response_size
             }) {
                 body = json!({});
             }
         }
     }
     let final_response = response(body, h, 200);
-    if final_response.corps.len() > contexte.limites.taille_reponse_max {
-        ReponseHttp {
-            statut: final_response.statut,
-            en_tetes: final_response.en_tetes,
-            corps: Vec::new(),
+    if final_response.body.len() > context.limits.max_response_size {
+        HttpResponse {
+            status: final_response.status,
+            in_headers: final_response.in_headers,
+            body: Vec::new(),
         }
     } else {
-        if !remplacee {
-            // La réponse est complète et sans `await` restant : les `run_query` avancent.
-            appliquer_avances(etat, &avances);
+        if !replaced_entry {
+            // The response is complete and has no `await` left: the `run_query` advance.
+            apply_advanced(state, &advanced);
         }
         final_response
     }
 }
 
-/// Fait avancer les requêtes `run_query` dont la réponse part vraiment, dans l'ordre.
-fn appliquer_avances(etat: &EtatJsonRpc, avances: &[AvanceQuery]) {
-    if avances.is_empty() {
+/// Advances the `run_query` requests whose response is really sent, in order.
+fn apply_advanced(state: &JsonRpcState, advanced: &[AdvanceQuery]) {
+    if advanced.is_empty() {
         return;
     }
-    let mut sessions = etat
+    let mut sessions = state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for avance in avances {
+    for avance in advanced {
         if let Some(query) = sessions
             .get_mut(&avance.cookie)
             .and_then(|session| session.queries.get_mut(&avance.qh))
-            && query.position == avance.debut
+            && query.position == avance.start
         {
-            query.position = avance.fin;
+            query.position = avance.end;
         }
     }
 }
 
-fn response(v: Value, en_tetes: Vec<(String, String)>, statut: u16) -> ReponseHttp {
-    ReponseHttp {
-        statut,
-        en_tetes,
-        corps: serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec()),
+fn response(v: Value, in_headers: Vec<(String, String)>, status: u16) -> HttpResponse {
+    HttpResponse {
+        status,
+        in_headers,
+        body: serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec()),
     }
 }
-fn erreur_json(e: &ErreurJsonRpc) -> Value {
+fn json_error(e: &JsonRpcError) -> Value {
     json!({"code":e.code,"type":e.type_,"message":e.message,"data":e.data})
 }
 
-async fn executer(
-    c: &ContextePortes,
-    etat: &EtatJsonRpc,
-    req: &RequeteHttp,
-    r: RequeteRpc,
-    avances: &mut Vec<AvanceQuery>,
-) -> (Result<Value, ErreurJsonRpc>, Option<String>) {
+async fn execute(
+    c: &ListenersContext,
+    state: &JsonRpcState,
+    req: &HttpRequest,
+    r: RpcRequest,
+    advanced: &mut Vec<AdvanceQuery>,
+) -> (Result<Value, JsonRpcError>, Option<String>) {
     let p = &r.params;
-    if r.methode == MethodeRpc::Login {
+    if r.method == RpcMethod::Login {
         let user = p.get("user").and_then(Value::as_str);
         let passwd = p.get("passwd").and_then(Value::as_str);
         let (Some(user), Some(passwd)) = (user, passwd) else {
             return (Err(invalid_params("user et passwd sont requis")), None);
         };
-        let ident = c.authentificateur.verifier_mot_de_passe(
+        let ident = c.authenticator.verify_password(
             user,
             passwd,
-            req.adresse,
-            crate::tls::Porte::JsonRpc,
+            req.address,
+            crate::tls::Listener::JsonRpc,
         );
         let Ok(ident) = ident else {
             return (
@@ -1067,9 +1067,9 @@ async fn executer(
             );
         };
         let now = Instant::now();
-        let mut token = [0u8; 32];
+        let mut token_bytes = [0u8; 32];
         if std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut token))
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut token_bytes))
             .is_err()
         {
             return (
@@ -1077,55 +1077,55 @@ async fn executer(
                 None,
             );
         }
-        let mut jeton = String::with_capacity(64);
-        for byte in token {
+        let mut token = String::with_capacity(64);
+        for byte in token_bytes {
             use std::fmt::Write as _;
-            if write!(&mut jeton, "{byte:02x}").is_err() {
+            if write!(&mut token, "{byte:02x}").is_err() {
                 return (
                     Err(app("rpc.method.failed", "authentification refusée")),
                     None,
                 );
             }
         }
-        let ouverture = c
+        let opening = c
             .sessions
-            .ouvrir(&ident, horodatage())
+            .open(&ident, timestamp())
             .map_err(|_| app("session.overload", "limite de sessions atteinte"));
-        let Ok(ouverte) = ouverture else {
+        let Ok(opened) = opening else {
             return (
-                Err(ouverture
+                Err(opening
                     .err()
                     .unwrap_or_else(|| app("session.overload", "limite de sessions atteinte"))),
                 None,
             );
         };
-        let mut s = etat
+        let mut s = state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if s.len() >= c.limites.sessions_jsonrpc_max {
-            c.sessions.fermer(ouverte.info.id);
+        if s.len() >= c.limits.sessions_jsonrpc_max {
+            c.sessions.close(opened.info.id);
             return (
                 Err(app("session.overload", "limite de sessions atteinte")),
                 None,
             );
         }
         s.insert(
-            jeton.clone(),
+            token.clone(),
             SessionRpc {
-                id: ouverte.info.id,
-                identite: ouverte.info.identite,
-                requetes: 0,
-                dernier_acces: now,
+                id: opened.info.id,
+                identity: opened.info.identity,
+                requests: 0,
+                last_access: now,
                 transactions: Default::default(),
                 queries: Default::default(),
-                verrou: Default::default(),
+                lock: Default::default(),
             },
         );
         return (
             Ok(json!({})),
             Some(format!(
-                "sessionid={jeton}; HttpOnly; Secure; SameSite=Strict; Path=/"
+                "sessionid={token}; HttpOnly; Secure; SameSite=Strict; Path=/"
             )),
         );
     }
@@ -1150,20 +1150,20 @@ async fn executer(
         );
     };
     let session_data = {
-        let mut sessions = etat
+        let mut sessions = state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expire = sessions
             .get(&cookie)
-            .is_some_and(|s| s.dernier_acces.elapsed() >= c.limites.inactivite_jsonrpc);
+            .is_some_and(|s| s.last_access.elapsed() >= c.limits.inactivity_jsonrpc);
         if expire {
-            sessions.remove(&cookie).map(|s| (s.identite, s.id, true))
+            sessions.remove(&cookie).map(|s| (s.identity, s.id, true))
         } else {
             sessions.get_mut(&cookie).map(|s| {
-                s.dernier_acces = Instant::now();
-                s.requetes = s.requetes.saturating_add(1);
-                (s.identite.clone(), s.id, false)
+                s.last_access = Instant::now();
+                s.requests = s.requests.saturating_add(1);
+                (s.identity.clone(), s.id, false)
             })
         }
     };
@@ -1177,8 +1177,8 @@ async fn executer(
         );
     };
     if expire {
-        c.sessions.fermer(sid);
-        if c.coeur.session_terminee(sid).await.is_err() {
+        c.sessions.close(sid);
+        if c.core.session_terminated(sid).await.is_err() {
             tracing::warn!("échec de clôture de session JSON-RPC expirée");
         }
         return (
@@ -1190,18 +1190,18 @@ async fn executer(
         );
     }
     let overload = {
-        let sessions = etat
+        let sessions = state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sessions
             .get(&cookie)
-            .is_some_and(|s| s.requetes > c.limites.requetes_par_session_max)
+            .is_some_and(|s| s.requests > c.limits.max_requests_per_session)
     };
     if overload
         && !matches!(
-            r.methode,
-            MethodeRpc::Logout | MethodeRpc::DeleteTrans | MethodeRpc::AbortCommit
+            r.method,
+            RpcMethod::Logout | RpcMethod::DeleteTrans | RpcMethod::AbortCommit
         )
     {
         return (
@@ -1212,9 +1212,9 @@ async fn executer(
             None,
         );
     }
-    let registered = c.sessions.lister();
+    let registered = c.sessions.list_entries();
     if !registered.iter().any(|session| session.id == sid) {
-        etat.sessions
+        state.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&cookie);
@@ -1226,53 +1226,53 @@ async fn executer(
             None,
         );
     }
-    purger_sessions_expirees(c, etat).await;
+    purge_expired_sessions(c, state).await;
     if ![
-        MethodeRpc::Login,
-        MethodeRpc::Logout,
-        MethodeRpc::KickUser,
-        MethodeRpc::GetTrans,
-        MethodeRpc::NewTrans,
-        MethodeRpc::DeleteTrans,
-        MethodeRpc::SetTransComment,
-        MethodeRpc::SetTransLabel,
-        MethodeRpc::ValidateCommit,
-        MethodeRpc::ClearValidateLock,
-        MethodeRpc::Commit,
-        MethodeRpc::ConfirmCommit,
-        MethodeRpc::AbortCommit,
-        MethodeRpc::GetValue,
-        MethodeRpc::GetValues,
-        MethodeRpc::SetValue,
-        MethodeRpc::Create,
-        MethodeRpc::Delete,
-        MethodeRpc::Exists,
-        MethodeRpc::GetListKeys,
-        MethodeRpc::CountListKeys,
-        MethodeRpc::ShowConfig,
-        MethodeRpc::Query,
-        MethodeRpc::StartQuery,
-        MethodeRpc::RunQuery,
-        MethodeRpc::ResetQuery,
-        MethodeRpc::StopQuery,
-        MethodeRpc::GetSchema,
-        MethodeRpc::RunAction,
-        MethodeRpc::GetSystemSetting,
-        MethodeRpc::Comet,
+        RpcMethod::Login,
+        RpcMethod::Logout,
+        RpcMethod::KickUser,
+        RpcMethod::GetTrans,
+        RpcMethod::NewTrans,
+        RpcMethod::DeleteTrans,
+        RpcMethod::SetTransComment,
+        RpcMethod::SetTransLabel,
+        RpcMethod::ValidateCommit,
+        RpcMethod::ClearValidateLock,
+        RpcMethod::Commit,
+        RpcMethod::ConfirmCommit,
+        RpcMethod::AbortCommit,
+        RpcMethod::GetValue,
+        RpcMethod::GetValues,
+        RpcMethod::SetValue,
+        RpcMethod::Create,
+        RpcMethod::Delete,
+        RpcMethod::Exists,
+        RpcMethod::GetListKeys,
+        RpcMethod::CountListKeys,
+        RpcMethod::ShowConfig,
+        RpcMethod::Query,
+        RpcMethod::StartQuery,
+        RpcMethod::RunQuery,
+        RpcMethod::ResetQuery,
+        RpcMethod::StopQuery,
+        RpcMethod::GetSchema,
+        RpcMethod::RunAction,
+        RpcMethod::GetSystemSetting,
+        RpcMethod::Comet,
     ]
-    .contains(&r.methode)
+    .contains(&r.method)
     {
-        return (Err(methode_introuvable(r.methode.nom())), None);
+        return (Err(missing_method(r.method.name())), None);
     }
-    let result = match r.methode {
-        MethodeRpc::Comet => Ok(json!({})),
-        MethodeRpc::Logout => {
-            etat.sessions
+    let result = match r.method {
+        RpcMethod::Comet => Ok(json!({})),
+        RpcMethod::Logout => {
+            state.sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&cookie);
-            c.sessions.fermer(sid);
-            if c.coeur.session_terminee(sid).await.is_err() {
+            c.sessions.close(sid);
+            if c.core.session_terminated(sid).await.is_err() {
                 tracing::warn!("échec de clôture de session JSON-RPC");
             }
             return (
@@ -1280,45 +1280,45 @@ async fn executer(
                 Some("sessionid=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/".into()),
             );
         }
-        MethodeRpc::KickUser => {
+        RpcMethod::KickUser => {
             let target = p.get("user");
             let ids: Vec<u32> = c
                 .sessions
-                .lister()
+                .list_entries()
                 .into_iter()
                 .filter(|i| {
                     target
                         .and_then(Value::as_str)
-                        .is_some_and(|n| i.identite.nom == n)
+                        .is_some_and(|n| i.identity.name == n)
                         || target
                             .and_then(Value::as_u64)
                             .is_some_and(|n| i.id as u64 == n)
                 })
                 .map(|i| i.id)
                 .collect();
-            let cibles_autres = c
+            let other_targets = c
                 .sessions
-                .lister()
+                .list_entries()
                 .into_iter()
-                .any(|session| ids.contains(&session.id) && session.identite.nom != ident.nom);
-            let autorise = cibles_autres
-                && c.coeur
-                    .autoriser(
+                .any(|session| ids.contains(&session.id) && session.identity.name != ident.name);
+            let authorized = other_targets
+                && c.core
+                    .authorize(
                         &ident,
-                        crate::tls::ActionAcces::Execution,
-                        &crate::tls::CibleNord::Serveur(CheminDonnees::racine()),
+                        crate::tls::AccessAction::Execution,
+                        &crate::tls::NorthboundTarget::Server(DataPath::root()),
                     )
                     .is_ok();
-            if cibles_autres && !autorise {
+            if other_targets && !authorized {
                 return (Err(app("rpc.method.access_denied", "accès refusé")), None);
             }
             for id in ids {
                 if id != sid {
-                    c.sessions.fermer(id);
-                    if c.coeur.session_terminee(id).await.is_err() {
+                    c.sessions.close(id);
+                    if c.core.session_terminated(id).await.is_err() {
                         tracing::warn!("échec de clôture de session JSON-RPC ciblée");
                     }
-                    let mut ss = etat
+                    let mut ss = state
                         .sessions
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1327,7 +1327,7 @@ async fn executer(
             }
             Ok(json!({}))
         }
-        MethodeRpc::NewTrans => {
+        RpcMethod::NewTrans => {
             let db = match p.get("db").and_then(Value::as_str).unwrap_or("running") {
                 "running" => crate::tls::Datastore::Running,
                 "candidate" => {
@@ -1353,15 +1353,15 @@ async fn executer(
             {
                 return (Err(invalid_params("mode ou conf_mode invalide")), None);
             };
-            if etat
+            if state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&cookie)
                 .is_some_and(|s| {
-                    limite_transactions_atteinte(
+                    transactions_limit_reached(
                         s.transactions.len(),
-                        c.limites.transactions_logiques_max,
+                        c.limits.transactions_logical_max,
                     )
                 })
             {
@@ -1370,7 +1370,7 @@ async fn executer(
                     None,
                 );
             };
-            let confirmation = match c.coeur.etat_confirmation().await {
+            let confirmation = match c.core.confirmation_state().await {
                 Ok(value) => value,
                 Err(_) => {
                     tracing::warn!("échec de lecture de l'état de confirmation");
@@ -1393,9 +1393,9 @@ async fn executer(
                 );
             };
             let requires_candidate_lock = conf == "exclusive" && mode == "read_write";
-            // Compter les détenteurs puis poser le verrou : un seul à la fois dans la session.
-            let _garde_verrou = if requires_candidate_lock {
-                let Some(garde) = garde_verrou(etat, &cookie).await else {
+            // Count the holders, then take the lock: only one at a time in the session.
+            let _lock_guard = if requires_candidate_lock {
+                let Some(guard) = guard_lock(state, &cookie).await else {
                     return (
                         Err(app(
                             "session.invalid_sessionid",
@@ -1404,11 +1404,11 @@ async fn executer(
                         None,
                     );
                 };
-                Some(garde)
+                Some(guard)
             } else {
                 None
             };
-            let lock_already_held = etat
+            let lock_already_held = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1417,21 +1417,21 @@ async fn executer(
                     session
                         .transactions
                         .values()
-                        .any(|transaction| transaction.verrou_candidate)
+                        .any(|transaction| transaction.lock_candidate)
                 });
             let acquired_candidate_lock = requires_candidate_lock && !lock_already_held;
             if acquired_candidate_lock
                 && let Err(e) = c
-                    .coeur
-                    .poser_verrou(&ident, crate::tls::Datastore::Candidate)
+                    .core
+                    .set_lock(&ident, crate::tls::Datastore::Candidate)
                     .await
             {
-                return (Err(erreur_coeur(e)), None);
+                return (Err(core_error(e)), None);
             }
-            if !session_presente(etat, &cookie) {
+            if !session_present(state, &cookie) {
                 if acquired_candidate_lock
-                    && c.coeur
-                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                    && c.core
+                        .release_lock(&ident, crate::tls::Datastore::Candidate)
                         .await
                         .is_err()
                 {
@@ -1446,20 +1446,20 @@ async fn executer(
                 );
             }
             let base_result = c
-                .coeur
-                .lire_config(
+                .core
+                .read_config(
                     &ident,
                     db,
-                    &crate::tls::CibleNord::Serveur(CheminDonnees::racine()),
-                    crate::tls::VersionLue::Courante,
+                    &crate::tls::NorthboundTarget::Server(DataPath::root()),
+                    crate::tls::ReadVersion::Current,
                 )
                 .await;
             let base = match base_result {
                 Ok(Some(a)) => a,
                 other => {
                     if acquired_candidate_lock
-                        && c.coeur
-                            .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        && c.core
+                            .release_lock(&ident, crate::tls::Datastore::Candidate)
                             .await
                             .is_err()
                     {
@@ -1475,18 +1475,18 @@ async fn executer(
                 }
             };
             let base = std::sync::Arc::new(base);
-            let th = PROCHAIN_TH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let th = NEXT_TH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let insertion = {
-                let mut ss = etat
+                let mut ss = state
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match ss.get_mut(&cookie) {
                     None => None,
                     Some(s)
-                        if limite_transactions_atteinte(
+                        if transactions_limit_reached(
                             s.transactions.len(),
-                            c.limites.transactions_logiques_max,
+                            c.limits.transactions_logical_max,
                         ) =>
                     {
                         Some(false)
@@ -1500,17 +1500,17 @@ async fn executer(
                                 mode: mode.into(),
                                 conf_mode: conf.into(),
                                 base: base.clone(),
-                                courant: base,
+                                current: base,
                                 version: 0,
-                                editions_en_cours: 0,
-                                commit_en_cours: false,
-                                changements: Vec::new(),
-                                valide: false,
-                                empreinte_validee: None,
-                                no_networking_valide: false,
-                                verrou_candidate: requires_candidate_lock,
-                                commentaire: None,
-                                etiquette: p.get("tag").and_then(Value::as_str).map(str::to_owned),
+                                revisions_in_progress: 0,
+                                commit_in_progress: false,
+                                changes: Vec::new(),
+                                valid: false,
+                                fingerprint_validated: None,
+                                no_networking_valid: false,
+                                lock_candidate: requires_candidate_lock,
+                                comment: None,
+                                label: p.get("tag").and_then(Value::as_str).map(str::to_owned),
                                 trace: None,
                             },
                         );
@@ -1520,8 +1520,8 @@ async fn executer(
             };
             if insertion != Some(true) {
                 if acquired_candidate_lock
-                    && c.coeur
-                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                    && c.core
+                        .release_lock(&ident, crate::tls::Datastore::Candidate)
                         .await
                         .is_err()
                 {
@@ -1539,14 +1539,14 @@ async fn executer(
             }
             Ok(json!({"th":th}))
         }
-        MethodeRpc::GetTrans => {
+        RpcMethod::GetTrans => {
             if let Some(th) = p.get("th").and_then(Value::as_u64) {
-                let ss = etat
+                let ss = state
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(parent) = req
-                    .en_tetes
+                    .in_headers
                     .iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
                     .and_then(|(_, v)| trace_id(v))
@@ -1564,21 +1564,21 @@ async fn executer(
                 return (
                     ss.get(&cookie)
                         .and_then(|s| s.transactions.get(&th))
-                        .map(|t| Ok(json!({"changes":t.changements})))
+                        .map(|t| Ok(json!({"changes":t.changes})))
                         .unwrap_or_else(|| Err(invalid_params("transaction inconnue"))),
                     None,
                 );
             }
-            let ss = etat
+            let ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let trans=ss.get(&cookie).map(|s|s.transactions.values().map(|t|json!({"th":t.th,"db":t.db.nom(),"mode":t.mode,"conf_mode":t.conf_mode,"tag":t.etiquette})).collect::<Vec<_>>()).unwrap_or_default();
+            let trans=ss.get(&cookie).map(|s|s.transactions.values().map(|t|json!({"th":t.th,"db":t.db.name(),"mode":t.mode,"conf_mode":t.conf_mode,"tag":t.label})).collect::<Vec<_>>()).unwrap_or_default();
             Ok(json!({"trans":trans}))
         }
-        MethodeRpc::SetTransComment | MethodeRpc::SetTransLabel => {
+        RpcMethod::SetTransComment | RpcMethod::SetTransLabel => {
             let th = rpc_try!(th_param(p));
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1588,93 +1588,93 @@ async fn executer(
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            if r.methode == MethodeRpc::SetTransComment {
-                t.commentaire = p.get("comment").and_then(Value::as_str).map(str::to_owned)
+            if r.method == RpcMethod::SetTransComment {
+                t.comment = p.get("comment").and_then(Value::as_str).map(str::to_owned)
             } else {
-                t.etiquette = p.get("label").and_then(Value::as_str).map(str::to_owned)
+                t.label = p.get("label").and_then(Value::as_str).map(str::to_owned)
             }
             Ok(json!({}))
         }
-        MethodeRpc::GetValue
-        | MethodeRpc::Exists
-        | MethodeRpc::ShowConfig
-        | MethodeRpc::GetValues
-        | MethodeRpc::GetListKeys
-        | MethodeRpc::CountListKeys => {
+        RpcMethod::GetValue
+        | RpcMethod::Exists
+        | RpcMethod::ShowConfig
+        | RpcMethod::GetValues
+        | RpcMethod::GetListKeys
+        | RpcMethod::CountListKeys => {
             let th = rpc_try!(th_param(p));
-            let path = p
+            let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
-            let path = rpc_try!(path);
-            let schema = c.coeur.schema_serveur();
-            let path = normaliser_chemin(path, &schema);
-            let chemin = rpc_try!(
-                CheminDonnees::analyser(&path).map_err(|_| invalid_params("path invalide"))
+            let path_text = rpc_try!(path_text);
+            let schema = c.core.schema_server();
+            let path_text = normalize_path(path_text, &schema);
+            let path = rpc_try!(
+                DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide"))
             );
-            let ss = etat
+            let ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(arbre) = ss
+            let Some(tree) = ss
                 .get(&cookie)
                 .and_then(|s| s.transactions.get(&th))
-                .map(|t| t.courant.clone())
+                .map(|t| t.current.clone())
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
             drop(ss);
             let keys_schema = schema
-                .noeud(&path)
+                .node(&path_text)
                 .map(|node| {
-                    node.enfants_donnees()
+                    node.children_data()
                         .into_iter()
-                        .filter(|child| child.est_cle())
-                        .map(|child| child.nom().to_owned())
+                        .filter(|child| child.is_key())
+                        .map(|child| child.name().to_owned())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let Some(noeud) = arbre.obtenir(&chemin) else {
+            let Some(node) = tree.obtain(&path) else {
                 if matches!(
-                    r.methode,
-                    MethodeRpc::GetListKeys | MethodeRpc::CountListKeys
+                    r.method,
+                    RpcMethod::GetListKeys | RpcMethod::CountListKeys
                 ) {
                     let mut budget =
-                        budget_resultat(c, &r.id, &json!({"keys":[],"total_count":u64::MAX}));
+                        budget_result(c, &r.id, &json!({"keys":[],"total_count":u64::MAX}));
                     let mut rows = Vec::new();
-                    let mut compte = 0usize;
-                    for (cp, node) in arbre.parcourir() {
-                        if est_entree_liste(&chemin, &cp) {
-                            compte += 1;
-                            if r.methode == MethodeRpc::CountListKeys {
+                    let mut count = 0usize;
+                    for (cp, node) in tree.browse() {
+                        if is_list_entry(&path, &cp) {
+                            count += 1;
+                            if r.method == RpcMethod::CountListKeys {
                                 continue;
                             }
                             let row = Value::Array(
                                 keys_schema
                                     .iter()
                                     .filter_map(|key_name| {
-                                        node.enfants()
+                                        node.children()
                                             .iter()
-                                            .find(|child| child.nom() == key_name)
-                                            .and_then(|child| child.valeur())
-                                            .map(|key| json!(key.canonique()))
+                                            .find(|child| child.name() == key_name)
+                                            .and_then(|child| child.value())
+                                            .map(|key| json!(key.canonical_form()))
                                     })
                                     .collect(),
                             );
-                            // Construction arrêtée dès que le cumul dépasse la limite.
-                            if !budget.ajouter(&row) {
-                                return (Err(reponse_trop_grosse()), None);
+                            // Construction stopped as soon as the cumulative total exceeds the limit.
+                            if !budget.add(&row) {
+                                return (Err(response_too_large()), None);
                             }
                             rows.push(row);
                         }
                     }
-                    if r.methode == MethodeRpc::CountListKeys {
-                        return (Ok(json!({"count":compte})), None);
+                    if r.method == RpcMethod::CountListKeys {
+                        return (Ok(json!({"count":count})), None);
                     }
-                    return (Ok(json!({"keys":rows,"total_count":compte})), None);
+                    return (Ok(json!({"keys":rows,"total_count":count})), None);
                 }
                 return (
-                    if r.methode == MethodeRpc::Exists {
+                    if r.method == RpcMethod::Exists {
                         Ok(json!({"exists":false}))
                     } else {
                         Err(app("data.not_found", "donnée absente"))
@@ -1682,92 +1682,92 @@ async fn executer(
                     None,
                 );
             };
-            match r.methode {
-                MethodeRpc::GetValue => Ok(noeud
-                    .valeur()
-                    .map(|v| json!({"value":v.canonique()}))
+            match r.method {
+                RpcMethod::GetValue => Ok(node
+                    .value()
+                    .map(|v| json!({"value":v.canonical_form()}))
                     .unwrap_or_else(|| json!({}))),
-                MethodeRpc::Exists => Ok(json!({"exists":true})),
-                MethodeRpc::GetValues => {
-                    let mut budget = budget_resultat(c, &r.id, &json!({"values":[]}));
+                RpcMethod::Exists => Ok(json!({"exists":true})),
+                RpcMethod::GetValues => {
+                    let mut budget = budget_result(c, &r.id, &json!({"values":[]}));
                     let mut values = Vec::new();
                     if let Some(leaves) = p.get("leafs").and_then(Value::as_array) {
                         for leaf in leaves.iter().filter_map(Value::as_str) {
                             let cp = rpc_try!(
-                                CheminDonnees::analyser(&format!("{path}/{leaf}"))
+                                DataPath::parse(&format!("{path}/{leaf}"))
                                     .map_err(|_| invalid_params("leaf invalide"))
                             );
-                            let valeur = arbre
-                                .obtenir(&cp)
-                                .and_then(|n| n.valeur())
-                                .map(|v| json!({"value":v.canonique()}))
+                            let value = tree
+                                .obtain(&cp)
+                                .and_then(|n| n.value())
+                                .map(|v| json!({"value":v.canonical_form()}))
                                 .unwrap_or_else(|| json!({}));
-                            // Construction arrêtée dès que le cumul dépasse la limite.
-                            if !budget.ajouter(&valeur) {
-                                return (Err(reponse_trop_grosse()), None);
+                            // Construction stopped as soon as the cumulative total exceeds the limit.
+                            if !budget.add(&value) {
+                                return (Err(response_too_large()), None);
                             }
-                            values.push(valeur);
+                            values.push(value);
                         }
                     }
                     Ok(json!({"values":values}))
                 }
-                MethodeRpc::ShowConfig => {
-                    let mut budget = budget_resultat(c, &r.id, &json!({"config":""}));
-                    // Parcours borné AVANT l'encodage : on ne construit pas un texte énorme.
-                    if !sous_arbre_tient_dans(&noeud, &mut budget.restant) {
-                        return (Err(reponse_trop_grosse()), None);
+                RpcMethod::ShowConfig => {
+                    let mut budget = budget_result(c, &r.id, &json!({"config":""}));
+                    // Bounded traversal BEFORE encoding: we do not build a huge text.
+                    if !sub_tree_fits_in(&node, &mut budget.remaining) {
+                        return (Err(response_too_large()), None);
                     }
                     let config =
-                        encoder_json_cible(&arbre, &chemin, &OptionsEncodageJson::default())
+                        encode_json_target(&tree, &path, &JsonEncodingOptions::default())
                             .unwrap_or_default();
-                    if valeur_depasse_taille_message(&json!(config), budget.restant) {
-                        return (Err(reponse_trop_grosse()), None);
+                    if value_exceeded_message_size(&json!(config), budget.remaining) {
+                        return (Err(response_too_large()), None);
                     }
                     Ok(json!({"config":config}))
                 }
-                MethodeRpc::CountListKeys => {
-                    let count = noeud.enfants().len();
+                RpcMethod::CountListKeys => {
+                    let count = node.children().len();
                     Ok(json!({"count":count}))
                 }
-                MethodeRpc::GetListKeys => {
+                RpcMethod::GetListKeys => {
                     let mut budget =
-                        budget_resultat(c, &r.id, &json!({"keys":[],"total_count":u64::MAX}));
-                    let mut keys = Vec::new();
-                    for n in noeud.enfants() {
-                        let cles = keys_schema
+                        budget_result(c, &r.id, &json!({"keys":[],"total_count":u64::MAX}));
+                    let mut all_keys = Vec::new();
+                    for n in node.children() {
+                        let keys = keys_schema
                             .iter()
                             .filter_map(|key_name| {
-                                n.enfants()
+                                n.children()
                                     .into_iter()
-                                    .find(|child| child.nom() == key_name)
-                                    .and_then(|child| child.valeur())
-                                    .map(|value| value.canonique())
+                                    .find(|child| child.name() == key_name)
+                                    .and_then(|child| child.value())
+                                    .map(|value| value.canonical_form())
                             })
                             .collect::<Vec<_>>();
-                        // Construction arrêtée dès que le cumul dépasse la limite.
-                        if !budget.ajouter(&json!(cles)) {
-                            return (Err(reponse_trop_grosse()), None);
+                        // Construction stopped as soon as the cumulative total exceeds the limit.
+                        if !budget.add(&json!(keys)) {
+                            return (Err(response_too_large()), None);
                         }
-                        keys.push(cles);
+                        all_keys.push(keys);
                     }
-                    Ok(json!({"keys":keys,"total_count":keys.len()}))
+                    Ok(json!({"keys":all_keys,"total_count":all_keys.len()}))
                 }
                 _ => Err(invalid_params("méthode invalide")),
             }
         }
-        MethodeRpc::SetValue | MethodeRpc::Create | MethodeRpc::Delete => {
+        RpcMethod::SetValue | RpcMethod::Create | RpcMethod::Delete => {
             let th = rpc_try!(th_param(p));
-            let path = p
+            let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
-            let path = rpc_try!(path);
-            let schema = c.coeur.schema_serveur();
-            let path = normaliser_chemin(path, &schema);
-            let chemin = rpc_try!(
-                CheminDonnees::analyser(&path).map_err(|_| invalid_params("path invalide"))
+            let path_text = rpc_try!(path_text);
+            let schema = c.core.schema_server();
+            let path_text = normalize_path(path_text, &schema);
+            let path = rpc_try!(
+                DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide"))
             );
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1777,13 +1777,13 @@ async fn executer(
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            if transaction_lecture_seule(&t.mode) {
+            if transaction_read_only(&t.mode) {
                 return (
                     Err(app("rpc.method.failed", "transaction en lecture seule")),
                     None,
                 );
             };
-            if limite_modifications_atteinte(t.changements.len()) {
+            if modifications_limit_reached(t.changes.len()) {
                 return (
                     Err(app(
                         "session.overload",
@@ -1792,24 +1792,24 @@ async fn executer(
                     None,
                 );
             }
-            if t.commit_en_cours {
+            if t.commit_in_progress {
                 return (Err(app("trans.conflict", "commit déjà en cours")), None);
             }
             let dry = p.get("dryrun").and_then(Value::as_bool).unwrap_or(false);
             let value = p.get("value").cloned().unwrap_or(Value::Null);
             let version = t.version;
-            t.editions_en_cours = t.editions_en_cours.saturating_add(1);
-            let mut working = t.courant.clone();
+            t.revisions_in_progress = t.revisions_in_progress.saturating_add(1);
+            let mut working = t.current.clone();
             drop(ss);
-            // Arc::make_mut peut copier l'arbre complet : cette copie se fait hors du mutex global.
-            let edit_result = modifier_arbre_rpc(
+            // Arc::make_mut may copy the entire tree: this copy is done outside the global mutex.
+            let edit_result = modify_tree_rpc(
                 std::sync::Arc::make_mut(&mut working),
-                r.methode,
-                &chemin,
+                r.method,
                 &path,
+                &path_text,
                 &value,
             );
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1819,7 +1819,7 @@ async fn executer(
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            t.editions_en_cours = t.editions_en_cours.saturating_sub(1);
+            t.revisions_in_progress = t.revisions_in_progress.saturating_sub(1);
             if t.version != version {
                 return (
                     Err(app("trans.conflict", "transaction modifiée concurremment")),
@@ -1830,9 +1830,9 @@ async fn executer(
                 tracing::warn!("édition JSON-RPC refusée");
                 return (
                     Err(app(
-                        if r.methode == MethodeRpc::Create {
+                        if r.method == RpcMethod::Create {
                             "data.already_exists"
-                        } else if r.methode == MethodeRpc::Delete {
+                        } else if r.method == RpcMethod::Delete {
                             "data.not_found"
                         } else {
                             "rpc.method.failed"
@@ -1843,46 +1843,46 @@ async fn executer(
                 );
             };
             if !dry {
-                t.courant = working;
+                t.current = working;
                 t.version = t.version.wrapping_add(1);
-                t.changements.push(json!({"op":if r.methode==MethodeRpc::Create{"created"}else if r.methode==MethodeRpc::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path,"value":value}));
-                t.valide = false;
-                t.empreinte_validee = None;
-                t.no_networking_valide = false;
+                t.changes.push(json!({"op":if r.method==RpcMethod::Create{"created"}else if r.method==RpcMethod::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path_text,"value":value}));
+                t.valid = false;
+                t.fingerprint_validated = None;
+                t.no_networking_valid = false;
             }
             Ok(json!({}))
         }
-        MethodeRpc::DeleteTrans => {
+        RpcMethod::DeleteTrans => {
             let th = rpc_try!(th_param(p));
-            let _garde_verrou = garde_verrou(etat, &cookie).await;
+            let _lock_guard = guard_lock(state, &cookie).await;
             let (tient_verrou, derniere_transaction_detentrice) = {
-                let mut ss = etat
+                let mut ss = state
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(session) = ss.get_mut(&cookie) else {
                     return (Err(invalid_params("transaction inconnue")), None);
                 };
-                let Some(en_cours) = session.transactions.get(&th) else {
+                let Some(in_progress) = session.transactions.get(&th) else {
                     return (Err(invalid_params("transaction inconnue")), None);
                 };
-                if en_cours.commit_en_cours {
+                if in_progress.commit_in_progress {
                     return (Err(app("trans.conflict", "commit en cours")), None);
                 }
                 let Some(tx) = session.transactions.remove(&th) else {
                     return (Err(invalid_params("transaction inconnue")), None);
                 };
-                let last = tx.verrou_candidate
+                let last = tx.lock_candidate
                     && !session
                         .transactions
                         .values()
-                        .any(|other| other.verrou_candidate);
-                (tx.verrou_candidate, last)
+                        .any(|other| other.lock_candidate);
+                (tx.lock_candidate, last)
             };
             if tient_verrou
                 && derniere_transaction_detentrice
-                && c.coeur
-                    .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                && c.core
+                    .release_lock(&ident, crate::tls::Datastore::Candidate)
                     .await
                     .is_err()
             {
@@ -1890,15 +1890,15 @@ async fn executer(
             }
             Ok(json!({}))
         }
-        MethodeRpc::ValidateCommit => {
-            let (_, no_networking, _) = match analyser_options_commit(p) {
+        RpcMethod::ValidateCommit => {
+            let (_, no_networking, _) = match parse_commit_options(p) {
                 Ok(options) => options,
                 Err(error) => return (Err(error), None),
             };
             let th = rpc_try!(th_param(p));
-            let _garde_verrou = garde_verrou(etat, &cookie).await;
+            let _lock_guard = guard_lock(state, &cookie).await;
             let (t, verrou_deja_detenu_session) = {
-                let ss = etat
+                let ss = state
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1908,14 +1908,14 @@ async fn executer(
                     .map(TransactionCommitSnapshot::from);
                 let held = ss
                     .get(&cookie)
-                    .is_some_and(|s| s.transactions.values().any(|tx| tx.verrou_candidate));
+                    .is_some_and(|s| s.transactions.values().any(|tx| tx.lock_candidate));
                 (snapshot, held)
             };
             let Some(t) = t else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
             let version = t.version;
-            if transaction_lecture_seule(&t.mode) {
+            if transaction_read_only(&t.mode) {
                 return (
                     Err(app(
                         "rpc.method.failed",
@@ -1924,8 +1924,8 @@ async fn executer(
                     None,
                 );
             }
-            let cible = match modification_cible_parts(&t.base, &t.courant) {
-                Ok(cible) => cible,
+            let target = match modification_target_parts(&t.base, &t.current) {
+                Ok(target) => target,
                 Err(_) => {
                     tracing::warn!("échec de construction de l'édition JSON-RPC");
                     return (Err(app("trans.validation_failed", "édition refusée")), None);
@@ -1934,16 +1934,16 @@ async fn executer(
             let lock_was_owned = verrou_deja_detenu_session;
             if !lock_was_owned
                 && let Err(e) = c
-                    .coeur
-                    .poser_verrou(&ident, crate::tls::Datastore::Candidate)
+                    .core
+                    .set_lock(&ident, crate::tls::Datastore::Candidate)
                     .await
             {
-                return (Err(erreur_coeur(e)), None);
+                return (Err(core_error(e)), None);
             }
-            if !transaction_presente(etat, &cookie, th, version) {
-                if validation_doit_liberer_verrou(lock_was_owned)
-                    && c.coeur
-                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+            if !transaction_present(state, &cookie, th, version) {
+                if validation_must_release_lock(lock_was_owned)
+                    && c.core
+                        .release_lock(&ident, crate::tls::Datastore::Candidate)
                         .await
                         .is_err()
                 {
@@ -1958,19 +1958,19 @@ async fn executer(
                 );
             }
             let plan = c
-                .coeur
-                .preparer_plan(
+                .core
+                .prepare_plan(
                     &ident,
-                    vec![crate::tls::ModificationNord {
-                        equipement: None,
-                        cible,
+                    vec![crate::tls::NorthboundModification {
+                        device: None,
+                        target,
                     }],
                 )
                 .await;
-            if !transaction_presente(etat, &cookie, th, version) {
-                if validation_doit_liberer_verrou(lock_was_owned)
-                    && c.coeur
-                        .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+            if !transaction_present(state, &cookie, th, version) {
+                if validation_must_release_lock(lock_was_owned)
+                    && c.core
+                        .release_lock(&ident, crate::tls::Datastore::Candidate)
                         .await
                         .is_err()
                 {
@@ -1987,10 +1987,10 @@ async fn executer(
             match plan {
                 Ok(mut pl) => {
                     if no_networking {
-                        transformer_plan_no_networking(&mut pl);
+                        transform_plan_no_networking(&mut pl);
                     }
                     let updated = {
-                        let mut ss = etat
+                        let mut ss = state
                             .sessions
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1999,19 +1999,19 @@ async fn executer(
                             .and_then(|s| s.transactions.get_mut(&th))
                             && tx.version == version
                         {
-                            tx.valide = true;
-                            tx.verrou_candidate = true;
-                            tx.empreinte_validee = Some(pl.empreinte);
-                            tx.no_networking_valide = no_networking;
+                            tx.valid = true;
+                            tx.lock_candidate = true;
+                            tx.fingerprint_validated = Some(pl.fingerprint);
+                            tx.no_networking_valid = no_networking;
                             true
                         } else {
                             false
                         }
                     };
                     if !updated {
-                        if validation_doit_liberer_verrou(lock_was_owned)
-                            && c.coeur
-                                .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        if validation_must_release_lock(lock_was_owned)
+                            && c.core
+                                .release_lock(&ident, crate::tls::Datastore::Candidate)
                                 .await
                                 .is_err()
                         {
@@ -2027,7 +2027,7 @@ async fn executer(
                             None,
                         );
                     }
-                    let mut ss = etat
+                    let mut ss = state
                         .sessions
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2036,7 +2036,7 @@ async fn executer(
                         .and_then(|s| s.transactions.get_mut(&th))
                     {
                         tx.trace = req
-                            .en_tetes
+                            .in_headers
                             .iter()
                             .find(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
                             .and_then(|(_, v)| trace_id(v));
@@ -2044,40 +2044,40 @@ async fn executer(
                             tracing::info!(trace_id=%trace,"transaction JSON-RPC validée");
                         }
                     }
-                    Ok(json!({"valid":true,"plan":pl.empreinte.to_string()}))
+                    Ok(json!({"valid":true,"plan":pl.fingerprint.to_string()}))
                 }
                 Err(e) => {
-                    if validation_doit_liberer_verrou(lock_was_owned)
-                        && c.coeur
-                            .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                    if validation_must_release_lock(lock_was_owned)
+                        && c.core
+                            .release_lock(&ident, crate::tls::Datastore::Candidate)
                             .await
                             .is_err()
                     {
                         tracing::warn!("échec de libération du verrou après validation refusée");
                     }
-                    if let Some(tx) = etat
+                    if let Some(tx) = state
                         .sessions
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .get_mut(&cookie)
                         .and_then(|s| s.transactions.get_mut(&th))
                     {
-                        if tx.version == version && validation_doit_liberer_verrou(lock_was_owned) {
-                            tx.verrou_candidate = false;
+                        if tx.version == version && validation_must_release_lock(lock_was_owned) {
+                            tx.lock_candidate = false;
                         }
                         if tx.version == version {
-                            tx.valide = false;
-                            tx.empreinte_validee = None;
-                            tx.no_networking_valide = false;
+                            tx.valid = false;
+                            tx.fingerprint_validated = None;
+                            tx.no_networking_valid = false;
                         }
                     }
-                    Err(erreur_validation(e))
+                    Err(validation_error(e))
                 }
             }
         }
-        MethodeRpc::Commit => {
+        RpcMethod::Commit => {
             let th = rpc_try!(th_param(p));
-            let t = etat
+            let t = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2087,13 +2087,13 @@ async fn executer(
             let Some(t) = t else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
-            if transaction_lecture_seule(&t.mode) {
+            if transaction_read_only(&t.mode) {
                 return (
                     Err(app("rpc.method.failed", "commit refusé en lecture seule")),
                     None,
                 );
             }
-            if !t.valide {
+            if !t.valid {
                 return (
                     Err(app(
                         "rpc.method.failed",
@@ -2102,11 +2102,11 @@ async fn executer(
                     None,
                 );
             };
-            let (dry, no_networking, timeout) = match analyser_options_commit(p) {
+            let (dry, no_networking, timeout) = match parse_commit_options(p) {
                 Ok(options) => options,
                 Err(error) => return (Err(error), None),
             };
-            if t.no_networking_valide != no_networking {
+            if t.no_networking_valid != no_networking {
                 return (
                     Err(app(
                         "rpc.method.failed",
@@ -2115,20 +2115,20 @@ async fn executer(
                     None,
                 );
             }
-            let cible = match modification_cible_parts(&t.base, &t.courant) {
-                Ok(cible) => cible,
+            let target = match modification_target_parts(&t.base, &t.current) {
+                Ok(target) => target,
                 Err(_) => {
                     tracing::warn!("échec de construction de l'édition JSON-RPC");
                     return (Err(app("trans.validation_failed", "édition refusée")), None);
                 }
             };
             let mut plan = match c
-                .coeur
-                .preparer_plan(
+                .core
+                .prepare_plan(
                     &ident,
-                    vec![crate::tls::ModificationNord {
-                        equipement: None,
-                        cible,
+                    vec![crate::tls::NorthboundModification {
+                        device: None,
+                        target,
                     }],
                 )
                 .await
@@ -2140,9 +2140,9 @@ async fn executer(
                 }
             };
             if no_networking {
-                transformer_plan_no_networking(&mut plan);
+                transform_plan_no_networking(&mut plan);
             }
-            if Some(plan.empreinte) != t.empreinte_validee {
+            if Some(plan.fingerprint) != t.fingerprint_validated {
                 return (
                     Err(app(
                         "trans.conflict",
@@ -2153,17 +2153,17 @@ async fn executer(
             }
             if dry {
                 return (
-                    Ok(json!({"plan":plan.plan.afficher(),"empreinte":plan.empreinte.to_string()})),
+                    Ok(json!({"plan":plan.plan.display(),"empreinte":plan.fingerprint.to_string()})),
                     None,
                 );
             }
             if let Ok(now) = c
-                .coeur
-                .lire_config(
+                .core
+                .read_config(
                     &ident,
                     t.db,
-                    &crate::tls::CibleNord::Serveur(CheminDonnees::racine()),
-                    crate::tls::VersionLue::Courante,
+                    &crate::tls::NorthboundTarget::Server(DataPath::root()),
+                    crate::tls::ReadVersion::Current,
                 )
                 .await
             {
@@ -2183,17 +2183,17 @@ async fn executer(
                     None,
                 );
             }
-            let mut options = crate::tls::OptionsCommitNord::nouvelles("jsonrpc commit");
-            options.commentaire = t.commentaire;
-            options.etiquette = t.etiquette;
+            let mut options = crate::tls::NorthCommitOptions::new_items("jsonrpc commit");
+            options.comment = t.comment;
+            options.label = t.label;
             if let Some(seconds) = timeout {
-                options.confirme = Some(crate::tls::ConfirmeNord {
-                    delai: std::time::Duration::from_secs(seconds.min(86400)),
+                options.confirmed = Some(crate::tls::ConfirmedNorthbound {
+                    timeout: std::time::Duration::from_secs(seconds.min(86400)),
                     persist: None,
                 });
             }
             {
-                let mut ss = etat
+                let mut ss = state
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2206,26 +2206,26 @@ async fn executer(
                         None,
                     );
                 };
-                if current.version != t.version || current.editions_en_cours != 0 {
+                if current.version != t.version || current.revisions_in_progress != 0 {
                     return (
                         Err(app("trans.conflict", "transaction modifiée pendant commit")),
                         None,
                     );
                 }
-                current.commit_en_cours = true;
+                current.commit_in_progress = true;
             }
-            // Remet le drapeau à `false` dans tous les cas, même si la requête est abandonnée.
-            let _garde_commit = GardeCommit {
-                etat,
+            // Resets the flag to `false` in all cases, even if the request is abandoned.
+            let _commit_guard = CommitGuard {
+                state,
                 cookie: &cookie,
                 th,
             };
-            let result = c.coeur.appliquer_plan(&ident, &plan, &options).await;
+            let result = c.core.apply_plan(&ident, &plan, &options).await;
             match result {
                 Ok(res) => {
-                    let _garde_verrou = garde_verrou(etat, &cookie).await;
+                    let _lock_guard = guard_lock(state, &cookie).await;
                     let (removed, last_holder) = {
-                        let mut ss = etat
+                        let mut ss = state
                             .sessions
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2249,18 +2249,18 @@ async fn executer(
                         }
                         let removed = session.transactions.remove(&th);
                         let last = removed.as_ref().is_some_and(|tx| {
-                            tx.verrou_candidate
+                            tx.lock_candidate
                                 && !session
                                     .transactions
                                     .values()
-                                    .any(|other| other.verrou_candidate)
+                                    .any(|other| other.lock_candidate)
                         });
                         (removed, last)
                     };
-                    if removed.as_ref().is_some_and(|tx| tx.verrou_candidate)
+                    if removed.as_ref().is_some_and(|tx| tx.lock_candidate)
                         && last_holder
-                        && c.coeur
-                            .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                        && c.core
+                            .release_lock(&ident, crate::tls::Datastore::Candidate)
                             .await
                             .is_err()
                     {
@@ -2268,11 +2268,11 @@ async fn executer(
                     }
                     Ok(json!({"transaction_id":res.transaction.to_string()}))
                 }
-                Err(e) => Err(erreur_coeur(e)),
+                Err(e) => Err(core_error(e)),
             }
         }
-        MethodeRpc::ConfirmCommit | MethodeRpc::AbortCommit => {
-            let confirmation = match c.coeur.etat_confirmation().await {
+        RpcMethod::ConfirmCommit | RpcMethod::AbortCommit => {
+            let confirmation = match c.core.confirmation_state().await {
                 Ok(value) => value,
                 Err(_) => {
                     tracing::warn!("échec de lecture de l'état de confirmation");
@@ -2287,25 +2287,25 @@ async fn executer(
             };
             if confirmation
                 .as_ref()
-                .is_some_and(|value| !confirmation_autorisee(&ident.nom, &value.utilisateur))
+                .is_some_and(|value| !confirmation_authorized(&ident.name, &value.user))
             {
                 return (Err(app("rpc.method.access_denied", "accès refusé")), None);
             }
-            let result = if r.methode == MethodeRpc::ConfirmCommit {
-                c.coeur.confirmer(&ident, None).await
+            let result = if r.method == RpcMethod::ConfirmCommit {
+                c.core.confirm(&ident, None).await
             } else {
-                c.coeur.annuler_confirmation(&ident, None).await
+                c.core.cancel_confirmation(&ident, None).await
             };
-            result.map(|_| json!({})).map_err(erreur_coeur)
+            result.map(|_| json!({})).map_err(core_error)
         }
-        MethodeRpc::ClearValidateLock => {
+        RpcMethod::ClearValidateLock => {
             let th = th_param(p);
             match th {
                 Err(e) => Err(e),
                 Ok(th) => {
-                    let _garde_verrou = garde_verrou(etat, &cookie).await;
+                    let _lock_guard = guard_lock(state, &cookie).await;
                     let (owns_lock, last_holder) = {
-                        let ss = etat
+                        let ss = state
                             .sessions
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2315,56 +2315,56 @@ async fn executer(
                         let own = session
                             .transactions
                             .get(&th)
-                            .is_some_and(|tx| tx.verrou_candidate);
+                            .is_some_and(|tx| tx.lock_candidate);
                         let others = session
                             .transactions
                             .iter()
-                            .any(|(other_th, tx)| *other_th != th && tx.verrou_candidate);
+                            .any(|(other_th, tx)| *other_th != th && tx.lock_candidate);
                         (own, own && !others)
                     };
                     if !owns_lock {
                         Err(invalid_params("transaction inconnue"))
                     } else {
                         let result = if last_holder {
-                            c.coeur
-                                .liberer_verrou(&ident, crate::tls::Datastore::Candidate)
+                            c.core
+                                .release_lock(&ident, crate::tls::Datastore::Candidate)
                                 .await
                                 .map(|_| json!({}))
-                                .map_err(erreur_coeur)
+                                .map_err(core_error)
                         } else {
                             Ok(json!({}))
                         };
                         if result.is_ok()
-                            && let Some(tx) = etat
+                            && let Some(tx) = state
                                 .sessions
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .get_mut(&cookie)
                                 .and_then(|s| s.transactions.get_mut(&th))
                         {
-                            tx.valide = false;
-                            tx.verrou_candidate = false;
-                            tx.empreinte_validee = None;
-                            tx.no_networking_valide = false;
+                            tx.valid = false;
+                            tx.lock_candidate = false;
+                            tx.fingerprint_validated = None;
+                            tx.no_networking_valid = false;
                         }
                         result
                     }
                 }
             }
         }
-        MethodeRpc::GetSystemSetting => {
+        RpcMethod::GetSystemSetting => {
             let op = p.get("operation").and_then(Value::as_str).unwrap_or("all");
-            let schema = c.coeur.schema_serveur();
-            let u = json!({"user":ident.nom});
+            let schema = c.core.schema_server();
+            let u = json!({"user":ident.name});
             let models = schema
                 .modules_ref()
                 .iter()
-                .filter(|m| m.implemente)
-                .map(|m| m.nom.clone())
+                .filter(|m| m.implemented)
+                .map(|m| m.name.clone())
                 .collect::<Vec<_>>();
             let m = json!({"models":models});
             let v = json!({"version":env!("CARGO_PKG_VERSION")});
-            let cap = capacites_jsonrpc();
+            let cap = capabilities_jsonrpc();
             match op {
                 "user" => Ok(u),
                 "models" => Ok(m),
@@ -2376,7 +2376,7 @@ async fn executer(
                 _ => Err(invalid_params("opération de réglage inconnue")),
             }
         }
-        MethodeRpc::Query | MethodeRpc::StartQuery => {
+        RpcMethod::Query | RpcMethod::StartQuery => {
             let th = rpc_try!(th_param(p));
             let expression = p
                 .get("xpath_expr")
@@ -2392,45 +2392,45 @@ async fn executer(
                     None,
                 );
             };
-            let schema = c.coeur.schema_serveur();
-            let ss = etat
+            let schema = c.core.schema_server();
+            let ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if r.methode == MethodeRpc::StartQuery
+            if r.method == RpcMethod::StartQuery
                 && ss
                     .get(&cookie)
-                    .is_some_and(|session| session.queries.len() >= REQUETES_OUVERTES_MAX)
+                    .is_some_and(|session| session.queries.len() >= OPEN_REQUESTS_MAX)
             {
                 return (
                     Err(app("session.overload", "trop de requêtes ouvertes")),
                     None,
                 );
             }
-            let Some(arbre) = ss
+            let Some(tree) = ss
                 .get(&cookie)
                 .and_then(|s| s.transactions.get(&th))
-                .map(|tx| tx.courant.clone())
+                .map(|tx| tx.current.clone())
             else {
                 return (Err(invalid_params("transaction inconnue")), None);
             };
             drop(ss);
             let limit = query_limit(p.get("limit").and_then(Value::as_u64));
-            // `query` : tout part dans UNE réponse, enveloppe comprise. `start_query` : les lignes sont
-            // servies par morceaux ; seul le total stocké (mémoire) est borné.
-            let mut budget = if r.methode == MethodeRpc::Query {
-                budget_resultat(c, &r.id, &json!({"results":[],"truncated":false}))
+            // `query`: everything goes in ONE response, envelope included. `start_query`: the lines are
+            // served in chunks; only the stored total (memory) is bounded.
+            let mut budget = if r.method == RpcMethod::Query {
+                budget_result(c, &r.id, &json!({"results":[],"truncated":false}))
             } else {
-                Budget::nouveau(STOCKAGE_REQUETE_MAX, &Value::Null)
+                Budget::new(STORAGE_REQUEST_MAX, &Value::Null)
             };
-            let rows = query_arbre(
-                &arbre,
+            let rows = query_tree(
+                &tree,
                 &schema,
                 expression,
                 p.get("selection").and_then(Value::as_array),
                 limit,
                 &mut budget,
-                c.limites.taille_message_max,
+                c.limits.message_max_size,
             );
             let (rows, truncated) = match rows {
                 Ok(rows) => rows,
@@ -2444,21 +2444,21 @@ async fn executer(
                     );
                 }
             };
-            if r.methode == MethodeRpc::Query {
+            if r.method == RpcMethod::Query {
                 return (Ok(json!({"results":rows,"truncated":truncated})), None);
             }
-            let qh = PROCHAINE_REQUETE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let qh = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let chunk = p
                 .get("chunk_size")
                 .and_then(Value::as_u64)
                 .unwrap_or(2)
                 .clamp(1, 1000) as usize;
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(s) = ss.get_mut(&cookie) {
-                if s.queries.len() >= REQUETES_OUVERTES_MAX {
+                if s.queries.len() >= OPEN_REQUESTS_MAX {
                     return (
                         Err(app("session.overload", "trop de requêtes ouvertes")),
                         None,
@@ -2477,13 +2477,13 @@ async fn executer(
             }
             Ok(json!({"qh":qh}))
         }
-        MethodeRpc::RunQuery => {
+        RpcMethod::RunQuery => {
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| invalid_params("qh requis"));
             let qh = rpc_try!(qh);
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2506,20 +2506,20 @@ async fn executer(
                 return (Err(invalid_params("transaction supprimée")), None);
             }
             drop(ss);
-            // Une avance déjà décidée plus tôt dans le même lot compte comme position courante.
-            let pos = avances
+            // An advance already decided earlier in the same batch counts as the current position.
+            let pos = advanced
                 .iter()
                 .rev()
                 .find(|avance| avance.cookie == cookie && avance.qh == qh)
-                .map_or(pos, |avance| avance.fin);
-            let mut budget = budget_resultat(c, &r.id, &json!({"results":[],"truncated":false}));
+                .map_or(pos, |avance| avance.end);
+            let mut budget = budget_result(c, &r.id, &json!({"results":[],"truncated":false}));
             let mut end = pos;
-            let fin_morceau = pos.saturating_add(chunk).min(rows.len());
-            while end < fin_morceau {
-                let Some(ligne) = rows.get(end) else {
+            let chunk_end = pos.saturating_add(chunk).min(rows.len());
+            while end < chunk_end {
+                let Some(line) = rows.get(end) else {
                     break;
                 };
-                if !budget.ajouter(ligne) {
+                if !budget.add(line) {
                     break;
                 }
                 end += 1;
@@ -2534,41 +2534,41 @@ async fn executer(
                 );
             }
             let out = rows.get(pos..end).unwrap_or(&[]).to_vec();
-            // La position n'avance qu'à l'envoi de la réponse (voir `appliquer_avances`).
-            avances.push(AvanceQuery {
+            // The position only advances when the response is sent (see `apply_advanced`).
+            advanced.push(AdvanceQuery {
                 cookie: cookie.clone(),
                 qh,
-                debut: pos,
-                fin: end,
+                start: pos,
+                end: end,
             });
             Ok(json!({"results":out,"truncated":truncated && end == rows.len()}))
         }
-        MethodeRpc::ResetQuery => {
+        RpcMethod::ResetQuery => {
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| invalid_params("qh requis"));
             let qh = rpc_try!(qh);
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match ss.get_mut(&cookie).and_then(|s| s.queries.get_mut(&qh)) {
                 Some(q) => {
-                    avances.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
+                    advanced.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
                     q.position = 0;
                     Ok(json!({}))
                 }
                 None => Err(invalid_params("requête inconnue")),
             }
         }
-        MethodeRpc::StopQuery => {
+        RpcMethod::StopQuery => {
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| invalid_params("qh requis"));
             let qh = rpc_try!(qh);
-            let mut ss = etat
+            let mut ss = state
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2577,32 +2577,32 @@ async fn executer(
                 .and_then(|s| s.queries.remove(&qh))
                 .is_some()
             {
-                avances.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
+                advanced.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
                 Ok(json!({}))
             } else {
                 Err(invalid_params("requête inconnue"))
             }
         }
-        MethodeRpc::GetSchema => {
-            let schema = c.coeur.schema_serveur();
-            let data = if let Some(path) = p.get("path").and_then(Value::as_str) {
-                let Ok(node) = schema.noeud(path) else {
+        RpcMethod::GetSchema => {
+            let schema = c.core.schema_server();
+            let data = if let Some(path_text) = p.get("path").and_then(Value::as_str) {
+                let Ok(node) = schema.node(path_text) else {
                     return (Err(invalid_params("path ou namespace requis")), None);
                 };
                 json!([schema_node_json(node)])
             } else if p.get("namespace").is_some() {
                 let ns = p.get("namespace").and_then(Value::as_str).unwrap_or("");
                 let module = schema
-                    .module_par_espace_de_noms(ns)
+                    .module_by_namespace(ns)
                     .or_else(|| schema.module(ns));
                 let Some(module) = module else {
                     return (Err(invalid_params("namespace inconnu")), None);
                 };
                 json!(
                     schema
-                        .racines()
+                        .roots()
                         .into_iter()
-                        .filter(|node| node.module() == module.nom)
+                        .filter(|node| node.module() == module.name)
                         .map(schema_node_json)
                         .collect::<Vec<_>>()
                 )
@@ -2613,20 +2613,20 @@ async fn executer(
                 json!({"meta":{"namespace":p.get("namespace").cloned().unwrap_or(Value::Null)},"data":data}),
             )
         }
-        MethodeRpc::RunAction => {
-            let path = p
+        RpcMethod::RunAction => {
+            let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path requis"));
-            let path = rpc_try!(path);
-            let schema = c.coeur.schema_serveur();
-            let chemin = rpc_try!(
-                CheminDonnees::analyser(&normaliser_chemin(path, &schema))
+            let path_text = rpc_try!(path_text);
+            let schema = c.core.schema_server();
+            let path = rpc_try!(
+                DataPath::parse(&normalize_path(path_text, &schema))
                     .map_err(|_| invalid_params("path invalide"))
             );
-            let action_path = schema_path_without_predicates(&normaliser_chemin(path, &schema));
-            let operation_schema = schema.noeud(&action_path);
-            let entree = match operation_schema {
+            let action_path = schema_path_without_predicates(&normalize_path(path_text, &schema));
+            let operation_schema = schema.node(&action_path);
+            let entry = match operation_schema {
                 Ok(node) => {
                     let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
                     let document =
@@ -2635,8 +2635,8 @@ async fn executer(
                     match decoder_operation_json(
                         &schema,
                         &document,
-                        &ContexteDecodageJson::EntreeOperation(chemin.clone()),
-                        &OptionsDecodageJson::default(),
+                        &JsonDecodingContext::OperationEntry(path.clone()),
+                        &JsonDecodingOptions::default(),
                     ) {
                         Ok(input) => input,
                         Err(_) => {
@@ -2646,9 +2646,9 @@ async fn executer(
                 }
                 Err(_) => return (Err(invalid_params("action inconnue")), None),
             };
-            match c.coeur.executer_operation(&ident, None, entree).await {
+            match c.core.execute_operation(&ident, None, entry).await {
                 Ok(Some(out)) => {
-                    match encoder_operation_json(&out, &OptionsEncodageJson::default()) {
+                    match encoder_operation_json(&out, &JsonEncodingOptions::default()) {
                         Ok(result) => serde_json::from_str::<Value>(&result)
                             .map(|result| json!({"result":result}))
                             .map_err(|_| app("rpc.method.failed", "sortie d'action invalide")),
@@ -2656,53 +2656,53 @@ async fn executer(
                     }
                 }
                 Ok(None) => Ok(json!({"result":{}})),
-                Err(e) => Err(erreur_coeur(e)),
+                Err(e) => Err(core_error(e)),
             }
         }
-        _ => Err(methode_introuvable(r.methode.nom())),
+        _ => Err(missing_method(r.method.name())),
     };
     (result, None)
 }
-/// Verrou de session pour « compter les détenteurs du verrou `candidate` puis le poser ou le
-/// libérer » ; `None` si la session n'existe plus.
-async fn garde_verrou(
-    etat: &EtatJsonRpc,
+/// Session lock for "count the holders of lock `candidate`, then take or release it"; `None` if the
+/// session no longer exists.
+async fn guard_lock(
+    state: &JsonRpcState,
     cookie: &str,
 ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-    let verrou = etat
+    let lock = state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(cookie)
-        .map(|session| session.verrou.clone())?;
-    Some(verrou.lock_owned().await)
+        .map(|session| session.lock.clone())?;
+    Some(lock.lock_owned().await)
 }
 
-fn reponse_trop_grosse() -> ErreurJsonRpc {
+fn response_too_large() -> JsonRpcError {
     app(
         "rpc.request.too_big",
         "la réponse dépasse la taille maximale",
     )
 }
 
-/// `true` si les textes (noms et valeurs) du sous-arbre tiennent dans `restant` octets ; le
-/// parcours s'arrête dès que le total le dépasse. Le total est un minimum de la taille JSON.
-fn sous_arbre_tient_dans(racine: &nos_data::arbre::VueNoeud<'_>, restant: &mut usize) -> bool {
-    let mut pile = vec![racine.enfants()];
-    let mut utilise = racine.nom().len();
-    while let Some(mut niveau) = pile.pop() {
-        while let Some(noeud) = niveau.pop() {
-            utilise = utilise.saturating_add(noeud.nom().len());
-            if let Some(valeur) = noeud.valeur() {
-                utilise = utilise.saturating_add(valeur.canonique().len());
+/// `true` if the texts (names and values) of the subtree fit in `remaining` bytes; the
+/// traversal stops as soon as the total exceeds it. The total is a minimum of the JSON size.
+fn sub_tree_fits_in(root: &nos_data::tree::NodeView<'_>, remaining: &mut usize) -> bool {
+    let mut stack = vec![root.children()];
+    let mut used = root.name().len();
+    while let Some(mut level) = stack.pop() {
+        while let Some(node) = level.pop() {
+            used = used.saturating_add(node.name().len());
+            if let Some(value) = node.value() {
+                used = used.saturating_add(value.canonical_form().len());
             }
-            if utilise > *restant {
+            if used > *remaining {
                 return false;
             }
-            let enfants = noeud.enfants();
-            if !enfants.is_empty() {
-                pile.push(niveau);
-                pile.push(enfants);
+            let children = node.children();
+            if !children.is_empty() {
+                stack.push(level);
+                stack.push(children);
                 break;
             }
         }
@@ -2710,135 +2710,135 @@ fn sous_arbre_tient_dans(racine: &nos_data::arbre::VueNoeud<'_>, restant: &mut u
     true
 }
 
-fn app(t: &str, m: &str) -> ErreurJsonRpc {
-    ErreurJsonRpc::application(t, m)
+fn app(t: &str, m: &str) -> JsonRpcError {
+    JsonRpcError::application(t, m)
 }
 
-fn methode_introuvable(nom: &str) -> ErreurJsonRpc {
-    let mut e = ErreurJsonRpc::methode_inconnue(nom);
+fn missing_method(name: &str) -> JsonRpcError {
+    let mut e = JsonRpcError::unknown_method(name);
     e.type_ = "rpc.method.not_found".into();
     e
 }
 
-fn confirmation_autorisee(utilisateur: &str, auteur_commit: &str) -> bool {
-    utilisateur == auteur_commit
+fn confirmation_authorized(user: &str, author_commit: &str) -> bool {
+    user == author_commit
 }
 
-fn session_presente(etat: &EtatJsonRpc, cookie: &str) -> bool {
-    etat.sessions
+fn session_present(state: &JsonRpcState, cookie: &str) -> bool {
+    state.sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains_key(cookie)
 }
 
-fn transaction_presente(etat: &EtatJsonRpc, cookie: &str, th: u64, version: u64) -> bool {
-    etat.sessions
+fn transaction_present(state: &JsonRpcState, cookie: &str, th: u64, version: u64) -> bool {
+    state.sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(cookie)
         .and_then(|session| session.transactions.get(&th))
-        .is_some_and(|transaction| version_correspond(transaction.version, version))
+        .is_some_and(|transaction| version_matches(transaction.version, version))
 }
 
-fn version_correspond(actuelle: u64, attendue: u64) -> bool {
-    actuelle == attendue
+fn version_matches(present: u64, expected_value: u64) -> bool {
+    present == expected_value
 }
 
-fn transaction_lecture_seule(mode: &str) -> bool {
+fn transaction_read_only(mode: &str) -> bool {
     mode == "read"
 }
 
-fn reponse_depasse_limite(
+fn response_exceeded_limit(
     total: &mut usize,
-    separateur: usize,
-    taille: usize,
-    limite: usize,
+    separator: usize,
+    size: usize,
+    limit: usize,
 ) -> bool {
-    *total = total.saturating_add(separateur).saturating_add(taille);
-    *total > limite
+    *total = total.saturating_add(separator).saturating_add(size);
+    *total > limit
 }
 
-fn methode_de_lot_executable(est_login: bool, login_deja_vu: bool, limite_depassee: bool) -> bool {
-    !limite_depassee && !(est_login && login_deja_vu)
+fn executable_batch_method(is_login: bool, login_already_seen: bool, limit_exceeded: bool) -> bool {
+    !limit_exceeded && !(is_login && login_already_seen)
 }
 
 #[cfg(test)]
-fn session_enregistree(ids: &[u32], id: u32) -> bool {
+fn session_recorded(ids: &[u32], id: u32) -> bool {
     ids.contains(&id)
 }
 
-fn validation_doit_liberer_verrou(verrou_deja_detenu: bool) -> bool {
-    !verrou_deja_detenu
+fn validation_must_release_lock(lock_already_held: bool) -> bool {
+    !lock_already_held
 }
 
-fn modifier_arbre_rpc(
-    arbre: &mut ArbreDonnees,
-    methode: MethodeRpc,
-    chemin: &CheminDonnees,
-    chemin_texte: &str,
-    valeur: &Value,
-) -> Result<(), nos_data::erreurs::ErreurDonnees> {
-    match methode {
-        MethodeRpc::Create => arbre.creer(chemin).and_then(|changed| {
+fn modify_tree_rpc(
+    tree: &mut DataTree,
+    method: RpcMethod,
+    path: &DataPath,
+    text_path: &str,
+    value: &Value,
+) -> Result<(), nos_data::errors::DataError> {
+    match method {
+        RpcMethod::Create => tree.create(path).and_then(|changed| {
             if changed {
                 Ok(())
             } else {
-                Err(nos_data::erreurs::ErreurDonnees::ElementDuplique {
-                    chemin: chemin.clone(),
+                Err(nos_data::errors::DataError::DuplicatedItem {
+                    path: path.clone(),
                 })
             }
         }),
-        MethodeRpc::Delete => arbre.supprimer(chemin).and_then(|changed| {
+        RpcMethod::Delete => tree.delete(path).and_then(|changed| {
             if changed {
                 Ok(())
             } else {
-                Err(nos_data::erreurs::ErreurDonnees::CheminInconnu {
-                    chemin: chemin.clone(),
+                Err(nos_data::errors::DataError::UnknownPath {
+                    path: path.clone(),
                 })
             }
         }),
-        _ if valeur.is_null() => arbre.supprimer(chemin).map(|_| ()),
+        _ if value.is_null() => tree.delete(path).map(|_| ()),
         _ => {
-            if let Some(values) = valeur.as_array() {
+            if let Some(values) = value.as_array() {
                 for value in values {
                     let Some(text) = value.as_str() else {
-                        return Err(nos_data::erreurs::ErreurDonnees::ValeurInvalide {
-                            chemin: chemin.clone(),
-                            valeur: value.to_string(),
-                            raison: "valeur JSON".into(),
-                            etiquette_app: None,
+                        return Err(nos_data::errors::DataError::InvalidValue {
+                            path: path.clone(),
+                            value: value.to_string(),
+                            reason: "valeur JSON".into(),
+                            label_app: None,
                         });
                     };
                     let delimiter = if text.contains('\'') { '"' } else { '\'' };
                     if text.contains(delimiter) {
-                        return Err(nos_data::erreurs::ErreurDonnees::ValeurInvalide {
-                            chemin: chemin.clone(),
-                            valeur: value.to_string(),
-                            raison: "valeur de prédicat non représentable".into(),
-                            etiquette_app: None,
+                        return Err(nos_data::errors::DataError::InvalidValue {
+                            path: path.clone(),
+                            value: value.to_string(),
+                            reason: "valeur de prédicat non représentable".into(),
+                            label_app: None,
                         });
                     }
-                    let keyed = CheminDonnees::analyser(&format!(
-                        "{chemin_texte}[.={delimiter}{text}{delimiter}]"
+                    let keyed = DataPath::parse(&format!(
+                        "{text_path}[.={delimiter}{text}{delimiter}]"
                     ))
                     .map_err(|_| {
-                        nos_data::erreurs::ErreurDonnees::ValeurInvalide {
-                            chemin: chemin.clone(),
-                            valeur: value.to_string(),
-                            raison: "prédicat invalide".into(),
-                            etiquette_app: None,
+                        nos_data::errors::DataError::InvalidValue {
+                            path: path.clone(),
+                            value: value.to_string(),
+                            reason: "prédicat invalide".into(),
+                            label_app: None,
                         }
                     })?;
-                    arbre.definir_texte(&keyed, text)?;
+                    tree.define_text(&keyed, text)?;
                 }
                 Ok(())
             } else {
-                arbre.definir_texte(
-                    chemin,
-                    valeur
+                tree.define_text(
+                    path,
+                    value
                         .as_str()
                         .map(str::to_owned)
-                        .unwrap_or_else(|| valeur.to_string())
+                        .unwrap_or_else(|| value.to_string())
                         .as_str(),
                 )
             }
@@ -2846,104 +2846,104 @@ fn modifier_arbre_rpc(
     }
 }
 
-fn limite_transactions_atteinte(nombre: usize, maximum: usize) -> bool {
-    nombre >= maximum
+fn transactions_limit_reached(count: usize, maximum: usize) -> bool {
+    count >= maximum
 }
 
 fn query_limit(requested: Option<u64>) -> usize {
     requested.unwrap_or(10_000).clamp(1, 10_000) as usize
 }
 
-fn capacites_jsonrpc() -> Value {
+fn capabilities_jsonrpc() -> Value {
     json!({"confirmed_commit":true,"exclusive":true,"rollback":true})
 }
 
-async fn purger_sessions_expirees(contexte: &ContextePortes, etat: &EtatJsonRpc) {
+async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState) {
     let now = Instant::now();
     {
-        let mut last = etat
-            .derniere_purge
+        let mut last = state
+            .last_purge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if last.is_some_and(|instant| {
-            now.saturating_duration_since(instant) < INTERVALLE_PURGE_SESSIONS
+            now.saturating_duration_since(instant) < SESSION_PURGE_INTERVAL
         }) {
             return;
         }
         *last = Some(now);
     }
-    // Le registre est relu SOUS le verrou des sessions : un `login` qui a déjà inséré sa session ici
-    // l'a d'abord enregistrée dans le registre, donc il y figure. On ne retire que ce que le
-    // registre dit fermé, ou que l'inactivité dit expiré, et jamais une session dont un commit
-    // est en cours.
-    let retirees = {
-        let mut sessions = etat
+    // The registry is re-read UNDER the session lock: a `login` that has already inserted its session here
+    // has first registered it in the registry, so it is listed there. We only remove what the registry
+    // says is closed, or what inactivity says has expired, and never a session for which a commit is
+    // in progress.
+    let removed_items = {
+        let mut sessions = state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let enregistrees: std::collections::HashSet<u32> = contexte
+        let recorded_all: std::collections::HashSet<u32> = context
             .sessions
-            .lister()
+            .list_entries()
             .into_iter()
             .map(|session| session.id)
             .collect();
-        let a_retirer: Vec<String> = sessions
+        let to_remove: Vec<String> = sessions
             .iter()
             .filter(|(_, session)| {
-                let expiree = now.saturating_duration_since(session.dernier_acces)
-                    >= contexte.limites.inactivite_jsonrpc;
-                (expiree || !enregistrees.contains(&session.id))
+                let expired = now.saturating_duration_since(session.last_access)
+                    >= context.limits.inactivity_jsonrpc;
+                (expired || !recorded_all.contains(&session.id))
                     && !session
                         .transactions
                         .values()
-                        .any(|transaction| transaction.commit_en_cours)
+                        .any(|transaction| transaction.commit_in_progress)
             })
-            .map(|(token, _)| token.clone())
+            .map(|(token_bytes, _)| token_bytes.clone())
             .collect();
-        a_retirer
+        to_remove
             .into_iter()
-            .filter_map(|token| sessions.remove(&token))
+            .filter_map(|token_bytes| sessions.remove(&token_bytes))
             .collect::<Vec<_>>()
     };
-    for session in retirees {
-        contexte.sessions.fermer(session.id);
-        if contexte.coeur.session_terminee(session.id).await.is_err() {
+    for session in removed_items {
+        context.sessions.close(session.id);
+        if context.core.session_terminated(session.id).await.is_err() {
             tracing::warn!("échec de clôture de session JSON-RPC purgée");
         }
     }
 }
-fn invalid_params(m: &str) -> ErreurJsonRpc {
-    erreur_standard(-32602, "rpc.method.invalid_params", m)
+fn invalid_params(m: &str) -> JsonRpcError {
+    standard_error(-32602, "rpc.method.invalid_params", m)
 }
 
-fn transformer_plan_no_networking(plan: &mut crate::tls::PlanNord) {
-    plan.plan.etapes.clear();
-    let empreinte = empreinte_plan_jsonrpc(plan, true);
-    plan.plan.empreinte = empreinte;
-    plan.empreinte = empreinte;
+fn transform_plan_no_networking(plan: &mut crate::tls::NorthPlan) {
+    plan.plan.steps.clear();
+    let fingerprint = fingerprint_plan_jsonrpc(plan, true);
+    plan.plan.fingerprint = fingerprint;
+    plan.fingerprint = fingerprint;
 }
 
-fn empreinte_plan_jsonrpc(plan: &crate::tls::PlanNord, no_networking: bool) -> EmpreintePlan {
+fn fingerprint_plan_jsonrpc(plan: &crate::tls::NorthPlan, no_networking: bool) -> PlanFingerprint {
     let mut h = sha2::Sha256::new();
     h.update(b"nos-jsonrpc-plan-v1");
-    let mut equipements = plan.equipements.clone();
-    equipements.sort();
-    h.update((equipements.len() as u64).to_le_bytes());
-    for equipement in equipements {
-        ajouter_longueur_empreinte(&mut h, equipement.as_str().as_bytes());
-        ajouter_longueur_empreinte(&mut h, plan.plan.empreinte.octets());
+    let mut devices = plan.devices.clone();
+    devices.sort();
+    h.update((devices.len() as u64).to_le_bytes());
+    for device in devices {
+        add_fingerprint_length(&mut h, device.as_str().as_bytes());
+        add_fingerprint_length(&mut h, plan.plan.fingerprint.bytes());
     }
     h.update(plan.plan.version_base.0.to_le_bytes());
     h.update([u8::from(no_networking)]);
-    EmpreintePlan::depuis_octets(h.finalize().into())
+    PlanFingerprint::from_bytes(h.finalize().into())
 }
 
-fn ajouter_longueur_empreinte(h: &mut sha2::Sha256, octets: &[u8]) {
-    h.update((octets.len() as u32).to_le_bytes());
-    h.update(octets);
+fn add_fingerprint_length(h: &mut sha2::Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u32).to_le_bytes());
+    h.update(bytes);
 }
 
-fn est_content_type_json(content_type: &str) -> bool {
+fn is_json_content_type(content_type: &str) -> bool {
     content_type
         .split(';')
         .next()
@@ -2952,11 +2952,11 @@ fn est_content_type_json(content_type: &str) -> bool {
         .eq_ignore_ascii_case("application/json")
 }
 
-fn limite_modifications_atteinte(nombre: usize) -> bool {
-    nombre >= MODIFICATIONS_TRANSACTION_MAX
+fn modifications_limit_reached(count: usize) -> bool {
+    count >= MODIFICATIONS_TRANSACTION_MAX
 }
 
-fn analyser_options_commit(p: &Value) -> Result<(bool, bool, Option<u64>), ErreurJsonRpc> {
+fn parse_commit_options(p: &Value) -> Result<(bool, bool, Option<u64>), JsonRpcError> {
     let flags = match p.get("flags") {
         None => Vec::new(),
         Some(Value::Array(values)) if values.iter().all(Value::is_string) => values.clone(),
@@ -2981,17 +2981,17 @@ fn analyser_options_commit(p: &Value) -> Result<(bool, bool, Option<u64>), Erreu
         timeout,
     ))
 }
-fn horodatage() -> nos_store::moteur::Horodatage {
-    nos_store::moteur::Horodatage(
+fn timestamp() -> nos_store::engine::Timestamp {
+    nos_store::engine::Timestamp(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
     )
 }
-fn erreur_coeur(e: crate::erreurs::ErreurNord) -> ErreurJsonRpc {
-    if let crate::erreurs::ErreurNord::Protocole {
-        etiquette: crate::erreurs::EtiquetteErreur::LockDenied,
+fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
+    if let crate::errors::NorthError::Protocol {
+        label: crate::errors::ErrorLabel::LockDenied,
         info,
         ..
     } = &e
@@ -3009,11 +3009,11 @@ fn erreur_coeur(e: crate::erreurs::ErreurNord) -> ErreurJsonRpc {
     app("rpc.method.failed", "opération refusée")
 }
 
-fn erreur_validation(e: crate::erreurs::ErreurNord) -> ErreurJsonRpc {
-    if let crate::erreurs::ErreurNord::Transaction(txn) = &e
-        && let nos_txn::erreurs::ErreurTxn::ValidationRefusee(rapport) = txn.as_ref()
+fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
+    if let crate::errors::NorthError::Transaction(txn) = &e
+        && let nos_txn::errors::TxnError::ValidationDenied(report) = txn.as_ref()
     {
-        let errors=rapport.erreurs.iter().map(|x|json!({"paths":[x.chemin.to_string()],"message":"la donnée ne respecte pas une contrainte YANG","tag":x.etiquette_netconf()})).collect::<Vec<_>>();
+        let errors=report.errors.iter().map(|x|json!({"paths":[x.path.to_string()],"message":"la donnée ne respecte pas une contrainte YANG","tag":x.netconf_label()})).collect::<Vec<_>>();
         let mut rpc = app(
             "trans.validation_failed",
             "la configuration ne respecte pas le schéma",
@@ -3025,7 +3025,7 @@ fn erreur_validation(e: crate::erreurs::ErreurNord) -> ErreurJsonRpc {
     app("trans.validation_failed", "validation refusée")
 }
 
-fn th_param(p: &Value) -> Result<u64, ErreurJsonRpc> {
+fn th_param(p: &Value) -> Result<u64, JsonRpcError> {
     match p.get("th") {
         None => Err(param_error(
             "rpc.method.missing_params",
@@ -3042,46 +3042,46 @@ fn th_param(p: &Value) -> Result<u64, ErreurJsonRpc> {
     }
 }
 
-fn param_error(typ: &str, param: &str, msg: &str) -> ErreurJsonRpc {
+fn param_error(typ: &str, param: &str, msg: &str) -> JsonRpcError {
     let mut e = invalid_params(msg);
     e.type_ = typ.into();
     e.data = json!({"param":param});
     e
 }
 
-fn normaliser_chemin(path: &str, schema: &nos_yang::contexte::ContexteYang) -> String {
-    let mut sortie = String::with_capacity(path.len());
-    let mut reste = path;
-    while let Some(i) = reste.find('{') {
-        sortie.push_str(&reste[..i]);
-        let Some(fin) = reste[i + 1..].find('}') else {
-            sortie.push_str(&reste[i..]);
-            return sortie;
+fn normalize_path(path_text: &str, schema: &nos_yang::context::YangContext) -> String {
+    let mut output = String::with_capacity(path_text.len());
+    let mut remains = path_text;
+    while let Some(i) = remains.find('{') {
+        output.push_str(&remains[..i]);
+        let Some(end) = remains[i + 1..].find('}') else {
+            output.push_str(&remains[i..]);
+            return output;
         };
-        let cle = &reste[i + 1..i + 1 + fin];
-        let liste = schema_path_without_predicates(&sortie);
-        let nom_cle = schema.noeud(&liste).ok().and_then(|node| {
-            let mut keys = node
-                .enfants_donnees()
+        let key = &remains[i + 1..i + 1 + end];
+        let list = schema_path_without_predicates(&output);
+        let key_name = schema.node(&list).ok().and_then(|node| {
+            let mut all_keys = node
+                .children_data()
                 .into_iter()
-                .filter(|child| child.est_cle());
-            let key = keys.next()?.nom();
-            keys.next().is_none().then_some(key.to_owned())
+                .filter(|child| child.is_key());
+            let key = all_keys.next()?.name();
+            all_keys.next().is_none().then_some(key.to_owned())
         });
-        let Some(nom_cle) = nom_cle else {
-            sortie.push_str(&reste[i..i + fin + 2]);
-            reste = &reste[i + fin + 2..];
+        let Some(key_name) = key_name else {
+            output.push_str(&remains[i..i + end + 2]);
+            remains = &remains[i + end + 2..];
             continue;
         };
-        sortie.push('[');
-        sortie.push_str(&nom_cle);
-        sortie.push_str("='");
-        sortie.push_str(&cle.replace('\'', "\\'"));
-        sortie.push_str("']");
-        reste = &reste[i + 2 + fin..];
+        output.push('[');
+        output.push_str(&key_name);
+        output.push_str("='");
+        output.push_str(&key.replace('\'', "\\'"));
+        output.push_str("']");
+        remains = &remains[i + 2 + end..];
     }
-    sortie.push_str(reste);
-    sortie
+    output.push_str(remains);
+    output
 }
 
 fn trace_id(parent: &str) -> Option<String> {
@@ -3099,46 +3099,46 @@ fn trace_id(parent: &str) -> Option<String> {
     }
 }
 
-fn query_arbre(
-    arbre: &ArbreDonnees,
-    schema: &nos_yang::contexte::ContexteYang,
+fn query_tree(
+    tree: &DataTree,
+    schema: &nos_yang::context::YangContext,
     expression: &str,
     selection: Option<&Vec<Value>>,
     limit: usize,
     budget: &mut Budget,
-    ligne_max: usize,
+    line_max: usize,
 ) -> Result<(Vec<Value>, bool), ()> {
     let prefixes = schema
         .modules_ref()
         .iter()
-        .fold(nos_data::xpath::Prefixes::nouveau(), |prefixes, module| {
-            prefixes.avec(&module.prefixe, &module.nom)
+        .fold(nos_data::xpath::Prefixes::new(), |prefixes, module| {
+            prefixes.with(&module.path_prefix, &module.name)
         });
-    let limits = nos_data::xpath::LimitesXPath {
-        taille_ensemble: limit.saturating_add(1),
-        ..nos_data::xpath::LimitesXPath::default()
+    let limits = nos_data::xpath::XPathLimits {
+        set_size: limit.saturating_add(1),
+        ..nos_data::xpath::XPathLimits::default()
     };
-    let expr = nos_data::xpath::Expression::analyser_avec_limites(expression, &prefixes, &limits)
+    let expr = nos_data::xpath::Expression::parse_with_limits(expression, &prefixes, &limits)
         .map_err(|_| ())?;
-    let context = nos_data::xpath::ContexteXPath::nouveau(arbre, &CheminDonnees::racine())
-        .avec_limites(limits);
-    let paths = expr.evaluer_noeuds(&context).map_err(|_| ())?;
-    let (paths, mut truncated) = borner_lignes(paths, limit);
+    let context = nos_data::xpath::XPathContext::new(tree, &DataPath::root())
+        .with_limits(limits);
+    let paths = expr.evaluate_nodes(&context).map_err(|_| ())?;
+    let (paths, mut truncated) = cap_lines(paths, limit);
     let selected: Option<Vec<&str>> =
         selection.map(|values| values.iter().filter_map(Value::as_str).collect());
     let mut rows = Vec::with_capacity(paths.len().min(limit));
-    for path in paths {
-        let Some(node) = arbre.obtenir(&path) else {
+    for path_text in paths {
+        let Some(node) = tree.obtain(&path_text) else {
             continue;
         };
         let columns = selected.clone().unwrap_or_else(|| {
             schema
-                .noeud(&schema_path_without_predicates(&path.to_string()))
+                .node(&schema_path_without_predicates(&path_text.to_string()))
                 .map(|node| {
-                    node.enfants_donnees()
+                    node.children_data()
                         .into_iter()
-                        .filter(|child| child.est_cle())
-                        .map(|child| child.nom())
+                        .filter(|child| child.is_key())
+                        .map(|child| child.name())
                         .collect()
                 })
                 .unwrap_or_default()
@@ -3147,19 +3147,19 @@ fn query_arbre(
             columns
                 .iter()
                 .map(|name| {
-                    node.enfants()
+                    node.children()
                         .into_iter()
-                        .find(|child| child.nom() == *name)
-                        .and_then(|child| child.valeur().map(|value| json!(value.canonique())))
+                        .find(|child| child.name() == *name)
+                        .and_then(|child| child.value().map(|value| json!(value.canonical_form())))
                         .unwrap_or(Value::Null)
                 })
                 .collect(),
         );
-        if valeur_depasse_taille_message(&row, ligne_max) {
+        if value_exceeded_message_size(&row, line_max) {
             return Err(());
         }
-        // Le cumul est borné pendant la construction : on s'arrête à la première ligne de trop.
-        if !budget.ajouter(&row) {
+        // The total is bounded during construction: we stop at the first excess line.
+        if !budget.add(&row) {
             if rows.is_empty() {
                 return Err(());
             }
@@ -3171,95 +3171,95 @@ fn query_arbre(
     Ok((rows, truncated))
 }
 
-fn borner_lignes<T>(mut rows: Vec<T>, limit: usize) -> (Vec<T>, bool) {
+fn cap_lines<T>(mut rows: Vec<T>, limit: usize) -> (Vec<T>, bool) {
     let truncated = rows.len() > limit;
     rows.truncate(limit);
     (rows, truncated)
 }
 
-fn valeur_depasse_taille_message(value: &Value, maximum: usize) -> bool {
-    taille_json(value) > maximum
+fn value_exceeded_message_size(value: &Value, maximum: usize) -> bool {
+    json_size(value) > maximum
 }
 
-/// Budget d'une réponse JSON-RPC dont le résultat est construit ligne par ligne : plafond de
-/// réponse et de message, moins la taille de l'enveloppe (`gabarit` = résultat vide).
-fn budget_resultat(c: &ContextePortes, id: &IdJsonRpc, gabarit: &Value) -> Budget {
+/// Budget of a JSON-RPC response whose result is built line by line: response and message cap,
+/// minus the size of the envelope (`template` = empty result).
+fn budget_result(c: &ListenersContext, id: &IdJsonRpc, template: &Value) -> Budget {
     let maximum = c
-        .limites
-        .taille_message_max
-        .min(c.limites.taille_reponse_max);
-    Budget::nouveau(maximum, &json!({"jsonrpc":"2.0","id":id,"result":gabarit}))
+        .limits
+        .message_max_size
+        .min(c.limits.max_response_size);
+    Budget::new(maximum, &json!({"jsonrpc":"2.0","id":id,"result":template}))
 }
 
-fn schema_node_json(node: nos_yang::schema::NoeudSchema<'_>) -> Value {
-    let children = node.enfants_donnees();
+fn schema_node_json(node: nos_yang::schema::NodeSchema<'_>) -> Value {
+    let children = node.children_data();
     json!({
-        "name": node.nom(),
-        "type": node.type_feuille().map(nom_type_feuille),
-        "keys": children.iter().filter(|child| child.est_cle()).map(|child| child.nom()).collect::<Vec<_>>(),
-        "children": children.iter().map(|child| child.nom()).collect::<Vec<_>>(),
+        "name": node.name(),
+        "type": node.leaf_type().map(leaf_type_name),
+        "keys": children.iter().filter(|child| child.is_key()).map(|child| child.name()).collect::<Vec<_>>(),
+        "children": children.iter().map(|child| child.name()).collect::<Vec<_>>(),
     })
 }
 
-fn nom_type_feuille(ty: nos_yang::schema::TypeFeuille<'_>) -> String {
-    if let Some(name) = ty.nom_typedef() {
+fn leaf_type_name(ty: nos_yang::schema::LeafType<'_>) -> String {
+    if let Some(name) = ty.typedef_name() {
         return name;
     }
-    match ty.genre() {
-        nos_yang::schema::GenreType::Int8 => "int8".to_owned(),
-        nos_yang::schema::GenreType::Int16 => "int16".to_owned(),
-        nos_yang::schema::GenreType::Int32 => "int32".to_owned(),
-        nos_yang::schema::GenreType::Int64 => "int64".to_owned(),
-        nos_yang::schema::GenreType::Uint8 => "uint8".to_owned(),
-        nos_yang::schema::GenreType::Uint16 => "uint16".to_owned(),
-        nos_yang::schema::GenreType::Uint32 => "uint32".to_owned(),
-        nos_yang::schema::GenreType::Uint64 => "uint64".to_owned(),
-        nos_yang::schema::GenreType::Decimal64 { .. } => "decimal64".to_owned(),
-        nos_yang::schema::GenreType::Chaine => "string".to_owned(),
-        nos_yang::schema::GenreType::Booleen => "boolean".to_owned(),
-        nos_yang::schema::GenreType::Enumeration => "enumeration".to_owned(),
-        nos_yang::schema::GenreType::Bits => "bits".to_owned(),
-        nos_yang::schema::GenreType::Binaire => "binary".to_owned(),
-        nos_yang::schema::GenreType::Leafref => "leafref".to_owned(),
-        nos_yang::schema::GenreType::Identityref => "identityref".to_owned(),
-        nos_yang::schema::GenreType::Vide => "empty".to_owned(),
-        nos_yang::schema::GenreType::Union => "union".to_owned(),
-        nos_yang::schema::GenreType::InstanceIdentifier => "instance-identifier".to_owned(),
+    match ty.kind() {
+        nos_yang::schema::TypeKind::Int8 => "int8".to_owned(),
+        nos_yang::schema::TypeKind::Int16 => "int16".to_owned(),
+        nos_yang::schema::TypeKind::Int32 => "int32".to_owned(),
+        nos_yang::schema::TypeKind::Int64 => "int64".to_owned(),
+        nos_yang::schema::TypeKind::Uint8 => "uint8".to_owned(),
+        nos_yang::schema::TypeKind::Uint16 => "uint16".to_owned(),
+        nos_yang::schema::TypeKind::Uint32 => "uint32".to_owned(),
+        nos_yang::schema::TypeKind::Uint64 => "uint64".to_owned(),
+        nos_yang::schema::TypeKind::Decimal64 { .. } => "decimal64".to_owned(),
+        nos_yang::schema::TypeKind::Chain => "string".to_owned(),
+        nos_yang::schema::TypeKind::Boolean => "boolean".to_owned(),
+        nos_yang::schema::TypeKind::Enumeration => "enumeration".to_owned(),
+        nos_yang::schema::TypeKind::Bits => "bits".to_owned(),
+        nos_yang::schema::TypeKind::Binary => "binary".to_owned(),
+        nos_yang::schema::TypeKind::Leafref => "leafref".to_owned(),
+        nos_yang::schema::TypeKind::Identityref => "identityref".to_owned(),
+        nos_yang::schema::TypeKind::Empty => "empty".to_owned(),
+        nos_yang::schema::TypeKind::Union => "union".to_owned(),
+        nos_yang::schema::TypeKind::InstanceIdentifier => "instance-identifier".to_owned(),
     }
 }
 
-fn modification_cible_parts(
-    base: &ArbreDonnees,
-    courant: &ArbreDonnees,
-) -> Result<CibleModification, nos_data::erreurs::ErreurDonnees> {
-    let difference = diff(base, courant)?;
-    Ok(CibleModification::Edition(
-        difference.en_edition(Suppression::Delete),
+fn modification_target_parts(
+    base: &DataTree,
+    current: &DataTree,
+) -> Result<ModificationTarget, nos_data::errors::DataError> {
+    let difference = diff(base, current)?;
+    Ok(ModificationTarget::Edition(
+        difference.in_revision(Deletion::Delete),
     ))
 }
 
-fn est_entree_liste(prefixe: &CheminDonnees, candidate: &CheminDonnees) -> bool {
+fn is_list_entry(path_prefix: &DataPath, candidate: &DataPath) -> bool {
     let (Some(dernier_prefixe), Some(dernier_candidate)) =
-        (prefixe.etapes().last(), candidate.etapes().last())
+        (path_prefix.steps().last(), candidate.steps().last())
     else {
         return false;
     };
-    let avant = &prefixe.etapes()[..prefixe.profondeur() - 1];
-    let apres = &candidate.etapes()[..candidate.profondeur() - 1];
-    avant == apres
+    let prior = &path_prefix.steps()[..path_prefix.depth() - 1];
+    let after = &candidate.steps()[..candidate.depth() - 1];
+    prior == after
         && dernier_prefixe.module == dernier_candidate.module
-        && dernier_prefixe.nom == dernier_candidate.nom
-        && dernier_candidate.predicat != nos_data::chemin::Predicat::Aucun
+        && dernier_prefixe.name == dernier_candidate.name
+        && dernier_candidate.predicate != nos_data::path::Predicate::NoneValue
 }
 
-fn schema_path_without_predicates(path: &str) -> String {
-    let mut result = String::with_capacity(path.len());
+fn schema_path_without_predicates(path_text: &str) -> String {
+    let mut result = String::with_capacity(path_text.len());
     let mut in_predicate = false;
-    for ch in path.chars() {
-        match ch {
+    for cur_path in path_text.chars() {
+        match cur_path {
             '[' => in_predicate = true,
             ']' => in_predicate = false,
-            _ if !in_predicate => result.push(ch),
+            _ if !in_predicate => result.push(cur_path),
             _ => {}
         }
     }
@@ -3269,30 +3269,30 @@ fn schema_path_without_predicates(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODIFICATIONS_TRANSACTION_MAX, MethodeRpc, REQUETES_OUVERTES_MAX, RequeteHttp,
-        analyser_options_commit, analyser_requetes, analyser_requetes_avec_lot, borner_lignes,
-        capacites_jsonrpc, confirmation_autorisee, est_content_type_json, est_entree_liste,
-        limite_modifications_atteinte, limite_transactions_atteinte, methode_de_lot_executable,
-        methode_introuvable, query_limit, reponse_depasse_limite, schema_path_without_predicates,
-        session_enregistree, trace_id, transaction_lecture_seule, valeur_depasse_taille_message,
-        validation_doit_liberer_verrou, version_correspond,
+        MODIFICATIONS_TRANSACTION_MAX, RpcMethod, OPEN_REQUESTS_MAX, HttpRequest,
+        parse_commit_options, parse_requests, parse_requests_with_batch, cap_lines,
+        capabilities_jsonrpc, confirmation_authorized, is_json_content_type, is_list_entry,
+        modifications_limit_reached, transactions_limit_reached, executable_batch_method,
+        missing_method, query_limit, response_exceeded_limit, schema_path_without_predicates,
+        session_recorded, trace_id, transaction_read_only, value_exceeded_message_size,
+        validation_must_release_lock, version_matches,
     };
     use serde_json::json;
 
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn lot_est_analyse_une_fois_et_refuse_avant_traitement() {
-        let (lectures, lot) =
-            analyser_requetes_avec_lot(br#"[{"jsonrpc":"2.0","id":1,"method":"logout"}]"#)
+    fn batch_is_parsed_once_and_refused_before_processing() {
+        let (reads, batch) =
+            parse_requests_with_batch(br#"[{"jsonrpc":"2.0","id":1,"method":"logout"}]"#)
                 .expect("JSON valide");
-        assert!(lot);
-        assert_eq!(lectures.len(), 1);
+        assert!(batch);
+        assert_eq!(reads.len(), 1);
         let too_many = format!(
             "[{}]",
             vec![r#"{"jsonrpc":"2.0","id":1,"method":"logout"}"#; 129].join(",")
         );
         assert_eq!(
-            analyser_requetes(too_many.as_bytes())
+            parse_requests(too_many.as_bytes())
                 .err()
                 .map(|e| e.type_),
             Some("rpc.request.too_big".into())
@@ -3301,70 +3301,70 @@ mod tests {
 
     // exigence: BRIEF-SIG-1
     #[test]
-    fn empreinte_de_plan_est_un_type_comparable() {
-        let a = nos_txn::plan::EmpreintePlan::depuis_octets([1; 32]);
-        let b = nos_txn::plan::EmpreintePlan::depuis_octets([1; 32]);
+    fn fingerprint_plan_is_comparable_type() {
+        let a = nos_txn::plan::PlanFingerprint::from_bytes([1; 32]);
+        let b = nos_txn::plan::PlanFingerprint::from_bytes([1; 32]);
         assert_eq!(a, b);
-        assert_ne!(a, nos_txn::plan::EmpreintePlan::depuis_octets([2; 32]));
+        assert_ne!(a, nos_txn::plan::PlanFingerprint::from_bytes([2; 32]));
     }
 
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn methode_refusee_a_le_code_jsonrpc_not_found() {
-        let error = methode_introuvable("méthode-test");
+    fn method_refused_with_jsonrpc_not_found_code() {
+        let error = missing_method("méthode-test");
         assert_eq!(error.code, -32601);
         assert_eq!(error.type_, "rpc.method.not_found");
     }
 
     // exigence: NSO-NB-JSONRPC-02
     #[test]
-    fn content_type_accepte_uniquement_le_type_json_exact() {
-        assert!(est_content_type_json("Application/JSON; charset=utf-8"));
-        assert!(!est_content_type_json("application/jsonp"));
-        assert!(!est_content_type_json("text/application/json"));
+    fn content_type_accepts_only_exact_json_type() {
+        assert!(is_json_content_type("Application/JSON; charset=utf-8"));
+        assert!(!is_json_content_type("application/jsonp"));
+        assert!(!is_json_content_type("text/application/json"));
     }
 
     // exigence: NSO-NB-JSONRPC-23
     #[test]
-    fn cookies_sessionid_multiples_sont_detectables() {
-        let request = RequeteHttp {
-            methode: "POST".into(),
-            chemin: "/jsonrpc".into(),
-            en_tetes: vec![("Cookie".into(), "sessionid=a; sessionid=b".into())],
-            corps: Vec::new(),
-            adresse: std::net::IpAddr::from([127, 0, 0, 1]),
+    fn cookies_sessionid_multiple_are_detectable() {
+        let request = HttpRequest {
+            method: "POST".into(),
+            path: "/jsonrpc".into(),
+            in_headers: vec![("Cookie".into(), "sessionid=a; sessionid=b".into())],
+            body: Vec::new(),
+            address: std::net::IpAddr::from([127, 0, 0, 1]),
         };
         assert_eq!(request.cookies("sessionid"), vec!["a", "b"]);
     }
 
     // exigence: NSO-NB-JSONRPC-12
     #[test]
-    fn les_options_de_commit_refusent_les_types_invalides() {
-        assert!(analyser_options_commit(&serde_json::json!({"flags":"dry-run=xml"})).is_err());
-        assert!(analyser_options_commit(&serde_json::json!({"timeout":0})).is_err());
+    fn commit_options_refuse_invalid_types() {
+        assert!(parse_commit_options(&serde_json::json!({"flags":"dry-run=xml"})).is_err());
+        assert!(parse_commit_options(&serde_json::json!({"timeout":0})).is_err());
         assert_eq!(
-            analyser_options_commit(&serde_json::json!({"flags":["dry-run=xml"],"timeout":4})),
+            parse_commit_options(&serde_json::json!({"flags":["dry-run=xml"],"timeout":4})),
             Ok((true, false, Some(4)))
         );
     }
 
     // exigence: NSO-NB-JSONRPC-14
     #[test]
-    fn une_entree_de_liste_est_reconnue_sans_rendre_les_chemins_en_texte() {
+    fn list_entry_is_recognized_without_rendering_paths_as_text() {
         let prefix =
-            nos_data::chemin::CheminDonnees::analyser("/m:top/item").expect("chemin valide");
-        let row = nos_data::chemin::CheminDonnees::analyser("/m:top/item[id='a']")
+            nos_data::path::DataPath::parse("/m:top/item").expect("chemin valide");
+        let row = nos_data::path::DataPath::parse("/m:top/item[id='a']")
             .expect("chemin valide");
-        assert!(est_entree_liste(&prefix, &row));
-        assert!(!est_entree_liste(
+        assert!(is_list_entry(&prefix, &row));
+        assert!(!is_list_entry(
             &prefix,
-            &nos_data::chemin::CheminDonnees::analyser("/m:top/item/id").expect("chemin valide")
+            &nos_data::path::DataPath::parse("/m:top/item/id").expect("chemin valide")
         ));
     }
 
     // exigence: NSO-NB-JSONRPC-18
     #[test]
-    fn les_predicats_sont_retires_des_chemins_de_schema() {
+    fn predicates_removed_from_schema_paths() {
         assert_eq!(
             schema_path_without_predicates("/m:top/item[id='a']/ping"),
             "/m:top/item/ping"
@@ -3373,24 +3373,24 @@ mod tests {
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn bornes_de_requetes_et_modifications_sont_actives() {
-        assert_eq!(REQUETES_OUVERTES_MAX, 16);
-        assert!(!limite_modifications_atteinte(0));
-        assert!(limite_modifications_atteinte(MODIFICATIONS_TRANSACTION_MAX));
+    fn bounds_of_requests_and_modifications_are_active() {
+        assert_eq!(OPEN_REQUESTS_MAX, 16);
+        assert!(!modifications_limit_reached(0));
+        assert!(modifications_limit_reached(MODIFICATIONS_TRANSACTION_MAX));
     }
 
     // exigence: NSO-NB-JSONRPC-13
     #[test]
-    fn confirmation_et_annulation_sont_reservees_auteur_commit() {
-        assert!(confirmation_autorisee("alice", "alice"));
-        assert!(!confirmation_autorisee("bob", "alice"));
+    fn confirmation_and_cancel_are_reserved_for_commit_author() {
+        assert!(confirmation_authorized("alice", "alice"));
+        assert!(!confirmation_authorized("bob", "alice"));
     }
 
     #[test]
-    fn lecture_requete_simple_et_methode_inconnue() {
-        let parsed = analyser_requetes(br#"{"jsonrpc":"2.0","id":3,"method":"logout"}"#);
+    fn reading_simple_request_and_unknown_method() {
+        let parsed = parse_requests(br#"{"jsonrpc":"2.0","id":3,"method":"logout"}"#);
         assert!(parsed.is_ok());
-        let unknown = analyser_requetes(br#"{"jsonrpc":"2.0","id":4,"method":"absente"}"#);
+        let unknown = parse_requests(br#"{"jsonrpc":"2.0","id":4,"method":"absente"}"#);
         assert_eq!(
             unknown
                 .ok()
@@ -3402,8 +3402,8 @@ mod tests {
     }
 
     #[test]
-    fn limites_et_lecteurs_purs_refusent_les_formes_hors_domaine() {
-        assert!(analyser_requetes(&vec![b' '; 16 * 1024 * 1024 + 1]).is_err());
+    fn limits_and_pure_readers_refuse_forms_outside_domain() {
+        assert!(parse_requests(&vec![b' '; 16 * 1024 * 1024 + 1]).is_err());
         assert!(schema_path_without_predicates("/ex:top/item[id='edge']/mtu").contains("item/mtu"));
         assert_eq!(
             trace_id("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
@@ -3414,54 +3414,54 @@ mod tests {
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn lot_arrete_au_depassement_cumule() {
+    fn batch_stopped_at_cumulated_excess() {
         let mut total = 2;
-        assert!(!reponse_depasse_limite(&mut total, 1, 10, 20));
-        assert!(reponse_depasse_limite(&mut total, 1, 10, 20));
+        assert!(!response_exceeded_limit(&mut total, 1, 10, 20));
+        assert!(response_exceeded_limit(&mut total, 1, 10, 20));
         assert_eq!(total, 24);
-        assert!(!methode_de_lot_executable(false, false, true));
-        assert!(!methode_de_lot_executable(true, true, false));
-        assert!(methode_de_lot_executable(true, false, false));
+        assert!(!executable_batch_method(false, false, true));
+        assert!(!executable_batch_method(true, true, false));
+        assert!(executable_batch_method(true, false, false));
     }
 
     // exigence: NSO-NB-JSONRPC-23
     #[test]
-    fn purge_verifie_le_numero_exact_de_session() {
-        assert!(session_enregistree(&[4, 9], 9));
-        assert!(!session_enregistree(&[4, 9], 11));
+    fn purge_verified_exact_session_number() {
+        assert!(session_recorded(&[4, 9], 9));
+        assert!(!session_recorded(&[4, 9], 11));
     }
 
     // exigence: NSO-NB-JSONRPC-10
     #[test]
-    fn snapshot_de_validation_refuse_une_version_modifiee() {
-        assert!(version_correspond(7, 7));
-        assert!(!version_correspond(8, 7));
+    fn commit_snapshot_rejects_modified_version() {
+        assert!(version_matches(7, 7));
+        assert!(!version_matches(8, 7));
     }
 
     // exigence: NSO-NB-JSONRPC-10
     #[test]
-    fn echec_validation_ne_relache_que_son_verrou() {
-        assert!(!validation_doit_liberer_verrou(true));
-        assert!(validation_doit_liberer_verrou(false));
+    fn validation_failure_releases_only_its_lock() {
+        assert!(!validation_must_release_lock(true));
+        assert!(validation_must_release_lock(false));
     }
 
     // exigence: NSO-NB-JSONRPC-06
     #[test]
-    fn limite_transactions_est_verifiee_a_la_frontiere() {
-        assert!(!limite_transactions_atteinte(15, 16));
-        assert!(limite_transactions_atteinte(16, 16));
+    fn transactions_limit_is_verified_at_boundary() {
+        assert!(!transactions_limit_reached(15, 16));
+        assert!(transactions_limit_reached(16, 16));
     }
 
     // exigence: NSO-NB-JSONRPC-06
     #[test]
-    fn validate_et_commit_sont_refuses_en_lecture() {
-        assert!(transaction_lecture_seule("read"));
-        assert!(!transaction_lecture_seule("read_write"));
+    fn validate_and_commit_refused_in_read() {
+        assert!(transaction_read_only("read"));
+        assert!(!transaction_read_only("read_write"));
     }
 
     // exigence: BRIEF-TEST-7
     #[test]
-    fn snapshot_arc_partage_le_grand_arbre() {
+    fn snapshot_arc_shared_big_tree() {
         let tree = std::sync::Arc::new(vec![1, 2, 3]);
         let snapshot = tree.clone();
         assert!(std::sync::Arc::ptr_eq(&tree, &snapshot));
@@ -3469,19 +3469,19 @@ mod tests {
 
     // exigence: NSO-NB-JSONRPC-15
     #[test]
-    fn query_borne_nombre_de_lignes_et_taille_de_valeur() {
+    fn query_bound_line_count_and_value_size() {
         assert_eq!(query_limit(None), 10_000);
         assert_eq!(query_limit(Some(u64::MAX)), 10_000);
-        let (rows, truncated) = borner_lignes(vec![1, 2, 3], 2);
+        let (rows, truncated) = cap_lines(vec![1, 2, 3], 2);
         assert_eq!(rows, vec![1, 2]);
         assert!(truncated);
-        assert!(valeur_depasse_taille_message(&json!("abcdef"), 3));
-        assert!(!valeur_depasse_taille_message(&json!("a"), 3));
+        assert!(value_exceeded_message_size(&json!("abcdef"), 3));
+        assert!(!value_exceeded_message_size(&json!("a"), 3));
     }
 
     // exigence: NSO-NB-JSONRPC-18
     #[test]
-    fn chemins_schema_suppriment_les_predicats_sans_recrire_le_module() {
+    fn schema_paths_delete_predicates_without_rewriting_module() {
         assert_eq!(
             schema_path_without_predicates("/m:top/list[k='x']/leaf"),
             "/m:top/list/leaf"
@@ -3490,56 +3490,56 @@ mod tests {
 
     // exigence: NSO-NB-JSONRPC-16
     #[test]
-    fn comet_j4_est_un_canal_sans_evenement() {
+    fn comet_j4_is_channel_without_event() {
         assert_eq!(json!({}), json!({}));
-        assert_eq!(MethodeRpc::depuis_nom("comet"), Some(MethodeRpc::Comet));
+        assert_eq!(RpcMethod::from_name("comet"), Some(RpcMethod::Comet));
     }
 
     // exigence: NSO-NB-JSONRPC-17
     #[test]
-    fn capacites_refletent_les_methodes_reellement_disponibles() {
-        let capabilities = capacites_jsonrpc();
+    fn capabilities_reflect_really_available_methods() {
+        let capabilities = capabilities_jsonrpc();
         assert_eq!(capabilities["confirmed_commit"], true);
         assert_eq!(capabilities["exclusive"], true);
         assert_eq!(capabilities["rollback"], true);
     }
 }
 
-/// Tests de comportement : chacun passe par la vraie requête HTTP JSON-RPC (`traiter`) avec un
-/// cœur factice en mémoire (copié et réduit du banc de `tests/jsonrpc.rs`).
+/// Behavior tests: each one goes through the real JSON-RPC HTTP request (`process`) with an
+/// in-memory fake core (copied and reduced from the `tests/jsonrpc.rs` testbed).
 #[cfg(test)]
-mod comportement {
+mod behavior {
     use std::collections::{HashMap, HashSet};
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use nos_data::arbre::{ArbreDonnees, IdDatastore};
-    use nos_data::chemin::CheminDonnees;
-    use nos_data::codec_json::ArbreOperation;
-    use nos_data::defauts::ModeDefauts;
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_data::path::DataPath;
+    use nos_data::codec_json::OperationTree;
+    use nos_data::defaults::DefaultMode;
     use nos_data::diff::diff;
-    use nos_data::fusion::{Edition, OperationParDefaut, appliquer_edition};
-    use nos_data::valeur::Valeur;
-    use nos_data::validation::{OptionsValidationComplete, valider_complet};
-    use nos_store::moteur::{Horodatage, IdEquipement, NumeroCommit};
-    use nos_txn::erreurs::ErreurTxn;
-    use nos_txn::plan::{CibleModification, EmpreintePlan, EtapePlan, Plan};
-    use nos_txn::suivi::IdTransaction;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_data::merge::{Edition, DefaultOperation, apply_edition};
+    use nos_data::value::DataValue;
+    use nos_data::validation::{OptionsValidationComplete, validate_complete};
+    use nos_store::engine::{Timestamp, DeviceId, CommitNumber};
+    use nos_txn::errors::TxnError;
+    use nos_txn::plan::{ModificationTarget, PlanFingerprint, PlanStep, Plan};
+    use nos_txn::tracked::IdTransaction;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
-    use crate::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-    use crate::jsonrpc::{EtatJsonRpc, ReponseHttp, RequeteHttp, traiter};
+    use crate::errors::{NorthError, ErrorLabel, ErrorType};
+    use crate::jsonrpc::{JsonRpcState, HttpResponse, HttpRequest, process};
     use crate::tls::{
-        ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        AccessAction, Authenticator, NorthboundTarget, Core, ListenersContext, Datastore,
+        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
+        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
     };
 
-    const MODELE: &str = r#"
+    const MODEL: &str = r#"
 module ex {
   yang-version 1.1;
   namespace "urn:nos:test:ex-courses";
@@ -3562,567 +3562,567 @@ module ex {
 }
 "#;
 
-    fn chemin(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).expect("chemin de test valide")
+    fn path(text: &str) -> DataPath {
+        DataPath::parse(text).expect("chemin de test valide")
     }
 
-    /// Texte de la note de l'entrée `i<n>` : 100 caractères, distincts d'une entrée à l'autre.
+    /// Text of the note of entry `i<n>`: 100 characters, distinct from one entry to another.
     fn note(n: usize) -> String {
         format!("i{n}{}", "x".repeat(97))
     }
 
-    fn arbre_initial(schema: &Arc<ContexteYang>) -> ArbreDonnees {
-        let mut a = ArbreDonnees::nouveau(schema.clone());
-        a.definir_texte(&chemin("/ex:top/name"), "alpha")
+    fn tree_initial(schema: &Arc<YangContext>) -> DataTree {
+        let mut a = DataTree::new(schema.clone());
+        a.define_text(&path("/ex:top/name"), "alpha")
             .expect("name");
-        a.definir_texte(&chemin("/ex:top/floor"), "10")
+        a.define_text(&path("/ex:top/floor"), "10")
             .expect("floor");
         for n in 1..=4 {
-            let entree = format!("/ex:top/item[id='i{n}']");
-            a.creer(&chemin(&entree)).expect("entrée");
-            a.definir_texte(&chemin(&format!("{entree}/note")), &note(n))
+            let entry = format!("/ex:top/item[id='i{n}']");
+            a.create(&path(&entry)).expect("entrée");
+            a.define_text(&path(&format!("{entry}/note")), &note(n))
                 .expect("note");
         }
         a
     }
 
-    fn texte_de(arbre: &ArbreDonnees, chemin_texte: &str) -> Option<String> {
-        arbre
-            .obtenir(&chemin(chemin_texte))?
-            .valeur()
-            .map(Valeur::canonique)
+    fn text_of(tree: &DataTree, text_path: &str) -> Option<String> {
+        tree
+            .obtain(&path(text_path))?
+            .value()
+            .map(DataValue::canonical_form)
     }
 
-    fn empreinte_arbre(arbre: &ArbreDonnees) -> EmpreintePlan {
-        let mut texte = String::new();
-        for (c, v) in arbre.parcourir() {
-            texte.push_str(&format!("{c}={:?};", v.valeur().map(Valeur::canonique)));
+    fn fingerprint_tree(tree: &DataTree) -> PlanFingerprint {
+        let mut text = String::new();
+        for (c, v) in tree.browse() {
+            text.push_str(&format!("{c}={:?};", v.value().map(DataValue::canonical_form)));
         }
-        let condense = Sha256::digest(texte.as_bytes());
-        let mut octets = [0u8; 32];
-        octets.copy_from_slice(&condense);
-        EmpreintePlan::depuis_octets(octets)
+        let condense = Sha256::digest(text.as_bytes());
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&condense);
+        PlanFingerprint::from_bytes(bytes)
     }
 
-    struct EtatCoeur {
-        running: ArbreDonnees,
+    struct CoreState {
+        running: DataTree,
         version: u64,
-        verrous: HashMap<Datastore, VerrouNord>,
-        appels: Vec<&'static str>,
-        fins_de_session: Vec<u32>,
+        locks: HashMap<Datastore, NorthboundLock>,
+        calls: Vec<&'static str>,
+        session_ends: Vec<u32>,
     }
 
-    /// Cœur en mémoire. `appliquer_plan` peut être suspendu par le test ; `poser_verrou` cède la
-    /// main une fois, pour que deux requêtes d'une même session s'entrelacent.
-    struct CoeurTest {
-        schema: Arc<ContexteYang>,
-        etat: Mutex<EtatCoeur>,
-        bloquer_apply: AtomicBool,
-        apply_commence: tokio::sync::Notify,
-        apply_libere: tokio::sync::Notify,
+    /// In-memory core. `apply_plan` can be suspended by the test; `set_lock` yields once, so that
+    /// two requests of the same session interleave.
+    struct TestCore {
+        schema: Arc<YangContext>,
+        state: Mutex<CoreState>,
+        block_apply: AtomicBool,
+        apply_start: tokio::sync::Notify,
+        apply_released: tokio::sync::Notify,
     }
 
-    fn erreur_protocole(etiquette: EtiquetteErreur, message: &str) -> ErreurNord {
-        ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette,
-            chemin: None,
+    fn protocol_error(label: ErrorLabel, message: &str) -> NorthError {
+        NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label,
+            path: None,
             message: message.to_owned(),
             app_tag: None,
             info: Vec::new(),
         }
     }
 
-    impl CoeurTest {
-        fn nouveau() -> CoeurTest {
-            let constructeur = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(MODELE, FormatSource::Yang)
+    impl TestCore {
+        fn new() -> TestCore {
+            let builder = ContextBuilder::new()
+                .add_module_text(MODEL, FormatSource::Yang)
                 .expect("le module ex se lit");
-            let schema = Arc::new(constructeur.compiler().expect("le module ex se compile"));
-            let running = arbre_initial(&schema);
-            CoeurTest {
+            let schema = Arc::new(builder.compile().expect("le module ex se compile"));
+            let running = tree_initial(&schema);
+            TestCore {
                 schema,
-                etat: Mutex::new(EtatCoeur {
+                state: Mutex::new(CoreState {
                     running,
                     version: 1,
-                    verrous: HashMap::new(),
-                    appels: Vec::new(),
-                    fins_de_session: Vec::new(),
+                    locks: HashMap::new(),
+                    calls: Vec::new(),
+                    session_ends: Vec::new(),
                 }),
-                bloquer_apply: AtomicBool::new(false),
-                apply_commence: tokio::sync::Notify::new(),
-                apply_libere: tokio::sync::Notify::new(),
+                block_apply: AtomicBool::new(false),
+                apply_start: tokio::sync::Notify::new(),
+                apply_released: tokio::sync::Notify::new(),
             }
         }
 
-        fn etat(&self) -> MutexGuard<'_, EtatCoeur> {
-            self.etat.lock().expect("verrou du cœur de test")
+        fn state(&self) -> MutexGuard<'_, CoreState> {
+            self.state.lock().expect("verrou du cœur de test")
         }
 
-        fn texte_running(&self, chemin_texte: &str) -> Option<String> {
-            texte_de(&self.etat().running, chemin_texte)
+        fn running_text(&self, text_path: &str) -> Option<String> {
+            text_of(&self.state().running, text_path)
         }
 
-        fn valeurs_tag(&self) -> Vec<String> {
-            let e = self.etat();
-            match e.running.obtenir(&chemin("/ex:top")) {
+        fn tag_values(&self) -> Vec<String> {
+            let e = self.state();
+            match e.running.obtain(&path("/ex:top")) {
                 Some(top) => top
-                    .enfants()
+                    .children()
                     .iter()
-                    .filter(|n| n.nom() == "tag")
-                    .filter_map(|n| n.valeur().map(Valeur::canonique))
+                    .filter(|n| n.name() == "tag")
+                    .filter_map(|n| n.value().map(DataValue::canonical_form))
                     .collect(),
                 None => Vec::new(),
             }
         }
 
-        fn nombre_appels(&self, nom: &str) -> usize {
-            self.etat().appels.iter().filter(|a| **a == nom).count()
+        fn call_count(&self, name: &str) -> usize {
+            self.state().calls.iter().filter(|a| **a == name).count()
         }
 
-        fn tenant_candidate(&self) -> Option<u32> {
-            self.etat()
-                .verrous
+        fn holding_candidate(&self) -> Option<u32> {
+            self.state()
+                .locks
                 .get(&Datastore::Candidate)
                 .map(|v| v.session)
         }
     }
 
-    impl Coeur for CoeurTest {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for TestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             self.schema.clone()
         }
 
-        fn schema_equipement(&self, _id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
+        fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             Box::pin(std::future::ready(Ok(self.schema.clone())))
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
             Box::pin(std::future::ready(Ok(Vec::new())))
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _datastore: Datastore,
-            _cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let copie = self.etat().running.clone();
-            Box::pin(std::future::ready(Ok(Some(copie))))
+            _target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let copy = self.state().running.clone();
+            Box::pin(std::future::ready(Ok(Some(copy))))
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            _cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+            _identity: &Identity,
+            _target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
             Box::pin(std::future::ready(Ok(None)))
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            _identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
+            _identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
             let (base, version) = {
-                let mut e = self.etat();
-                e.appels.push("preparer_plan");
+                let mut e = self.state();
+                e.calls.push("preparer_plan");
                 (e.running.clone(), e.version)
             };
-            let mut voulue = base.clone();
+            let mut desired = base.clone();
             for m in modifications {
-                match m.cible {
-                    CibleModification::Voulue(b) => voulue = b,
-                    CibleModification::Edition(ed) => {
+                match m.target {
+                    ModificationTarget::Wanted(b) => desired = b,
+                    ModificationTarget::Edition(ed) => {
                         if let Err(err) =
-                            appliquer_edition(&mut voulue, &ed, OperationParDefaut::Fusion)
+                            apply_edition(&mut desired, &ed, DefaultOperation::Merge)
                         {
-                            return Box::pin(std::future::ready(Err(ErreurNord::Donnees(
+                            return Box::pin(std::future::ready(Err(NorthError::Data(
                                 Box::new(err),
                             ))));
                         }
                     }
                 }
             }
-            let resultat = valider_complet(&voulue, &OptionsValidationComplete::default())
-                .map_err(|r| ErreurNord::Transaction(Box::new(ErreurTxn::ValidationRefusee(r))))
-                .and_then(|()| self.construire_plan(&base, voulue, version));
-            Box::pin(std::future::ready(resultat))
+            let outcome = validate_complete(&desired, &OptionsValidationComplete::default())
+                .map_err(|r| NorthError::Transaction(Box::new(TxnError::ValidationDenied(r))))
+                .and_then(|()| self.build_plan(&base, desired, version));
+            Box::pin(std::future::ready(outcome))
         }
 
-        fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
+        fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
             let (base, version) = {
-                let e = self.etat();
+                let e = self.state();
                 (e.running.clone(), e.version)
             };
-            Box::pin(std::future::ready(self.construire_plan(
+            Box::pin(std::future::ready(self.build_plan(
                 &base,
                 base.clone(),
                 version,
             )))
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            _identite: &Identite,
-            plan: &PlanNord,
-            _options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            let voulue = plan.plan.voulue.clone();
+            _identity: &Identity,
+            plan: &NorthPlan,
+            _options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            let desired = plan.plan.desired.clone();
             let id = plan.plan.id;
             Box::pin(async move {
-                self.apply_commence.notify_one();
-                if self.bloquer_apply.load(Ordering::SeqCst) {
-                    self.apply_libere.notified().await;
+                self.apply_start.notify_one();
+                if self.block_apply.load(Ordering::SeqCst) {
+                    self.apply_released.notified().await;
                 }
-                let mut e = self.etat();
-                e.appels.push("appliquer_plan");
-                e.running = voulue;
+                let mut e = self.state();
+                e.calls.push("appliquer_plan");
+                e.running = desired;
                 e.version += 1;
-                Ok(ResultatCommitNord {
+                Ok(NorthboundCommitResult {
                     transaction: id,
-                    version: Some(NumeroCommit(e.version)),
-                    plan_texte: None,
+                    version: Some(CommitNumber(e.version)),
+                    plan_text: None,
                 })
             })
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+        fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
+        fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn poser_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let identite = identite.clone();
+        fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let identity = identity.clone();
             Box::pin(async move {
                 tokio::task::yield_now().await;
-                let mut e = self.etat();
-                e.appels.push("poser_verrou");
-                let Some(session) = identite.session else {
-                    return Err(erreur_protocole(
-                        EtiquetteErreur::OperationFailed,
+                let mut e = self.state();
+                e.calls.push("poser_verrou");
+                let Some(session) = identity.session else {
+                    return Err(protocol_error(
+                        ErrorLabel::OperationFailed,
                         "session exigée",
                     ));
                 };
-                if e.verrous
+                if e.locks
                     .get(&datastore)
                     .is_some_and(|v| v.session != session)
                 {
-                    return Err(erreur_protocole(
-                        EtiquetteErreur::LockDenied,
+                    return Err(protocol_error(
+                        ErrorLabel::LockDenied,
                         "verrou tenu par une autre session",
                     ));
                 }
-                e.verrous.insert(
+                e.locks.insert(
                     datastore,
-                    VerrouNord {
+                    NorthboundLock {
                         datastore,
                         session,
-                        utilisateur: identite.nom.clone(),
+                        user: identity.name.clone(),
                     },
                 );
                 Ok(())
             })
         }
 
-        fn liberer_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut e = self.etat();
-            e.appels.push("liberer_verrou");
-            let tenu_par_moi = e
-                .verrous
+        fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut e = self.state();
+            e.calls.push("liberer_verrou");
+            let held_by_me = e
+                .locks
                 .get(&datastore)
-                .is_some_and(|v| Some(v.session) == identite.session);
-            let resultat = if tenu_par_moi {
-                e.verrous.remove(&datastore);
+                .is_some_and(|v| Some(v.session) == identity.session);
+            let outcome = if held_by_me {
+                e.locks.remove(&datastore);
                 Ok(())
             } else {
-                Err(erreur_protocole(
-                    EtiquetteErreur::OperationFailed,
+                Err(protocol_error(
+                    ErrorLabel::OperationFailed,
                     "verrou non tenu par cette session",
                 ))
             };
-            Box::pin(std::future::ready(resultat))
+            Box::pin(std::future::ready(outcome))
         }
 
-        fn session_terminee(&self, session: u32) -> FuturCoeur<'_, ()> {
-            let mut e = self.etat();
-            e.fins_de_session.push(session);
-            e.verrous.retain(|_, v| v.session != session);
+        fn session_terminated(&self, session: u32) -> FutureCore<'_, ()> {
+            let mut e = self.state();
+            e.session_ends.push(session);
+            e.locks.retain(|_, v| v.session != session);
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn tenant_verrou(&self, datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            let tenant = self.etat().verrous.get(&datastore).cloned();
-            Box::pin(std::future::ready(Ok(tenant)))
+        fn holding_lock(&self, datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            let holding = self.state().locks.get(&datastore).cloned();
+            Box::pin(std::future::ready(Ok(holding)))
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
             Box::pin(std::future::ready(Ok(None)))
         }
 
-        fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
+        fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
+        ) -> FutureCore<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            _entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            _entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
             Box::pin(std::future::ready(Ok(None)))
         }
 
-        fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-            Box::pin(std::future::ready(Ok(MODELE.to_owned())))
+        fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+            Box::pin(std::future::ready(Ok(MODEL.to_owned())))
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            _limite: usize,
-        ) -> FuturCoeur<'_, Vec<nos_store::historique::ResumeCommit>> {
+            _identity: &Identity,
+            _limit: usize,
+        ) -> FutureCore<'_, Vec<nos_store::history_log::CommitSummary>> {
             Box::pin(std::future::ready(Ok(Vec::new())))
         }
 
-        fn autoriser(
+        fn authorize(
             &self,
-            _identite: &Identite,
-            _action: ActionAcces,
-            _cible: &CibleNord,
-        ) -> Result<(), ErreurNord> {
+            _identity: &Identity,
+            _action: AccessAction,
+            _target: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
             Ok(())
         }
     }
 
-    impl CoeurTest {
-        fn construire_plan(
+    impl TestCore {
+        fn build_plan(
             &self,
-            base: &ArbreDonnees,
-            voulue: ArbreDonnees,
+            base: &DataTree,
+            desired: DataTree,
             version: u64,
-        ) -> Result<PlanNord, ErreurNord> {
-            let difference = diff(base, &voulue).map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
-            let vide = *base == voulue;
-            let empreinte = empreinte_arbre(&voulue);
-            let equipement =
-                IdEquipement::nouveau("sim-r1").map_err(|e| ErreurNord::Stockage(Box::new(e)))?;
+        ) -> Result<NorthPlan, NorthError> {
+            let difference = diff(base, &desired).map_err(|e| NorthError::Data(Box::new(e)))?;
+            let empty = *base == desired;
+            let fingerprint = fingerprint_tree(&desired);
+            let device =
+                DeviceId::new("sim-r1").map_err(|e| NorthError::Storage(Box::new(e)))?;
             let plan = Plan {
-                id: IdTransaction::nouveau(),
-                equipement: equipement.clone(),
-                version_base: NumeroCommit(version),
-                cible: IdDatastore::Running,
+                id: IdTransaction::new(),
+                device: device.clone(),
+                version_base: CommitNumber(version),
+                target: IdDatastore::Running,
                 difference,
-                voulue,
-                edition_envoyee: Edition {
+                desired,
+                revision_sent: Edition {
                     schema: self.schema.clone(),
-                    racines: Vec::new(),
+                    roots: Vec::new(),
                 },
-                charge: format!("DRY-RUN {empreinte}").into_bytes(),
-                etapes: if vide {
+                load: format!("DRY-RUN {fingerprint}").into_bytes(),
+                steps: if empty {
                     Vec::new()
                 } else {
-                    vec![EtapePlan::Editer(IdDatastore::Running)]
+                    vec![PlanStep::Edit(IdDatastore::Running)]
                 },
-                empreinte,
-                operation_defaut: OperationParDefaut::Fusion,
-                empreinte_schema: self.schema.empreinte(),
-                mode_defauts: ModeDefauts::Explicite,
+                fingerprint,
+                default_operation: DefaultOperation::Merge,
+                fingerprint_schema: self.schema.fingerprint(),
+                defaults_mode: DefaultMode::Explicit,
             };
-            Ok(PlanNord {
+            Ok(NorthPlan {
                 plan,
-                empreinte,
-                equipements: if vide { Vec::new() } else { vec![equipement] },
-                vide,
+                fingerprint,
+                devices: if empty { Vec::new() } else { vec![device] },
+                empty,
             })
         }
     }
 
     struct AuthTest {
-        comptes: HashMap<String, String>,
+        counts: HashMap<String, String>,
     }
 
-    impl Authentificateur for AuthTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for AuthTest {
+        fn verify_password(
             &self,
-            nom: &str,
-            mot_de_passe: &str,
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            match self.comptes.get(nom) {
-                Some(attendu) if attendu == mot_de_passe => {
-                    Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+            name: &str,
+            password: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            match self.counts.get(name) {
+                Some(expected) if expected == password => {
+                    Ok(Identity::new_value(name, Method::Password, address, listener))
                 }
-                _ => Err(ErreurNord::Authentification {
-                    raison: "refusé".to_owned(),
+                _ => Err(NorthError::Authentication {
+                    reason: "refusé".to_owned(),
                 }),
             }
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "clés non gérées".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "clés non gérées".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "certificats non gérés".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "certificats non gérés".to_owned(),
             })
         }
     }
 
-    fn mot_de_passe_unique() -> String {
-        static COMPTEUR: AtomicU64 = AtomicU64::new(0);
+    fn unique_password() -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         format!(
             "pw-{nanos:x}-{:x}",
-            COMPTEUR.fetch_add(1, Ordering::Relaxed)
+            COUNTER.fetch_add(1, Ordering::Relaxed)
         )
     }
 
-    const ADRESSE: [u8; 4] = [192, 0, 2, 7];
+    const ADDRESS: [u8; 4] = [192, 0, 2, 7];
 
-    struct Banc {
-        ctx: ContextePortes,
-        coeur: Arc<CoeurTest>,
-        etat: EtatJsonRpc,
-        mdp: HashMap<String, String>,
+    struct Bench {
+        ctx: ListenersContext,
+        core: Arc<TestCore>,
+        state: JsonRpcState,
+        password: HashMap<String, String>,
     }
 
-    impl Banc {
-        fn nouveau() -> Banc {
-            Banc::avec_limites(LimitesPortes::default())
+    impl Bench {
+        fn new() -> Bench {
+            Bench::with_limits(ListenerLimits::default())
         }
 
-        fn avec_limites(limites: LimitesPortes) -> Banc {
-            let coeur = Arc::new(CoeurTest::nouveau());
-            let mut mdp = HashMap::new();
-            for nom in ["alice", "bob"] {
-                mdp.insert(nom.to_owned(), mot_de_passe_unique());
+        fn with_limits(limits: ListenerLimits) -> Bench {
+            let core = Arc::new(TestCore::new());
+            let mut password = HashMap::new();
+            for name in ["alice", "bob"] {
+                password.insert(name.to_owned(), unique_password());
             }
-            let auth: Arc<dyn Authentificateur> = Arc::new(AuthTest {
-                comptes: mdp.clone(),
+            let auth: Arc<dyn Authenticator> = Arc::new(AuthTest {
+                counts: password.clone(),
             });
-            let dynamique: Arc<dyn Coeur> = coeur.clone();
-            Banc {
-                ctx: ContextePortes::nouveau(dynamique, auth, limites),
-                coeur,
-                etat: EtatJsonRpc::nouveau(),
-                mdp,
+            let dynamic: Arc<dyn Core> = core.clone();
+            Bench {
+                ctx: ListenersContext::new(dynamic, auth, limits),
+                core,
+                state: JsonRpcState::new(),
+                password,
             }
         }
 
-        /// Même cœur et même registre de sessions, mais un autre `EtatJsonRpc`.
-        fn autre_etat(&self) -> Banc {
-            Banc {
+        /// Same core and same session registry, but another `JsonRpcState`.
+        fn other_state(&self) -> Bench {
+            Bench {
                 ctx: self.ctx.clone(),
-                coeur: self.coeur.clone(),
-                etat: EtatJsonRpc::nouveau(),
-                mdp: self.mdp.clone(),
+                core: self.core.clone(),
+                state: JsonRpcState::new(),
+                password: self.password.clone(),
             }
         }
 
-        /// Un `POST /jsonrpc` : la réponse HTTP et son corps JSON.
-        async fn post(&self, cookie: Option<&str>, corps: &Value) -> (ReponseHttp, Value) {
-            let mut en_tetes = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+        /// A `POST /jsonrpc`: the HTTP response and its JSON body.
+        async fn post(&self, cookie: Option<&str>, body: &Value) -> (HttpResponse, Value) {
+            let mut in_headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
             if let Some(c) = cookie {
-                en_tetes.push(("Cookie".to_owned(), format!("sessionid={c}")));
+                in_headers.push(("Cookie".to_owned(), format!("sessionid={c}")));
             }
-            let requete = RequeteHttp {
-                methode: "POST".to_owned(),
-                chemin: "/jsonrpc".to_owned(),
-                en_tetes,
-                corps: corps.to_string().into_bytes(),
-                adresse: IpAddr::from(ADRESSE),
+            let request = HttpRequest {
+                method: "POST".to_owned(),
+                path: "/jsonrpc".to_owned(),
+                in_headers,
+                body: body.to_string().into_bytes(),
+                address: IpAddr::from(ADDRESS),
             };
-            let reponse = traiter(&self.ctx, &self.etat, &requete).await;
-            let json = serde_json::from_slice(&reponse.corps).unwrap_or(Value::Null);
-            (reponse, json)
+            let response = process(&self.ctx, &self.state, &request).await;
+            let json = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+            (response, json)
         }
 
-        async fn rpc(&self, cookie: &str, methode: &str, params: Value) -> Value {
-            let corps = json!({"jsonrpc": "2.0", "id": 1, "method": methode, "params": params});
-            self.post(Some(cookie), &corps).await.1
+        async fn rpc(&self, cookie: &str, method: &str, params: Value) -> Value {
+            let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            self.post(Some(cookie), &body).await.1
         }
 
-        async fn connecter(&self, nom: &str) -> String {
-            let mdp = self.mdp.get(nom).cloned().unwrap_or_default();
-            let corps =
-                json!({"jsonrpc":"2.0","id":1,"method":"login","params":{"user":nom,"passwd":mdp}});
-            let (http, json) = self.post(None, &corps).await;
+        async fn connect(&self, name: &str) -> String {
+            let password = self.password.get(name).cloned().unwrap_or_default();
+            let body =
+                json!({"jsonrpc":"2.0","id":1,"method":"login","params":{"user":name,"passwd":password}});
+            let (http, json) = self.post(None, &body).await;
             assert!(json.get("result").is_some(), "login refusé : {json}");
-            http.en_tetes
+            http.in_headers
                 .iter()
                 .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
                 .find_map(|(_, v)| v.strip_prefix("sessionid="))
-                .map(|reste| reste.split(';').next().unwrap_or("").to_owned())
+                .map(|remains| remains.split(';').next().unwrap_or("").to_owned())
                 .expect("login sans cookie sessionid")
         }
 
-        async fn nouvelle_trans(&self, cookie: &str, params: Value) -> u64 {
+        async fn new_trans(&self, cookie: &str, params: Value) -> u64 {
             let v = self.rpc(cookie, "new_trans", params).await;
-            th_de(&v)
+            th_of(&v)
         }
 
-        async fn trans_ecriture(&self, cookie: &str) -> u64 {
-            self.nouvelle_trans(cookie, json!({"db": "running", "mode": "read_write"}))
+        async fn trans_write(&self, cookie: &str) -> u64 {
+            self.new_trans(cookie, json!({"db": "running", "mode": "read_write"}))
                 .await
         }
 
         async fn trans_exclusive(&self, cookie: &str) -> u64 {
-            self.nouvelle_trans(
+            self.new_trans(
                 cookie,
                 json!({"db": "running", "mode": "read_write", "conf_mode": "exclusive"}),
             )
             .await
         }
 
-        async fn set_value(&self, cookie: &str, th: u64, chemin: &str, valeur: Value) -> Value {
+        async fn set_value(&self, cookie: &str, th: u64, path: &str, value: Value) -> Value {
             self.rpc(
                 cookie,
                 "set_value",
-                json!({"th": th, "path": chemin, "value": valeur}),
+                json!({"th": th, "path": path, "value": value}),
             )
             .await
         }
 
-        async fn valider(&self, cookie: &str, th: u64) -> Value {
+        async fn validate(&self, cookie: &str, th: u64) -> Value {
             self.rpc(cookie, "validate_commit", json!({"th": th})).await
         }
     }
@@ -4134,14 +4134,14 @@ module ex {
         }
     }
 
-    fn type_erreur(v: &Value) -> &str {
+    fn error_type(v: &Value) -> &str {
         match v.get("error") {
             Some(e) => e["type"].as_str().unwrap_or(""),
             None => panic!("erreur attendue, reçu : {v}"),
         }
     }
 
-    fn th_de(v: &Value) -> u64 {
+    fn th_of(v: &Value) -> u64 {
         match ok(v)["th"].as_u64() {
             Some(th) => th,
             None => panic!("th attendu, reçu : {v}"),
@@ -4157,59 +4157,59 @@ module ex {
 
     // exigence: NSO-NB-JSONRPC-14
     #[tokio::test]
-    async fn set_value_tableau_invalide_ne_change_rien_et_apostrophe_est_acceptee() {
-        let banc = Banc::nouveau();
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        // Le 3e élément n'est pas une chaîne : tout le `set_value` est refusé.
-        let r = banc
+    async fn set_value_invalid_array_changes_nothing_and_apostrophe_accepted() {
+        let bench = Bench::new();
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        // The 3rd item is not a string: the whole `set_value` is refused.
+        let r = bench
             .set_value(&c, th, "/ex:top/tag", json!(["a", "b", 3]))
             .await;
-        assert_eq!(type_erreur(&r), "rpc.method.failed");
-        let changements = banc.rpc(&c, "get_trans", json!({"th": th})).await;
-        assert_eq!(ok(&changements)["changes"], json!([]));
-        // Un tableau dont un élément contient `'` ET `"` n'est pas représentable : refusé.
-        let r = banc
+        assert_eq!(error_type(&r), "rpc.method.failed");
+        let changes = bench.rpc(&c, "get_trans", json!({"th": th})).await;
+        assert_eq!(ok(&changes)["changes"], json!([]));
+        // An array in which one item contains `'` AND `"` is not representable: refused.
+        let r = bench
             .set_value(&c, th, "/ex:top/tag", json!(["a", "x'y\"z"]))
             .await;
-        assert_eq!(type_erreur(&r), "rpc.method.failed");
-        let r = banc.rpc(&c, "get_trans", json!({"th": th})).await;
+        assert_eq!(error_type(&r), "rpc.method.failed");
+        let r = bench.rpc(&c, "get_trans", json!({"th": th})).await;
         assert_eq!(ok(&r)["changes"], json!([]));
-        ok(&banc.valider(&c, th).await);
-        ok(&banc.rpc(&c, "commit", json!({"th": th})).await);
-        assert!(banc.coeur.valeurs_tag().is_empty(), "arbre modifié");
+        ok(&bench.validate(&c, th).await);
+        ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
+        assert!(bench.core.tag_values().is_empty(), "arbre modifié");
 
-        // Une valeur contenant `'` est acceptée de bout en bout.
-        let th = banc.trans_ecriture(&c).await;
-        ok(&banc
+        // A value containing `'` is accepted end to end.
+        let th = bench.trans_write(&c).await;
+        ok(&bench
             .set_value(&c, th, "/ex:top/tag", json!(["it's", "b"]))
             .await);
-        ok(&banc.valider(&c, th).await);
-        ok(&banc.rpc(&c, "commit", json!({"th": th})).await);
-        let mut valeurs = banc.coeur.valeurs_tag();
-        valeurs.sort();
-        assert_eq!(valeurs, vec!["b".to_owned(), "it's".to_owned()]);
+        ok(&bench.validate(&c, th).await);
+        ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
+        let mut values = bench.core.tag_values();
+        values.sort();
+        assert_eq!(values, vec!["b".to_owned(), "it's".to_owned()]);
     }
 
     // exigence: NSO-NB-JSONRPC-10
     #[tokio::test]
-    async fn validation_privee_ratee_ne_libere_pas_le_verrou_de_la_transaction_exclusive() {
-        let banc = Banc::nouveau();
-        let a = banc.connecter("alice").await;
-        let b = banc.connecter("bob").await;
-        let _exclusive = banc.trans_exclusive(&a).await;
-        let tenant = banc.coeur.tenant_candidate();
-        assert!(tenant.is_some(), "alice devrait tenir candidate");
-        let privee = banc.trans_ecriture(&a).await;
-        // `limit` sous `floor` : la validation échoue (règle `must`).
-        ok(&banc
-            .set_value(&a, privee, "/ex:top/limit", json!("5"))
+    async fn validation_private_failed_does_not_release_lock_of_exclusive_transaction() {
+        let bench = Bench::new();
+        let a = bench.connect("alice").await;
+        let b = bench.connect("bob").await;
+        let _exclusive = bench.trans_exclusive(&a).await;
+        let holding = bench.core.holding_candidate();
+        assert!(holding.is_some(), "alice devrait tenir candidate");
+        let private_entry = bench.trans_write(&a).await;
+        // `limit` under `floor`: validation fails (rule `must`).
+        ok(&bench
+            .set_value(&a, private_entry, "/ex:top/limit", json!("5"))
             .await);
-        let echec = banc.valider(&a, privee).await;
-        assert!(echec.get("error").is_some(), "validation attendue en échec");
-        // Le verrou de la transaction exclusive tient toujours : bob ne peut pas le prendre.
-        assert_eq!(banc.coeur.tenant_candidate(), tenant);
-        let r = banc
+        let failure = bench.validate(&a, private_entry).await;
+        assert!(failure.get("error").is_some(), "validation attendue en échec");
+        // The lock of the exclusive transaction still holds: bob cannot take it.
+        assert_eq!(bench.core.holding_candidate(), holding);
+        let r = bench
             .rpc(
                 &b,
                 "new_trans",
@@ -4217,202 +4217,202 @@ module ex {
             )
             .await;
         assert!(r.get("error").is_some(), "bob a pris candidate : {r}");
-        assert_eq!(banc.coeur.tenant_candidate(), tenant);
+        assert_eq!(bench.core.holding_candidate(), holding);
     }
 
     // exigence: NSO-NB-JSONRPC-11
     #[tokio::test]
-    async fn commit_apres_un_set_value_tardif_est_refuse_et_rien_n_est_perdu() {
-        let banc = Banc::nouveau();
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        ok(&banc.set_value(&c, th, "/ex:top/name", json!("x")).await);
-        ok(&banc.valider(&c, th).await);
-        // Un `set_value` arrive APRÈS la validation.
-        ok(&banc.set_value(&c, th, "/ex:top/floor", json!("20")).await);
-        let r = banc.rpc(&c, "commit", json!({"th": th})).await;
+    async fn commit_after_late_set_value_is_refused_and_nothing_is_lost() {
+        let bench = Bench::new();
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        ok(&bench.set_value(&c, th, "/ex:top/name", json!("x")).await);
+        ok(&bench.validate(&c, th).await);
+        // A `set_value` arrives AFTER validation.
+        ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
+        let r = bench.rpc(&c, "commit", json!({"th": th})).await;
         assert!(r.get("error").is_some(), "commit non refusé : {r}");
-        assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 0);
+        assert_eq!(bench.core.call_count("appliquer_plan"), 0);
         assert_eq!(
-            banc.coeur.texte_running("/ex:top/name").as_deref(),
+            bench.core.running_text("/ex:top/name").as_deref(),
             Some("alpha")
         );
-        // Rien n'est perdu : après une nouvelle validation, les DEUX changements partent.
-        ok(&banc.valider(&c, th).await);
-        ok(&banc.rpc(&c, "commit", json!({"th": th})).await);
+        // Nothing is lost: after a new validation, BOTH changes are sent.
+        ok(&bench.validate(&c, th).await);
+        ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
         assert_eq!(
-            banc.coeur.texte_running("/ex:top/name").as_deref(),
+            bench.core.running_text("/ex:top/name").as_deref(),
             Some("x")
         );
         assert_eq!(
-            banc.coeur.texte_running("/ex:top/floor").as_deref(),
+            bench.core.running_text("/ex:top/floor").as_deref(),
             Some("20")
         );
     }
 
     // exigence: NSO-NB-JSONRPC-23
     #[test]
-    fn la_purge_ne_detruit_pas_un_login_arrive_pendant_la_purge() {
-        let limites = LimitesPortes {
+    fn purge_does_not_destroy_login_arrive_during_purge() {
+        let limits = ListenerLimits {
             sessions_max: 100_000,
             sessions_jsonrpc_max: 100_000,
-            ..LimitesPortes::default()
+            ..ListenerLimits::default()
         };
-        let banc = Banc::avec_limites(limites);
-        // Un gros registre rend la lecture de l'instantané lente : la fenêtre de course s'élargit.
-        let identite = Identite::nouvelle(
+        let bench = Bench::with_limits(limits);
+        // A large registry makes reading the snapshot slow: the race window widens.
+        let identity = Identity::new_value(
             "zz",
-            Methode::MotDePasse,
-            IpAddr::from(ADRESSE),
-            Porte::JsonRpc,
+            Method::Password,
+            IpAddr::from(ADDRESS),
+            Listener::JsonRpc,
         );
         for _ in 0..3000 {
-            banc.ctx
+            bench.ctx
                 .sessions
-                .ouvrir(&identite, Horodatage(0))
+                .open(&identity, Timestamp(0))
                 .expect("session du registre");
         }
         let rt = runtime();
-        let mut detruites = 0usize;
+        let mut destroyed = 0usize;
         for _ in 0..40 {
-            let tour = banc.autre_etat();
-            let principale = rt.block_on(tour.connecter("alice"));
-            let barriere = std::sync::Barrier::new(2);
+            let turn = bench.other_state();
+            let principal = rt.block_on(turn.connect("alice"));
+            let barrier = std::sync::Barrier::new(2);
             let cookies = std::thread::scope(|sc| {
                 let logins = sc.spawn(|| {
                     let rt2 = runtime();
-                    barriere.wait();
+                    barrier.wait();
                     rt2.block_on(async {
                         let mut v = Vec::new();
                         for _ in 0..30 {
-                            v.push(tour.connecter("bob").await);
+                            v.push(turn.connect("bob").await);
                         }
                         v
                     })
                 });
-                barriere.wait();
-                // Cette requête déclenche la purge de l'état.
-                let r = rt.block_on(tour.rpc(&principale, "get_trans", json!({})));
+                barrier.wait();
+                // This request triggers the purge of the state.
+                let r = rt.block_on(turn.rpc(&principal, "get_trans", json!({})));
                 assert!(r.get("result").is_some(), "{r}");
                 logins.join().expect("thread des logins")
             });
             for cookie in cookies {
-                let r = rt.block_on(tour.rpc(&cookie, "get_trans", json!({})));
+                let r = rt.block_on(turn.rpc(&cookie, "get_trans", json!({})));
                 if r.get("error").is_some() {
-                    detruites += 1;
+                    destroyed += 1;
                 }
             }
         }
-        assert_eq!(detruites, 0, "des sessions fraîches ont été purgées");
+        assert_eq!(destroyed, 0, "des sessions fraîches ont été purgées");
     }
 
     // exigence: NSO-NB-JSONRPC-23
     #[test]
-    fn chaque_etat_a_sa_propre_horloge_de_purge() {
-        let limites = LimitesPortes {
-            inactivite_jsonrpc: Duration::from_millis(150),
-            ..LimitesPortes::default()
+    fn each_state_has_own_purge_clock() {
+        let limits = ListenerLimits {
+            inactivity_jsonrpc: Duration::from_millis(150),
+            ..ListenerLimits::default()
         };
-        let banc1 = Banc::avec_limites(limites);
-        let banc2 = banc1.autre_etat();
+        let banc1 = Bench::with_limits(limits);
+        let banc2 = banc1.other_state();
         let rt = runtime();
-        rt.block_on(banc1.connecter("alice"));
-        rt.block_on(banc2.connecter("alice"));
+        rt.block_on(banc1.connect("alice"));
+        rt.block_on(banc2.connect("alice"));
         std::thread::sleep(Duration::from_millis(250));
-        let frais1 = rt.block_on(banc1.connecter("bob"));
-        let frais2 = rt.block_on(banc2.connecter("bob"));
-        // La requête du premier état déclenche SA purge : la vieille session disparaît.
+        let frais1 = rt.block_on(banc1.connect("bob"));
+        let frais2 = rt.block_on(banc2.connect("bob"));
+        // The request of the first state triggers ITS purge: the old session disappears.
         ok(&rt.block_on(banc1.rpc(&frais1, "get_trans", json!({}))));
-        assert_eq!(banc1.etat.nombre_sessions(), 1);
-        // La purge du premier état ne doit pas empêcher celle du second.
+        assert_eq!(banc1.state.session_count(), 1);
+        // The purge of the first state must not prevent that of the second.
         ok(&rt.block_on(banc2.rpc(&frais2, "get_trans", json!({}))));
-        assert_eq!(banc2.etat.nombre_sessions(), 1);
-        assert_eq!(banc1.coeur.etat().fins_de_session.len(), 2);
+        assert_eq!(banc2.state.session_count(), 1);
+        assert_eq!(banc1.core.state().session_ends.len(), 2);
     }
 
     // exigence: NSO-NB-JSONRPC-09
     #[tokio::test]
-    async fn delete_trans_est_refuse_pendant_le_commit() {
-        let banc = Banc::nouveau();
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        ok(&banc.set_value(&c, th, "/ex:top/name", json!("x")).await);
-        ok(&banc.valider(&c, th).await);
-        banc.coeur.bloquer_apply.store(true, Ordering::SeqCst);
-        let commit = banc.rpc(&c, "commit", json!({"th": th}));
+    async fn delete_trans_is_refused_during_commit() {
+        let bench = Bench::new();
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        ok(&bench.set_value(&c, th, "/ex:top/name", json!("x")).await);
+        ok(&bench.validate(&c, th).await);
+        bench.core.block_apply.store(true, Ordering::SeqCst);
+        let commit = bench.rpc(&c, "commit", json!({"th": th}));
         tokio::pin!(commit);
         tokio::select! {
-            () = banc.coeur.apply_commence.notified() => {}
+            () = bench.core.apply_start.notified() => {}
             r = &mut commit => panic!("commit terminé trop tôt : {r}"),
         }
-        // Le commit est en cours dans le cœur : la transaction ne peut pas être supprimée.
-        let r = banc.rpc(&c, "delete_trans", json!({"th": th})).await;
-        assert_eq!(type_erreur(&r), "trans.conflict");
-        banc.coeur.apply_libere.notify_one();
-        let fin = commit.await;
-        ok(&fin);
+        // The commit is in progress in the core: the transaction cannot be deleted.
+        let r = bench.rpc(&c, "delete_trans", json!({"th": th})).await;
+        assert_eq!(error_type(&r), "trans.conflict");
+        bench.core.apply_released.notify_one();
+        let end = commit.await;
+        ok(&end);
         assert_eq!(
-            banc.coeur.texte_running("/ex:top/name").as_deref(),
+            bench.core.running_text("/ex:top/name").as_deref(),
             Some("x")
         );
     }
 
     // exigence: NSO-NB-JSONRPC-11
     #[tokio::test]
-    async fn un_commit_abandonne_ne_bloque_pas_la_transaction() {
-        let banc = Banc::nouveau();
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        ok(&banc.set_value(&c, th, "/ex:top/name", json!("x")).await);
-        ok(&banc.valider(&c, th).await);
-        banc.coeur.bloquer_apply.store(true, Ordering::SeqCst);
-        // Le client part : la requête de commit est abandonnée pendant `appliquer_plan`.
-        let abandonnee = tokio::time::timeout(
+    async fn commit_abandoned_does_not_block_transaction() {
+        let bench = Bench::new();
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        ok(&bench.set_value(&c, th, "/ex:top/name", json!("x")).await);
+        ok(&bench.validate(&c, th).await);
+        bench.core.block_apply.store(true, Ordering::SeqCst);
+        // The client leaves: the commit request is abandoned during `apply_plan`.
+        let abandoned = tokio::time::timeout(
             Duration::from_millis(100),
-            banc.rpc(&c, "commit", json!({"th": th})),
+            bench.rpc(&c, "commit", json!({"th": th})),
         )
         .await;
-        assert!(abandonnee.is_err(), "le commit aurait dû rester bloqué");
-        assert_eq!(banc.coeur.nombre_appels("appliquer_plan"), 0);
-        // Le drapeau « commit en cours » est retombé : l'écriture est acceptée.
-        ok(&banc.set_value(&c, th, "/ex:top/floor", json!("20")).await);
-        banc.coeur.bloquer_apply.store(false, Ordering::SeqCst);
-        ok(&banc.valider(&c, th).await);
-        ok(&banc.rpc(&c, "commit", json!({"th": th})).await);
+        assert!(abandoned.is_err(), "le commit aurait dû rester bloqué");
+        assert_eq!(bench.core.call_count("appliquer_plan"), 0);
+        // The "commit in progress" flag has been cleared: the write is accepted.
+        ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
+        bench.core.block_apply.store(false, Ordering::SeqCst);
+        ok(&bench.validate(&c, th).await);
+        ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
         assert_eq!(
-            banc.coeur.texte_running("/ex:top/floor").as_deref(),
+            bench.core.running_text("/ex:top/floor").as_deref(),
             Some("20")
         );
     }
 
     // exigence: NSO-NB-JSONRPC-07
     #[tokio::test]
-    async fn deux_new_trans_exclusives_simultanees_posent_le_verrou_une_fois() {
-        let banc = Banc::nouveau();
-        let c = banc.connecter("alice").await;
-        let (r1, r2) = tokio::join!(banc.trans_exclusive(&c), banc.trans_exclusive(&c));
+    async fn two_new_trans_exclusive_simultaneous_set_lock_once() {
+        let bench = Bench::new();
+        let c = bench.connect("alice").await;
+        let (r1, r2) = tokio::join!(bench.trans_exclusive(&c), bench.trans_exclusive(&c));
         assert_ne!(r1, r2);
-        assert_eq!(banc.coeur.nombre_appels("poser_verrou"), 1);
-        // Supprimer la première ne libère pas le verrou : la seconde le tient encore.
-        ok(&banc.rpc(&c, "delete_trans", json!({"th": r1})).await);
-        assert!(banc.coeur.tenant_candidate().is_some());
-        assert_eq!(banc.coeur.nombre_appels("liberer_verrou"), 0);
-        ok(&banc.rpc(&c, "delete_trans", json!({"th": r2})).await);
-        assert_eq!(banc.coeur.tenant_candidate(), None);
-        assert_eq!(banc.coeur.nombre_appels("liberer_verrou"), 1);
+        assert_eq!(bench.core.call_count("poser_verrou"), 1);
+        // Deleting the first does not release the lock: the second one still holds it.
+        ok(&bench.rpc(&c, "delete_trans", json!({"th": r1})).await);
+        assert!(bench.core.holding_candidate().is_some());
+        assert_eq!(bench.core.call_count("liberer_verrou"), 0);
+        ok(&bench.rpc(&c, "delete_trans", json!({"th": r2})).await);
+        assert_eq!(bench.core.holding_candidate(), None);
+        assert_eq!(bench.core.call_count("liberer_verrou"), 1);
     }
 
-    /// Réponse JSON-RPC complète d'un `run_query` de `n` lignes (id 1), pour calibrer les limites.
-    fn taille_reponse_run_query(lignes: usize) -> usize {
-        let rows: Vec<Value> = (1..=lignes).map(|n| json!([note(n)])).collect();
-        super::taille_json(
+    /// Complete JSON-RPC response of a `run_query` of `n` lines (id 1), to calibrate the limits.
+    fn run_query_response_size(lines: usize) -> usize {
+        let rows: Vec<Value> = (1..=lines).map(|n| json!([note(n)])).collect();
+        super::json_size(
             &json!({"jsonrpc":"2.0","id":1,"result":{"results":rows,"truncated":false}}),
         )
     }
 
-    async fn ouvrir_requete(banc: &Banc, c: &str, chunk: u64) -> u64 {
-        let th = banc.trans_ecriture(c).await;
-        let r = banc
+    async fn open_request(bench: &Bench, c: &str, chunk: u64) -> u64 {
+        let th = bench.trans_write(c).await;
+        let r = bench
             .rpc(
                 c,
                 "start_query",
@@ -4427,150 +4427,150 @@ module ex {
 
     // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
-    async fn query_dont_le_cumul_depasse_la_limite_est_tronquee_et_annoncee() {
-        let limites = LimitesPortes {
-            taille_reponse_max: taille_reponse_run_query(2) + 20,
-            ..LimitesPortes::default()
+    async fn query_whose_total_exceeded_limit_is_truncated_and_announced() {
+        let limits = ListenerLimits {
+            max_response_size: run_query_response_size(2) + 20,
+            ..ListenerLimits::default()
         };
-        let banc = Banc::avec_limites(limites);
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        let r = banc
+        let bench = Bench::with_limits(limits);
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        let r = bench
             .rpc(
                 &c,
                 "query",
                 json!({"th":th,"xpath_expr":"/ex:top/item","selection":["note"]}),
             )
             .await;
-        let resultat = ok(&r);
-        // Quatre lignes de 104 octets ne tiennent pas : les deux premières partent, `truncated`
-        // l'annonce, et la réponse tient dans le plafond.
-        assert_eq!(resultat["results"].as_array().map(Vec::len), Some(2));
-        assert_eq!(resultat["truncated"], json!(true));
+        let outcome = ok(&r);
+        // Four lines of 104 bytes do not fit: the first two are sent, `truncated`
+        // announces it, and the response fits within the cap.
+        assert_eq!(outcome["results"].as_array().map(Vec::len), Some(2));
+        assert_eq!(outcome["truncated"], json!(true));
     }
 
     // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
-    async fn run_query_compte_l_enveloppe_et_ne_perd_aucune_ligne() {
-        // Deux lignes tiendraient seules, mais pas avec l'enveloppe `{"results":…,"truncated":…}`.
-        let limites = LimitesPortes {
-            taille_reponse_max: taille_reponse_run_query(2) - 5,
-            ..LimitesPortes::default()
+    async fn run_query_counts_envelope_and_loses_no_line() {
+        // Two lines would fit on their own, but not with the envelope `{"results":…,"truncated":…}`.
+        let limits = ListenerLimits {
+            max_response_size: run_query_response_size(2) - 5,
+            ..ListenerLimits::default()
         };
-        let banc = Banc::avec_limites(limites);
-        let c = banc.connecter("alice").await;
-        let qh = ouvrir_requete(&banc, &c, 2).await;
-        let mut recues = HashSet::new();
+        let bench = Bench::with_limits(limits);
+        let c = bench.connect("alice").await;
+        let qh = open_request(&bench, &c, 2).await;
+        let mut received_items = HashSet::new();
         for _ in 0..8 {
-            let r = banc.rpc(&c, "run_query", json!({"qh": qh})).await;
-            let lignes = ok(&r)["results"].as_array().cloned().unwrap_or_default();
-            if lignes.is_empty() {
+            let r = bench.rpc(&c, "run_query", json!({"qh": qh})).await;
+            let lines = ok(&r)["results"].as_array().cloned().unwrap_or_default();
+            if lines.is_empty() {
                 break;
             }
-            for ligne in lignes {
-                recues.insert(ligne.to_string());
+            for line in lines {
+                received_items.insert(line.to_string());
             }
         }
-        assert_eq!(recues.len(), 4, "des lignes ont été perdues : {recues:?}");
+        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
     }
 
-    /// Un lot de deux `run_query` sous un plafond de réponse `maximum`, puis des `run_query`
-    /// simples jusqu'à la fin : rend les lignes reçues et le corps du lot.
-    async fn lot_de_deux_run_query(maximum: usize) -> (HashSet<String>, Value) {
-        let limites = LimitesPortes {
-            taille_reponse_max: maximum,
-            ..LimitesPortes::default()
+    /// A batch of two `run_query` under a response cap `maximum`, then `run_query`
+    /// simple ones up to the end: returns the received lines and the batch body.
+    async fn batch_two_run_query(maximum: usize) -> (HashSet<String>, Value) {
+        let limits = ListenerLimits {
+            max_response_size: maximum,
+            ..ListenerLimits::default()
         };
-        let banc = Banc::avec_limites(limites);
-        let c = banc.connecter("alice").await;
-        let qh = ouvrir_requete(&banc, &c, 2).await;
-        let lot = json!([
+        let bench = Bench::with_limits(limits);
+        let c = bench.connect("alice").await;
+        let qh = open_request(&bench, &c, 2).await;
+        let batch = json!([
             {"jsonrpc":"2.0","id":1,"method":"run_query","params":{"qh":qh}},
             {"jsonrpc":"2.0","id":2,"method":"run_query","params":{"qh":qh}},
         ]);
-        let (_, reponse) = banc.post(Some(&c), &lot).await;
-        let mut recues = HashSet::new();
-        let elements = reponse.as_array().cloned().unwrap_or_default();
+        let (_, response) = bench.post(Some(&c), &batch).await;
+        let mut received_items = HashSet::new();
+        let elements = response.as_array().cloned().unwrap_or_default();
         for element in &elements {
-            if let Some(lignes) = element["result"]["results"].as_array() {
-                recues.extend(lignes.iter().map(Value::to_string));
+            if let Some(lines) = element["result"]["results"].as_array() {
+                received_items.extend(lines.iter().map(Value::to_string));
             }
         }
         for _ in 0..8 {
-            let r = banc.rpc(&c, "run_query", json!({"qh": qh})).await;
-            let lignes = ok(&r)["results"].as_array().cloned().unwrap_or_default();
-            if lignes.is_empty() {
+            let r = bench.rpc(&c, "run_query", json!({"qh": qh})).await;
+            let lines = ok(&r)["results"].as_array().cloned().unwrap_or_default();
+            if lines.is_empty() {
                 break;
             }
-            recues.extend(lignes.iter().map(Value::to_string));
+            received_items.extend(lines.iter().map(Value::to_string));
         }
-        (recues, reponse)
+        (received_items, response)
     }
 
     // exigence: NSO-NB-JSONRPC-15
     #[tokio::test]
-    async fn run_query_n_avance_que_si_la_reponse_est_envoyee() {
-        // 1. La seconde réponse du lot dépasse le plafond : elle devient `too_big` (le lot part) ;
-        //    sa position ne doit pas avancer.
-        let erreur_lot = super::taille_json(&json!({
+    async fn run_query_advances_only_if_response_is_sent() {
+        // 1. The second response of the batch exceeds the cap: it becomes `too_big` (the batch is sent);
+        //    its position must not advance.
+        let batch_error = super::json_size(&json!({
             "jsonrpc":"2.0","id":2,
-            "error":super::erreur_json(&super::app(
+            "error":super::json_error(&super::app(
                 "rpc.request.too_big",
                 "la limite de réponse du lot est dépassée",
             )),
         }));
-        let (recues, reponse) =
-            lot_de_deux_run_query(taille_reponse_run_query(2) + erreur_lot + 3).await;
-        assert_eq!(reponse[1]["error"]["type"], json!("rpc.request.too_big"));
-        assert_eq!(recues.len(), 4, "des lignes ont été perdues : {recues:?}");
-        // 2. Tout le lot dépasse le plafond : il est remplacé par `[]`, rien n'est envoyé, et
-        //    aucune position n'avance.
-        let (recues, reponse) = lot_de_deux_run_query(taille_reponse_run_query(2) + 20).await;
-        assert_eq!(reponse, json!([]));
-        assert_eq!(recues.len(), 4, "des lignes ont été perdues : {recues:?}");
+        let (received_items, response) =
+            batch_two_run_query(run_query_response_size(2) + batch_error + 3).await;
+        assert_eq!(response[1]["error"]["type"], json!("rpc.request.too_big"));
+        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
+        // 2. The whole batch exceeds the cap: it is replaced by `[]`, nothing is sent, and
+        //    no position advances.
+        let (received_items, response) = batch_two_run_query(run_query_response_size(2) + 20).await;
+        assert_eq!(response, json!([]));
+        assert_eq!(received_items.len(), 4, "des lignes ont été perdues : {received_items:?}");
     }
 
     // exigence: NSO-NB-JSONRPC-14
     #[tokio::test]
-    async fn les_lectures_de_listes_et_de_valeurs_sont_bornees() {
-        let limites = LimitesPortes {
-            taille_reponse_max: 200,
-            ..LimitesPortes::default()
+    async fn reads_of_lists_and_values_bounded() {
+        let limits = ListenerLimits {
+            max_response_size: 200,
+            ..ListenerLimits::default()
         };
-        let banc = Banc::avec_limites(limites);
-        let c = banc.connecter("alice").await;
-        let th = banc.trans_ecriture(&c).await;
-        // `show_config` de tout `/ex:top` dépasse 200 octets : refusé sans encoder.
-        let r = banc
+        let bench = Bench::with_limits(limits);
+        let c = bench.connect("alice").await;
+        let th = bench.trans_write(&c).await;
+        // `show_config` of all `/example:top` exceeds 200 bytes: refused without encoding.
+        let r = bench
             .rpc(&c, "show_config", json!({"th":th,"path":"/ex:top"}))
             .await;
-        assert_eq!(type_erreur(&r), "rpc.request.too_big");
-        // Des feuilles lues en nombre : le cumul dépasse 200 octets.
-        let feuilles: Vec<Value> = (0..40).map(|_| json!("name")).collect();
-        let r = banc
+        assert_eq!(error_type(&r), "rpc.request.too_big");
+        // Leaves read in count: the cumulative total exceeds 200 bytes.
+        let leaves: Vec<Value> = (0..40).map(|_| json!("name")).collect();
+        let r = bench
             .rpc(
                 &c,
                 "get_values",
-                json!({"th":th,"path":"/ex:top","leafs":feuilles}),
+                json!({"th":th,"path":"/ex:top","leafs":leaves}),
             )
             .await;
-        assert_eq!(type_erreur(&r), "rpc.request.too_big");
-        // Les clés de la liste : quatre entrées tiennent ; avec un plafond plus bas non.
-        let r = banc
+        assert_eq!(error_type(&r), "rpc.request.too_big");
+        // The keys of the list: four entries fit; with a lower cap they do not.
+        let r = bench
             .rpc(&c, "get_list_keys", json!({"th":th,"path":"/ex:top/item"}))
             .await;
         assert_eq!(ok(&r)["total_count"], json!(4));
-        let r = banc
+        let r = bench
             .rpc(&c, "get_value", json!({"th":th,"path":"/ex:top/name"}))
             .await;
         assert_eq!(ok(&r)["value"], json!("alpha"));
     }
 
     #[test]
-    fn le_budget_s_arrete_au_premier_depassement() {
-        let mut budget = super::Budget::nouveau(30, &json!({}));
-        assert!(budget.ajouter(&json!("0123456789")));
-        assert!(budget.ajouter(&json!("0123456789")));
-        assert!(!budget.ajouter(&json!("0123456789")));
+    fn budget_stops_at_first_excess() {
+        let mut budget = super::Budget::new(30, &json!({}));
+        assert!(budget.add(&json!("0123456789")));
+        assert!(budget.add(&json!("0123456789")));
+        assert!(!budget.add(&json!("0123456789")));
     }
 }

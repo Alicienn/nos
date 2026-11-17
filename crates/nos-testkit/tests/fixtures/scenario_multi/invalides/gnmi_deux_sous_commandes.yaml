@@ -1,17 +1,17 @@
 version: 1
-nom: gnmi_deux_sous_commandes
-description: "Une étape gnmi porte deux sous-commandes"
+name: gnmi_deux_sous_commandes
+description: "Une étape gnmi porte deux sous-commands"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]

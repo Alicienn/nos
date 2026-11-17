@@ -3,12 +3,12 @@
 use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use nos_north::cli_interactive::analyse::{
-    ContexteCli, ModeCli, analyser_ligne, completer,
+use nos_north::cli_interactive::analysis::{
+    CliContext, ModeCli, parse_line, complete_now,
 };
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
-const TAILLE_MAX: usize = 64 * 1024;
+const SIZE_MAX: usize = 64 * 1024;
 const SCHEMA: &str = r#"module t {
   yang-version 1.1;
   namespace "urn:nos:fuzz:cli";
@@ -22,52 +22,52 @@ const SCHEMA: &str = r#"module t {
   }
 }"#;
 
-static CONTEXTE: OnceLock<Option<Arc<nos_yang::contexte::ContexteYang>>> = OnceLock::new();
+static CONTEXT: OnceLock<Option<Arc<nos_yang::context::YangContext>>> = OnceLock::new();
 
-fn contexte() -> Option<&'static Arc<nos_yang::contexte::ContexteYang>> {
-    CONTEXTE
+fn context() -> Option<&'static Arc<nos_yang::context::YangContext>> {
+    CONTEXT
         .get_or_init(|| {
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SCHEMA, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            ContextBuilder::new()
+                .add_module_text(SCHEMA, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .map(Arc::new)
                 .ok()
         })
         .as_ref()
 }
 
-fn verifier(data: &[u8]) {
-    let Some(schema) = contexte() else {
+fn verify(data: &[u8]) {
+    let Some(schema) = context() else {
         return;
     };
-    let texte = String::from_utf8_lossy(&data[..data.len().min(TAILLE_MAX)]);
-    let operationnel = ContexteCli::nouveau();
-    let configuration = ContexteCli {
+    let text = String::from_utf8_lossy(&data[..data.len().min(SIZE_MAX)]);
+    let operational = CliContext::new();
+    let configuration = CliContext {
         mode: ModeCli::Configuration,
         position: None,
     };
-    for contexte_cli in [&operationnel, &configuration] {
-        let _ = analyser_ligne(&texte, contexte_cli, schema, None);
-        let _ = completer(&texte, contexte_cli, schema, None);
+    for contexte_cli in [&operational, &configuration] {
+        let _ = parse_line(&text, contexte_cli, schema, None);
+        let _ = complete_now(&text, contexte_cli, schema, None);
     }
-    let motif: String = texte.chars().take(4096).collect();
-    let ligne_tube = format!("show configuration | include {motif}");
-    let _ = analyser_ligne(&ligne_tube, &operationnel, schema, None);
-    let _ = completer(&ligne_tube, &operationnel, schema, None);
+    let pattern: String = text.chars().take(4096).collect();
+    let line_pipe = format!("show configuration | include {pattern}");
+    let _ = parse_line(&line_pipe, &operational, schema, None);
+    let _ = complete_now(&line_pipe, &operational, schema, None);
 }
 
 fuzz_target!(|data: &[u8]| {
-    verifier(data);
+    verify(data);
 });
 
 #[cfg(test)]
 mod tests {
-    use super::verifier;
+    use super::verify;
 
     #[test]
-    fn visite_lignes_et_motifs_de_tube_valides_et_invalides() {
-        verifier(b"show configuration | include ^eth[0-9]+$");
-        verifier(b"top name value\xff");
-        assert!(super::contexte().is_some());
+    fn visit_lines_and_pipe_patterns_valid_and_invalid() {
+        verify(b"show configuration | include ^eth[0-9]+$");
+        verify(b"top name value\xff");
+        assert!(super::context().is_some());
     }
 }

@@ -1,29 +1,29 @@
-//! Propriétés (`proptest`) de la mémoire de service (WP315T, contrat WP302 §4 et invariants M1 à M5).
+//! Properties (`proptest`) of the service memory (WP315T, contract WP302 §4 and invariants M1 to M5).
 //!
-//! Modèle d'équipement `t-equip` inventé (écrit ci-dessous). 1 à 4 équipements, 1 à 5 instances, 0 à
-//! 20 effets par instance. Vocabulaire des effets : `Fusion`, `Creation`, `SansCreation` sur des
-//! entrées, feuilles et conteneur de présence ; `Suppression` d'une entrée ou d'une feuille (seulement
-//! quand la propriété le permet) ; insertion `Premier` / `Dernier` dans la liste ordonnée `regle`.
-//! Chaque instance ne touche une « région » (une entrée de liste d'un équipement) que par un seul
-//! élément : le contrat ne fixe pas l'inverse de plusieurs opérations de suppression ou de
-//! remplacement qui se recouvrent, ni `Remplacement` d'un conteneur ou d'une entrée : ils sont exclus
-//! ici. Aucun fichier `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! Invented device model `t-device_ref` (written below). 1 to 4 devices, 1 to 5 instances, 0 to
+//! 20 effects per instance. Effect vocabulary: `Merge`, `Creation`, `WithoutCreation` on
+//! entries, leaves and presence container; `Deletion` of an entry or a leaf (only
+//! when the property allows it); insertion `First` / `Last` into the ordered list `rule`.
+//! Each instance touches a "region" (a list entry of a device) through only one
+//! element: the contract does not fix the reverse of several overlapping delete or
+//! replace operations, nor `Replacement` of a container or an entry: they are excluded
+//! here. No `proptest-regressions/` file: a regression case found becomes an ordinary test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
 use nos_data::diff::diff;
-use nos_data::valeur::Valeur;
-use nos_services::memoire::{EtatEquipements, IdInstance, MemoireService, ModificationsNettes};
+use nos_data::value::DataValue;
+use nos_services::memory::{DevicesState, IdInstance, ServiceMemory, NetModifications};
 use nos_services::template::OperationTemplate;
-use nos_services::template::evaluation::{EffetEquipement, Effets, PositionInsertion};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_services::template::evaluation::{DeviceEffect, Effects, PositionInsertion};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 use proptest::prelude::*;
 
-const T_EQUIP: &str = r#"
+const T_DEVICE: &str = r#"
 module t-equip {
   yang-version 1.1; namespace "urn:nos:test:equip"; prefix te;
   container systeme { leaf nom-hote { type string; } }
@@ -45,17 +45,17 @@ module t-equip {
 
 const MTUS: [u16; 3] = [1400, 1500, 9000];
 const DESCS: [&str; 3] = ["x", "y", "z"];
-const GROUPES: [&str; 4] = ["a", "b", "c", "d"];
+const GROUPS: [&str; 4] = ["a", "b", "c", "d"];
 const ACTIONS: [&str; 2] = ["a", "b"];
 
-// --- Aides (aucune assertion : elles sont dans les propriétés) ---
+// --- Helpers (no assertion: they are in the properties) ---
 
-trait Attendu<T> {
-    fn attendu(self) -> T;
+trait Expected<T> {
+    fn expected(self) -> T;
 }
 
-impl<T, E: Debug> Attendu<T> for Result<T, E> {
-    fn attendu(self) -> T {
+impl<T, E: Debug> Expected<T> for Result<T, E> {
+    fn expected(self) -> T {
         match self {
             Ok(v) => v,
             Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
@@ -63,97 +63,97 @@ impl<T, E: Debug> Attendu<T> for Result<T, E> {
     }
 }
 
-fn echec<E: Debug>(e: E) -> TestCaseError {
+fn failure<E: Debug>(e: E) -> TestCaseError {
     TestCaseError::fail(format!("{e:?}"))
 }
 
-fn ctx() -> Arc<ContexteYang> {
-    static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn ctx() -> Arc<YangContext> {
+    static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(T_EQUIP, FormatSource::Yang)
-            .attendu()
-            .compiler()
-            .attendu();
+        let c = ContextBuilder::new()
+            .add_module_text(T_DEVICE, FormatSource::Yang)
+            .expected()
+            .compile()
+            .expected();
         Arc::new(c)
     })
     .clone()
 }
 
-fn p(texte: &str) -> CheminDonnees {
-    CheminDonnees::analyser(texte).attendu()
+fn p(text: &str) -> DataPath {
+    DataPath::parse(text).expected()
 }
 
-fn ifc(cle: u8) -> String {
-    format!("/t-equip:interface[nom='e{cle}']")
+fn ifc(key: u8) -> String {
+    format!("/t-equip:interface[nom='e{key}']")
 }
 
-fn regle(seq: u8) -> String {
+fn rule(seq: u8) -> String {
     format!("/t-equip:regle[seq='{seq}']")
 }
 
 fn id(i: usize) -> IdInstance {
-    IdInstance::depuis_chemin(&p(&format!("/l3vpn:vpn[name='v{i}']")))
+    IdInstance::from_path(&p(&format!("/l3vpn:vpn[name='v{i}']")))
 }
 
-fn nom_eq(i: usize) -> String {
+fn dev_name(i: usize) -> String {
     format!("r{}", i + 1)
 }
 
-// --- Générateurs ---
+// --- Generators ---
 
 #[derive(Debug, Clone)]
 struct SpecIf {
     mtu: Option<u8>,
     desc: Option<u8>,
-    groupes: Vec<u8>,
-    seuil: Option<u8>,
+    groups: Vec<u8>,
+    threshold: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
 struct SpecBase {
     interfaces: BTreeMap<u8, SpecIf>,
-    regles: Vec<u8>,
+    rules: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum OpSpec {
-    Fusion,
+    Merge,
     Creation,
-    Sans,
+    Without,
 }
 
 impl OpSpec {
     fn op(self) -> OperationTemplate {
         match self {
-            OpSpec::Fusion => OperationTemplate::Fusion,
+            OpSpec::Merge => OperationTemplate::Merge,
             OpSpec::Creation => OperationTemplate::Creation,
-            OpSpec::Sans => OperationTemplate::SansCreation,
+            OpSpec::Without => OperationTemplate::WithoutCreation,
         }
     }
 }
 
 #[derive(Debug, Clone)]
 enum ItemSpec {
-    Ecritures {
+    Writes {
         eq: usize,
-        cle: u8,
-        entree: Option<OpSpec>,
+        key: u8,
+        entry: Option<OpSpec>,
         mtu: Option<(OpSpec, u8)>,
         desc: Option<(OpSpec, u8)>,
-        surv: Option<OpSpec>,
-        seuil: Option<(OpSpec, u8)>,
+        monitoring: Option<OpSpec>,
+        threshold: Option<(OpSpec, u8)>,
     },
-    SupprEntree {
+    DeleteEntry {
         eq: usize,
-        cle: u8,
+        key: u8,
     },
-    SupprFeuille {
+    DeleteLeaf {
         eq: usize,
-        cle: u8,
+        key: u8,
         mtu: bool,
     },
-    Regle {
+    Rule {
         eq: usize,
         seq: u8,
         op: OpSpec,
@@ -163,20 +163,20 @@ enum ItemSpec {
 }
 
 impl ItemSpec {
-    fn est_suppression(&self) -> bool {
+    fn is_deletion(&self) -> bool {
         matches!(
             self,
-            ItemSpec::SupprEntree { .. } | ItemSpec::SupprFeuille { .. }
+            ItemSpec::DeleteEntry { .. } | ItemSpec::DeleteLeaf { .. }
         )
     }
 
-    /// La région touchée : (équipement, famille, clé).
+    /// The touched region: (device, family, key).
     fn region(&self, neq: usize) -> (usize, u8, u8) {
         match self {
-            ItemSpec::Ecritures { eq, cle, .. }
-            | ItemSpec::SupprEntree { eq, cle }
-            | ItemSpec::SupprFeuille { eq, cle, .. } => (eq % neq, 0, *cle),
-            ItemSpec::Regle { eq, seq, .. } => (eq % neq, 1, *seq),
+            ItemSpec::Writes { eq, key, .. }
+            | ItemSpec::DeleteEntry { eq, key }
+            | ItemSpec::DeleteLeaf { eq, key, .. } => (eq % neq, 0, *key),
+            ItemSpec::Rule { eq, seq, .. } => (eq % neq, 1, *seq),
         }
     }
 }
@@ -188,11 +188,11 @@ fn spec_if() -> impl Strategy<Value = SpecIf> {
         prop::sample::subsequence(vec![0u8, 1, 2, 3], 0..=3).prop_shuffle(),
         prop::option::of(0u8..3),
     )
-        .prop_map(|(mtu, desc, groupes, seuil)| SpecIf {
+        .prop_map(|(mtu, desc, groups, threshold)| SpecIf {
             mtu,
             desc,
-            groupes,
-            seuil,
+            groups,
+            threshold,
         })
 }
 
@@ -201,7 +201,7 @@ fn spec_base() -> impl Strategy<Value = SpecBase> {
         prop::collection::btree_map(0u8..3, spec_if(), 0..=3),
         prop::sample::subsequence(vec![1u8, 2, 3, 4], 0..=4).prop_shuffle(),
     )
-        .prop_map(|(interfaces, regles)| SpecBase { interfaces, regles })
+        .prop_map(|(interfaces, rules)| SpecBase { interfaces, rules })
 }
 
 fn bases() -> impl Strategy<Value = Vec<SpecBase>> {
@@ -210,14 +210,14 @@ fn bases() -> impl Strategy<Value = Vec<SpecBase>> {
 
 fn op_spec() -> impl Strategy<Value = OpSpec> {
     prop_oneof![
-        3 => Just(OpSpec::Fusion),
+        3 => Just(OpSpec::Merge),
         2 => Just(OpSpec::Creation),
-        1 => Just(OpSpec::Sans),
+        1 => Just(OpSpec::Without),
     ]
 }
 
-fn item(suppr: bool) -> BoxedStrategy<ItemSpec> {
-    let ecritures = (
+fn item(del: bool) -> BoxedStrategy<ItemSpec> {
+    let writes = (
         0usize..4,
         0u8..3,
         prop::option::of(op_spec()),
@@ -227,149 +227,149 @@ fn item(suppr: bool) -> BoxedStrategy<ItemSpec> {
         prop::option::of((op_spec(), 0u8..3)),
     )
         .prop_map(
-            |(eq, cle, entree, mtu, desc, surv, seuil)| ItemSpec::Ecritures {
+            |(eq, key, entry, mtu, desc, monitoring, threshold)| ItemSpec::Writes {
                 eq,
-                cle,
-                entree,
+                key,
+                entry,
                 mtu,
                 desc,
-                surv,
-                seuil,
+                monitoring,
+                threshold,
             },
         );
-    let regles = (
+    let rules = (
         0usize..4,
         1u8..=7,
         op_spec(),
         0u8..3,
         prop::option::of(0u8..2),
     )
-        .prop_map(|(eq, seq, op, pos, action)| ItemSpec::Regle {
+        .prop_map(|(eq, seq, op, pos, action)| ItemSpec::Rule {
             eq,
             seq,
             op,
             pos,
             action,
         });
-    if suppr {
-        let suppr_entree =
-            (0usize..4, 0u8..3).prop_map(|(eq, cle)| ItemSpec::SupprEntree { eq, cle });
-        let suppr_feuille = (0usize..4, 0u8..3, any::<bool>())
-            .prop_map(|(eq, cle, mtu)| ItemSpec::SupprFeuille { eq, cle, mtu });
+    if del {
+        let delete_entry =
+            (0usize..4, 0u8..3).prop_map(|(eq, key)| ItemSpec::DeleteEntry { eq, key });
+        let delete_leaf = (0usize..4, 0u8..3, any::<bool>())
+            .prop_map(|(eq, key, mtu)| ItemSpec::DeleteLeaf { eq, key, mtu });
         prop_oneof![
-            6 => ecritures,
-            3 => regles,
-            2 => suppr_entree,
-            1 => suppr_feuille,
+            6 => writes,
+            3 => rules,
+            2 => delete_entry,
+            1 => delete_leaf,
         ]
         .boxed()
     } else {
         prop_oneof![
-            6 => ecritures,
-            3 => regles,
+            6 => writes,
+            3 => rules,
         ]
         .boxed()
     }
 }
 
-fn items(suppr: bool) -> impl Strategy<Value = Vec<ItemSpec>> {
-    prop::collection::vec(item(suppr), 0..=7)
+fn items(del: bool) -> impl Strategy<Value = Vec<ItemSpec>> {
+    prop::collection::vec(item(del), 0..=7)
 }
 
-fn cles_ordre() -> impl Strategy<Value = Vec<u32>> {
+fn keys_order() -> impl Strategy<Value = Vec<u32>> {
     prop::collection::vec(any::<u32>(), 5)
 }
 
-/// Permutation de `0..n` déduite des clés.
-fn permutation(cles: &[u32], n: usize) -> Vec<usize> {
+/// Permutation of `0..n` derived from the keys.
+fn permutation(keys: &[u32], n: usize) -> Vec<usize> {
     let mut v: Vec<usize> = (0..n).collect();
-    v.sort_by_key(|i| (cles.get(*i).copied().unwrap_or(0), *i));
+    v.sort_by_key(|i| (keys.get(*i).copied().unwrap_or(0), *i));
     v
 }
 
-// --- Construction des configs et des effets ---
+// --- Building the configs and the effects ---
 
-fn config_de(spec: &SpecBase) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx());
-    for (cle, i) in &spec.interfaces {
-        a.creer(&p(&ifc(*cle))).attendu();
+fn config_of(spec: &SpecBase) -> DataTree {
+    let mut a = DataTree::new(ctx());
+    for (key, i) in &spec.interfaces {
+        a.create(&p(&ifc(*key))).expected();
         if let Some(m) = i.mtu {
             let t = MTUS[usize::from(m)].to_string();
-            a.definir_texte(&p(&format!("{}/mtu", ifc(*cle))), &t)
-                .attendu();
+            a.define_text(&p(&format!("{}/mtu", ifc(*key))), &t)
+                .expected();
         }
         if let Some(d) = i.desc {
-            a.definir_texte(
-                &p(&format!("{}/description", ifc(*cle))),
+            a.define_text(
+                &p(&format!("{}/description", ifc(*key))),
                 DESCS[usize::from(d)],
             )
-            .attendu();
+            .expected();
         }
-        for g in &i.groupes {
-            let g = GROUPES[usize::from(*g)];
-            a.definir_texte(&p(&format!("{}/groupes[.='{g}']", ifc(*cle))), g)
-                .attendu();
+        for g in &i.groups {
+            let g = GROUPS[usize::from(*g)];
+            a.define_text(&p(&format!("{}/groupes[.='{g}']", ifc(*key))), g)
+                .expected();
         }
-        if let Some(s) = i.seuil {
+        if let Some(s) = i.threshold {
             let t = (u32::from(s) + 1).to_string();
-            a.definir_texte(&p(&format!("{}/surveillance/seuil", ifc(*cle))), &t)
-                .attendu();
+            a.define_text(&p(&format!("{}/surveillance/seuil", ifc(*key))), &t)
+                .expected();
         }
     }
-    for seq in &spec.regles {
-        a.creer(&p(&regle(*seq))).attendu();
+    for seq in &spec.rules {
+        a.create(&p(&rule(*seq))).expected();
     }
     a
 }
 
-fn etat(bases: &[SpecBase]) -> EtatEquipements {
+fn state(bases: &[SpecBase]) -> DevicesState {
     bases
         .iter()
         .enumerate()
-        .map(|(i, b)| (nom_eq(i), config_de(b)))
+        .map(|(i, b)| (dev_name(i), config_of(b)))
         .collect()
 }
 
-fn effet(
+fn effect(
     eq: &str,
-    chemin: &str,
+    path: &str,
     op: OperationTemplate,
-    valeur: Option<Valeur>,
+    value: Option<DataValue>,
     insertion: Option<PositionInsertion>,
-) -> EffetEquipement {
-    EffetEquipement {
-        equipement: eq.to_owned(),
-        chemin: p(chemin),
+) -> DeviceEffect {
+    DeviceEffect {
+        device: eq.to_owned(),
+        path: p(path),
         operation: op,
-        valeur,
+        value,
         insertion,
     }
 }
 
-fn effets_item(it: &ItemSpec, neq: usize) -> Vec<EffetEquipement> {
-    let mut sortie = Vec::new();
+fn effects_item(it: &ItemSpec, neq: usize) -> Vec<DeviceEffect> {
+    let mut output = Vec::new();
     match it {
-        ItemSpec::Ecritures {
+        ItemSpec::Writes {
             eq,
-            cle,
-            entree,
+            key,
+            entry,
             mtu,
             desc,
-            surv,
-            seuil,
+            monitoring,
+            threshold,
         } => {
-            let e = nom_eq(eq % neq);
-            let base = ifc(*cle);
-            if let Some(op) = entree {
-                sortie.push(effet(&e, &base, op.op(), None, None));
+            let e = dev_name(eq % neq);
+            let base = ifc(*key);
+            if let Some(op) = entry {
+                output.push(effect(&e, &base, op.op(), None, None));
             }
             if let Some((op, v)) = mtu {
-                let val = Valeur::Uint16(MTUS[usize::from(*v)]);
-                sortie.push(effet(&e, &format!("{base}/mtu"), op.op(), Some(val), None));
+                let val = DataValue::Uint16(MTUS[usize::from(*v)]);
+                output.push(effect(&e, &format!("{base}/mtu"), op.op(), Some(val), None));
             }
             if let Some((op, v)) = desc {
-                let val = Valeur::Chaine(DESCS[usize::from(*v)].to_owned());
-                sortie.push(effet(
+                let val = DataValue::Chain(DESCS[usize::from(*v)].to_owned());
+                output.push(effect(
                     &e,
                     &format!("{base}/description"),
                     op.op(),
@@ -377,8 +377,8 @@ fn effets_item(it: &ItemSpec, neq: usize) -> Vec<EffetEquipement> {
                     None,
                 ));
             }
-            if let Some(op) = surv {
-                sortie.push(effet(
+            if let Some(op) = monitoring {
+                output.push(effect(
                     &e,
                     &format!("{base}/surveillance"),
                     op.op(),
@@ -386,54 +386,54 @@ fn effets_item(it: &ItemSpec, neq: usize) -> Vec<EffetEquipement> {
                     None,
                 ));
             }
-            if let Some((op, v)) = seuil {
-                sortie.push(effet(
+            if let Some((op, v)) = threshold {
+                output.push(effect(
                     &e,
                     &format!("{base}/surveillance/seuil"),
                     op.op(),
-                    Some(Valeur::Uint8(*v + 1)),
+                    Some(DataValue::Uint8(*v + 1)),
                     None,
                 ));
             }
         }
-        ItemSpec::SupprEntree { eq, cle } => {
-            sortie.push(effet(
-                &nom_eq(eq % neq),
-                &ifc(*cle),
-                OperationTemplate::Suppression,
+        ItemSpec::DeleteEntry { eq, key } => {
+            output.push(effect(
+                &dev_name(eq % neq),
+                &ifc(*key),
+                OperationTemplate::Deletion,
                 None,
                 None,
             ));
         }
-        ItemSpec::SupprFeuille { eq, cle, mtu } => {
-            let feuille = if *mtu { "mtu" } else { "description" };
-            sortie.push(effet(
-                &nom_eq(eq % neq),
-                &format!("{}/{feuille}", ifc(*cle)),
-                OperationTemplate::Suppression,
+        ItemSpec::DeleteLeaf { eq, key, mtu } => {
+            let leaf = if *mtu { "mtu" } else { "description" };
+            output.push(effect(
+                &dev_name(eq % neq),
+                &format!("{}/{leaf}", ifc(*key)),
+                OperationTemplate::Deletion,
                 None,
                 None,
             ));
         }
-        ItemSpec::Regle {
+        ItemSpec::Rule {
             eq,
             seq,
             op,
             pos,
             action,
         } => {
-            let e = nom_eq(eq % neq);
+            let e = dev_name(eq % neq);
             let insertion = match (op, pos) {
-                (OpSpec::Sans, _) | (_, 0) => None,
-                (_, 1) => Some(PositionInsertion::Premier),
-                _ => Some(PositionInsertion::Dernier),
+                (OpSpec::Without, _) | (_, 0) => None,
+                (_, 1) => Some(PositionInsertion::First),
+                _ => Some(PositionInsertion::Last),
             };
-            sortie.push(effet(&e, &regle(*seq), op.op(), None, insertion));
+            output.push(effect(&e, &rule(*seq), op.op(), None, insertion));
             if let Some(a) = action {
-                let val = Valeur::Chaine(ACTIONS[usize::from(*a)].to_owned());
-                sortie.push(effet(
+                let val = DataValue::Chain(ACTIONS[usize::from(*a)].to_owned());
+                output.push(effect(
                     &e,
-                    &format!("{}/action", regle(*seq)),
+                    &format!("{}/action", rule(*seq)),
                     op.op(),
                     Some(val),
                     None,
@@ -441,92 +441,92 @@ fn effets_item(it: &ItemSpec, neq: usize) -> Vec<EffetEquipement> {
             }
         }
     }
-    sortie
+    output
 }
 
-/// Effets d'une instance : une seule écriture par région, au plus 20 effets.
-fn effets_instance(items: &[ItemSpec], neq: usize, suppr: bool) -> Effets {
-    let mut vus = BTreeSet::new();
-    let mut tous = Vec::new();
+/// Effects of an instance: a single write per region, at most 20 effects.
+fn effects_instance(items: &[ItemSpec], neq: usize, del: bool) -> Effects {
+    let mut seen_items = BTreeSet::new();
+    let mut all = Vec::new();
     for it in items {
-        if !suppr && it.est_suppression() {
+        if !del && it.is_deletion() {
             continue;
         }
-        if !vus.insert(it.region(neq)) {
+        if !seen_items.insert(it.region(neq)) {
             continue;
         }
-        tous.extend(effets_item(it, neq));
+        all.extend(effects_item(it, neq));
     }
-    tous.truncate(20);
-    Effets::nouveau(tous)
+    all.truncate(20);
+    Effects::new(all)
 }
 
-/// Ramène un élément à la région du profil `profil` : interface `e<profil>`, règle `5 + profil`
-/// (une entrée absente de toute config de départ).
-fn normaliser(it: &ItemSpec, profil: usize) -> ItemSpec {
-    let cle = u8::try_from(profil).unwrap_or(0);
+/// Brings an element back to the region of profile `profile`: interface `e<profile>`, rule `5 + profile`
+/// (an entry absent from every starting config).
+fn normalize(it: &ItemSpec, profile: usize) -> ItemSpec {
+    let key = u8::try_from(profile).unwrap_or(0);
     let mut it = it.clone();
     match &mut it {
-        ItemSpec::Ecritures { cle: c, .. }
-        | ItemSpec::SupprEntree { cle: c, .. }
-        | ItemSpec::SupprFeuille { cle: c, .. } => *c = cle,
-        ItemSpec::Regle { seq, .. } => *seq = 5 + cle,
+        ItemSpec::Writes { key: c, .. }
+        | ItemSpec::DeleteEntry { key: c, .. }
+        | ItemSpec::DeleteLeaf { key: c, .. } => *c = key,
+        ItemSpec::Rule { seq, .. } => *seq = 5 + key,
     }
     it
 }
 
-/// Tous les nœuds comptés que les effets peuvent toucher (sans les feuilles clés).
-fn univers(neq: usize) -> Vec<(String, String)> {
+/// All counted nodes that the effects can touch (without the key leaves).
+fn universe(neq: usize) -> Vec<(String, String)> {
     let mut v = Vec::new();
     for e in 0..neq {
-        for cle in 0u8..3 {
-            for suffixe in [
+        for key in 0u8..3 {
+            for suffix in [
                 "",
                 "/mtu",
                 "/description",
                 "/surveillance",
                 "/surveillance/seuil",
             ] {
-                v.push((nom_eq(e), format!("{}{suffixe}", ifc(cle))));
+                v.push((dev_name(e), format!("{}{suffix}", ifc(key))));
             }
         }
         for seq in 1u8..=7 {
-            v.push((nom_eq(e), regle(seq)));
-            v.push((nom_eq(e), format!("{}/action", regle(seq))));
+            v.push((dev_name(e), rule(seq)));
+            v.push((dev_name(e), format!("{}/action", rule(seq))));
         }
     }
     v
 }
 
-/// Écarts à l'invariant des compteurs (M2) ; `None` si tout va bien.
-fn violation_compteurs(
-    m: &MemoireService,
-    base: &EtatEquipements,
-    vivantes: &BTreeSet<IdInstance>,
+/// Deviations from the counter invariant (M2); `None` if all is well.
+fn violation_counters(
+    m: &ServiceMemory,
+    base: &DevicesState,
+    alive: &BTreeSet<IdInstance>,
 ) -> Option<String> {
-    for (eq, chemin) in univers(base.len()) {
-        let c = p(&chemin);
-        let pointeurs = m.pointeurs_arriere(&eq, &c);
-        let prexistait = base.get(&eq).and_then(|a| a.obtenir(&c)).is_some();
-        if !pointeurs.is_subset(vivantes) {
+    for (eq, path) in universe(base.len()) {
+        let c = p(&path);
+        let pointers = m.back_pointers(&eq, &c);
+        let preexisted = base.get(&eq).and_then(|a| a.obtain(&c)).is_some();
+        if !pointers.is_subset(alive) {
             return Some(format!(
-                "{eq} {chemin} : pointeur vers une instance retirée"
+                "{eq} {path} : pointeur vers une instance retirée"
             ));
         }
-        let attendu = pointeurs.len() + usize::from(prexistait);
-        match m.compteur(&eq, &c) {
-            Some(n) if n >= 1 && n as usize == attendu => {}
+        let expected = pointers.len() + usize::from(preexisted);
+        match m.counter(&eq, &c) {
+            Some(n) if n >= 1 && n as usize == expected => {}
             Some(n) => {
                 return Some(format!(
-                    "{eq} {chemin} : compteur {n}, attendu {attendu} ({} pointeurs, préexistant {prexistait})",
-                    pointeurs.len()
+                    "{eq} {path} : compteur {n}, attendu {expected} ({} pointeurs, préexistant {preexisted})",
+                    pointers.len()
                 ));
             }
-            None if pointeurs.is_empty() => {}
+            None if pointers.is_empty() => {}
             None => {
                 return Some(format!(
-                    "{eq} {chemin} : pas de compteur malgré {} pointeurs",
-                    pointeurs.len()
+                    "{eq} {path} : pas de compteur malgré {} pointeurs",
+                    pointers.len()
                 ));
             }
         }
@@ -534,24 +534,24 @@ fn violation_compteurs(
     None
 }
 
-/// `true` si `nettes` est exactement `diff(avant, après)` pour les équipements qui ont changé.
-fn nettes_conformes(
-    avant: &EtatEquipements,
-    apres: &EtatEquipements,
-    nettes: &ModificationsNettes,
+/// `true` if `net` is exactly `diff(prior, après)` for the devices that changed.
+fn net_conformant(
+    prior: &DevicesState,
+    after: &DevicesState,
+    net: &NetModifications,
 ) -> Result<bool, TestCaseError> {
-    let mut attendu = BTreeMap::new();
-    for (eq, a) in avant {
-        let Some(b) = apres.get(eq) else {
+    let mut expected = BTreeMap::new();
+    for (eq, a) in prior {
+        let Some(b) = after.get(eq) else {
             return Ok(false);
         };
-        let d = diff(a, b).map_err(echec)?;
-        if !d.est_vide() {
-            attendu.insert(eq.clone(), d);
+        let d = diff(a, b).map_err(failure)?;
+        if !d.is_empty() {
+            expected.insert(eq.clone(), d);
         }
     }
-    let obtenu = nettes.differences();
-    Ok(obtenu.len() == attendu.len() && attendu.iter().all(|(k, d)| obtenu.get(k) == Some(d)))
+    let obtained = net.differences();
+    Ok(obtained.len() == expected.len() && expected.iter().all(|(k, d)| obtained.get(k) == Some(d)))
 }
 
 proptest! {
@@ -560,56 +560,56 @@ proptest! {
     // exigence: BRIEF-TEST-2, BRIEF-SIG-1, NSO-SERVICE-FASTMAP-02
     #[test]
     fn prop_inverse_defait_exactement(base in bases(), elements in items(true)) {
-        let mut configs = etat(&base);
-        let avant = configs.clone();
-        let effets = effets_instance(&elements, base.len(), true);
+        let mut configs = state(&base);
+        let prior = configs.clone();
+        let effects = effects_instance(&elements, base.len(), true);
         let i = id(0);
-        let mut m = MemoireService::nouvelle();
-        let _nettes = m.enregistrer(&i, &mut configs, &effets).map_err(echec)?;
-        prop_assert!(m.contient(&i));
-        m.inverse(&i, &mut configs).map_err(echec)?;
-        prop_assert_eq!(&configs, &avant);
-        prop_assert!(!m.contient(&i));
-        prop_assert_eq!(&m, &MemoireService::nouvelle());
+        let mut m = ServiceMemory::new_value();
+        let _net = m.record(&i, &mut configs, &effects).map_err(failure)?;
+        prop_assert!(m.contains(&i));
+        m.inverse(&i, &mut configs).map_err(failure)?;
+        prop_assert_eq!(&configs, &prior);
+        prop_assert!(!m.contains(&i));
+        prop_assert_eq!(&m, &ServiceMemory::new_value());
     }
 
     // exigence: BRIEF-TEST-2, NSO-SERVICE-REFCOUNT-03
     #[test]
     fn prop_partage_inverses_ordre_indifferent(
         base in bases(),
-        profils in prop::collection::vec(items(false), 1..=3),
-        choix in prop::collection::vec(0usize..3, 1..=5),
-        cles in cles_ordre(),
+        profiles in prop::collection::vec(items(false), 1..=3),
+        choice in prop::collection::vec(0usize..3, 1..=5),
+        keys in keys_order(),
     ) {
         let neq = base.len();
-        let mut configs = etat(&base);
-        let avant = configs.clone();
-        let mut m = MemoireService::nouvelle();
-        let n = choix.len();
-        // Chaque instance reprend les effets d'un profil : deux instances du même profil ont des
-        // effets identiques, deux profils différents touchent des nœuds disjoints.
-        for (k, c) in choix.iter().enumerate() {
-            let profil = c % profils.len();
+        let mut configs = state(&base);
+        let prior = configs.clone();
+        let mut m = ServiceMemory::new_value();
+        let n = choice.len();
+        // Each instance takes over the effects of a profile: two instances of the same profile have
+        // identical effects; two different profiles touch disjoint nodes.
+        for (k, c) in choice.iter().enumerate() {
+            let profile = c % profiles.len();
             let elements: Vec<ItemSpec> =
-                profils[profil].iter().map(|it| normaliser(it, profil)).collect();
-            let effets = effets_instance(&elements, neq, false);
-            m.enregistrer(&id(k), &mut configs, &effets).map_err(echec)?;
+                profiles[profile].iter().map(|it| normalize(it, profile)).collect();
+            let effects = effects_instance(&elements, neq, false);
+            m.record(&id(k), &mut configs, &effects).map_err(failure)?;
         }
-        let ordre_a = permutation(&cles, n);
-        let mut ordre_b = ordre_a.clone();
-        ordre_b.reverse();
+        let order_a = permutation(&keys, n);
+        let mut order_b = order_a.clone();
+        order_b.reverse();
         let (mut c_a, mut m_a) = (configs.clone(), m.clone());
-        for k in &ordre_a {
-            m_a.inverse(&id(*k), &mut c_a).map_err(echec)?;
+        for k in &order_a {
+            m_a.inverse(&id(*k), &mut c_a).map_err(failure)?;
         }
         let (mut c_b, mut m_b) = (configs, m);
-        for k in &ordre_b {
-            m_b.inverse(&id(*k), &mut c_b).map_err(echec)?;
+        for k in &order_b {
+            m_b.inverse(&id(*k), &mut c_b).map_err(failure)?;
         }
-        prop_assert_eq!(&c_a, &avant);
-        prop_assert_eq!(&c_b, &avant);
-        prop_assert_eq!(&m_a, &MemoireService::nouvelle());
-        prop_assert_eq!(&m_b, &MemoireService::nouvelle());
+        prop_assert_eq!(&c_a, &prior);
+        prop_assert_eq!(&c_b, &prior);
+        prop_assert_eq!(&m_a, &ServiceMemory::new_value());
+        prop_assert_eq!(&m_b, &ServiceMemory::new_value());
     }
 
     // exigence: BRIEF-TEST-2, NSO-SERVICE-REFCOUNT-04
@@ -617,26 +617,26 @@ proptest! {
     fn prop_invariance_compteurs_references(
         base in bases(),
         instances in prop::collection::vec(items(false), 1..=5),
-        cles in cles_ordre(),
+        keys in keys_order(),
     ) {
         let neq = base.len();
-        let mut configs = etat(&base);
-        let depart = configs.clone();
-        let mut m = MemoireService::nouvelle();
-        let mut vivantes = BTreeSet::new();
-        prop_assert_eq!(violation_compteurs(&m, &depart, &vivantes), None);
+        let mut configs = state(&base);
+        let departure = configs.clone();
+        let mut m = ServiceMemory::new_value();
+        let mut alive = BTreeSet::new();
+        prop_assert_eq!(violation_counters(&m, &departure, &alive), None);
         for (k, elements) in instances.iter().enumerate() {
-            let effets = effets_instance(elements, neq, false);
-            m.enregistrer(&id(k), &mut configs, &effets).map_err(echec)?;
-            vivantes.insert(id(k));
-            prop_assert_eq!(violation_compteurs(&m, &depart, &vivantes), None);
+            let effects = effects_instance(elements, neq, false);
+            m.record(&id(k), &mut configs, &effects).map_err(failure)?;
+            alive.insert(id(k));
+            prop_assert_eq!(violation_counters(&m, &departure, &alive), None);
         }
-        for k in permutation(&cles, instances.len()) {
-            m.inverse(&id(k), &mut configs).map_err(echec)?;
-            vivantes.remove(&id(k));
-            prop_assert_eq!(violation_compteurs(&m, &depart, &vivantes), None);
+        for k in permutation(&keys, instances.len()) {
+            m.inverse(&id(k), &mut configs).map_err(failure)?;
+            alive.remove(&id(k));
+            prop_assert_eq!(violation_counters(&m, &departure, &alive), None);
         }
-        prop_assert_eq!(&configs, &depart);
+        prop_assert_eq!(&configs, &departure);
     }
 
     // exigence: BRIEF-TEST-2
@@ -644,29 +644,29 @@ proptest! {
     fn prop_serialisation_aller_retour(
         base in bases(),
         instances in prop::collection::vec(items(true), 0..=5),
-        cles in cles_ordre(),
-        suppr in any::<bool>(),
+        keys in keys_order(),
+        del in any::<bool>(),
         nb_inverses in 0usize..=3,
     ) {
         let neq = base.len();
-        let mut configs = etat(&base);
-        let mut m = MemoireService::nouvelle();
+        let mut configs = state(&base);
+        let mut m = ServiceMemory::new_value();
         for (k, elements) in instances.iter().enumerate() {
-            let effets = effets_instance(elements, neq, suppr);
-            m.enregistrer(&id(k), &mut configs, &effets).map_err(echec)?;
+            let effects = effects_instance(elements, neq, del);
+            m.record(&id(k), &mut configs, &effects).map_err(failure)?;
         }
-        if !suppr {
-            for k in permutation(&cles, instances.len()).into_iter().take(nb_inverses) {
-                m.inverse(&id(k), &mut configs).map_err(echec)?;
+        if !del {
+            for k in permutation(&keys, instances.len()).into_iter().take(nb_inverses) {
+                m.inverse(&id(k), &mut configs).map_err(failure)?;
             }
         }
-        let octets = m.vers_octets();
-        prop_assert_eq!(&octets[..4], b"NOSM");
-        prop_assert_eq!(&octets[4..6], &[0u8, 1u8]);
-        prop_assert_eq!(&m.vers_octets(), &octets);
-        let relue = MemoireService::depuis_octets(&octets).map_err(echec)?;
-        prop_assert_eq!(&relue, &m);
-        prop_assert_eq!(&relue.vers_octets(), &octets);
+        let bytes = m.to_bytes();
+        prop_assert_eq!(&bytes[..4], b"NOSM");
+        prop_assert_eq!(&bytes[4..6], &[0u8, 1u8]);
+        prop_assert_eq!(&m.to_bytes(), &bytes);
+        let reread_entry = ServiceMemory::from_bytes(&bytes).map_err(failure)?;
+        prop_assert_eq!(&reread_entry, &m);
+        prop_assert_eq!(&reread_entry.to_bytes(), &bytes);
     }
 
     // exigence: BRIEF-TEST-2, NSO-SERVICE-FASTMAP-04
@@ -674,24 +674,24 @@ proptest! {
     fn prop_modifications_nettes_egales_diff(
         base in bases(),
         instances in prop::collection::vec(items(true), 1..=5),
-        cles in cles_ordre(),
-        suppr in any::<bool>(),
+        keys in keys_order(),
+        del in any::<bool>(),
     ) {
         let neq = base.len();
-        let mut configs = etat(&base);
-        let mut m = MemoireService::nouvelle();
+        let mut configs = state(&base);
+        let mut m = ServiceMemory::new_value();
         for (k, elements) in instances.iter().enumerate() {
-            let avant = configs.clone();
-            let effets = effets_instance(elements, neq, suppr);
-            let nettes = m.enregistrer(&id(k), &mut configs, &effets).map_err(echec)?;
-            prop_assert!(nettes_conformes(&avant, &configs, &nettes)?);
+            let prior = configs.clone();
+            let effects = effects_instance(elements, neq, del);
+            let net = m.record(&id(k), &mut configs, &effects).map_err(failure)?;
+            prop_assert!(net_conformant(&prior, &configs, &net)?);
         }
-        // L'inverse : toutes les instances sans suppression, ou l'instance seule.
-        if !suppr || instances.len() == 1 {
-            for k in permutation(&cles, instances.len()) {
-                let avant = configs.clone();
-                let nettes = m.inverse(&id(k), &mut configs).map_err(echec)?;
-                prop_assert!(nettes_conformes(&avant, &configs, &nettes)?);
+        // The inverse: all instances without deletion, or the single instance.
+        if !del || instances.len() == 1 {
+            for k in permutation(&keys, instances.len()) {
+                let prior = configs.clone();
+                let net = m.inverse(&id(k), &mut configs).map_err(failure)?;
+                prop_assert!(net_conformant(&prior, &configs, &net)?);
             }
         }
     }
@@ -701,35 +701,35 @@ proptest! {
     fn prop_annexes_aller_retour(
         base in bases(),
         instances in prop::collection::vec(items(false), 1..=5),
-        cles in cles_ordre(),
+        keys in keys_order(),
         nb_inverses in 0usize..=3,
     ) {
         let neq = base.len();
-        let mut configs = etat(&base);
-        let mut m = MemoireService::nouvelle();
+        let mut configs = state(&base);
+        let mut m = ServiceMemory::new_value();
         for (k, elements) in instances.iter().enumerate() {
-            let effets = effets_instance(elements, neq, false);
-            m.enregistrer(&id(k), &mut configs, &effets).map_err(echec)?;
+            let effects = effects_instance(elements, neq, false);
+            m.record(&id(k), &mut configs, &effects).map_err(failure)?;
         }
-        let ordre = permutation(&cles, instances.len());
-        for k in ordre.iter().take(nb_inverses) {
-            m.inverse(&id(*k), &mut configs).map_err(echec)?;
+        let order = permutation(&keys, instances.len());
+        for k in order.iter().take(nb_inverses) {
+            m.inverse(&id(*k), &mut configs).map_err(failure)?;
         }
         let mut annexes = Vec::new();
         for i in m.instances() {
-            let octets = m.octets_instance(&i).map_err(echec)?;
-            prop_assert_eq!(&octets[..4], b"NOSI");
-            annexes.push((i, octets));
+            let bytes = m.instance_bytes(&i).map_err(failure)?;
+            prop_assert_eq!(&bytes[..4], b"NOSI");
+            annexes.push((i, bytes));
         }
-        let mut relue = MemoireService::depuis_annexes(&annexes).map_err(echec)?;
-        prop_assert_eq!(&relue, &m);
-        // La mémoire reconstruite défait les instances restantes comme l'originale.
+        let mut reread_entry = ServiceMemory::since_annexes(&annexes).map_err(failure)?;
+        prop_assert_eq!(&reread_entry, &m);
+        // The rebuilt memory undoes the remaining instances just like the original.
         let (mut c_a, mut c_b) = (configs.clone(), configs);
-        for k in ordre.iter().skip(nb_inverses) {
-            m.inverse(&id(*k), &mut c_a).map_err(echec)?;
-            relue.inverse(&id(*k), &mut c_b).map_err(echec)?;
+        for k in order.iter().skip(nb_inverses) {
+            m.inverse(&id(*k), &mut c_a).map_err(failure)?;
+            reread_entry.inverse(&id(*k), &mut c_b).map_err(failure)?;
         }
         prop_assert_eq!(&c_a, &c_b);
-        prop_assert_eq!(&relue, &m);
+        prop_assert_eq!(&reread_entry, &m);
     }
 }

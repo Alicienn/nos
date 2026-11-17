@@ -8,7 +8,7 @@ Convention : dans les exemples, `$` n'est pas écrit ; `[stdout]` et `[stderr]` 
 
 ## 1. Rôle et frontières
 
-Interface non interactive : chaque appel de `nos-server` ouvre le magasin, exécute **une** commande dans le processus et sort ; pas de démon. L'analyse des arguments est écrite à la main (aucune dépendance nouvelle). `nos-north` n'utilise les autres modules que par leurs contrats, à travers le trait `Moteur`, implémenté par `nos-server`.
+Interface non interactive : chaque appel de `nos-server` ouvre le magasin, exécute **une** commande dans le processus et sort ; pas de démon. L'analysis des arguments est écrite à la main (aucune dépendance nouvelle). `nos-north` n'utilise les autres modules que par leurs contrats, à travers le trait `Moteur`, implémenté par `nos-server`.
 
 | Fichier | Contenu public |
 |---|---|
@@ -44,7 +44,7 @@ nos-server [globales] historique <numero> [--equipement <id>]
 
 Une variante de `Commande` par ligne : `Aide`, `Equipements`, `Ajouter`, `Retirer`, `ChargerModeles`, `SyncFrom`, `CheckSync`, `Acquitter`, `CompareConfig`, `ShowConfig`, `Plan`, `Appliquer`, `Historique`, `HistoriqueCommit`.
 
-### 2.1 Règles d'analyse (fonction pure `analyser_arguments`)
+### 2.1 Règles d'analysis (fonction pure `analyser_arguments`)
 
 | Règle | Résultat |
 |---|---|
@@ -73,7 +73,7 @@ Les identifiants de `Commande` portent des types des contrats (`IdEquipement`, `
 
 ## 3. Contrat `Moteur` et `executer`
 
-`executer<M: Moteur>(args, moteur, sortie, erreurs) -> CodeSortie` : analyse, exécution, formatage. Texte stable, sans couleur, UTF-8. Les résultats vont sur `sortie` ; **toute erreur** (et tout avertissement) sur `erreurs`, préfixée `erreur : ` (ou `avertissement : `). Une erreur d'écriture sur une sortie est ignorée (tube fermé). Jamais de `panic!` sur un argument.
+`executer<M: Moteur>(args, moteur, sortie, erreurs) -> CodeSortie` : analysis, exécution, formatage. Texte stable, sans couleur, UTF-8. Les résultats vont sur `sortie` ; **toute erreur** (et tout avertissement) sur `erreurs`, préfixée `erreur : ` (ou `avertissement : `). Une erreur d'écriture sur une sortie est ignorée (tube fermé). Jamais de `panic!` sur un argument.
 
 `Moteur` (futures `Send`, une méthode par opération, erreurs **converties explicitement** en `ErreurNord`, aucune présentation) :
 
@@ -368,7 +368,7 @@ Table complète `ErreurTxn` (17 variantes) : `ValidationRefusee`, `Donnees` → 
 
 Note pour WP125T : les tests de la table des codes (`ErreurTxn` → code, `ErreurEquipement` → code, `ErreurNord::code_sortie`) sont **verts dès le squelette** (`erreurs.rs` est complet) ; `rouge.sh` ne doit pas les compter comme tests rouges, ils protègent la table contre une régression.
 
-Sorties exactes ci-dessus : exemples d'acceptation. Tests unitaires de WP125 : analyse (option répétée, inconnue, valeur manquante, `--set` avec `=` dans un prédicat ou dans la valeur, `equipement lister`), table `ErreurTxn` → code (17 variantes, code 10 compris), `texte_erreur` pour `TransactionInachevee` (trois états), `acquitter`, `ligne_historique` avec message multiligne, `formater_horodatage(1_700_000_000_000)` = `2023-11-14T22:13:20Z`.
+Sorties exactes ci-dessus : exemples d'acceptation. Tests unitaires de WP125 : analysis (option répétée, inconnue, valeur manquante, `--set` avec `=` dans un prédicat ou dans la valeur, `equipement lister`), table `ErreurTxn` → code (17 variantes, code 10 compris), `texte_erreur` pour `TransactionInachevee` (trois états), `acquitter`, `ligne_historique` avec message multiligne, `formater_horodatage(1_700_000_000_000)` = `2023-11-14T22:13:20Z`.
 
 ## 8. Exigences couvertes
 

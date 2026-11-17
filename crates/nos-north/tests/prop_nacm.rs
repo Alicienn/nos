@@ -1,79 +1,79 @@
-//! Propriétés NACM testées à travers l'API publique du moteur WP703.
+//! NACM properties tested through the public API of the WP703 engine.
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::CheminDonnees;
+    use nos_data::tree::DataTree;
+    use nos_data::path::DataPath;
     use nos_north::nacm::{
-        DecisionNacm, DemandeNacm, ListeReglesNacm, MoteurNacm, RegleNacm, ReglesEnVigueur,
-        SessionNacm, TypeAcces, TypeRegleNacm,
+        DecisionNacm, NacmRequest, NacmRuleList, NacmEngine, NacmRule, RulesInForce,
+        SessionNacm, AccessType, NacmRuleType,
     };
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_yang::context::{ContextBuilder, FormatSource};
     use proptest::prelude::{ProptestConfig, any, prop_assert, prop_assert_eq, proptest};
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
-    fn regles(actif: bool, exec: DecisionNacm, lecture: DecisionNacm) -> ReglesEnVigueur {
-        ReglesEnVigueur {
+    fn rules(active: bool, exec: DecisionNacm, reading: DecisionNacm) -> RulesInForce {
+        RulesInForce {
             generation: 1,
-            actif,
-            configuration_operationnelle: true,
-            groupes_externes_actifs: false,
-            exec_defaut: exec,
-            lecture_defaut: lecture,
-            ecriture_defaut: DecisionNacm::Refuse,
-            listes: Vec::new(),
+            active,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default: exec,
+            reading_default: reading,
+            default_write: DecisionNacm::Refused,
+            lists: Vec::new(),
         }
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
-    fn demande(cible: &str, acces: TypeAcces) -> DemandeNacm {
-        DemandeNacm {
+    fn request(target: &str, access: AccessType) -> NacmRequest {
+        NacmRequest {
             module: "ex-propriete".to_owned(),
-            chemin_ou_operation: cible.to_owned(),
-            acces,
+            path_or_operation: target.to_owned(),
+            access,
             default_deny_all: false,
-            commande_tokenisee: None,
-            type_regle: None,
+            command_tokenized: None,
+            rule_type: None,
             default_deny_write: false,
             close_session: false,
-            operation_protegee: false,
-            module_annonce: true,
+            protected_operation: false,
+            module_announcement: true,
         }
     }
 
     // exigence: RFC8341-3.4-MUST-1
-    fn moteur(regles: ReglesEnVigueur) -> MoteurNacm {
-        MoteurNacm::charger(regles, None).expect("instantané valide")
+    fn engine(rules: RulesInForce) -> NacmEngine {
+        NacmEngine::do_load(rules, None).expect("instantané valide")
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
     fn session() -> SessionNacm {
-        SessionNacm::authentifiee(
+        SessionNacm::authenticated(
             "testeur-propriete".to_owned(),
             vec!["groupe-test".to_owned()],
         )
     }
 
     // exigence: RFC8341-3.4.4-MUST-1
-    fn regle_deny(cible: &str) -> RegleNacm {
-        RegleNacm {
-            nom: "refus-cible".to_owned(),
+    fn rule_deny(target: &str) -> NacmRule {
+        NacmRule {
+            name: "refus-cible".to_owned(),
             module: "*".to_owned(),
-            chemin: Some(cible.to_owned()),
-            rpc: Some(cible.to_owned()),
-            acces: vec![TypeAcces::Exec],
-            tous_acces: false,
-            groupes: Vec::new(),
-            commande: None,
-            decision: DecisionNacm::Refuse,
-            type_regle: None,
+            path: Some(target.to_owned()),
+            rpc: Some(target.to_owned()),
+            access: vec![AccessType::Exec],
+            all_access: false,
+            groups: Vec::new(),
+            command: None,
+            decision: DecisionNacm::Refused,
+            rule_type: None,
         }
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
-    const MODELE: &str = r#"
+    const MODEL: &str = r#"
 module nacm-propriete {
   yang-version 1.1;
   namespace "urn:nos:test:nacm-propriete";
@@ -86,26 +86,26 @@ module nacm-propriete {
 "#;
 
     // exigence: RFC8341-3.4.5-MUST-1
-    fn arbre(secret: &str) -> ArbreDonnees {
-        let contexte = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(MODELE, FormatSource::Yang)
+    fn tree(secret: &str) -> DataTree {
+        let context = ContextBuilder::new()
+            .add_module_text(MODEL, FormatSource::Yang)
             .expect("module valide")
-            .compiler()
+            .compile()
             .expect("modèle compilé");
-        let mut arbre = ArbreDonnees::nouveau(Arc::new(contexte));
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/nacm-propriete:top/public").expect("chemin public"),
+        let mut tree = DataTree::new(Arc::new(context));
+        tree
+            .define_text(
+                &DataPath::parse("/nacm-propriete:top/public").expect("chemin public"),
                 "visible",
             )
             .expect("feuille publique créée");
-        arbre
-            .definir_texte(
-                &CheminDonnees::analyser("/nacm-propriete:top/secret").expect("chemin secret"),
+        tree
+            .define_text(
+                &DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret"),
                 secret,
             )
             .expect("feuille secrète créée");
-        arbre
+        tree
     }
 
     // exigence: BRIEF-TEST-1, BRIEF-TEST-3, RFC8341-3.4.4-MUST-1
@@ -117,71 +117,71 @@ module nacm-propriete {
 
         // exigence: BRIEF-TEST-1, BRIEF-TEST-3, RFC8341-3.4.4-MUST-1
         #[test]
-        fn prop_enable_false_omnipresent(cible in "[a-z][a-z0-9-]{0,24}", indice in 0u8..5) {
-            let acces = [TypeAcces::Read, TypeAcces::Create, TypeAcces::Update, TypeAcces::Delete, TypeAcces::Exec][usize::from(indice)];
-            let moteur = moteur(regles(false, DecisionNacm::Refuse, DecisionNacm::Refuse));
-            let verdict = moteur.autoriser_operation(&session(), &demande(&cible, acces));
-            prop_assert_eq!(verdict, Ok(DecisionNacm::Permis));
+        fn prop_enable_false_omnipresent(target in "[a-z][a-z0-9-]{0,24}", index_value in 0u8..5) {
+            let access = [AccessType::Read, AccessType::Create, AccessType::Update, AccessType::Delete, AccessType::Exec][usize::from(index_value)];
+            let engine = engine(rules(false, DecisionNacm::Refused, DecisionNacm::Refused));
+            let verdict = engine.authorize_operation(&session(), &request(&target, access));
+            prop_assert_eq!(verdict, Ok(DecisionNacm::Permitted));
         }
 
         // exigence: BRIEF-TEST-1, BRIEF-TEST-3, RFC8341-3.4.4-MUST-1
         #[test]
-        fn prop_monotonie_deny(cible in "[a-z][a-z0-9-]{0,24}", base_permis in any::<bool>()) {
-            let decision_base = if base_permis { DecisionNacm::Permis } else { DecisionNacm::Refuse };
-            let mut configuration = regles(true, decision_base, DecisionNacm::Refuse);
-            let demande = demande(&cible, TypeAcces::Exec);
-            let avant = moteur(configuration.clone()).autoriser_operation(&session(), &demande)
+        fn prop_monotonie_deny(target in "[a-z][a-z0-9-]{0,24}", base_permis in any::<bool>()) {
+            let decision_base = if base_permis { DecisionNacm::Permitted } else { DecisionNacm::Refused };
+            let mut configuration = rules(true, decision_base, DecisionNacm::Refused);
+            let request = request(&target, AccessType::Exec);
+            let prior = engine(configuration.clone()).authorize_operation(&session(), &request)
                 .expect("verdict initial");
-            configuration.listes.push(ListeReglesNacm {
-                groupes: vec!["groupe-test".to_owned()],
-                regles: vec![regle_deny(&cible)],
-                utilisateurs: Vec::new(),
-                groupes_externes: Vec::new(),
+            configuration.lists.push(NacmRuleList {
+                groups: vec!["groupe-test".to_owned()],
+                rules: vec![rule_deny(&target)],
+                users: Vec::new(),
+                external_groups: Vec::new(),
             });
-            let apres = moteur(configuration).autoriser_operation(&session(), &demande)
+            let after = engine(configuration).authorize_operation(&session(), &request)
                 .expect("verdict après ajout de refus");
-            prop_assert!(avant != DecisionNacm::Refuse || apres != DecisionNacm::Permis);
-            prop_assert_eq!(apres, DecisionNacm::Refuse);
+            prop_assert!(prior != DecisionNacm::Refused || after != DecisionNacm::Permitted);
+            prop_assert_eq!(after, DecisionNacm::Refused);
         }
 
         // exigence: BRIEF-TEST-1, BRIEF-TEST-3, RFC8341-3.4.5-MUST-1
         #[test]
         fn prop_filtrage_sous_ensemble(secret in "[a-z]{1,23}") {
-            let arbre_initial = arbre(&secret);
-            let mut configuration = regles(true, DecisionNacm::Refuse, DecisionNacm::Refuse);
-            configuration.listes.push(ListeReglesNacm {
-                groupes: vec!["groupe-test".to_owned()],
-                regles: vec![
-                    RegleNacm {
-                        nom: "autoriser-public".to_owned(), module: "*".to_owned(),
-                        chemin: Some("/nacm-propriete:top/public".to_owned()), rpc: None,
-                        acces: vec![TypeAcces::Read], tous_acces: false,
-                        groupes: Vec::new(), commande: None,
-                        decision: DecisionNacm::Permis,
-                        type_regle: Some(TypeRegleNacm::NoeudDonnees),
+            let tree_initial = tree(&secret);
+            let mut configuration = rules(true, DecisionNacm::Refused, DecisionNacm::Refused);
+            configuration.lists.push(NacmRuleList {
+                groups: vec!["groupe-test".to_owned()],
+                rules: vec![
+                    NacmRule {
+                        name: "autoriser-public".to_owned(), module: "*".to_owned(),
+                        path: Some("/nacm-propriete:top/public".to_owned()), rpc: None,
+                        access: vec![AccessType::Read], all_access: false,
+                        groups: Vec::new(), command: None,
+                        decision: DecisionNacm::Permitted,
+                        rule_type: Some(NacmRuleType::NodeData),
                     },
                 ],
-                utilisateurs: Vec::new(), groupes_externes: Vec::new(),
+                users: Vec::new(), external_groups: Vec::new(),
             });
-            let sortie = moteur(configuration).filtrer_lecture(&session(), &arbre_initial);
-            prop_assert!(sortie.is_ok(), "un utilisateur doit recevoir l'arbre expurgé");
-            let sortie = sortie.expect("arbre filtré attendu");
-            let public = CheminDonnees::analyser("/nacm-propriete:top/public").expect("chemin public");
-            let secret = CheminDonnees::analyser("/nacm-propriete:top/secret").expect("chemin secret");
-            prop_assert!(sortie.obtenir(&public).is_some());
-            prop_assert!(sortie.obtenir(&secret).is_none());
-            prop_assert!(sortie.taille() < arbre_initial.taille());
+            let output = engine(configuration).filter_read(&session(), &tree_initial);
+            prop_assert!(output.is_ok(), "un utilisateur doit recevoir l'arbre expurgé");
+            let output = output.expect("arbre filtré attendu");
+            let public = DataPath::parse("/nacm-propriete:top/public").expect("chemin public");
+            let secret = DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret");
+            prop_assert!(output.obtain(&public).is_some());
+            prop_assert!(output.obtain(&secret).is_none());
+            prop_assert!(output.size() < tree_initial.size());
         }
 
         // exigence: BRIEF-TEST-1, BRIEF-TEST-3, RFC8341-3.4.4-MUST-1
         #[test]
-        fn prop_determinisme(cible in "[a-z][a-z0-9-]{0,24}", indice in 0u8..5) {
-            let acces = [TypeAcces::Read, TypeAcces::Create, TypeAcces::Update, TypeAcces::Delete, TypeAcces::Exec][usize::from(indice)];
-            let moteur = moteur(regles(true, DecisionNacm::Permis, DecisionNacm::Refuse));
-            let demande = demande(&cible, acces);
-            let premier = moteur.autoriser_operation(&session(), &demande);
-            let second = moteur.autoriser_operation(&session(), &demande);
-            prop_assert_eq!(premier, second);
+        fn prop_determinisme(target in "[a-z][a-z0-9-]{0,24}", index_value in 0u8..5) {
+            let access = [AccessType::Read, AccessType::Create, AccessType::Update, AccessType::Delete, AccessType::Exec][usize::from(index_value)];
+            let engine = engine(rules(true, DecisionNacm::Permitted, DecisionNacm::Refused));
+            let request = request(&target, access);
+            let first = engine.authorize_operation(&session(), &request);
+            let second = engine.authorize_operation(&session(), &request);
+            prop_assert_eq!(first, second);
         }
     }
 }

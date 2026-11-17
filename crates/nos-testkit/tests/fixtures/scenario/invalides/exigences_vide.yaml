@@ -1,11 +1,11 @@
 version: 1
-nom: exigences_vide
+name: exigences_vide
 description: La liste des exigences est vide (défaut structurel)
 exigences: []
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}

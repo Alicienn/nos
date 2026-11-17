@@ -14,7 +14,7 @@ le binaire, Python 3.12, `grpcio` 1.85.1, `protobuf` 7.36.2 et le paquet local
 identifiant n'est ajouté à l'image. L'utilisateur est `nos` (UID système non nul).
 
 Les références des images de base utilisent actuellement des tags de version.
-La spec demande des empreintes de registre `@sha256`; cette valeur doit être
+La spec demande des empreintes de registre `@sha256`; cette value doit être
 figée par l'orchestrateur depuis un registre approuvé avant publication.
 
 ## Démarrer un nœud

@@ -57,7 +57,7 @@ package nos.pont.v1;
 // ---------------------------------------------------------------------------------------------
 
 // Identifie l'appelant et, pour une demande qui concerne une transaction, laquelle.
-message Contexte {
+message Context {
   // Nom de la VM (vm-name), tel que donné à Bonjour. DOIT être la VM liée au jeton de l'appel :
   // sinon PERMISSION_DENIED.
   string vm = 1;
@@ -70,40 +70,40 @@ message Contexte {
 
 // Une propriété opaque (couple de chaînes d'une proplist).
 message Propriete {
-  string nom = 1;
-  string valeur = 2;
+  string name = 1;
+  string value = 2;
 }
 
 // Une clé de liste : une valeur par clé du schéma, dans l'ordre.
-message Cle {
-  repeated string valeurs = 1;
+message Key {
+  repeated string values = 1;
 }
 
 enum CodeErreur {
-  CODE_ERREUR_INCONNU = 0;
+  CODE_ERREUR_UNKNOWN = 0;
   // Chemin ou valeur refusés (type, schéma).
-  CODE_ERREUR_DONNEES = 1;
+  CODE_ERREUR_DATA = 1;
   // Conflit de transaction (NSO : exception de conflit ; nom à observer, étiquette interop).
-  CODE_ERREUR_CONFLIT = 2;
+  CODE_ERREUR_CONFLICT = 2;
   // Délai dépassé.
-  CODE_ERREUR_DELAI = 3;
+  CODE_ERREUR_TIMEOUT = 3;
   // Opération non prise en charge en J6 (transaction hors rappel, Appliquer, Abandonner).
-  CODE_ERREUR_NON_SUPPORTE = 4;
+  CODE_ERREUR_NOT_SUPPORTED = 4;
   // Erreur interne du serveur ; le message ne contient jamais de secret.
-  CODE_ERREUR_INTERNE = 5;
+  CODE_ERREUR_INTERNAL = 5;
   // Exception levée par le code Python (réponse à une demande du serveur).
   CODE_ERREUR_EXCEPTION = 6;
   // Version du protocole refusée (réponse de Bonjour ; la VM est ensuite arrêtée).
-  CODE_ERREUR_VERSION_PROTOCOLE = 7;
+  CODE_ERREUR_PROTOCOL_VERSION = 7;
   // Identité refusée (VM différente de celle du jeton, point non permis).
-  CODE_ERREUR_IDENTITE = 8;
+  CODE_ERREUR_IDENTITY = 8;
 }
 
 // Erreur métier. Pour une exception Python : classe, message et trace de Python (assainis et
 // bornés par le serveur : voir l'en-tête).
 message ErreurPont {
   CodeErreur code = 1;
-  string classe = 2;
+  string class_name = 2;
   string message = 3;
   string trace = 4;
 }
@@ -119,85 +119,85 @@ message BonjourDemande {
   // Doit être la VM liée au jeton.
   string vm = 2;
   // Paquets qui tournent dans cette VM.
-  repeated string paquets = 3;
+  repeated string packages = 3;
 }
 
 // Modèle de rappel (callpoint-model).
-enum ModeleRappel {
-  MODELE_RAPPEL_THREADING = 0;
-  MODELE_RAPPEL_MULTIPROCESSING = 1;
+enum CallbackModel {
+  CALLBACK_MODEL_THREADING = 0;
+  CALLBACK_MODEL_MULTIPROCESSING = 1;
 }
 
 // Un composant Python que la VM doit démarrer (Application.setup()), dans l'ordre où il faut le faire.
 message ComposantADemarrer {
-  string paquet = 1;
-  string composant = 2;
+  string package = 1;
+  string component = 2;
   // Classe Python, en notation pointée (module.Classe).
-  string classe = 3;
+  string class_name = 3;
   // Phase de démarrage (start-phase) ; vide : phase par défaut. Le serveur envoie les composants
   // triés par phase puis par ordre de paquet puis de fichier ; la VM les démarre dans cet ordre.
-  string phase_demarrage = 4;
+  string startup_phase = 4;
 }
 
 message BonjourReponse {
   uint32 version_protocole = 1;
   // Version de NSO émulée, exposée à Python (__nos_compat__).
-  string version_ncs_emulee = 2;
+  string emulated_ncs_version = 2;
   // Limites que la VM doit respecter (millisecondes pour les délais).
   uint32 delai_nouvelle_session_ms = 3;
   uint32 delai_requete_ms = 4;
   uint32 delai_action_ms = 5;
   uint32 delai_arret_ms = 6;
-  uint32 rappels_simultanes_max = 7;
-  uint32 taille_max_message = 8;
-  uint32 taille_max_ligne_journal = 9;
+  uint32 max_simultaneous_callbacks = 7;
+  uint32 max_message_size = 8;
+  uint32 max_log_line_size = 9;
   // Composants à démarrer, dans l'ordre (WP615, livrable 1). Vide : rien à démarrer.
-  repeated ComposantADemarrer composants = 10;
+  repeated ComposantADemarrer components = 10;
   // Modèle demandé par le paquet, et modèle fourni par l'opérateurlement appliqué (J6 : toujours THREADING).
-  ModeleRappel modele_rappel_demande = 11;
-  ModeleRappel modele_rappel_effectif = 12;
+  CallbackModel modele_rappel_demande = 11;
+  CallbackModel modele_rappel_effectif = 12;
   // Temps accordé à la VM pour ouvrir le flux Rappels après Bonjour (passage Bonjour -> prête).
   uint32 delai_ouverture_flux_ms = 13;
   // Période, en millisecondes, à laquelle la VM vérifie que son processus parent est toujours le
   // serveur (os.getppid()) : changement de parent ou fermeture du flux Rappels : la VM sort.
   uint32 periode_surveillance_parent_ms = 14;
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message EnregistrerPointDemande {
-  Contexte contexte = 1;
+  Context context = 1;
   // Point de service (servicepoint du YANG). Doit appartenir aux paquets de la VM ; un point déjà
   // pris par une autre VM est refusé.
   string point = 2;
   // Classe Python qui le sert.
-  string classe = 3;
+  string class_name = 3;
   bool pre_modification = 4;
   bool post_modification = 5;
 }
 
 message EnregistrerPointReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
-enum StatutComposant {
-  STATUT_COMPOSANT_INCONNU = 0;
-  STATUT_COMPOSANT_DEMARRE = 1;
-  STATUT_COMPOSANT_EN_ECHEC = 2;
-  STATUT_COMPOSANT_ARRETE = 3;
+enum ComponentStatus {
+  COMPONENT_STATUS_UNKNOWN = 0;
+  COMPONENT_STATUS_STARTS = 1;
+  COMPONENT_STATUS_IN_FAILURE = 2;
+  COMPONENT_STATUS_STOPPED = 3;
 }
 
 message EtatComposantDemande {
-  Contexte contexte = 1;
-  string paquet = 2;
-  string composant = 3;
-  string classe = 4;
-  StatutComposant statut = 5;
+  Context context = 1;
+  string package = 2;
+  string component = 3;
+  string class_name = 4;
+  ComponentStatus status = 5;
   // Exception de setup(), quand le statut est EN_ECHEC.
-  ErreurPont derniere_erreur = 6;
+  ErreurPont last_error = 6;
 }
 
 message EtatComposantReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -215,7 +215,7 @@ enum Operation {
   OPERATION_INCONNUE = 0;
   OPERATION_CREATION = 1;
   OPERATION_MODIFICATION = 2;
-  OPERATION_SUPPRESSION = 3;
+  OPERATION_DELETION = 3;
 }
 
 enum Phase {
@@ -226,61 +226,61 @@ enum Phase {
 
 // cb_create(tctx, root, service, proplist).
 message DemandeCreate {
-  Contexte contexte = 1;
+  Context context = 1;
   string point = 2;
   // Chemin de clés de l'instance.
-  string chemin_service = 3;
-  repeated Propriete proprietes = 4;
+  string service_path = 3;
+  repeated Propriete properties = 4;
   // Délai accordé, en millisecondes.
-  uint32 delai_ms = 5;
+  uint32 timeout_ms = 5;
 }
 
 // cb_pre_modification / cb_post_modification(tctx, op, kp, root, proplist).
 message DemandeModification {
-  Contexte contexte = 1;
+  Context context = 1;
   Phase phase = 2;
   Operation operation = 3;
   string point = 4;
-  string chemin_service = 5;
-  repeated Propriete proprietes = 6;
-  uint32 delai_ms = 7;
+  string service_path = 5;
+  repeated Propriete properties = 6;
+  uint32 timeout_ms = 7;
 }
 
 // Demande d'arrêt : la VM appelle teardown() puis sort, dans le délai donné.
 message DemandeArret {
-  uint32 delai_ms = 1;
+  uint32 timeout_ms = 1;
 }
 
 // Message du serveur vers la VM. id_demande est unique par VM et par lancement.
 message MessageServeur {
   uint64 id_demande = 1;
-  oneof corps {
+  oneof body {
     DemandeCreate create = 2;
     DemandeModification modification = 3;
-    DemandeArret arret = 4;
+    DemandeArret stop = 4;
   }
 }
 
 message SuccesRappel {
   // Propriétés à garder (create) ; vides pour pre/post modification.
-  repeated Propriete proprietes = 1;
+  repeated Propriete properties = 1;
 }
 
 // Réponse de la VM. id_demande doit être celui d'une demande en cours ; une réponse à une demande
 // inconnue ou déjà close est une faute de protocole.
 message ReponseRappel {
   uint64 id_demande = 1;
-  oneof resultat {
-    SuccesRappel succes = 2;
-    ErreurPont erreur = 3;
+  oneof outcome {
+    SuccesRappel success = 2;
+    ErreurPont error = 3;
   }
 }
 
 // Message de la VM vers le serveur.
 message MessageVm {
-  oneof corps {
-    OuvertureFlux ouverture = 1;
-    ReponseRappel reponse = 2;
+  oneof body {
+    OuvertureFlux opening = 1;
+    ReponseRappel response = 2;
   }
 }
 
@@ -289,25 +289,25 @@ message MessageVm {
 // ---------------------------------------------------------------------------------------------
 
 message OuvrirSessionDemande {
-  Contexte contexte = 1;
-  string utilisateur = 2;
+  Context context = 1;
+  string user = 2;
   // Nom du contexte d'utilisateur (ncs.maapi : context).
   string nom_contexte = 3;
-  repeated string groupes = 4;
+  repeated string groups = 4;
 }
 
 message OuvrirSessionReponse {
   uint64 session = 1;
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message FermerSessionDemande {
-  Contexte contexte = 1;
+  Context context = 1;
   uint64 session = 2;
 }
 
 message FermerSessionReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 enum BaseDonnees {
@@ -324,9 +324,9 @@ enum ModeTransaction {
 }
 
 message OuvrirTransactionDemande {
-  Contexte contexte = 1;
+  Context context = 1;
   uint64 session = 2;
-  oneof cible {
+  oneof target {
     // Transaction ouverte sur une base. NON SUPPORTE en J6 hors rappel (réponse CODE_ERREUR_NON_SUPPORTE).
     BaseDonnees base = 3;
     // Rattachement à la transaction du service qui a déclenché le rappel (ncs.maapi.attach).
@@ -338,15 +338,15 @@ message OuvrirTransactionDemande {
 message OuvrirTransactionReponse {
   // Identifiant à citer dans Contexte.transaction des appels suivants.
   uint64 transaction = 1;
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message FermerTransactionDemande {
-  Contexte contexte = 1;
+  Context context = 1;
 }
 
 message FermerTransactionReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -354,123 +354,123 @@ message FermerTransactionReponse {
 // ---------------------------------------------------------------------------------------------
 
 message LireDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
 }
 
 message LireReponse {
   bool present = 1;
   // Valeur canonique YANG, en texte.
-  string valeur = 2;
-  ErreurPont erreur = 15;
+  string value = 2;
+  ErreurPont error = 15;
 }
 
 message EcrireDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
-  string valeur = 3;
+  Context context = 1;
+  string path = 2;
+  string value = 3;
 }
 
 message EcrireReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message CreerDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
 }
 
 message CreerReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message SupprimerDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
 }
 
 message SupprimerReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message ExisteDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
 }
 
 message ExisteReponse {
-  bool existe = 1;
-  ErreurPont erreur = 15;
+  bool exists = 1;
+  ErreurPont error = 15;
 }
 
 message ListerClesDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
   // Reprise : dernière clé du lot précédent (exclue) ; absente : début de la liste.
-  Cle depuis = 3;
+  Key since = 3;
   // Taille du lot demandée (plafonnée à 1 000 par le serveur).
-  uint32 taille_lot = 4;
+  uint32 batch_size = 4;
 }
 
 message ListerClesReponse {
-  repeated Cle cles = 1;
+  repeated Key keys = 1;
   // true : il reste des clés ; la reprise est dans "reprise".
-  bool suite = 2;
-  Cle reprise = 3;
-  ErreurPont erreur = 15;
+  bool sequence = 2;
+  Key resumption = 3;
+  ErreurPont error = 15;
 }
 
-enum GenreNoeud {
-  GENRE_NOEUD_AUTRE = 0;
-  GENRE_NOEUD_CONTENEUR = 1;
-  GENRE_NOEUD_LISTE = 2;
-  GENRE_NOEUD_FEUILLE = 3;
-  GENRE_NOEUD_LISTE_DE_FEUILLES = 4;
+enum NodeKind {
+  NODE_KIND_OTHER = 0;
+  NODE_KIND_CONTAINER = 1;
+  NODE_KIND_LIST = 2;
+  NODE_KIND_LEAF = 3;
+  NODE_KIND_LEAF_LIST = 4;
 }
 
-message DescriptionNoeud {
-  string nom = 1;
-  string espace_de_noms = 2;
-  GenreNoeud genre = 3;
+message NodeDescription {
+  string name = 1;
+  string namespace = 2;
+  NodeKind kind = 3;
   // Type YANG de la feuille ; vide pour les autres nœuds.
   string type_yang = 4;
-  repeated string cles = 5;
-  repeated string enfants = 6;
+  repeated string keys = 5;
+  repeated string children = 6;
   bool presence = 7;
   bool config = 8;
 }
 
 message SchemaDemande {
-  Contexte contexte = 1;
-  string chemin = 2;
+  Context context = 1;
+  string path = 2;
 }
 
 message SchemaReponse {
-  DescriptionNoeud noeud = 1;
-  ErreurPont erreur = 15;
+  NodeDescription node = 1;
+  ErreurPont error = 15;
 }
 
 message AppliquerTemplateDemande {
-  Contexte contexte = 1;
-  string nom = 2;
+  Context context = 1;
+  string name = 2;
   // Variables : valeur déjà mise en forme en littéral XPath par le client.
   repeated Propriete variables = 3;
   // Chemin du nœud de contexte ; vide : le nœud du service.
-  string chemin_contexte = 4;
-  uint32 drapeaux = 5;
+  string context_path = 4;
+  uint32 flags = 5;
 }
 
 message AppliquerTemplateReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 message ValiderDemande {
-  Contexte contexte = 1;
+  Context context = 1;
 }
 
 message ValiderReponse {
-  repeated string avertissements = 1;
-  ErreurPont erreur = 15;
+  repeated string warnings = 1;
+  ErreurPont error = 15;
 }
 
 // Paramètres de commit (ncs.maapi.CommitParams), réduits à ce que J6 comprend.
@@ -479,7 +479,7 @@ message ParametresCommit {
   // Format du dry-run : "", "native", "xml", "cli".
   string format_dry_run = 2;
   bool sans_validation = 3;
-  string commentaire = 4;
+  string comment = 4;
   // Étiquette du commit (ncs.maapi.CommitParams.label), reprise dans le message de commit comme
   // l'étiquette des portes de J4. 128 octets au plus, assainie comme un texte de la VM.
   string label = 5;
@@ -490,42 +490,42 @@ message ParametresCommit {
 }
 
 message AppliquerDemande {
-  Contexte contexte = 1;
-  ParametresCommit parametres = 2;
+  Context context = 1;
+  ParametresCommit parameters = 2;
 }
 
 message AppliquerReponse {
   // Résultat du dry-run, quand il est demandé.
-  string resultat = 1;
-  ErreurPont erreur = 15;
+  string outcome = 1;
+  ErreurPont error = 15;
 }
 
 message AbandonnerDemande {
-  Contexte contexte = 1;
+  Context context = 1;
 }
 
 message AbandonnerReponse {
-  ErreurPont erreur = 15;
+  ErreurPont error = 15;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Journal
 // ---------------------------------------------------------------------------------------------
 
-enum Niveau {
-  NIVEAU_DEBUG = 0;
-  NIVEAU_INFO = 1;
-  NIVEAU_AVERTISSEMENT = 2;
-  NIVEAU_ERREUR = 3;
-  NIVEAU_CRITIQUE = 4;
+enum Level {
+  LEVEL_DEBUG = 0;
+  LEVEL_INFO = 1;
+  LEVEL_WARNING = 2;
+  LEVEL_ERROR = 3;
+  LEVEL_CRITICAL = 4;
 }
 
 message JournalDemande {
-  Contexte contexte = 1;
-  Niveau niveau = 2;
+  Context context = 1;
+  Level level = 2;
   // Nom du composant ou du paquet qui journalise (128 octets au plus, assaini) ; la ligne est
   // assainie et tronquée à la taille maximale.
-  string composant = 3;
+  string component = 3;
   string message = 4;
 }
 
@@ -535,31 +535,31 @@ message JournalReponse {}
 // Service : 20 RPC (le flux Rappels et 19 appels unaires)
 // ---------------------------------------------------------------------------------------------
 
-service Serveur {
+service Server {
   // La VM s'annonce.
-  rpc Bonjour(BonjourDemande) returns (BonjourReponse);
+  rpc Hello(BonjourDemande) returns (BonjourReponse);
   // Flux bidirectionnel : demandes du serveur, réponses de la VM. Le premier message de la VM est
   // OuvertureFlux.
-  rpc Rappels(stream MessageVm) returns (stream MessageServeur);
-  rpc EnregistrerPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);
-  rpc EtatComposant(EtatComposantDemande) returns (EtatComposantReponse);
+  rpc Callbacks(stream MessageVm) returns (stream MessageServeur);
+  rpc RecordPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);
+  rpc ComponentState(EtatComposantDemande) returns (EtatComposantReponse);
 
-  rpc OuvrirSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);
-  rpc FermerSession(FermerSessionDemande) returns (FermerSessionReponse);
-  rpc OuvrirTransaction(OuvrirTransactionDemande) returns (OuvrirTransactionReponse);
-  rpc FermerTransaction(FermerTransactionDemande) returns (FermerTransactionReponse);
+  rpc OpenSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);
+  rpc CloseSession(FermerSessionDemande) returns (FermerSessionReponse);
+  rpc OpenTransaction(OuvrirTransactionDemande) returns (OuvrirTransactionReponse);
+  rpc CloseTransaction(FermerTransactionDemande) returns (FermerTransactionReponse);
 
-  rpc Lire(LireDemande) returns (LireReponse);
-  rpc Ecrire(EcrireDemande) returns (EcrireReponse);
-  rpc Creer(CreerDemande) returns (CreerReponse);
-  rpc Supprimer(SupprimerDemande) returns (SupprimerReponse);
-  rpc Existe(ExisteDemande) returns (ExisteReponse);
-  rpc ListerCles(ListerClesDemande) returns (ListerClesReponse);
+  rpc Read(LireDemande) returns (LireReponse);
+  rpc Write(EcrireDemande) returns (EcrireReponse);
+  rpc Create(CreerDemande) returns (CreerReponse);
+  rpc Delete(SupprimerDemande) returns (SupprimerReponse);
+  rpc Exists(ExisteDemande) returns (ExisteReponse);
+  rpc ListKeys(ListerClesDemande) returns (ListerClesReponse);
   rpc Schema(SchemaDemande) returns (SchemaReponse);
-  rpc AppliquerTemplate(AppliquerTemplateDemande) returns (AppliquerTemplateReponse);
-  rpc Valider(ValiderDemande) returns (ValiderReponse);
-  rpc Appliquer(AppliquerDemande) returns (AppliquerReponse);
-  rpc Abandonner(AbandonnerDemande) returns (AbandonnerReponse);
+  rpc ApplyTemplate(AppliquerTemplateDemande) returns (AppliquerTemplateReponse);
+  rpc Validate(ValiderDemande) returns (ValiderReponse);
+  rpc Apply(AppliquerDemande) returns (AppliquerReponse);
+  rpc Abandon(AbandonnerDemande) returns (AbandonnerReponse);
 
-  rpc Journal(JournalDemande) returns (JournalReponse);
+  rpc Log(JournalDemande) returns (JournalReponse);
 }

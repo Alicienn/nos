@@ -16,13 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nos_devices::lsa::LowerNodeId;
-use nos_store::moteur::{Horodatage, Magasin, NumeroCommit};
+use nos_store::engine::{CommitNumber, Store, Timestamp};
 use thiserror::Error;
 
-use crate::file_commits::{Envoi, IdElement, Mode, OptionErreur, SignalAlarmeFile};
-use crate::plan::EmpreintePlan;
-use crate::suivi::IdTransaction;
-use crate::transaction::Horloge;
+use crate::commit_queue::{AlarmQueueSignal, Dispatch, ErrorOption, IdElement, Mode};
+use crate::plan::PlanFingerprint;
+use crate::tracked::IdTransaction;
+use crate::transaction::Clock;
 
 /// Maximum serialized byte size of a single two-stage queue element (16 MiB).
 pub const LSA_ELEMENT_MAX_BYTES: usize = 16_777_216;
@@ -148,7 +148,7 @@ pub struct LowerCommitRequest {
     /// NETCONF `<config>` payload targeting the lower node's service models.
     pub payload_xml: String,
     /// Error policy forwarded to `commit-queued`.
-    pub error_option: OptionErreur,
+    pub error_option: ErrorOption,
     /// Atomic flag forwarded to `commit-queued`.
     pub atomic: bool,
     /// Deterministic idempotency label for `(top_element_id, lower_node)`.
@@ -258,7 +258,7 @@ pub enum LsaState {
         /// Sanitized failure summary.
         reason: String,
     },
-    /// Locked explicitly by operator or automatically via `OptionErreur::Arret` (`stop`).
+    /// Locked explicitly by operator or automatically via `ErrorOption::Stop` (`stop`).
     Locked {
         /// Sanitized lock reason.
         reason: String,
@@ -289,13 +289,13 @@ impl fmt::Debug for LsaState {
 #[derive(Clone, PartialEq, Eq)]
 pub struct LowerNodeChange {
     /// Base top-store commit version of the lower node's stored copy, if any.
-    pub base: Option<NumeroCommit>,
+    pub base: Option<CommitNumber>,
     /// Encoded `nos-data` diff to apply to the top store once the lower node accepts.
     pub encoded_diff: Vec<u8>,
     /// Exact XML `<config>` payload sent to this lower node (`BRIEF-SIG-1`).
     pub payload_xml: String,
     /// Plan fingerprint displayed to the user.
-    pub plan_fingerprint: EmpreintePlan,
+    pub plan_fingerprint: PlanFingerprint,
     /// Deterministic idempotency label sent in `commit-queued` for this lower node.
     pub label: String,
     /// `item-id` returned by the lower node's `commit-queued`, once acknowledged.
@@ -336,11 +336,11 @@ pub struct LsaElement {
     /// Operator message or comment.
     pub message: String,
     /// Deposit timestamp.
-    pub created_at: Horodatage,
-    /// Effective atomicity mode (`Atomique` or `NonAtomique`).
+    pub created_at: Timestamp,
+    /// Effective atomicity mode (`Atomic` or `NotAtomic`).
     pub mode: Mode,
-    /// Effective error handling policy (`Continuer`, `RetourArriere`, or `Arret`).
-    pub error_option: OptionErreur,
+    /// Effective error handling policy (`Continue`, `Rollback`, or `Stop`).
+    pub error_option: ErrorOption,
     /// Current two-stage state.
     pub state: LsaState,
     /// Touched lower nodes ordered by [`LowerNodeId`].
@@ -364,13 +364,13 @@ impl fmt::Debug for LsaElement {
 #[derive(Clone)]
 pub struct LowerNodePayload {
     /// Base top-store commit version of this lower node's stored copy, if any.
-    pub base: Option<NumeroCommit>,
+    pub base: Option<CommitNumber>,
     /// Encoded `nos-data` diff for the top store.
     pub encoded_diff: Vec<u8>,
     /// Exact XML `<config>` payload to transmit to the lower node (`BRIEF-SIG-1`).
     pub payload_xml: String,
     /// Plan fingerprint presented to the caller.
-    pub plan_fingerprint: EmpreintePlan,
+    pub plan_fingerprint: PlanFingerprint,
 }
 
 impl fmt::Debug for LowerNodePayload {
@@ -396,13 +396,13 @@ pub struct LowerNodePlan {
 /// Per-deposit options for [`LsaQueue::deposit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LsaOptions {
-    /// `Asynchrone`, `Synchrone`, or `Contourner`.
-    pub send: Envoi,
+    /// `Asynchronous`, `Synchronous`, or `Bypass`.
+    pub send: Dispatch,
     /// Optional atomicity override (`None` = queue default).
     pub mode: Option<Mode>,
     /// Optional error policy override (`None` = queue default).
-    pub error_option: Option<OptionErreur>,
-    /// Optional timeout when `send == Envoi::Synchrone`.
+    pub error_option: Option<ErrorOption>,
+    /// Optional timeout when `send == Dispatch::Synchronous`.
     pub sync_timeout: Option<Duration>,
     /// Calling user identity (`BRIEF-TRACE-1`).
     pub author: String,
@@ -415,10 +415,10 @@ pub struct LsaOptions {
 /// Global settings for [`LsaQueue`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LsaSettings {
-    /// Default atomicity mode (`Mode::Atomique`).
+    /// Default atomicity mode (`Mode::Atomic`).
     pub default_mode: Mode,
-    /// Default error policy (`OptionErreur::Continuer`).
-    pub default_error_option: OptionErreur,
+    /// Default error policy (`ErrorOption::Continue`).
+    pub default_error_option: ErrorOption,
     /// Delay before retrying an unreachable lower node (default 30 s).
     pub retry_delay: Duration,
     /// Polling interval for `queue-item-status` (default 500 ms).
@@ -434,11 +434,11 @@ pub struct LsaSettings {
 }
 
 impl Default for LsaSettings {
-    /// Returns conservative J8-aligned defaults (`Atomique`, `Continuer`, 30 s retry, 16 parallel).
+    /// Returns conservative J8-aligned defaults (`Atomic`, `Continue`, 30 s retry, 16 parallel).
     fn default() -> Self {
         Self {
-            default_mode: Mode::Atomique,
-            default_error_option: OptionErreur::Continuer,
+            default_mode: Mode::Atomic,
+            default_error_option: ErrorOption::Continue,
             retry_delay: Duration::from_secs(30),
             poll_interval: Duration::from_millis(500),
             parallelism: 16,
@@ -469,12 +469,12 @@ pub struct LsaCompletedElement {
     /// Top queue element identifier.
     pub id: IdElement,
     /// Completion timestamp.
-    pub finished_at: Horodatage,
+    pub finished_at: Timestamp,
     /// Lower nodes that succeeded with their lower `item-id`.
     pub succeeded: BTreeMap<LowerNodeId, LowerItemId>,
     /// Lower nodes that failed with their device and sanitized reason.
     pub failed: BTreeMap<LowerNodeId, LowerNodeFailure>,
-    /// Lower nodes rolled back due to `OptionErreur::RetourArriere`.
+    /// Lower nodes rolled back due to `ErrorOption::Rollback`.
     pub rolled_back: Vec<LowerNodeId>,
     /// Lower nodes where rollback itself failed.
     pub rollback_failed: Vec<LowerNodeFailure>,
@@ -514,7 +514,7 @@ pub struct LsaSummary {
     pub state: LsaState,
     /// Calling user identity.
     pub author: String,
-    /// `true` if mode is `Atomique`.
+    /// `true` if mode is `Atomic`.
     pub atomic: bool,
     /// Older top elements blocking this element.
     pub waiting_for_top: Vec<IdElement>,
@@ -571,25 +571,25 @@ impl LsaQueueHandle {
 ///
 /// ```no_run
 /// use std::sync::Arc;
-/// use nos_store::moteur::Magasin;
-/// use nos_txn::file_commits::{AlarmeFile, IdElement, SignalAlarmeFile};
+/// use nos_store::engine::Store;
+/// use nos_txn::file_commits::{AlarmQueue, IdElement, AlarmQueueSignal};
 /// use nos_txn::lsa_queue::{LsaQueue, LsaSettings};
 ///
 /// struct NoopAlarm;
-/// impl SignalAlarmeFile for NoopAlarm {
-///     fn lever(&self, _: AlarmeFile, _: IdElement, _: Option<&nos_store::moteur::IdEquipement>, _: &str) {}
-///     fn effacer(&self, _: AlarmeFile, _: IdElement, _: Option<&nos_store::moteur::IdEquipement>) {}
+/// impl AlarmQueueSignal for NoopAlarm {
+///     fn lever(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>, _: &str) {}
+///     fn effacer(&self, _: AlarmQueue, _: IdElement, _: Option<&nos_store::engine::DeviceId>) {}
 /// }
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let store = Arc::new(Magasin::en_memoire()?);
+/// let store = Arc::new(Store::en_memoire()?);
 /// let _queue = LsaQueue::open(store, LsaSettings::default(), Arc::new(NoopAlarm))?;
 /// # Ok(()) }
 /// ```
 pub struct LsaQueue {
-    _store: Arc<Magasin>,
+    _store: Arc<Store>,
     _settings: LsaSettings,
-    _alarms: Arc<dyn SignalAlarmeFile>,
+    _alarms: Arc<dyn AlarmQueueSignal>,
 }
 
 impl LsaQueue {
@@ -599,15 +599,15 @@ impl LsaQueue {
     ///
     /// Returns [`LsaError::InvalidSettings`] or [`LsaError::Corrupted`].
     pub fn open(
-        _store: Arc<Magasin>,
+        _store: Arc<Store>,
         _settings: LsaSettings,
-        _alarms: Arc<dyn SignalAlarmeFile>,
+        _alarms: Arc<dyn AlarmQueueSignal>,
     ) -> Result<Self, LsaError> {
         unimplemented!("WP1015")
     }
 
     /// Attaches an injectable clock for deterministic timestamping and testing.
-    pub fn with_clock(self, _clock: Arc<dyn Horloge>) -> Self {
+    pub fn with_clock(self, _clock: Arc<dyn Clock>) -> Self {
         unimplemented!("WP1015")
     }
 
@@ -622,10 +622,10 @@ impl LsaQueue {
 
     /// Deposits a multi-lower-node plan into the two-stage queue.
     ///
-    /// - In `Envoi::Asynchrone`, returns [`LsaDepositResult::AsyncSubmitted`] as soon as all
+    /// - In `Dispatch::Asynchronous`, returns [`LsaDepositResult::AsyncSubmitted`] as soon as all
     ///   touched lower nodes have acknowledged an `item-id` (or after persisting if blocked behind
     ///   an older element).
-    /// - In `Envoi::Synchrone`, waits up to `options.sync_timeout` for all lower nodes to reach
+    /// - In `Dispatch::Synchronous`, waits up to `options.sync_timeout` for all lower nodes to reach
     ///   a terminal state; on expiration returns [`LsaError::Timeout`] while leaving the element
     ///   active in the queue.
     /// - An empty `plan.nodes` completes immediately without contacting any lower node.

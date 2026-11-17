@@ -1,12 +1,12 @@
 version: 1
-nom: programme_ls
+name: programme_ls
 description: Une étape lance un programme qui n'est pas un binaire nos-* (défaut sémantique)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: lister
+steps:
+  - name: lister
     programme:
-      nom: ls
+      name: ls
       arguments: ["-l"]

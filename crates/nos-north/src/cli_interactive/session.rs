@@ -1,41 +1,41 @@
-//! Session de la CLI interactive (contrat de WP402, J4) : modes, édition de ligne, `commit`, `show`.
+//! Interactive CLI session (contract of WP402, J4): modes, line editing, `commit`, `show`.
 //!
-//! [`SessionCli`] est une **machine à états sans réseau** : elle reçoit les octets tapés au terminal et
-//! rend les octets à écrire. Le serveur SSH (`netconf_serveur::session`, port 2024) la crée par
-//! `FabriqueSessionCli` après l'authentification, sans la connaître autrement que par
-//! [`SessionOctets`].
+//! [`SessionCli`] is a **network-free state machine**: it receives the
+//! bytes typed at the terminal and returns the bytes to
+//! write. The SSH server (`netconf_server::session`, port 2024) creates it by `CliSessionFactory`
+//! after authentication, knowing it only through [`SessionBytes`].
 //!
-//! # Cycle de vie
+//! # Lifecycle
 //!
-//! 1. **Ouverture** : l'utilisateur est déjà authentifié (SSH) et enregistré dans le
-//!    `RegistreSessions` (`InfoSession`, numéro de session unique partagé avec NETCONF et JSON-RPC).
-//!    La session reçoit le type et la taille du terminal (`pty-req`, `window-change` par
-//!    `redimensionner`), écrit la bannière et l'invite `nos# ` (mode opérationnel).
-//! 2. **Saisie** : édition de ligne (retour arrière, flèches gauche et droite, historique des lignes
-//!    avec haut et bas, `Ctrl-C` efface la ligne, `Ctrl-D` à ligne vide quitte, tabulation et `?`
-//!    complètent par [`super::analyse::completer`]) ; la ligne validée par Entrée est
-//!    analysée par [`super::analyse::analyser_ligne`].
-//! 3. **Commandes** : chaque commande appelle le [`Coeur`](crate::tls::Coeur) avec l'identité de
-//!    l'utilisateur. `configure` entre en mode configuration sur `candidate` ; `commit` publie
-//!    (une transaction M4, message `cli commit`, commentaire et étiquette repris) ; `abort` rend
-//!    `candidate` identique à `running`.
-//! 4. **Fermeture** (`exit` au mode opérationnel, `Ctrl-D`, coupure, inactivité si réglée) : les
-//!    `Coeur::session_terminee` libère les verrous pris et annule un commit confirmé sans `persist`,
-//!    puis la session sort du registre ; des changements non commités de `candidate` restent à l'état de
-//!    `candidate` (partagé) et la sortie de session les signale par un message.
+//! 1. **Opening**: the user is already authenticated (SSH) and registered
+//!    in the `SessionRegistry` (`InfoSession`, unique session number shared with NETCONF and
+//!    JSON-RPC). The session receives the terminal type and size (`pty-req`, `window-change` by
+//!    `resize`), writes the banner and the `nos# ` prompt (operational mode).
+//! 2. **Input**: line editing (backspace, left and right
+//!    arrows, line history with up and down, `Ctrl-C` clears the
+//!    line, `Ctrl-D` on an empty line exits, tab and `?` complete by
+//!    [`super::analysis::complete_now`]); the line validated by Enter is parsed by [`super::analysis::parse_line`].
+//! 3. **Commands**: each command calls the [`Core`](crate::tls::Coeur)
+//!    with the user's identity. `configure` enters configuration mode on `candidate`;
+//!    `commit` publishes (an M4 transaction, message `cli commit`, comment and label
+//!    carried over); `abort` makes `candidate` identical to `running`.
+//! 4. **Closing** (`exit` in operational mode, `Ctrl-D`, disconnect, inactivity if set):
+//!    the `Core::session_terminated` releases the locks taken and cancels a confirmed commit not confirmed by
+//!    `persist`, then the session leaves the registry; uncommitted changes of `candidate` remain in
+//!    the `candidate` (shared) state and session exit reports them with a message.
 //!
-//! Corps : WP419.
+//! Body: WP419.
 //!
 //! ```no_run
 //! use std::sync::Arc;
 //! use nos_north::cli_interactive::session::SessionCli;
-//! use nos_north::netconf_serveur::session::ParametresTerminal;
-//! use nos_north::tls::{ContextePortes, InfoSession};
+//! use nos_north::netconf_server::session::TerminalParameters;
+//! use nos_north::tls::{ListenersContext, InfoSession};
 //!
-//! # async fn exemple(contexte: Arc<ContextePortes>, info: InfoSession) {
-//! let mut session = SessionCli::nouvelle(contexte, info, ParametresTerminal::par_defaut());
-//! let sortie = session.recevoir_octets(b"show running-config\r").await;
-//! println!("{}", sortie.octets.len());
+//! # async fn exemple(context: Arc<ListenersContext>, info: InfoSession) {
+//! let mut session = SessionCli::new_value(context, info, TerminalParameters::by_default());
+//! let output = session.receive_bytes(b"show running-config\r").await;
+//! println!("{}", output.bytes.len());
 //! # }
 //! ```
 
@@ -43,55 +43,55 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::analyse::{
-    CommandeCli, ContexteCli, FiltreSortie, ModeCli, SourceShow, analyser_ligne, completer,
-    equipement_vise,
+use super::analysis::{
+    CliCommand, CliContext, OutputFilter, ModeCli, SourceShow, parse_line, complete_now,
+    targeted_device,
 };
-use super::equipements::{self, Attente, LigneEquipement};
-use crate::netconf_serveur::session::{
-    FabriqueSessionCli, ParametresTerminal, SessionOctets, SortieSession,
+use super::devices::{self, Waiting, DeviceLine};
+use crate::netconf_server::session::{
+    CliSessionFactory, TerminalParameters, SessionBytes, SessionOutput,
 };
 use crate::tls::{
-    ContextePortes, Datastore, InfoSession, ModificationNord, OptionsCommitNord, VersionLue,
+    ListenersContext, Datastore, InfoSession, NorthboundModification, NorthCommitOptions, ReadVersion,
 };
-use nos_data::codec_json::{OptionsEncodageJson, encoder_json};
-use nos_data::codec_xml::{OptionsEncodage, encoder_xml};
-use nos_data::fusion::{Edition, GenreOperation};
-use nos_txn::plan::CibleModification;
-use nos_yang::schema::GenreNoeud;
+use nos_data::codec_json::{JsonEncodingOptions, encoder_json};
+use nos_data::codec_xml::{EncodingOptions, encoder_xml};
+use nos_data::merge::{Edition, OperationKind};
+use nos_txn::plan::ModificationTarget;
+use nos_yang::schema::NodeKind;
 
-const HISTORIQUE_MAX: usize = 100;
+const HISTORY_MAX: usize = 100;
 const ESCAPE_MAX: usize = 16;
-const HISTORIQUE_LIGNE_MAX: usize = 4096;
-const COLLAGE_DUREE_MAX: std::time::Duration = std::time::Duration::from_secs(5);
-const COLLAGE_OCTETS_MAX: usize = 1_048_576;
+const HISTORY_LINE_MAX: usize = 4096;
+const PASTE_DURATION_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+const PASTE_BYTES_MAX: usize = 1_048_576;
 
-fn rendu_erreur(e: &crate::erreurs::ErreurNord) -> String {
+fn rendered_error(e: &crate::errors::NorthError) -> String {
     match e {
-        crate::erreurs::ErreurNord::Protocole {
-            chemin: Some(chemin),
+        crate::errors::NorthError::Protocol {
+            path: Some(path),
             ..
         } => {
-            format!("{e} ({chemin})")
+            format!("{e} ({path})")
         }
         _ => e.to_string(),
     }
 }
 
-fn ligne_contient_secret(ligne: &str) -> bool {
-    let lower = ligne.to_ascii_lowercase();
-    let mots = lower
+fn line_contains_secret(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let words = lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .collect::<Vec<_>>();
     ["password", "passwd", "secret", "token"]
         .iter()
-        .any(|mot| mots.contains(mot))
-        || mots
+        .any(|word| words.contains(word))
+        || words
             .windows(2)
-            .any(|paire| matches!(paire, ["private", "key"] | ["api", "key"]))
+            .any(|pair| matches!(pair, ["private", "key"] | ["api", "key"]))
 }
 
-fn commande_reservee_configuration(lower: &str) -> bool {
+fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
         || lower == "revert"
         || lower.starts_with("revert ")
@@ -106,220 +106,265 @@ fn commande_reservee_configuration(lower: &str) -> bool {
         || lower.starts_with("commit and-quit")
 }
 
-fn rendu_cli(arbre: &nos_data::arbre::ArbreDonnees) -> String {
-    fn rendre(
-        vue: nos_data::arbre::VueNoeud<'_>,
-        profondeur: usize,
-        prefixe: &[String],
-        sortie: &mut Vec<String>,
+fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
+    fn render(
+        view: nos_data::tree::NodeView<'_>,
+        depth: usize,
+        path_prefix: &[String],
+        output: &mut Vec<String>,
     ) {
-        let mut chemin = prefixe.to_vec();
-        chemin.push(vue.nom().to_owned());
-        if vue.schema().genre() == GenreNoeud::Liste {
-            let texte_chemin = vue.chemin().to_string();
-            if let Some(debut) = texte_chemin.rfind("='")
-                && let Some(fin) = texte_chemin[debut + 2..].find('\'')
+        let mut path = path_prefix.to_vec();
+        path.push(view.name().to_owned());
+        if view.schema().kind() == NodeKind::List {
+            let path_text = view.path().to_string();
+            if let Some(start) = path_text.rfind("='")
+                && let Some(end) = path_text[start + 2..].find('\'')
             {
-                chemin.push(texte_chemin[debut + 2..debut + 2 + fin].to_owned());
+                path.push(path_text[start + 2..start + 2 + end].to_owned());
             }
         }
-        let mut ligne = format!(
+        let mut line = format!(
             "{}{}",
-            " ".repeat(profondeur.saturating_mul(2)),
-            chemin.join(" ")
+            " ".repeat(depth.saturating_mul(2)),
+            path.join(" ")
         );
-        if vue.schema().genre() != GenreNoeud::Liste
-            && let Some(valeur) = vue.valeur()
+        if view.schema().kind() != NodeKind::List
+            && let Some(value) = view.value()
         {
-            ligne.push(' ');
-            ligne.push_str(&valeur.canonique());
+            line.push(' ');
+            line.push_str(&value.canonical_form());
         }
-        sortie.push(ligne);
-        let cles = if vue.schema().genre() == GenreNoeud::Liste {
-            vue.schema()
-                .cles()
+        output.push(line);
+        let keys = if view.schema().kind() == NodeKind::List {
+            view.schema()
+                .keys()
                 .iter()
-                .map(|c| c.nom())
+                .map(|c| c.name())
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        for enfant in vue.enfants() {
-            if cles.contains(&enfant.nom()) {
+        for child in view.children() {
+            if keys.contains(&child.name()) {
                 continue;
             }
-            rendre(enfant, profondeur.saturating_add(1), &chemin, sortie);
+            render(child, depth.saturating_add(1), &path, output);
         }
-        if vue.schema().genre() == GenreNoeud::Liste {
-            sortie.push("!".to_owned());
+        if view.schema().kind() == NodeKind::List {
+            output.push("!".to_owned());
         }
     }
 
-    let mut lignes = Vec::new();
-    let racines = arbre.racines();
-    for (index, racine) in racines.iter().enumerate() {
-        rendre(*racine, 0, &[], &mut lignes);
-        if index + 1 < racines.len() {
-            lignes.push("!".to_owned());
+    let mut lines = Vec::new();
+    let roots = tree.roots();
+    for (index, root) in roots.iter().enumerate() {
+        render(*root, 0, &[], &mut lines);
+        if index + 1 < roots.len() {
+            lines.push("!".to_owned());
         }
     }
-    lignes.join("\n")
+    lines.join("\n")
 }
 
-/// La session d'un utilisateur de la CLI.
+/// The session of a CLI user.
 ///
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_north::cli_interactive::session::SessionCli;
 ///
-/// # fn exemple(c: Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::InfoSession) {
-/// use nos_north::netconf_serveur::session::ParametresTerminal;
-/// let s = SessionCli::nouvelle(c, i, ParametresTerminal::par_defaut());
-/// assert_eq!(s.invite(), "nos# ");
+/// # fn exemple(c: Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
+/// use nos_north::netconf_server::session::TerminalParameters;
+/// let s = SessionCli::new_value(c, i, TerminalParameters::by_default());
+/// assert_eq!(s.prompt(), "nos# ");
 /// # }
 /// ```
 pub struct SessionCli {
-    contexte_portes: Arc<ContextePortes>,
+    listeners_context: Arc<ListenersContext>,
     info: InfoSession,
-    terminal: ParametresTerminal,
-    contexte: ContexteCli,
-    positions_precedentes: Vec<Option<crate::tls::CibleNord>>,
-    ligne: String,
-    curseur: usize,
-    historique_operationnel: Vec<String>,
-    historique_configuration: Vec<String>,
-    index_historique: Option<usize>,
-    ouverte: bool,
-    fermee: bool,
-    candidate_modifiee: std::sync::atomic::AtomicBool,
-    inventaire_en_attente: std::sync::Mutex<Attente>,
+    terminal: TerminalParameters,
+    context: CliContext,
+    previous_positions: Vec<Option<crate::tls::NorthboundTarget>>,
+    line: String,
+    cursor: usize,
+    history_operational: Vec<String>,
+    history_configuration: Vec<String>,
+    index_history: Option<usize>,
+    opened: bool,
+    is_closed: bool,
+    candidate_modified: std::sync::atomic::AtomicBool,
+    inventory_pending: std::sync::Mutex<Waiting>,
     pagination: bool,
-    pages_suivantes: std::collections::VecDeque<String>,
+    next_pages: std::collections::VecDeque<String>,
     sequence_terminal: Vec<u8>,
-    utf8_en_cours: Vec<u8>,
-    collage_en_cours: bool,
-    collage_debut: Option<std::time::Instant>,
-    collage_octets: usize,
+    utf8_in_progress: Vec<u8>,
+    paste_in_progress: bool,
+    paste_start: Option<std::time::Instant>,
+    paste_bytes: usize,
 }
 
 impl SessionCli {
-    /// Session neuve en mode opérationnel, pour une session déjà enregistrée dans le
-    /// `RegistreSessions` (`info`). Fonction écrite.
+    async fn equipment_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
+        let words = line.split_whitespace().collect::<Vec<_>>();
+        let removal = words
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("no"));
+        let offset = usize::from(removal);
+        if words.len() < offset + 2
+            || !words[offset].eq_ignore_ascii_case("devices")
+            || !words[offset + 1].eq_ignore_ascii_case("device")
+        {
+            return None;
+        }
+        let names = self
+            .listeners_context
+            .core
+            .list_devices()
+            .await
+            .unwrap_or_default();
+        let target = words
+            .get(offset + 2)
+            .and_then(|name| nos_store::engine::DeviceId::new(name).ok())
+            .map(|id| crate::tls::NorthboundTarget::Device {
+                id,
+                path: nos_data::path::DataPath::root(),
+            })
+            .unwrap_or_else(|| {
+                crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
+            });
+        let permitted_writing = self
+            .listeners_context
+            .core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &target,
+            )
+            .is_ok();
+        super::devices::completer_equipements(
+            line,
+            self.context.mode,
+            &names,
+            permitted_writing,
+        )
+    }
+
+    /// New session in operational mode, for a session already
+    /// registered in the `SessionRegistry` (`info`). Function written.
     ///
     /// ```no_run
-    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ContextePortes>, i: nos_north::tls::InfoSession) {
-    /// use nos_north::netconf_serveur::session::ParametresTerminal;
-    /// let _ = nos_north::cli_interactive::session::SessionCli::nouvelle(c, i, ParametresTerminal::par_defaut());
+    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
+    /// use nos_north::netconf_server::session::TerminalParameters;
+    /// let _ = nos_north::cli_interactive::session::SessionCli::new_value(c, i, TerminalParameters::by_default());
     /// # }
     /// ```
-    pub fn nouvelle(
-        contexte_portes: Arc<ContextePortes>,
+    pub fn new_value(
+        listeners_context: Arc<ListenersContext>,
         info: InfoSession,
-        terminal: ParametresTerminal,
+        terminal: TerminalParameters,
     ) -> SessionCli {
         SessionCli {
-            contexte_portes,
+            listeners_context,
             info,
             terminal,
-            contexte: ContexteCli::nouveau(),
-            positions_precedentes: Vec::new(),
-            ligne: String::new(),
-            curseur: 0,
-            historique_operationnel: Vec::new(),
-            historique_configuration: Vec::new(),
-            index_historique: None,
-            ouverte: false,
-            fermee: false,
-            candidate_modifiee: std::sync::atomic::AtomicBool::new(false),
-            inventaire_en_attente: std::sync::Mutex::new(Attente::default()),
+            context: CliContext::new(),
+            previous_positions: Vec::new(),
+            line: String::new(),
+            cursor: 0,
+            history_operational: Vec::new(),
+            history_configuration: Vec::new(),
+            index_history: None,
+            opened: false,
+            is_closed: false,
+            candidate_modified: std::sync::atomic::AtomicBool::new(false),
+            inventory_pending: std::sync::Mutex::new(Waiting::default()),
             pagination: true,
-            pages_suivantes: std::collections::VecDeque::new(),
+            next_pages: std::collections::VecDeque::new(),
             sequence_terminal: Vec::new(),
-            utf8_en_cours: Vec::new(),
-            collage_en_cours: false,
-            collage_debut: None,
-            collage_octets: 0,
+            utf8_in_progress: Vec::new(),
+            paste_in_progress: false,
+            paste_start: None,
+            paste_bytes: 0,
         }
     }
 
-    /// L'invite courante : `nos# ` en mode opérationnel, `nos(config)# ` en mode configuration.
-    /// Fonction écrite.
+    /// The current prompt: `nos# ` in operational mode,
+    /// `nos(config)# ` in configuration mode. Function written.
     ///
     /// ```no_run
     /// # fn exemple(s: &nos_north::cli_interactive::session::SessionCli) {
-    /// println!("{}", s.invite());
+    /// println!("{}", s.prompt());
     /// # }
     /// ```
-    pub fn invite(&self) -> &'static str {
+    pub fn prompt(&self) -> &'static str {
         match (
-            self.contexte.mode,
-            self.contexte
+            self.context.mode,
+            self.context
                 .position
                 .as_ref()
-                .map_or(0, |p| p.chemin().profondeur()),
+                .map_or(0, |p| p.path().depth()),
         ) {
-            (ModeCli::Operationnel, _) => "nos# ",
+            (ModeCli::Operational, _) => "nos# ",
             (ModeCli::Configuration, 0) => "nos(config)# ",
             (ModeCli::Configuration, 1..=2) => "nos(config-ex)# ",
             (ModeCli::Configuration, _) => "nos(config-ex-top)# ",
         }
     }
 
-    /// Octets à écrire à l'ouverture : bannière et invite. Corps : WP419.
+    /// Bytes to write at opening: banner and prompt. Body: WP419.
     ///
     /// ```no_run
     /// # fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
-    /// let octets = s.ouverture_octets();
-    /// assert!(!octets.is_empty());
+    /// let bytes = s.opening_bytes();
+    /// assert!(!bytes.is_empty());
     /// # }
     /// ```
-    pub fn ouverture_octets(&mut self) -> Vec<u8> {
-        if self.ouverte {
-            return self.invite().as_bytes().to_vec();
+    pub fn opening_bytes(&mut self) -> Vec<u8> {
+        if self.opened {
+            return self.prompt().as_bytes().to_vec();
         }
-        self.ouverte = true;
-        format!("NOS CLI\r\n{}", self.invite()).into_bytes()
+        self.opened = true;
+        format!("NOS CLI\r\n{}", self.prompt()).into_bytes()
     }
 
-    /// Traite des octets reçus : édition de ligne, puis commandes complètes. Rend les octets à écrire
-    /// et l'indication de fermeture. Une ligne de plus de `taille_message_max` octets est refusée avec
-    /// un message, sans fermer la session. Corps : WP419.
+    /// Processes received bytes: line editing, then complete commands. Returns the
+    /// bytes to write and the closing indication. A line longer than `message_max_size` bytes is
+    /// refused with a message, without closing the session. Body: WP419.
     ///
     /// ```no_run
     /// # async fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
-    /// let sortie = s.recevoir_octets(b"configure\r").await;
-    /// assert!(!sortie.fermer);
+    /// let output = s.receive_bytes(b"configure\r").await;
+    /// assert!(!output.close);
     /// # }
     /// ```
-    pub async fn recevoir_octets(&mut self, octets: &[u8]) -> SortieSession {
-        if self.fermee {
-            return SortieSession {
-                octets: Vec::new(),
-                fermer: true,
+    pub async fn receive_bytes(&mut self, bytes: &[u8]) -> SessionOutput {
+        if self.is_closed {
+            return SessionOutput {
+                bytes: Vec::new(),
+                close: true,
             };
         }
-        if !self.ouverte {
-            let _ = self.ouverture_octets();
+        if !self.opened {
+            let _ = self.opening_bytes();
         }
         let mut out = Vec::new();
-        if self.collage_en_cours
+        if self.paste_in_progress
             && self
-                .collage_debut
-                .is_some_and(|debut| debut.elapsed() > COLLAGE_DUREE_MAX)
+                .paste_start
+                .is_some_and(|start| start.elapsed() > PASTE_DURATION_MAX)
         {
-            self.collage_en_cours = false;
-            self.collage_debut = None;
-            self.collage_octets = 0;
+            self.paste_in_progress = false;
+            self.paste_start = None;
+            self.paste_bytes = 0;
         }
         let max = self
-            .contexte_portes
-            .limites
-            .taille_message_max
+            .listeners_context
+            .limits
+            .message_max_size
             .min(1_048_576);
-        let mut ligne_a_redessiner = false;
+        let mut line_to_redraw = false;
         let mut i = 0usize;
-        while i < octets.len() {
-            let b = octets[i];
+        while i < bytes.len() {
+            let b = bytes[i];
             if !self.sequence_terminal.is_empty() {
                 self.sequence_terminal.push(b);
                 if self.sequence_terminal.len() == 2 {
@@ -328,7 +373,7 @@ impl SessionCli {
                         continue;
                     }
                     self.sequence_terminal.clear();
-                    // ESC seul ne consomme pas l'octet suivant : il est traité normalement.
+                    // A lone ESC does not consume the next byte: it is handled normally.
                 }
                 if !self.sequence_terminal.is_empty() {
                     if b < 0x20 {
@@ -340,56 +385,56 @@ impl SessionCli {
                             if self.sequence_terminal.len() == 3 {
                                 let navigation = matches!(self.sequence_terminal[2], b'A' | b'B');
                                 match self.sequence_terminal[2] {
-                                    b'A' => self.rappeler_historique(true),
-                                    b'B' => self.rappeler_historique(false),
+                                    b'A' => self.recall_history(true),
+                                    b'B' => self.recall_history(false),
                                     b'C' => {
-                                        self.curseur = self.suivant_caractere(self.curseur);
+                                        self.cursor = self.next_character(self.cursor);
                                         out.extend_from_slice(b"\x1b[C");
                                     }
                                     b'D' => {
-                                        self.curseur = self.precedent_caractere(self.curseur);
+                                        self.cursor = self.previous_character(self.cursor);
                                         out.extend_from_slice(b"\x1b[D");
                                     }
                                     _ => {}
                                 }
                                 if navigation {
-                                    out.extend_from_slice(self.ligne.as_bytes());
+                                    out.extend_from_slice(self.line.as_bytes());
                                 }
                                 self.sequence_terminal.clear();
                             }
                             continue;
                         }
                         if prefix == b'[' {
-                            let dernier = *self.sequence_terminal.last().unwrap_or(&0);
-                            if (0x40..=0x7e).contains(&dernier) {
+                            let last = *self.sequence_terminal.last().unwrap_or(&0);
+                            if (0x40..=0x7e).contains(&last) {
                                 let navigation = matches!(
                                     self.sequence_terminal.as_slice(),
                                     b"\x1b[A" | b"\x1b[B"
                                 );
                                 if self.sequence_terminal == b"\x1b[200~" {
-                                    self.collage_en_cours = true;
-                                    self.collage_debut = Some(std::time::Instant::now());
-                                    self.collage_octets = 0;
+                                    self.paste_in_progress = true;
+                                    self.paste_start = Some(std::time::Instant::now());
+                                    self.paste_bytes = 0;
                                 } else if self.sequence_terminal == b"\x1b[201~" {
-                                    self.collage_en_cours = false;
-                                    self.collage_debut = None;
-                                    self.collage_octets = 0;
+                                    self.paste_in_progress = false;
+                                    self.paste_start = None;
+                                    self.paste_bytes = 0;
                                 }
                                 match self.sequence_terminal.as_slice() {
                                     b"\x1b[D" => {
-                                        self.curseur = self.precedent_caractere(self.curseur);
+                                        self.cursor = self.previous_character(self.cursor);
                                         out.extend_from_slice(b"\x1b[D");
                                     }
                                     b"\x1b[C" => {
-                                        self.curseur = self.suivant_caractere(self.curseur);
+                                        self.cursor = self.next_character(self.cursor);
                                         out.extend_from_slice(b"\x1b[C");
                                     }
-                                    b"\x1b[A" => self.rappeler_historique(true),
-                                    b"\x1b[B" => self.rappeler_historique(false),
+                                    b"\x1b[A" => self.recall_history(true),
+                                    b"\x1b[B" => self.recall_history(false),
                                     _ => {}
                                 }
                                 if navigation {
-                                    out.extend_from_slice(self.ligne.as_bytes());
+                                    out.extend_from_slice(self.line.as_bytes());
                                 }
                                 self.sequence_terminal.clear();
                             } else if self.sequence_terminal.len() >= ESCAPE_MAX {
@@ -401,56 +446,56 @@ impl SessionCli {
                 }
             }
             if b == 0x1b {
-                if !self.utf8_en_cours.is_empty() {
-                    self.utf8_en_cours.clear();
+                if !self.utf8_in_progress.is_empty() {
+                    self.utf8_in_progress.clear();
                     out.extend_from_slice("\r\nErreur : séquence UTF-8 incomplète\r\n".as_bytes());
                 }
                 self.sequence_terminal.push(b);
                 i += 1;
                 continue;
             }
-            if self.collage_en_cours {
-                self.collage_octets = self.collage_octets.saturating_add(1);
-                if self.collage_octets > COLLAGE_OCTETS_MAX {
-                    self.collage_en_cours = false;
-                    self.collage_debut = None;
+            if self.paste_in_progress {
+                self.paste_bytes = self.paste_bytes.saturating_add(1);
+                if self.paste_bytes > PASTE_BYTES_MAX {
+                    self.paste_in_progress = false;
+                    self.paste_start = None;
                     out.extend_from_slice(b"\r\nErreur : collage trop volumineux\r\n");
                 }
             }
-            if !self.pages_suivantes.is_empty() && b != b' ' && !matches!(b, b'\r' | b'\n') {
-                self.pages_suivantes.clear();
+            if !self.next_pages.is_empty() && b != b' ' && !matches!(b, b'\r' | b'\n') {
+                self.next_pages.clear();
                 if b == b'q' || b == b'Q' {
                     i += 1;
                     continue;
                 }
             }
-            if !self.utf8_en_cours.is_empty() && b.is_ascii() {
-                self.utf8_en_cours.clear();
+            if !self.utf8_in_progress.is_empty() && b.is_ascii() {
+                self.utf8_in_progress.clear();
                 out.extend_from_slice("\r\nErreur : séquence UTF-8 incomplète\r\n".as_bytes());
             }
-            if !self.utf8_en_cours.is_empty() || !b.is_ascii() {
-                self.utf8_en_cours.push(b);
+            if !self.utf8_in_progress.is_empty() || !b.is_ascii() {
+                self.utf8_in_progress.push(b);
                 i += 1;
-                match std::str::from_utf8(&self.utf8_en_cours) {
-                    Ok(texte) => {
-                        let texte = texte.to_owned();
-                        if self.ligne.len().saturating_add(texte.len()) <= max {
-                            self.inserer(&texte);
-                            ligne_a_redessiner = true;
+                match std::str::from_utf8(&self.utf8_in_progress) {
+                    Ok(text) => {
+                        let text = text.to_owned();
+                        if self.line.len().saturating_add(text.len()) <= max {
+                            self.insert(&text);
+                            line_to_redraw = true;
                         } else {
-                            self.utf8_en_cours.clear();
-                            self.ligne.clear();
-                            self.curseur = 0;
+                            self.utf8_in_progress.clear();
+                            self.line.clear();
+                            self.cursor = 0;
                             out.extend_from_slice(
                                 b"\r\nErreur : ligne trop longue (limite atteinte)\r\n",
                             );
                             continue;
                         }
-                        self.utf8_en_cours.clear();
+                        self.utf8_in_progress.clear();
                     }
-                    Err(e) if e.error_len().is_none() && self.utf8_en_cours.len() < 4 => {}
+                    Err(e) if e.error_len().is_none() && self.utf8_in_progress.len() < 4 => {}
                     Err(_) => {
-                        self.utf8_en_cours.clear();
+                        self.utf8_in_progress.clear();
                         out.extend_from_slice(
                             "\r\nErreur : séquence UTF-8 invalide\r\n".as_bytes(),
                         );
@@ -460,309 +505,322 @@ impl SessionCli {
             }
             match b {
                 b'\r' | b'\n' => {
-                    if ligne_a_redessiner {
-                        self.redessiner(&mut out);
-                        ligne_a_redessiner = false;
+                    if line_to_redraw {
+                        self.redraw(&mut out);
+                        line_to_redraw = false;
                     }
-                    if b == b'\r' && octets.get(i + 1) == Some(&b'\n') {
+                    if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
                         i += 1;
                     }
                     out.extend_from_slice(b"\r\n");
-                    let ligne = std::mem::take(&mut self.ligne);
-                    self.curseur = 0;
-                    self.index_historique = None;
-                    if !ligne.trim().is_empty() {
-                        let ignorer_historique = matches!(
-                            ligne.trim().to_ascii_lowercase().as_str(),
+                    let line = std::mem::take(&mut self.line);
+                    self.cursor = 0;
+                    self.index_history = None;
+                    if !line.trim().is_empty() {
+                        let ignore_history = matches!(
+                            line.trim().to_ascii_lowercase().as_str(),
                             "exit" | "top" | "up" | "end"
                         );
-                        let contient_secret = self.ligne_contient_secret(&ligne)
-                            || equipements::ligne_sensible(&ligne);
-                        let historique = if self.contexte.mode == ModeCli::Operationnel {
-                            &mut self.historique_operationnel
+                        let contains_secret = self.line_contains_secret(&line)
+                            || devices::line_sensitive(&line);
+                        let history_log = if self.context.mode == ModeCli::Operational {
+                            &mut self.history_operational
                         } else {
-                            &mut self.historique_configuration
+                            &mut self.history_configuration
                         };
-                        if !ignorer_historique && !contient_secret {
-                            let memoire = if ligne.len() > HISTORIQUE_LIGNE_MAX {
-                                let max_prefixe =
-                                    HISTORIQUE_LIGNE_MAX.saturating_sub('…'.len_utf8());
-                                let fin = (0..=max_prefixe)
+                        if !ignore_history && !contains_secret {
+                            let memory = if line.len() > HISTORY_LINE_MAX {
+                                let max_prefix =
+                                    HISTORY_LINE_MAX.saturating_sub('…'.len_utf8());
+                                let end = (0..=max_prefix)
                                     .rev()
-                                    .find(|i| ligne.is_char_boundary(*i))
+                                    .find(|i| line.is_char_boundary(*i))
                                     .unwrap_or(0);
-                                format!("{}…", &ligne[..fin])
+                                format!("{}…", &line[..end])
                             } else {
-                                ligne.clone()
+                                line.clone()
                             };
-                            if historique.last() != Some(&memoire) {
-                                historique.push(memoire);
+                            if history_log.last() != Some(&memory) {
+                                history_log.push(memory);
                             }
-                            if historique.len() > HISTORIQUE_MAX {
-                                historique.remove(0);
+                            if history_log.len() > HISTORY_MAX {
+                                history_log.remove(0);
                             }
                         }
-                        let (reponse, fermer) = self.executer(&ligne).await;
-                        out.extend_from_slice(reponse.as_bytes());
-                        self.fermee |= fermer;
+                        let (response, close) = self.execute(&line).await;
+                        out.extend_from_slice(response.as_bytes());
+                        self.is_closed |= close;
                     }
-                    if !self.fermee {
-                        out.extend_from_slice(self.invite().as_bytes());
+                    if !self.is_closed {
+                        out.extend_from_slice(self.prompt().as_bytes());
                     }
                 }
                 0x03 => {
-                    self.ligne.clear();
-                    self.curseur = 0;
-                    self.index_historique = None;
-                    self.pages_suivantes.clear();
-                    self.collage_en_cours = false;
-                    self.collage_debut = None;
-                    self.collage_octets = 0;
+                    self.line.clear();
+                    self.cursor = 0;
+                    self.index_history = None;
+                    self.next_pages.clear();
+                    self.paste_in_progress = false;
+                    self.paste_start = None;
+                    self.paste_bytes = 0;
                     out.extend_from_slice(b"\r\n");
                 }
-                0x04 if self.ligne.is_empty() => {
-                    out.extend_from_slice(self.fermer().await.as_bytes());
-                    self.fermee = true;
+                0x04 if self.line.is_empty() => {
+                    out.extend_from_slice(self.close().await.as_bytes());
+                    self.is_closed = true;
                 }
                 0x1a => {
-                    self.contexte.mode = ModeCli::Operationnel;
-                    self.contexte.position = None;
-                    self.positions_precedentes.clear();
-                    // L'historique change avec le mode : la position dans l'ancien n'a plus de sens.
-                    self.index_historique = None;
+                    self.context.mode = ModeCli::Operational;
+                    self.context.position = None;
+                    self.previous_positions.clear();
+                    // History changes with the mode: the position in the old one no longer makes sense.
+                    self.index_history = None;
                     out.extend_from_slice(b"\r\n");
                 }
                 0x10 => {
-                    self.rappeler_historique(true);
-                    out.extend_from_slice(self.ligne.as_bytes());
+                    self.recall_history(true);
+                    out.extend_from_slice(self.line.as_bytes());
                 }
                 0x0e => {
-                    self.rappeler_historique(false);
-                    out.extend_from_slice(self.ligne.as_bytes());
+                    self.recall_history(false);
+                    out.extend_from_slice(self.line.as_bytes());
                 }
-                0x01 => self.curseur = 0,
-                0x05 => self.curseur = self.ligne.len(),
+                0x01 => self.cursor = 0,
+                0x05 => self.cursor = self.line.len(),
                 0x15 => {
-                    self.ligne.clear();
-                    self.curseur = 0;
-                    self.index_historique = None;
+                    self.line.clear();
+                    self.cursor = 0;
+                    self.index_history = None;
                 }
                 0x17 => {
-                    let fin_mot = self.curseur;
-                    while self.curseur > 0
-                        && self.ligne[..self.curseur].ends_with(char::is_whitespace)
+                    let word_end = self.cursor;
+                    while self.cursor > 0
+                        && self.line[..self.cursor].ends_with(char::is_whitespace)
                     {
-                        self.curseur = self.precedent_caractere(self.curseur);
+                        self.cursor = self.previous_character(self.cursor);
                     }
-                    while self.curseur > 0
-                        && !self.ligne[..self.curseur].ends_with(char::is_whitespace)
+                    while self.cursor > 0
+                        && !self.line[..self.cursor].ends_with(char::is_whitespace)
                     {
-                        self.curseur = self.precedent_caractere(self.curseur);
+                        self.cursor = self.previous_character(self.cursor);
                     }
-                    self.ligne.replace_range(self.curseur..fin_mot, "");
-                    ligne_a_redessiner = true;
+                    self.line.replace_range(self.cursor..word_end, "");
+                    line_to_redraw = true;
                 }
                 0x08 | 0x7f => {
-                    if self.curseur > 0 {
-                        let p = self.precedent_caractere(self.curseur);
-                        self.ligne.replace_range(p..self.curseur, "");
-                        self.curseur = p;
-                        ligne_a_redessiner = true;
+                    if self.cursor > 0 {
+                        let p = self.previous_character(self.cursor);
+                        self.line.replace_range(p..self.cursor, "");
+                        self.cursor = p;
+                        line_to_redraw = true;
                     }
                 }
                 b'\t' => {
-                    let schema = self.contexte_portes.coeur.schema_serveur();
-                    let props =
-                        completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
-                    let debut_mot = self.ligne[..self.curseur]
+                    let line = &self.line[..self.cursor];
+                    let props = match self.equipment_proposals(line).await {
+                        Some(props) => props,
+                        None => {
+                            let schema = self.listeners_context.core.schema_server();
+                            complete_now(line, &self.context, &schema, None)
+                        }
+                    };
+                    let word_start = self.line[..self.cursor]
                         .rfind(char::is_whitespace)
                         .map_or(0, |i| i + 1);
-                    let prefixe = &self.ligne[debut_mot..self.curseur];
-                    if let Some(p) = props.first()
-                        && p.texte.starts_with(prefixe)
+                    let path_prefix = &self.line[word_start..self.cursor];
+                    if props.len() == 1
+                        && let Some(p) = props.first()
+                        && p.text.starts_with(path_prefix)
                     {
-                        let suffixe = &p.texte[prefixe.len()..];
-                        self.inserer(suffixe);
-                        ligne_a_redessiner = true;
+                        let suffix = &p.text[path_prefix.len()..];
+                        self.insert(suffix);
+                        line_to_redraw = true;
+                    } else if props.len() > 1 {
+                        line_to_redraw = true;
                     }
                 }
                 b'?' => {
-                    let schema = self.contexte_portes.coeur.schema_serveur();
-                    let propositions =
-                        completer(&self.ligne[..self.curseur], &self.contexte, &schema, None);
-                    if !propositions.is_empty() {
+                    let line = &self.line[..self.cursor];
+                    let proposals = match self.equipment_proposals(line).await {
+                        Some(props) => props,
+                        None => {
+                            let schema = self.listeners_context.core.schema_server();
+                            complete_now(line, &self.context, &schema, None)
+                        }
+                    };
+                    if !proposals.is_empty() {
                         out.extend_from_slice(b"\r\n");
-                        for proposition in propositions {
-                            out.extend_from_slice(proposition.texte.as_bytes());
+                        for proposal in proposals {
+                            out.extend_from_slice(proposal.text.as_bytes());
                             out.extend_from_slice(b"  ");
                         }
                         out.extend_from_slice(b"\r\n");
                     }
-                    self.redessiner(&mut out);
-                    ligne_a_redessiner = false;
+                    self.redraw(&mut out);
+                    line_to_redraw = false;
                 }
-                b' ' if !self.pages_suivantes.is_empty() => {
-                    if let Some(page) = self.pages_suivantes.pop_front() {
+                b' ' if !self.next_pages.is_empty() => {
+                    if let Some(page) = self.next_pages.pop_front() {
                         out.extend_from_slice(page.as_bytes());
-                        if !self.pages_suivantes.is_empty() {
+                        if !self.next_pages.is_empty() {
                             out.extend_from_slice(b"--More--");
                         }
                     }
                 }
                 b if b.is_ascii_graphic() || b == b' ' => {
-                    if self.ligne.len() >= max {
+                    if self.line.len() >= max {
                         out.extend_from_slice(
                             b"\r\nErreur : ligne trop longue (limite atteinte)\r\n",
                         );
-                        self.ligne.clear();
-                        self.curseur = 0;
+                        self.line.clear();
+                        self.cursor = 0;
                     } else {
                         let c = char::from(b);
-                        self.inserer(&c.to_string());
-                        ligne_a_redessiner = true;
+                        self.insert(&c.to_string());
+                        line_to_redraw = true;
                     }
                 }
                 _ => {}
             }
             i += 1;
         }
-        if ligne_a_redessiner {
-            self.redessiner(&mut out);
+        if line_to_redraw {
+            self.redraw(&mut out);
         }
-        SortieSession {
-            octets: out,
-            fermer: self.fermee,
+        SessionOutput {
+            bytes: out,
+            close: self.is_closed,
         }
     }
 
-    fn precedent_caractere(&self, pos: usize) -> usize {
-        self.ligne[..pos]
+    fn previous_character(&self, pos: usize) -> usize {
+        self.line[..pos]
             .char_indices()
             .next_back()
             .map_or(0, |(i, _)| i)
     }
 
-    fn redessiner(&self, out: &mut Vec<u8>) {
+    fn redraw(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\r\x1b[K");
-        out.extend_from_slice(self.invite().as_bytes());
-        if !self.ligne_contient_secret(&self.ligne) && !equipements::ligne_sensible(&self.ligne) {
-            out.extend_from_slice(self.ligne.as_bytes());
-            let apres_curseur = self.ligne[self.curseur..].chars().count();
-            if apres_curseur > 0 {
-                out.extend_from_slice(format!("\x1b[{apres_curseur}D").as_bytes());
+        out.extend_from_slice(self.prompt().as_bytes());
+        if !self.line_contains_secret(&self.line) && !devices::line_sensitive(&self.line) {
+            out.extend_from_slice(self.line.as_bytes());
+            let after_cursor = self.line[self.cursor..].chars().count();
+            if after_cursor > 0 {
+                out.extend_from_slice(format!("\x1b[{after_cursor}D").as_bytes());
             }
         }
     }
 
-    fn suivant_caractere(&self, pos: usize) -> usize {
-        self.ligne[pos..]
+    fn next_character(&self, pos: usize) -> usize {
+        self.line[pos..]
             .char_indices()
             .nth(1)
-            .map_or(self.ligne.len(), |(i, _)| pos + i)
+            .map_or(self.line.len(), |(i, _)| pos + i)
     }
-    fn inserer(&mut self, texte: &str) {
-        self.ligne.insert_str(self.curseur, texte);
-        self.curseur += texte.len();
+    fn insert(&mut self, text: &str) {
+        self.line.insert_str(self.cursor, text);
+        self.cursor += text.len();
     }
-    fn rappeler_historique(&mut self, precedent: bool) {
-        let historique = if self.contexte.mode == ModeCli::Operationnel {
-            &self.historique_operationnel
+    fn recall_history(&mut self, previous: bool) {
+        let history_log = if self.context.mode == ModeCli::Operational {
+            &self.history_operational
         } else {
-            &self.historique_configuration
+            &self.history_configuration
         };
-        if historique.is_empty() {
+        if history_log.is_empty() {
             return;
         }
-        // Une position qui dépasse l'historique courant (changement de mode) est oubliée, jamais lue.
-        let actuel = self.index_historique.filter(|n| *n <= historique.len());
-        let index = match (actuel, precedent) {
-            (None, true) => historique.len() - 1,
+        // A position beyond the current history (mode change) is forgotten, never read.
+        let current = self.index_history.filter(|n| *n <= history_log.len());
+        let index = match (current, previous) {
+            (None, true) => history_log.len() - 1,
             (None, false) => return,
             (Some(0), true) => return,
             (Some(n), true) => n - 1,
-            (Some(n), false) if n >= historique.len() - 1 => {
-                self.index_historique = Some(historique.len());
-                self.ligne.clear();
-                self.curseur = 0;
+            (Some(n), false) if n >= history_log.len() - 1 => {
+                self.index_history = Some(history_log.len());
+                self.line.clear();
+                self.cursor = 0;
                 return;
             }
             (Some(n), false) => n + 1,
         };
-        let Some(ligne) = historique.get(index) else {
-            self.index_historique = None;
+        let Some(line) = history_log.get(index) else {
+            self.index_history = None;
             return;
         };
-        self.ligne = ligne.clone();
-        self.index_historique = Some(index);
-        self.curseur = self.ligne.len();
+        self.line = line.clone();
+        self.index_history = Some(index);
+        self.cursor = self.line.len();
     }
 
-    fn ligne_contient_secret(&self, ligne: &str) -> bool {
-        ligne_contient_secret(ligne)
+    fn line_contains_secret(&self, line: &str) -> bool {
+        line_contains_secret(line)
     }
 
-    async fn fermer(&self) -> String {
-        let changements = self
-            .candidate_modifiee
+    async fn close(&self) -> String {
+        let changes = self
+            .candidate_modified
             .load(std::sync::atomic::Ordering::Acquire);
-        let fin = self
-            .contexte_portes
-            .coeur
-            .session_terminee(self.info.id)
+        let end = self
+            .listeners_context
+            .core
+            .session_terminated(self.info.id)
             .await;
-        self.contexte_portes.sessions.fermer(self.info.id);
+        self.listeners_context.sessions.close(self.info.id);
         let mut message = String::new();
-        if changements {
+        if changes {
             message.push_str("Des changements non commités restent dans candidate.\r\n");
         }
-        if !self.attente().est_vide() {
+        if !self.waiting().is_empty() {
             message.push_str("Des changements d'inventaire non commités sont perdus.\r\n");
         }
-        if let Err(e) = fin {
+        if let Err(e) = end {
             message.push_str(&format!("Erreur lors de la fin de session : {e}\r\n"));
         }
         message
     }
 
-    async fn executer(&mut self, brut: &str) -> (String, bool) {
-        let ligne = brut.trim();
-        if ligne.is_empty() {
+    async fn execute(&mut self, raw: &str) -> (String, bool) {
+        let line = raw.trim();
+        if line.is_empty() {
             return (String::new(), false);
         }
-        let lower = ligne.to_ascii_lowercase();
-        if let Some(analyse) = equipements::analyser(ligne) {
-            return (self.ligne_equipement(analyse).await, false);
+        let lower = line.to_ascii_lowercase();
+        if let Some(analysis) = devices::parse(line) {
+            return (self.line_device(analysis).await, false);
         }
-        if lower == "logout" || lower == "exit" && self.contexte.mode == ModeCli::Operationnel {
-            let message = self.fermer().await;
+        if lower == "logout" || lower == "exit" && self.context.mode == ModeCli::Operational {
+            let message = self.close().await;
             return (format!("{message}Session fermée.\r\n"), true);
         }
-        if lower == "configure" && self.contexte.mode == ModeCli::Operationnel {
-            self.contexte.mode = ModeCli::Configuration;
-            self.contexte.position = None;
+        if lower == "configure" && self.context.mode == ModeCli::Operational {
+            self.context.mode = ModeCli::Configuration;
+            self.context.position = None;
             return (String::new(), false);
         }
         if lower == "show cli" {
             return (
                 format!(
                     "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: more\r\nCompletion: espace\r\n",
-                    self.terminal.colonnes,
-                    self.terminal.lignes,
-                    HISTORIQUE_MAX,
-                    self.contexte_portes.limites.inactivite_cli
+                    self.terminal.columns,
+                    self.terminal.lines,
+                    HISTORY_MAX,
+                    self.listeners_context.limits.inactivity_cli
                 ),
                 false,
             );
         }
         if lower == "who" {
             let s = self
-                .contexte_portes
+                .listeners_context
                 .sessions
-                .lister()
+                .list_entries()
                 .into_iter()
                 .map(|s| {
-                    let courant = if s.id == self.info.id { "* " } else { "  " };
-                    format!("{courant}{} {}\r\n", s.id, s.identite.nom)
+                    let current = if s.id == self.info.id { "* " } else { "  " };
+                    format!("{current}{} {}\r\n", s.id, s.identity.name)
                 })
                 .collect::<String>();
             return (s, false);
@@ -781,13 +839,13 @@ impl SessionCli {
                 }
                 return (
                     match self
-                        .contexte_portes
+                        .listeners_context
                         .sessions
-                        .demander_fermeture(id, &self.info.identite)
+                        .request_close(id, &self.info.identity)
                     {
-                        Ok(()) => match self.contexte_portes.coeur.session_terminee(id).await {
+                        Ok(()) => match self.listeners_context.core.session_terminated(id).await {
                             Ok(()) => "Fermeture demandée.\r\n".to_owned(),
-                            Err(erreur) => format!("Erreur : {erreur}\r\n"),
+                            Err(error) => format!("Erreur : {error}\r\n"),
                         },
                         Err(e) => format!("Erreur : {e}\r\n"),
                     },
@@ -795,7 +853,7 @@ impl SessionCli {
                 );
             }
         }
-        if commande_reservee_configuration(&lower) && self.contexte.mode != ModeCli::Configuration {
+        if command_reserved_configuration(&lower) && self.context.mode != ModeCli::Configuration {
             return (
                 "Erreur : commande réservée au mode configuration\r\n".to_owned(),
                 false,
@@ -804,52 +862,52 @@ impl SessionCli {
         if lower == "commit and-quit" {
             let (s, _) = self.commit(None, None, None, false).await;
             if !s.starts_with("Erreur :") {
-                self.contexte.mode = ModeCli::Operationnel;
-                self.contexte.position = None;
+                self.context.mode = ModeCli::Operational;
+                self.context.position = None;
             }
             return (s, false);
         }
         if lower == "commit check" {
             let r = self
-                .contexte_portes
-                .coeur
-                .valider(&self.info.identite, Datastore::Candidate)
+                .listeners_context
+                .core
+                .validate(&self.info.identity, Datastore::Candidate)
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {}\r\n", rendu_erreur(&e)),
+                    |e| format!("Erreur : {}\r\n", rendered_error(&e)),
                     |_| "Configuration validée.\r\n".to_owned(),
                 ),
                 false,
             );
         }
         if lower == "abort" {
-            self.attente().vider();
+            self.waiting().clear();
             let r = self
-                .contexte_portes
-                .coeur
-                .annuler_candidate(&self.info.identite)
+                .listeners_context
+                .core
+                .cancel_candidate(&self.info.identity)
                 .await;
             if r.is_ok() {
-                self.candidate_modifiee
+                self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
             }
-            self.contexte.mode = ModeCli::Operationnel;
-            self.contexte.position = None;
+            self.context.mode = ModeCli::Operational;
+            self.context.position = None;
             return (
                 r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
                 false,
             );
         }
         if lower == "revert" {
-            self.attente().vider();
+            self.waiting().clear();
             let r = self
-                .contexte_portes
-                .coeur
-                .annuler_candidate(&self.info.identite)
+                .listeners_context
+                .core
+                .cancel_candidate(&self.info.identity)
                 .await;
             if r.is_ok() {
-                self.candidate_modifiee
+                self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
             }
             return (
@@ -858,11 +916,11 @@ impl SessionCli {
             );
         }
         if lower.starts_with("revert ") {
-            return self.revert_chemin(ligne["revert ".len()..].trim()).await;
+            return self.revert_path(line["revert ".len()..].trim()).await;
         }
         if lower.starts_with("delete ") {
             return self
-                .editer_candidat(ligne["delete ".len()..].trim(), "delete")
+                .edit_candidate(line["delete ".len()..].trim(), "delete")
                 .await;
         }
         if lower.starts_with("copy ")
@@ -870,28 +928,28 @@ impl SessionCli {
             || lower.starts_with("insert ")
             || lower.starts_with("move ")
         {
-            let (action, reste) = ligne.split_once(' ').unwrap_or((ligne, ""));
+            let (action, remains) = line.split_once(' ').unwrap_or((line, ""));
             return self
-                .editer_candidat(reste.trim(), &action.to_ascii_lowercase())
+                .edit_candidate(remains.trim(), &action.to_ascii_lowercase())
                 .await;
         }
         if lower == "top" {
-            self.contexte.position = None;
-            self.positions_precedentes.clear();
+            self.context.position = None;
+            self.previous_positions.clear();
             return (String::new(), false);
         }
         if lower == "end"
             || lower == "ex"
                 && !self
-                    .contexte_portes
-                    .coeur
-                    .schema_serveur()
-                    .racines()
+                    .listeners_context
+                    .core
+                    .schema_server()
+                    .roots()
                     .iter()
-                    .any(|racine| racine.nom() == "ex")
+                    .any(|root| root.name() == "ex")
         {
-            self.contexte.mode = ModeCli::Operationnel;
-            self.contexte.position = None;
+            self.context.mode = ModeCli::Operational;
+            self.context.position = None;
             return (String::new(), false);
         }
         if lower.starts_with("show history") {
@@ -901,17 +959,17 @@ impl SessionCli {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(20)
                 .min(1000);
-            let historique = if self.contexte.mode == ModeCli::Operationnel {
-                &self.historique_operationnel
+            let history_log = if self.context.mode == ModeCli::Operational {
+                &self.history_operational
             } else {
-                &self.historique_configuration
+                &self.history_configuration
             };
-            let debut = historique.len().saturating_sub(limit);
+            let start = history_log.len().saturating_sub(limit);
             return (
-                historique[debut..]
+                history_log[start..]
                     .iter()
                     .enumerate()
-                    .map(|(i, ligne)| format!("{}  {}\r\n", debut + i + 1, ligne))
+                    .map(|(i, line)| format!("{}  {}\r\n", start + i + 1, line))
                     .collect(),
                 false,
             );
@@ -923,129 +981,129 @@ impl SessionCli {
             || lower.starts_with("show configuration running")
             || lower == "show configuration commit changes"
         {
-            return self.afficher(ligne).await;
+            return self.display(line).await;
         }
         if lower.starts_with("commit")
-            && let Ok(CommandeCli::Commit {
-                confirme,
-                commentaire,
-                etiquette,
-                sans_effet,
-            }) = self.analyser(ligne).await
+            && let Ok(CliCommand::Commit {
+                confirmed,
+                comment,
+                label,
+                without_effect,
+            }) = self.parse(line).await
         {
             return self
-                .commit(confirme, commentaire, etiquette, sans_effet)
+                .commit(confirmed, comment, label, without_effect)
                 .await;
         }
         if lower == "validate" {
             let r = self
-                .contexte_portes
-                .coeur
-                .valider(&self.info.identite, Datastore::Candidate)
+                .listeners_context
+                .core
+                .validate(&self.info.identity, Datastore::Candidate)
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {}\r\n", rendu_erreur(&e)),
+                    |e| format!("Erreur : {}\r\n", rendered_error(&e)),
                     |_| "Configuration validée.\r\n".to_owned(),
                 ),
                 false,
             );
         }
-        if lower == "exit" && self.contexte.mode == ModeCli::Configuration {
-            if self.contexte.position.is_some() {
-                self.contexte.position = self.positions_precedentes.pop().flatten();
+        if lower == "exit" && self.context.mode == ModeCli::Configuration {
+            if self.context.position.is_some() {
+                self.context.position = self.previous_positions.pop().flatten();
                 return (String::new(), false);
             }
-            self.contexte.mode = ModeCli::Operationnel;
+            self.context.mode = ModeCli::Operational;
             return (String::new(), false);
         }
-        let parsed = self.analyser(ligne).await;
+        let parsed = self.parse(line).await;
         match parsed {
-            Ok(CommandeCli::Configurer) => {
-                self.contexte.mode = ModeCli::Configuration;
-                self.contexte.position = None;
+            Ok(CliCommand::Configure) => {
+                self.context.mode = ModeCli::Configuration;
+                self.context.position = None;
                 (String::new(), false)
             }
-            Ok(CommandeCli::Aide) => (
+            Ok(CliCommand::Help) => (
                 "Commandes : show, configure, commit, abort, exit\r\n".to_owned(),
                 false,
             ),
-            Ok(CommandeCli::Racine) => {
-                self.contexte.position = None;
-                self.positions_precedentes.clear();
+            Ok(CliCommand::Root) => {
+                self.context.position = None;
+                self.previous_positions.clear();
                 (String::new(), false)
             }
-            Ok(CommandeCli::Monter) => {
-                if self.contexte.position.is_some() {
-                    self.contexte.position = self.positions_precedentes.pop().flatten();
+            Ok(CliCommand::Mount) => {
+                if self.context.position.is_some() {
+                    self.context.position = self.previous_positions.pop().flatten();
                 }
                 (String::new(), false)
             }
-            Ok(CommandeCli::Sortir) => {
-                self.contexte.mode = ModeCli::Operationnel;
-                self.contexte.position = None;
+            Ok(CliCommand::Exit) => {
+                self.context.mode = ModeCli::Operational;
+                self.context.position = None;
                 (String::new(), false)
             }
-            Ok(CommandeCli::Definir { cible, valeur })
-                if self.contexte.mode == ModeCli::Configuration =>
+            Ok(CliCommand::Define { target, value })
+                if self.context.mode == ModeCli::Configuration =>
             {
-                if valeur.is_none() && !self.est_liste_feuilles(&cible).await {
-                    self.positions_precedentes
-                        .push(self.contexte.position.clone());
-                    self.contexte.position = Some(cible);
+                if value.is_none() && !self.is_leaf_list(&target).await {
+                    self.previous_positions
+                        .push(self.context.position.clone());
+                    self.context.position = Some(target);
                     (String::new(), false)
                 } else {
-                    self.modifier(cible, valeur, false).await
+                    self.modify(target, value, false).await
                 }
             }
-            Ok(CommandeCli::Definir { cible, valeur }) => self.modifier(cible, valeur, false).await,
-            Ok(CommandeCli::Supprimer { cible }) => self.modifier(cible, None, true).await,
-            Ok(CommandeCli::CiblesMultiples {
-                cibles,
-                valeur,
-                suppression,
+            Ok(CliCommand::Define { target, value }) => self.modify(target, value, false).await,
+            Ok(CliCommand::Delete { target }) => self.modify(target, None, true).await,
+            Ok(CliCommand::MultipleTargets {
+                targets,
+                value,
+                deletion,
             }) => {
-                let mut erreurs = String::new();
-                for cible in cibles {
-                    let (s, _) = self.modifier(cible, valeur.clone(), suppression).await;
+                let mut errors = String::new();
+                for target in targets {
+                    let (s, _) = self.modify(target, value.clone(), deletion).await;
                     if !s.is_empty() {
-                        erreurs.push_str(&s);
+                        errors.push_str(&s);
                     }
                 }
-                (erreurs, false)
+                (errors, false)
             }
-            Ok(CommandeCli::Commit {
-                confirme,
-                commentaire,
-                etiquette,
-                sans_effet,
+            Ok(CliCommand::Commit {
+                confirmed,
+                comment,
+                label,
+                without_effect,
             }) => {
-                self.commit(confirme, commentaire, etiquette, sans_effet)
+                self.commit(confirmed, comment, label, without_effect)
                     .await
             }
-            Ok(CommandeCli::Valider) => {
+            Ok(CliCommand::Validate) => {
                 let r = self
-                    .contexte_portes
-                    .coeur
-                    .valider(&self.info.identite, Datastore::Candidate)
+                    .listeners_context
+                    .core
+                    .validate(&self.info.identity, Datastore::Candidate)
                     .await;
                 (
                     r.map_or_else(
-                        |e| format!("Erreur : {}\r\n", rendu_erreur(&e)),
+                        |e| format!("Erreur : {}\r\n", rendered_error(&e)),
                         |_| "Configuration validée.\r\n".to_owned(),
                     ),
                     false,
                 )
             }
-            Ok(CommandeCli::Abandonner) => {
-                self.attente().vider();
+            Ok(CliCommand::Abandon) => {
+                self.waiting().clear();
                 let r = self
-                    .contexte_portes
-                    .coeur
-                    .annuler_candidate(&self.info.identite)
+                    .listeners_context
+                    .core
+                    .cancel_candidate(&self.info.identity)
                     .await;
                 if r.is_ok() {
-                    self.candidate_modifiee
+                    self.candidate_modified
                         .store(false, std::sync::atomic::Ordering::Release);
                 }
                 (
@@ -1053,415 +1111,415 @@ impl SessionCli {
                     false,
                 )
             }
-            Ok(CommandeCli::Show { .. }) => self.afficher(ligne).await,
-            Ok(CommandeCli::Vide) => (String::new(), false),
+            Ok(CliCommand::Show { .. }) => self.display(line).await,
+            Ok(CliCommand::Empty) => (String::new(), false),
             Ok(_) => ("Commande non prise en charge.\r\n".to_owned(), false),
             Err(e) => (format!("Erreur : {}\r\n", e.message), false),
         }
     }
 
-    async fn est_liste_feuilles(&self, cible: &crate::tls::CibleNord) -> bool {
-        let schema = if let Some(id) = cible.equipement() {
-            match self.contexte_portes.coeur.schema_equipement(id).await {
+    async fn is_leaf_list(&self, target: &crate::tls::NorthboundTarget) -> bool {
+        let schema = if let Some(id) = target.device() {
+            match self.listeners_context.core.schema_device(id).await {
                 Ok(schema) => schema,
                 Err(_) => return false,
             }
         } else {
-            self.contexte_portes.coeur.schema_serveur()
+            self.listeners_context.core.schema_server()
         };
-        let mut etapes = cible.chemin().etapes().to_vec();
-        if let Some(dernier) = etapes.last_mut() {
-            dernier.predicat = nos_data::chemin::Predicat::Aucun;
+        let mut steps = target.path().steps().to_vec();
+        if let Some(last) = steps.last_mut() {
+            last.predicate = nos_data::path::Predicate::NoneValue;
         }
-        let chemin = nos_data::chemin::CheminDonnees::depuis_etapes(etapes);
+        let path = nos_data::path::DataPath::from_steps(steps);
         schema
-            .noeud(&chemin.to_string())
-            .is_ok_and(|noeud| noeud.genre() == GenreNoeud::ListeFeuilles)
+            .node(&path.to_string())
+            .is_ok_and(|node| node.kind() == NodeKind::LeavesList)
     }
 
-    async fn analyser(&self, ligne: &str) -> Result<CommandeCli, super::analyse::ErreurAnalyse> {
-        let schema = self.contexte_portes.coeur.schema_serveur();
-        let identifiant = equipement_vise(ligne, &self.contexte)?;
-        let schema_equipement = match identifiant {
+    async fn parse(&self, line: &str) -> Result<CliCommand, super::analysis::AnalysisError> {
+        let schema = self.listeners_context.core.schema_server();
+        let identifier = targeted_device(line, &self.context)?;
+        let schema_device = match identifier {
             Some(id) => Some(
-                self.contexte_portes
-                    .coeur
-                    .schema_equipement(&id)
+                self.listeners_context
+                    .core
+                    .schema_device(&id)
                     .await
-                    .map_err(|e| super::analyse::ErreurAnalyse {
+                    .map_err(|e| super::analysis::AnalysisError {
                         position: 0,
-                        message: rendu_erreur(&e),
-                        attendus: Vec::new(),
+                        message: rendered_error(&e),
+                        expected_all: Vec::new(),
                     })?,
             ),
             None => None,
         };
-        let normalise = if ligne.eq_ignore_ascii_case("commit confirmed") {
+        let normalized = if line.eq_ignore_ascii_case("commit confirmed") {
             "commit confirmed 600".to_owned()
         } else {
-            ligne.to_owned()
+            line.to_owned()
         };
-        let mut contexte = self.contexte.clone();
-        if ligne.starts_with("ex ") {
-            contexte.position = None;
+        let mut context = self.context.clone();
+        if line.starts_with("ex ") {
+            context.position = None;
         }
-        analyser_ligne(&normalise, &contexte, &schema, schema_equipement.as_deref())
+        parse_line(&normalized, &context, &schema, schema_device.as_deref())
     }
 
-    async fn modifier(
+    async fn modify(
         &self,
-        cible: crate::tls::CibleNord,
-        valeur: Option<String>,
-        suppression: bool,
+        target: crate::tls::NorthboundTarget,
+        value: Option<String>,
+        deletion: bool,
     ) -> (String, bool) {
-        let racine = match &cible {
-            crate::tls::CibleNord::Serveur(_) => {
-                crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine())
+        let root = match &target {
+            crate::tls::NorthboundTarget::Server(_) => {
+                crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::CibleNord::Equipement { id, .. } => crate::tls::CibleNord::Equipement {
+            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
                 id: id.clone(),
-                chemin: nos_data::chemin::CheminDonnees::racine(),
+                path: nos_data::path::DataPath::root(),
             },
         };
         let lu = self
-            .contexte_portes
-            .coeur
-            .lire_config(
-                &self.info.identite,
+            .listeners_context
+            .core
+            .read_config(
+                &self.info.identity,
                 Datastore::Candidate,
-                &racine,
-                VersionLue::Courante,
+                &root,
+                ReadVersion::Current,
             )
             .await;
-        let mut arbre = match lu {
+        let mut tree = match lu {
             Ok(Some(a)) => a,
-            Ok(None) if cible.equipement().is_some() => {
+            Ok(None) if target.device().is_some() => {
                 return (
                     "Erreur : configuration de l'équipement absente\r\n".to_owned(),
                     false,
                 );
             }
             Ok(None) => {
-                nos_data::arbre::ArbreDonnees::nouveau(self.contexte_portes.coeur.schema_serveur())
+                nos_data::tree::DataTree::new(self.listeners_context.core.schema_server())
             }
-            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         };
-        let mut chemin_schema = cible.chemin().etapes().to_vec();
-        if let Some(dernier) = chemin_schema.last_mut() {
-            dernier.predicat = nos_data::chemin::Predicat::Aucun;
+        let mut schema_path = target.path().steps().to_vec();
+        if let Some(last) = schema_path.last_mut() {
+            last.predicate = nos_data::path::Predicate::NoneValue;
         }
-        let schema_chemin = nos_data::chemin::CheminDonnees::depuis_etapes(chemin_schema);
-        let est_liste_feuilles = arbre
+        let schema_path = nos_data::path::DataPath::from_steps(schema_path);
+        let is_leaf_list = tree
             .schema()
-            .noeud(&schema_chemin.to_string())
-            .is_ok_and(|noeud| noeud.genre() == GenreNoeud::ListeFeuilles);
-        let resultat = if suppression {
-            match arbre.supprimer(cible.chemin()) {
+            .node(&schema_path.to_string())
+            .is_ok_and(|node| node.kind() == NodeKind::LeavesList);
+        let outcome = if deletion {
+            match tree.delete(target.path()) {
                 Ok(true) => Ok(()),
                 Ok(false) => return (String::new(), false),
                 Err(e) => Err(e),
             }
-        } else if est_liste_feuilles && valeur.is_none() {
-            match arbre.creer(cible.chemin()) {
+        } else if is_leaf_list && value.is_none() {
+            match tree.create(target.path()) {
                 Ok(true) => Ok(()),
                 Ok(false) => return (String::new(), false),
                 Err(e) => Err(e),
             }
         } else {
-            match valeur {
-                Some(v) => arbre.definir_texte(cible.chemin(), &v),
+            match value {
+                Some(v) => tree.define_text(target.path(), &v),
                 None => return ("Erreur : valeur requise\r\n".to_owned(), false),
             }
         };
-        if let Err(e) = resultat {
+        if let Err(e) = outcome {
             return (format!("Erreur : {e}\r\n"), false);
         }
-        let operation = if suppression {
-            GenreOperation::Effacement
-        } else if est_liste_feuilles {
-            GenreOperation::Creation
+        let operation = if deletion {
+            OperationKind::Erasure
+        } else if is_leaf_list {
+            OperationKind::Creation
         } else {
-            GenreOperation::Remplacement
+            OperationKind::Replacement
         };
-        let valeur = if suppression {
+        let value = if deletion {
             None
         } else {
-            arbre
-                .obtenir(cible.chemin())
-                .and_then(|vue| vue.valeur())
+            tree
+                .obtain(target.path())
+                .and_then(|view| view.value())
                 .cloned()
         };
-        let mut edition = Edition::nouvelle(arbre.schema().clone());
-        if let Err(e) = edition.ajouter(cible.chemin(), Some(operation), valeur, None) {
+        let mut edition = Edition::new_value(tree.schema().clone());
+        if let Err(e) = edition.add(target.path(), Some(operation), value, None) {
             return (format!("Erreur : {e}\r\n"), false);
         }
-        let modification = ModificationNord {
-            equipement: cible.equipement().cloned(),
-            cible: CibleModification::Edition(edition),
+        let modification = NorthboundModification {
+            device: target.device().cloned(),
+            target: ModificationTarget::Edition(edition),
         };
         match self
-            .contexte_portes
-            .coeur
-            .modifier_candidate(&self.info.identite, vec![modification])
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
             .await
         {
             Ok(()) => {
-                self.candidate_modifiee
+                self.candidate_modified
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         }
     }
 
-    async fn lire_candidate(
+    async fn read_candidate(
         &self,
-        cible: &crate::tls::CibleNord,
-    ) -> Result<nos_data::arbre::ArbreDonnees, String> {
-        let root = match cible {
-            crate::tls::CibleNord::Serveur(_) => {
-                crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine())
+        target: &crate::tls::NorthboundTarget,
+    ) -> Result<nos_data::tree::DataTree, String> {
+        let root = match target {
+            crate::tls::NorthboundTarget::Server(_) => {
+                crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::CibleNord::Equipement { id, .. } => crate::tls::CibleNord::Equipement {
+            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
                 id: id.clone(),
-                chemin: nos_data::chemin::CheminDonnees::racine(),
+                path: nos_data::path::DataPath::root(),
             },
         };
         match self
-            .contexte_portes
-            .coeur
-            .lire_config(
-                &self.info.identite,
+            .listeners_context
+            .core
+            .read_config(
+                &self.info.identity,
                 Datastore::Candidate,
                 &root,
-                VersionLue::Courante,
+                ReadVersion::Current,
             )
             .await
         {
-            Ok(Some(arbre)) => Ok(arbre),
+            Ok(Some(tree)) => Ok(tree),
             Ok(None) => Err("configuration candidate absente".to_owned()),
             Err(e) => Err(e.to_string()),
         }
     }
 
-    async fn enregistrer_candidate(
+    async fn record_candidate(
         &self,
-        avant: &nos_data::arbre::ArbreDonnees,
-        arbre: nos_data::arbre::ArbreDonnees,
-        cible: &crate::tls::CibleNord,
+        prior: &nos_data::tree::DataTree,
+        tree: nos_data::tree::DataTree,
+        target: &crate::tls::NorthboundTarget,
     ) -> (String, bool) {
-        let edition = match nos_data::diff::diff(avant, &arbre) {
-            // Rien ne change (`revert` d'un nœud déjà égal, `move` sans effet) : rien n'est envoyé et
-            // `candidate` n'est pas marqué modifié.
-            Ok(difference) if difference.est_vide() => return (String::new(), false),
-            Ok(difference) => difference.en_edition(nos_data::fusion::Suppression::Delete),
+        let edition = match nos_data::diff::diff(prior, &tree) {
+            // Nothing changes (`revert` of a node already equal, `move` without
+            // effect): nothing is sent and `candidate` is not marked modified.
+            Ok(difference) if difference.is_empty() => return (String::new(), false),
+            Ok(difference) => difference.in_revision(nos_data::merge::Deletion::Delete),
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
-        let modification = ModificationNord {
-            equipement: cible.equipement().cloned(),
-            cible: CibleModification::Edition(edition),
+        let modification = NorthboundModification {
+            device: target.device().cloned(),
+            target: ModificationTarget::Edition(edition),
         };
         match self
-            .contexte_portes
-            .coeur
-            .modifier_candidate(&self.info.identite, vec![modification])
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
             .await
         {
             Ok(()) => {
-                self.candidate_modifiee
+                self.candidate_modified
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         }
     }
 
-    async fn cible_analysee(&self, chemin: &str) -> Result<crate::tls::CibleNord, String> {
-        match self.analyser(&format!("show {}", chemin)).await {
-            Ok(CommandeCli::Show {
-                cible: Some(cible), ..
-            }) => Ok(cible),
+    async fn parsed_target(&self, path: &str) -> Result<crate::tls::NorthboundTarget, String> {
+        match self.parse(&format!("show {}", path)).await {
+            Ok(CliCommand::Show {
+                target: Some(target), ..
+            }) => Ok(target),
             Ok(_) => Err("cible de données attendue".to_owned()),
             Err(e) => Err(e.message),
         }
     }
 
-    async fn revert_chemin(&self, texte: &str) -> (String, bool) {
-        let cible = match self.cible_analysee(texte).await {
+    async fn revert_path(&self, text: &str) -> (String, bool) {
+        let target = match self.parsed_target(text).await {
             Ok(c) => c,
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
-        let racine = match &cible {
-            crate::tls::CibleNord::Serveur(_) => {
-                crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine())
+        let root = match &target {
+            crate::tls::NorthboundTarget::Server(_) => {
+                crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
             }
-            crate::tls::CibleNord::Equipement { id, .. } => crate::tls::CibleNord::Equipement {
+            crate::tls::NorthboundTarget::Device { id, .. } => crate::tls::NorthboundTarget::Device {
                 id: id.clone(),
-                chemin: nos_data::chemin::CheminDonnees::racine(),
+                path: nos_data::path::DataPath::root(),
             },
         };
         let candidate = self
-            .contexte_portes
-            .coeur
-            .lire_config(
-                &self.info.identite,
+            .listeners_context
+            .core
+            .read_config(
+                &self.info.identity,
                 Datastore::Candidate,
-                &racine,
-                VersionLue::Courante,
+                &root,
+                ReadVersion::Current,
             )
             .await;
         let running = self
-            .contexte_portes
-            .coeur
-            .lire_config(
-                &self.info.identite,
+            .listeners_context
+            .core
+            .read_config(
+                &self.info.identity,
                 Datastore::Running,
-                &racine,
-                VersionLue::Courante,
+                &root,
+                ReadVersion::Current,
             )
             .await;
         let (Ok(Some(mut candidate)), Ok(Some(running))) = (candidate, running) else {
             return ("Erreur : configuration indisponible\r\n".to_owned(), false);
         };
-        let avant = candidate.clone();
-        let texte_cible = cible.chemin().to_string();
-        if candidate.supprimer(cible.chemin()).is_err() {
+        let prior = candidate.clone();
+        let target_text = target.path().to_string();
+        if candidate.delete(target.path()).is_err() {
             return ("Erreur : cible invalide\r\n".to_owned(), false);
         }
-        if let Some(vue) = running.obtenir(cible.chemin()) {
-            let cible_liste = vue.schema().genre() == GenreNoeud::Liste;
-            if cible_liste {
-                let _ = candidate.creer(cible.chemin());
+        if let Some(view) = running.obtain(target.path()) {
+            let list_target = view.schema().kind() == NodeKind::List;
+            if list_target {
+                let _ = candidate.create(target.path());
             }
-            let valeurs = running
-                .parcourir()
-                .filter_map(|(chemin, vue)| {
-                    let texte = chemin.to_string();
-                    (texte == texte_cible
-                        || texte
-                            .strip_prefix(&texte_cible)
+            let values = running
+                .browse()
+                .filter_map(|(path, view)| {
+                    let text = path.to_string();
+                    (text == target_text
+                        || text
+                            .strip_prefix(&target_text)
                             .is_some_and(|s| s.starts_with('/')))
-                    .then(|| vue.valeur().map(|v| (chemin, v.canonique())))
+                    .then(|| view.value().map(|v| (path, v.canonical_form())))
                     .flatten()
                 })
                 .collect::<Vec<_>>();
-            for (chemin, valeur) in valeurs {
-                if candidate.definir_texte(&chemin, &valeur).is_err() {
+            for (path, value) in values {
+                if candidate.define_text(&path, &value).is_err() {
                     return ("Erreur : restauration impossible\r\n".to_owned(), false);
                 }
             }
         }
-        self.enregistrer_candidate(&avant, candidate, &cible).await
+        self.record_candidate(&prior, candidate, &target).await
     }
 
-    async fn editer_candidat(&self, reste: &str, action: &str) -> (String, bool) {
-        let mots = reste.split_whitespace().collect::<Vec<_>>();
-        if mots.len() < 2 {
+    async fn edit_candidate(&self, remains: &str, action: &str) -> (String, bool) {
+        let words = remains.split_whitespace().collect::<Vec<_>>();
+        if words.len() < 2 {
             return ("Erreur : arguments insuffisants\r\n".to_owned(), false);
         }
         let (path_words, arg) = match action {
             "insert" | "move" | "copy" | "rename" => {
-                (&mots[..mots.len() - 1], mots[mots.len() - 1])
+                (&words[..words.len() - 1], words[words.len() - 1])
             }
-            _ => (&mots[..], ""),
+            _ => (&words[..], ""),
         };
         let path = path_words.join(" ");
-        let cible = match self.cible_analysee(&path).await {
+        let target = match self.parsed_target(&path).await {
             Ok(c) => c,
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
-        let mut arbre = match self.lire_candidate(&cible).await {
+        let mut tree = match self.read_candidate(&target).await {
             Ok(a) => a,
             Err(e) => return (format!("Erreur : {e}\r\n"), false),
         };
-        let avant = arbre.clone();
+        let prior = tree.clone();
         match action {
-            "delete" => match arbre.supprimer(cible.chemin()) {
+            "delete" => match tree.delete(target.path()) {
                 Ok(true) => {}
                 Ok(false) => return (String::new(), false),
                 Err(e) => return (format!("Erreur : {e}\r\n"), false),
             },
             "insert" => {
-                if let Err(e) = arbre.creer(cible.chemin()) {
+                if let Err(e) = tree.create(target.path()) {
                     return (format!("Erreur : {e}\r\n"), false);
                 }
                 let position = if arg == "first" {
-                    nos_data::arbre::Position::Premier
+                    nos_data::tree::Position::First
                 } else {
-                    nos_data::arbre::Position::Dernier
+                    nos_data::tree::Position::Last
                 };
-                if let Err(e) = arbre.placer(cible.chemin(), position) {
+                if let Err(e) = tree.place(target.path(), position) {
                     return (format!("Erreur : {e}\r\n"), false);
                 }
             }
             "move" => {
                 let position = if arg == "first" {
-                    nos_data::arbre::Position::Premier
+                    nos_data::tree::Position::First
                 } else {
-                    nos_data::arbre::Position::Dernier
+                    nos_data::tree::Position::Last
                 };
-                if let Err(e) = arbre.placer(cible.chemin(), position) {
+                if let Err(e) = tree.place(target.path(), position) {
                     return (format!("Erreur : {e}\r\n"), false);
                 }
             }
             "copy" | "rename" => {
-                let source = cible.chemin().to_string();
-                let Some(debut) = source.rfind("='") else {
+                let source = target.path().to_string();
+                let Some(start) = source.rfind("='") else {
                     return (
                         "Erreur : la cible doit être une entrée de liste\r\n".to_owned(),
                         false,
                     );
                 };
-                let Some(fin_rel) = source[debut + 2..].find('\'') else {
+                let Some(fin_rel) = source[start + 2..].find('\'') else {
                     return ("Erreur : clé de liste invalide\r\n".to_owned(), false);
                 };
-                let fin = debut + 2 + fin_rel;
-                let destination = format!("{}{}{}", &source[..debut + 2], arg, &source[fin..]);
-                let Ok(destination) = nos_data::chemin::CheminDonnees::analyser(&destination)
+                let end = start + 2 + fin_rel;
+                let destination = format!("{}{}{}", &source[..start + 2], arg, &source[end..]);
+                let Ok(destination) = nos_data::path::DataPath::parse(&destination)
                 else {
                     return ("Erreur : clé invalide\r\n".to_owned(), false);
                 };
-                let cles = arbre
-                    .obtenir(cible.chemin())
-                    .map(|vue| {
-                        vue.schema()
-                            .cles()
+                let keys = tree
+                    .obtain(target.path())
+                    .map(|view| {
+                        view.schema()
+                            .keys()
                             .iter()
-                            .map(|cle| cle.nom().to_owned())
+                            .map(|key| key.name().to_owned())
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let champs = arbre
-                    .parcourir()
-                    .filter_map(|(chemin, vue)| {
-                        let t = chemin.to_string();
-                        let suffixe = t.strip_prefix(&source)?;
-                        if !suffixe.is_empty() && !suffixe.starts_with('/') {
+                let fields = tree
+                    .browse()
+                    .filter_map(|(path, view)| {
+                        let t = path.to_string();
+                        let suffix = t.strip_prefix(&source)?;
+                        if !suffix.is_empty() && !suffix.starts_with('/') {
                             return None;
                         }
-                        if cles.iter().any(|cle| suffixe == format!("/{}", cle)) {
+                        if keys.iter().any(|key| suffix == format!("/{}", key)) {
                             return None;
                         }
-                        let cible = nos_data::chemin::CheminDonnees::analyser(&format!(
+                        let target = nos_data::path::DataPath::parse(&format!(
                             "{}{}",
-                            destination, suffixe
+                            destination, suffix
                         ))
                         .ok()?;
-                        vue.valeur().map(|v| (cible, v.canonique()))
+                        view.value().map(|v| (target, v.canonical_form()))
                     })
                     .collect::<Vec<_>>();
-                if arbre.creer(&destination).is_err() {
+                if tree.create(&destination).is_err() {
                     return (
                         "Erreur : destination invalide ou existante\r\n".to_owned(),
                         false,
                     );
                 }
-                for (chemin, valeur) in champs {
-                    if let Err(e) = arbre.definir_texte(&chemin, &valeur) {
+                for (path, value) in fields {
+                    if let Err(e) = tree.define_text(&path, &value) {
                         return (format!("Erreur : {e}\r\n"), false);
                     }
                 }
-                if action == "rename" && arbre.supprimer(cible.chemin()).is_err() {
+                if action == "rename" && tree.delete(target.path()).is_err() {
                     return (
                         "Erreur : suppression de la source impossible\r\n".to_owned(),
                         false,
@@ -1470,197 +1528,197 @@ impl SessionCli {
             }
             _ => return ("Erreur : commande inconnue\r\n".to_owned(), false),
         }
-        self.enregistrer_candidate(&avant, arbre, &cible).await
+        self.record_candidate(&prior, tree, &target).await
     }
 
-    fn attente(&self) -> std::sync::MutexGuard<'_, Attente> {
-        self.inventaire_en_attente
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.inventory_pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ligne de gestion d'équipement (module `equipements`) : champ ou retrait mis en attente jusqu'au
-    /// `commit`, ou action immédiate adressée au cœur.
-    async fn ligne_equipement(&mut self, analyse: Result<LigneEquipement, String>) -> String {
-        match analyse {
+    /// Device-management line (module `devices`): field or removal pending
+    /// until the `commit`, or immediate action addressed to the core.
+    async fn line_device(&mut self, analysis: Result<DeviceLine, String>) -> String {
+        match analysis {
             Err(message) => format!("Erreur : {message}\r\n"),
-            Ok(LigneEquipement::Action(demande)) => match self.demander_equipement(demande).await {
-                Ok(texte) | Err(texte) => texte,
+            Ok(DeviceLine::Action(request)) => match self.request_device(request).await {
+                Ok(text) | Err(text) => text,
             },
-            Ok(_) if self.contexte.mode != ModeCli::Configuration => {
+            Ok(_) if self.context.mode != ModeCli::Configuration => {
                 "Erreur : commande réservée au mode configuration\r\n".to_owned()
             }
-            Ok(LigneEquipement::Champ { id, champ }) => {
-                self.attente().champ(id, champ);
+            Ok(DeviceLine::Field { id, field }) => {
+                self.waiting().field(id, field);
                 String::new()
             }
-            Ok(LigneEquipement::Retrait(id)) => {
-                self.attente().retrait(id);
+            Ok(DeviceLine::Removal(id)) => {
+                self.waiting().removal(id);
                 String::new()
             }
         }
     }
 
-    /// Droit puis appel du cœur. `Ok` : texte à écrire ; `Err` : texte d'erreur déjà mis en forme.
-    async fn demander_equipement(
+    /// Permission check, then core call. `Ok`: text to write; `Err`: already formatted error text.
+    async fn request_device(
         &self,
-        demande: crate::tls::DemandeEquipement,
+        request: crate::tls::DeviceRequest,
     ) -> Result<String, String> {
-        let cible = crate::tls::CibleNord::Equipement {
-            id: demande.equipement().clone(),
-            chemin: nos_data::chemin::CheminDonnees::racine(),
+        let target = crate::tls::NorthboundTarget::Device {
+            id: request.device().clone(),
+            path: nos_data::path::DataPath::root(),
         };
-        let coeur = &self.contexte_portes.coeur;
-        if coeur
-            .autoriser(&self.info.identite, demande.action(), &cible)
+        let core = &self.listeners_context.core;
+        if core
+            .authorize(&self.info.identity, request.action(), &target)
             .is_err()
         {
             return Err("Erreur : accès refusé\r\n".to_owned());
         }
-        match coeur.gerer_equipement(&self.info.identite, demande).await {
-            Ok(resultat) => {
-                let texte = resultat.texte.replace("\r\n", "\n").replace('\n', "\r\n");
-                Ok(texte)
+        match core.manage_device(&self.info.identity, request).await {
+            Ok(outcome) => {
+                let text = outcome.text.replace("\r\n", "\n").replace('\n', "\r\n");
+                Ok(text)
             }
-            Err(e) => Err(format!("Erreur : {}\r\n", rendu_erreur(&e))),
+            Err(e) => Err(format!("Erreur : {}\r\n", rendered_error(&e))),
         }
     }
 
-    /// Applique les équipements en attente, un par un, dans l'ordre de saisie. Au premier refus :
-    /// arrêt, les restants (et celui qui a échoué) restent en attente.
-    async fn appliquer_inventaire(&self) -> Result<String, String> {
-        let demandes = self.attente().demandes();
-        let mut sortie = String::new();
-        let mut faits = Vec::new();
-        for demande in demandes {
-            let id = demande.equipement().clone();
-            match self.demander_equipement(demande).await {
-                Ok(texte) => {
-                    sortie.push_str(&texte);
-                    faits.push(id);
+    /// Applies the pending devices, one by one, in input order. On the first
+    /// refusal: stop; the remaining ones (and the one that failed) stay pending.
+    async fn apply_inventory(&self) -> Result<String, String> {
+        let requests = self.waiting().requests();
+        let mut output = String::new();
+        let mut done = Vec::new();
+        for request in requests {
+            let id = request.device().clone();
+            match self.request_device(request).await {
+                Ok(text) => {
+                    output.push_str(&text);
+                    done.push(id);
                 }
-                Err(erreur) => {
-                    self.attente().retirer_faits(&faits);
-                    return Err(format!("{sortie}{erreur}"));
+                Err(error) => {
+                    self.waiting().remove_facts(&done);
+                    return Err(format!("{output}{error}"));
                 }
             }
         }
-        self.attente().retirer_faits(&faits);
-        Ok(sortie)
+        self.waiting().remove_facts(&done);
+        Ok(output)
     }
 
     async fn commit(
         &self,
-        confirme: Option<u32>,
-        commentaire: Option<String>,
-        etiquette: Option<String>,
-        sans_effet: bool,
+        confirmed: Option<u32>,
+        comment: Option<String>,
+        label: Option<String>,
+        without_effect: bool,
     ) -> (String, bool) {
-        if self.attente().est_vide() {
+        if self.waiting().is_empty() {
             return self
-                .commit_candidate(confirme, commentaire, etiquette, sans_effet)
+                .commit_candidate(confirmed, comment, label, without_effect)
                 .await;
         }
-        let candidate_modifiee = self
-            .candidate_modifiee
+        let candidate_modified = self
+            .candidate_modified
             .load(std::sync::atomic::Ordering::Acquire);
-        let mut sortie = if sans_effet {
-            self.attente().apercu()
+        let mut output = if without_effect {
+            self.waiting().preview()
         } else {
-            match self.appliquer_inventaire().await {
-                Ok(texte) => texte,
-                Err(erreur) => return (erreur, false),
+            match self.apply_inventory().await {
+                Ok(text) => text,
+                Err(error) => return (error, false),
             }
         };
-        if !candidate_modifiee && confirme.is_none() {
-            if !sans_effet {
-                sortie.push_str("Commit terminé.\r\n");
+        if !candidate_modified && confirmed.is_none() {
+            if !without_effect {
+                output.push_str("Commit terminé.\r\n");
             }
-            return (sortie, false);
+            return (output, false);
         }
-        let (suite, fermer) = self
-            .commit_candidate(confirme, commentaire, etiquette, sans_effet)
+        let (sequence, close) = self
+            .commit_candidate(confirmed, comment, label, without_effect)
             .await;
-        sortie.push_str(&suite);
-        (sortie, fermer)
+        output.push_str(&sequence);
+        (output, close)
     }
 
     async fn commit_candidate(
         &self,
-        confirme: Option<u32>,
-        commentaire: Option<String>,
-        etiquette: Option<String>,
-        sans_effet: bool,
+        confirmed: Option<u32>,
+        comment: Option<String>,
+        label: Option<String>,
+        without_effect: bool,
     ) -> (String, bool) {
-        if confirme.is_none()
-            && !sans_effet
+        if confirmed.is_none()
+            && !without_effect
             && matches!(
-                self.contexte_portes.coeur.etat_confirmation().await,
+                self.listeners_context.core.confirmation_state().await,
                 Ok(Some(_))
             )
         {
             return match self
-                .contexte_portes
-                .coeur
-                .confirmer(&self.info.identite, None)
+                .listeners_context
+                .core
+                .confirm(&self.info.identity, None)
                 .await
             {
                 Ok(()) => ("Commit confirmé.\r\n".to_owned(), false),
-                Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+                Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
             };
         }
         let plan = match self
-            .contexte_portes
-            .coeur
-            .preparer_plan_candidate(&self.info.identite)
+            .listeners_context
+            .core
+            .prepare_candidate_plan(&self.info.identity)
             .await
         {
             Ok(p) => p,
-            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         };
-        let mut options = OptionsCommitNord::nouvelles("cli commit");
-        options.commentaire = commentaire;
-        options.etiquette = etiquette;
-        options.sans_effet = sans_effet;
-        options.confirme = confirme.map(|s| crate::tls::ConfirmeNord {
-            delai: std::time::Duration::from_secs(u64::from(s)),
+        let mut options = NorthCommitOptions::new_items("cli commit");
+        options.comment = comment;
+        options.label = label;
+        options.without_effect = without_effect;
+        options.confirmed = confirmed.map(|s| crate::tls::ConfirmedNorthbound {
+            timeout: std::time::Duration::from_secs(u64::from(s)),
             persist: None,
         });
-        let resultat = self
-            .contexte_portes
-            .coeur
-            .appliquer_plan(&self.info.identite, &plan, &options)
+        let outcome = self
+            .listeners_context
+            .core
+            .apply_plan(&self.info.identity, &plan, &options)
             .await;
-        match resultat {
-            Ok(r) if sans_effet => (format!("{}\r\n", r.plan_texte.unwrap_or_default()), false),
+        match outcome {
+            Ok(r) if without_effect => (format!("{}\r\n", r.plan_text.unwrap_or_default()), false),
             Ok(_) => {
-                self.candidate_modifiee
+                self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
                 ("Commit terminé.\r\n".to_owned(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         }
     }
 
-    async fn afficher(&mut self, ligne: &str) -> (String, bool) {
-        let lower = ligne.to_ascii_lowercase();
-        let commande = self.analyser(ligne).await;
-        let (source, cible, filtres) = match &commande {
-            Ok(CommandeCli::Show {
+    async fn display(&mut self, line: &str) -> (String, bool) {
+        let lower = line.to_ascii_lowercase();
+        let command = self.parse(line).await;
+        let (source, target, filters) = match &command {
+            Ok(CliCommand::Show {
                 source,
-                cible,
-                filtres,
+                target,
+                filters,
                 ..
             }) => (
                 match source {
                     SourceShow::Candidate | SourceShow::Differences => Datastore::Candidate,
-                    SourceShow::Running | SourceShow::Historique => Datastore::Running,
+                    SourceShow::Running | SourceShow::History => Datastore::Running,
                 },
-                cible.clone(),
-                filtres.clone(),
+                target.clone(),
+                filters.clone(),
             ),
             _ => (
-                if self.contexte.mode == ModeCli::Configuration {
+                if self.context.mode == ModeCli::Configuration {
                     Datastore::Candidate
                 } else {
                     Datastore::Running
@@ -1676,174 +1734,174 @@ impl SessionCli {
         } else {
             source
         };
-        let root = crate::tls::CibleNord::Serveur(nos_data::chemin::CheminDonnees::racine());
-        let cible_lue = cible.as_ref().unwrap_or(&root);
-        let lecture_etat = lower.contains(" etat") || lower.ends_with(" etat");
-        let arbre = match if lecture_etat {
-            self.contexte_portes
-                .coeur
-                .lire_etat(&self.info.identite, cible_lue)
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        let read_target = target.as_ref().unwrap_or(&root);
+        let reading_state = lower.contains(" etat") || lower.ends_with(" etat");
+        let tree = match if reading_state {
+            self.listeners_context
+                .core
+                .read_state(&self.info.identity, read_target)
                 .await
         } else {
-            self.contexte_portes
-                .coeur
-                .lire_config(&self.info.identite, source, cible_lue, VersionLue::Courante)
+            self.listeners_context
+                .core
+                .read_config(&self.info.identity, source, read_target, ReadVersion::Current)
                 .await
         } {
             Ok(Some(a)) => a,
             Ok(None) => return (String::new(), false),
-            Err(e) => return (format!("Erreur : {}\r\n", rendu_erreur(&e)), false),
+            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
         };
-        let mut texte = if lower.contains("display xml") {
+        let mut text = if lower.contains("display xml") {
             encoder_xml(
-                &arbre,
-                &OptionsEncodage {
+                &tree,
+                &EncodingOptions {
                     indentation: Some(2),
-                    ..OptionsEncodage::default()
+                    ..EncodingOptions::default()
                 },
             )
         } else if lower.contains("display json") {
-            encoder_json(&arbre, &OptionsEncodageJson::default())
+            encoder_json(&tree, &JsonEncodingOptions::default())
         } else {
-            let mut lignes = rendu_cli(&arbre);
-            if (lower == "show configuration" && self.contexte.mode == ModeCli::Configuration)
+            let mut lines = rendered_cli(&tree);
+            if (lower == "show configuration" && self.context.mode == ModeCli::Configuration)
                 || matches!(
-                    &commande,
-                    Ok(CommandeCli::Show {
+                    &command,
+                    Ok(CliCommand::Show {
                         source: SourceShow::Differences,
                         ..
                     })
                 )
             {
                 let running = self
-                    .contexte_portes
-                    .coeur
-                    .lire_config(
-                        &self.info.identite,
+                    .listeners_context
+                    .core
+                    .read_config(
+                        &self.info.identity,
                         Datastore::Running,
                         &root,
-                        VersionLue::Courante,
+                        ReadVersion::Current,
                     )
                     .await;
                 if let Ok(Some(running)) = running {
-                    let anciennes = rendu_cli(&running)
+                    let previous = rendered_cli(&running)
                         .lines()
                         .map(str::to_owned)
                         .collect::<std::collections::HashSet<_>>();
-                    lignes = lignes
+                    lines = lines
                         .lines()
-                        .filter(|l| !anciennes.contains(*l))
+                        .filter(|l| !previous.contains(*l))
                         .map(str::to_owned)
                         .collect::<Vec<_>>()
                         .join("\n");
                 }
             }
-            for filtre in &filtres {
-                match filtre {
-                    FiltreSortie::Inclure(texte) => {
-                        lignes = lignes
+            for filter in &filters {
+                match filter {
+                    OutputFilter::Include(text) => {
+                        lines = lines
                             .lines()
-                            .filter(|l| l.contains(texte))
+                            .filter(|l| l.contains(text))
                             .collect::<Vec<_>>()
                             .join("\n")
                     }
-                    FiltreSortie::Exclure(texte) => {
-                        lignes = lignes
+                    OutputFilter::Exclude(text) => {
+                        lines = lines
                             .lines()
-                            .filter(|l| !l.contains(texte))
+                            .filter(|l| !l.contains(text))
                             .collect::<Vec<_>>()
                             .join("\n")
                     }
-                    FiltreSortie::Compter => lignes = lignes.lines().count().to_string(),
+                    OutputFilter::Tally => lines = lines.lines().count().to_string(),
                     _ => {}
                 }
             }
-            lignes
+            lines
         };
         if lower.contains("| nomore")
-            || filtres.contains(&FiltreSortie::SansPagination)
-            || self.terminal.lignes == 0
+            || filters.contains(&OutputFilter::WithoutPagination)
+            || self.terminal.lines == 0
         {
             self.pagination = false;
         } else {
-            let n = usize::from(self.terminal.lignes.max(1));
-            let mut lignes = texte.lines().map(str::to_owned).collect::<Vec<_>>();
-            if lignes.len() > n {
-                self.pages_suivantes.clear();
-                let suite = lignes.split_off(n);
-                self.pages_suivantes = suite
+            let n = usize::from(self.terminal.lines.max(1));
+            let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
+            if lines.len() > n {
+                self.next_pages.clear();
+                let sequence = lines.split_off(n);
+                self.next_pages = sequence
                     .chunks(n)
                     .map(|page| format!("{}\r\n", page.join("\r\n")))
                     .collect();
-                texte = format!("{}\r\n--More--", lignes.join("\r\n"));
+                text = format!("{}\r\n--More--", lines.join("\r\n"));
             }
         }
-        texte.push_str("\r\n");
-        (texte, false)
+        text.push_str("\r\n");
+        (text, false)
     }
 }
 
 impl std::fmt::Debug for SessionCli {
-    /// Utilisateur et mode seulement.
+    /// User and mode only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCli")
-            .field("identite", &self.info.identite)
-            .field("mode", &self.contexte.mode)
+            .field("identite", &self.info.identity)
+            .field("mode", &self.context.mode)
             .finish_non_exhaustive()
     }
 }
 
-impl SessionOctets for SessionCli {
-    /// Voir [`SessionCli::ouverture_octets`].
-    fn ouverture(&mut self) -> Vec<u8> {
-        self.ouverture_octets()
+impl SessionBytes for SessionCli {
+    /// See [`SessionCli::opening_bytes`].
+    fn opening(&mut self) -> Vec<u8> {
+        self.opening_bytes()
     }
 
-    /// Mémorise la nouvelle taille du terminal. Fonction écrite.
-    fn redimensionner(&mut self, terminal: &ParametresTerminal) {
+    /// Stores the new terminal size. Function written.
+    fn resize(&mut self, terminal: &TerminalParameters) {
         self.terminal = terminal.clone();
     }
 
-    /// Voir [`SessionCli::recevoir_octets`].
-    fn recevoir<'a>(
+    /// See [`SessionCli::receive_bytes`].
+    fn receive<'a>(
         &'a mut self,
-        octets: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = SortieSession> + Send + 'a>> {
-        Box::pin(self.recevoir_octets(octets))
+        bytes: &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>> {
+        Box::pin(self.receive_bytes(bytes))
     }
 }
 
-/// Fabrique de sessions interactives. La fermeture déléguée par le serveur libère les verrous
-/// détenus par la session et annule un commit confirmé qui n'a pas été persisté.
-pub struct FabriqueCli {
-    contexte_portes: Arc<ContextePortes>,
+/// Factory of interactive sessions. The closing delegated by the server releases the
+/// locks held by the session and cancels a confirmed commit that was not persisted.
+pub struct CliFactory {
+    listeners_context: Arc<ListenersContext>,
 }
 
-impl FabriqueCli {
-    /// Construit une fabrique liée au cœur et au registre du serveur.
-    pub fn nouvelle(contexte_portes: Arc<ContextePortes>) -> FabriqueCli {
-        FabriqueCli { contexte_portes }
+impl CliFactory {
+    /// Builds a factory bound to the core and the server registry.
+    pub fn new_value(listeners_context: Arc<ListenersContext>) -> CliFactory {
+        CliFactory { listeners_context }
     }
 }
 
-impl FabriqueSessionCli for FabriqueCli {
-    fn ouvrir(&self, info: InfoSession, terminal: ParametresTerminal) -> Box<dyn SessionOctets> {
-        Box::new(SessionCli::nouvelle(
-            self.contexte_portes.clone(),
+impl CliSessionFactory for CliFactory {
+    fn open(&self, info: InfoSession, terminal: TerminalParameters) -> Box<dyn SessionBytes> {
+        Box::new(SessionCli::new_value(
+            self.listeners_context.clone(),
             info,
             terminal,
         ))
     }
 
-    fn session_fermee<'a>(
+    fn session_closed<'a>(
         &'a self,
         session: &'a InfoSession,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             let _ = self
-                .contexte_portes
-                .coeur
-                .session_terminee(session.id)
+                .listeners_context
+                .core
+                .session_terminated(session.id)
                 .await;
         })
     }
@@ -1851,17 +1909,17 @@ impl FabriqueSessionCli for FabriqueCli {
 
 impl Drop for SessionCli {
     fn drop(&mut self) {
-        // Le serveur appelle `session_fermee` pour les fermetures propres. Sur une coupure SSH
-        // brutale, russh peut abandonner le canal sans livrer `channel_close` à son handler ; la
-        // destruction de la session CLI assure alors le nettoyage des verrous du cœur.
-        if self.fermee {
+        // The server calls `session_closed` for clean closings. On an abrupt SSH disconnect,
+        // russh may drop the channel without delivering `channel_close` to its handler;
+        // destroying the CLI session then ensures cleanup of the core's locks.
+        if self.is_closed {
             return;
         }
-        let coeur = self.contexte_portes.coeur.clone();
+        let core = self.listeners_context.core.clone();
         let session = self.info.id;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = coeur.session_terminee(session).await;
+                let _ = core.session_terminated(session).await;
             });
         }
     }
@@ -1870,10 +1928,10 @@ impl Drop for SessionCli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::erreurs::{EtiquetteErreur, TypeErreur};
+    use crate::errors::{ErrorLabel, ErrorType};
     #[test]
-    fn historique_detecte_mots_secrets_separes_et_composes() {
-        for ligne in [
+    fn history_detects_separated_and_compound_secret_words() {
+        for line in [
             "set password hunter2",
             "set enable-password hunter2",
             "set secret-key hunter2",
@@ -1882,48 +1940,48 @@ mod tests {
             "set passwd hunter2",
             "set token hunter2",
         ] {
-            assert!(ligne_contient_secret(ligne), "secret non détecté: {ligne}");
+            assert!(line_contains_secret(line), "secret non détecté: {line}");
         }
-        assert!(!ligne_contient_secret("show interface key-state"));
-        assert!(!ligne_contient_secret("set description secretariat"));
+        assert!(!line_contains_secret("show interface key-state"));
+        assert!(!line_contains_secret("set description secretariat"));
     }
 
     #[test]
-    fn rendu_erreur_protocole_affiche_le_chemin_en_display() {
-        let erreur = crate::erreurs::ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette: EtiquetteErreur::InvalidValue,
-            chemin: Some("/ex-cli:ex/top/name".to_owned()),
+    fn rendered_protocol_error_displays_path_in_display() {
+        let error = crate::errors::NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: ErrorLabel::InvalidValue,
+            path: Some("/ex-cli:ex/top/name".to_owned()),
             message: "valeur invalide".to_owned(),
             app_tag: None,
             info: Vec::new(),
         };
-        let rendu = rendu_erreur(&erreur);
-        assert!(rendu.starts_with("valeur invalide"));
-        assert!(rendu.contains("/ex-cli:ex/top/name"));
-        assert!(!rendu.contains("Protocole"));
+        let rendered = rendered_error(&error);
+        assert!(rendered.starts_with("valeur invalide"));
+        assert!(rendered.contains("/ex-cli:ex/top/name"));
+        assert!(!rendered.contains("Protocole"));
     }
 
     #[test]
-    fn commande_commit_and_quit_est_bloquee_hors_configuration() {
-        assert!(commande_reservee_configuration("commit and-quit"));
-        assert!(!commande_reservee_configuration("commit"));
+    fn command_commit_and_quit_blocked_outside_configuration() {
+        assert!(command_reserved_configuration("commit and-quit"));
+        assert!(!command_reserved_configuration("commit"));
     }
 
-    mod session_reelle {
+    mod session_real {
         use super::*;
-        use crate::erreurs::ErreurNord;
+        use crate::errors::NorthError;
         use crate::tls::{
-            ActionAcces, Authentificateur, CibleNord, Coeur, EtatConfirmationNord, FuturCoeur,
-            Identite, LimitesPortes, Methode, PlanNord, Porte, ResultatCommitNord,
+            AccessAction, Authenticator, NorthboundTarget, Core, NorthConfirmationState, FutureCore,
+            Identity, ListenerLimits, Method, NorthPlan, Listener, NorthboundCommitResult,
         };
-        use nos_data::arbre::ArbreDonnees;
-        use nos_data::codec_json::ArbreOperation;
-        use nos_data::fusion::{OperationParDefaut, appliquer_edition};
-        use nos_store::historique::ResumeCommit;
-        use nos_store::moteur::{Horodatage, IdEquipement};
-        use nos_txn::plan::CibleModification;
-        use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+        use nos_data::tree::DataTree;
+        use nos_data::codec_json::OperationTree;
+        use nos_data::merge::{DefaultOperation, apply_edition};
+        use nos_store::history_log::CommitSummary;
+        use nos_store::engine::{Timestamp, DeviceId};
+        use nos_txn::plan::ModificationTarget;
+        use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
         use std::net::IpAddr;
         use std::sync::{Mutex, OnceLock};
 
@@ -1943,121 +2001,121 @@ module ex-cli {
 }
 "#;
 
-        fn schema() -> Arc<ContexteYang> {
-            static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+        fn schema() -> Arc<YangContext> {
+            static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
             SCHEMA
                 .get_or_init(|| {
                     Arc::new(
-                        ConstructeurContexte::nouveau()
-                            .ajouter_module_texte(YANG, FormatSource::Yang)
-                            .and_then(ConstructeurContexte::compiler)
+                        ContextBuilder::new()
+                            .add_module_text(YANG, FormatSource::Yang)
+                            .and_then(ContextBuilder::compile)
                             .unwrap_or_else(|e| panic!("schéma de test invalide : {e}")),
                     )
                 })
                 .clone()
         }
 
-        fn arbre() -> ArbreDonnees {
-            let mut a = ArbreDonnees::nouveau(schema());
-            a.definir_texte(
-                &nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/name").unwrap(),
+        fn tree() -> DataTree {
+            let mut a = DataTree::new(schema());
+            a.define_text(
+                &nos_data::path::DataPath::parse("/ex-cli:ex/top/name").unwrap(),
                 "R1",
             )
             .unwrap();
             let item =
-                nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/item[id='a']").unwrap();
-            a.creer(&item).unwrap();
-            a.definir_texte(
-                &nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/item[id='a']/mtu")
+                nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']").unwrap();
+            a.create(&item).unwrap();
+            a.define_text(
+                &nos_data::path::DataPath::parse("/ex-cli:ex/top/item[id='a']/mtu")
                     .unwrap(),
                 "1400",
             )
             .unwrap();
-            for num in ["1", "2"] {
-                let ligne = format!("/ex-cli:ex/top/slot[num='{num}']");
-                a.creer(&nos_data::chemin::CheminDonnees::analyser(&ligne).unwrap())
+            for number in ["1", "2"] {
+                let line = format!("/ex-cli:ex/top/slot[num='{number}']");
+                a.create(&nos_data::path::DataPath::parse(&line).unwrap())
                     .unwrap();
             }
             a
         }
 
-        fn erreur<'a, T: Send + 'a>() -> FuturCoeur<'a, T> {
-            Box::pin(std::future::ready(Err(ErreurNord::Usage {
+        fn error<'a, T: Send + 'a>() -> FutureCore<'a, T> {
+            Box::pin(std::future::ready(Err(NorthError::Usage {
                 message: "refus test".to_owned(),
             })))
         }
 
         #[derive(Default)]
-        struct EtatSpy {
-            candidate: Option<ArbreDonnees>,
-            running: Option<ArbreDonnees>,
-            appels: Vec<&'static str>,
-            modifications: Vec<ModificationNord>,
-            refuser: bool,
-            echec_validation: bool,
-            echec_lecture: bool,
+        struct SpyState {
+            candidate: Option<DataTree>,
+            running: Option<DataTree>,
+            calls: Vec<&'static str>,
+            modifications: Vec<NorthboundModification>,
+            refuse: bool,
+            validation_failure: bool,
+            read_failure: bool,
             concurrent: bool,
-            refuser_troisieme: bool,
-            annulations: usize,
-            terminees: usize,
+            refuse_third: bool,
+            cancellations: usize,
+            terminated_items: usize,
         }
 
-        struct CoeurSpy {
-            etat: Mutex<EtatSpy>,
+        struct SpyCore {
+            state: Mutex<SpyState>,
         }
-        impl CoeurSpy {
-            fn nouveau() -> Arc<Self> {
+        impl SpyCore {
+            fn new() -> Arc<Self> {
                 Arc::new(Self {
-                    etat: Mutex::new(EtatSpy {
-                        candidate: Some(arbre()),
-                        running: Some(arbre()),
-                        ..EtatSpy::default()
+                    state: Mutex::new(SpyState {
+                        candidate: Some(tree()),
+                        running: Some(tree()),
+                        ..SpyState::default()
                     }),
                 })
             }
-            fn g(&self) -> std::sync::MutexGuard<'_, EtatSpy> {
-                self.etat
+            fn g(&self) -> std::sync::MutexGuard<'_, SpyState> {
+                self.state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             }
-            fn valeur(&self, chemin: &str) -> Option<String> {
+            fn value(&self, path: &str) -> Option<String> {
                 let e = self.g();
-                let c = nos_data::chemin::CheminDonnees::analyser(chemin).ok()?;
+                let c = nos_data::path::DataPath::parse(path).ok()?;
                 e.candidate
                     .as_ref()?
-                    .obtenir(&c)?
-                    .valeur()
-                    .map(|v| v.canonique())
+                    .obtain(&c)?
+                    .value()
+                    .map(|v| v.canonical_form())
             }
-            fn valeur_running(&self, chemin: &str) -> Option<String> {
+            fn value_running(&self, path: &str) -> Option<String> {
                 let e = self.g();
-                let c = nos_data::chemin::CheminDonnees::analyser(chemin).ok()?;
+                let c = nos_data::path::DataPath::parse(path).ok()?;
                 e.running
                     .as_ref()?
-                    .obtenir(&c)?
-                    .valeur()
-                    .map(|v| v.canonique())
+                    .obtain(&c)?
+                    .value()
+                    .map(|v| v.canonical_form())
             }
-            fn erreur_chemin() -> ErreurNord {
-                ErreurNord::Protocole {
-                    type_erreur: crate::erreurs::TypeErreur::Application,
-                    etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
-                    chemin: Some("/ex-cli:ex/top/name".to_owned()),
+            fn path_error() -> NorthError {
+                NorthError::Protocol {
+                    error_type: crate::errors::ErrorType::Application,
+                    label: crate::errors::ErrorLabel::InvalidValue,
+                    path: Some("/ex-cli:ex/top/name".to_owned()),
                     message: "valeur invalide".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 }
             }
-            fn valeurs(&self, prefixe: &str) -> Vec<String> {
+            fn values(&self, path_prefix: &str) -> Vec<String> {
                 self.g()
                     .candidate
                     .as_ref()
                     .into_iter()
-                    .flat_map(|a| a.parcourir())
+                    .flat_map(|a| a.browse())
                     .filter_map(|(c, v)| {
                         c.to_string()
-                            .starts_with(prefixe)
-                            .then(|| v.valeur().map(|valeur| valeur.canonique()))
+                            .starts_with(path_prefix)
+                            .then(|| v.value().map(|value| value.canonical_form()))
                             .flatten()
                     })
                     .collect()
@@ -2065,128 +2123,128 @@ module ex-cli {
         }
 
         struct AuthSpy;
-        impl Authentificateur for AuthSpy {
-            fn verifier_mot_de_passe(
+        impl Authenticator for AuthSpy {
+            fn verify_password(
                 &self,
                 _: &str,
                 _: &str,
                 _: IpAddr,
-                _: Porte,
-            ) -> Result<Identite, ErreurNord> {
-                Err(ErreurNord::Usage {
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
                     message: "inutilisé".into(),
                 })
             }
-            fn verifier_cle_publique(
+            fn verify_public_key(
                 &self,
                 _: &str,
                 _: &str,
                 _: IpAddr,
-                _: Porte,
-            ) -> Result<Identite, ErreurNord> {
-                Err(ErreurNord::Usage {
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
                     message: "inutilisé".into(),
                 })
             }
-            fn identite_depuis_certificat(
+            fn identity_from_certificate(
                 &self,
                 _: &[u8],
                 _: IpAddr,
-                _: Porte,
-            ) -> Result<Identite, ErreurNord> {
-                Err(ErreurNord::Usage {
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
                     message: "inutilisé".into(),
                 })
             }
         }
 
-        impl Coeur for CoeurSpy {
-            fn schema_serveur(&self) -> Arc<ContexteYang> {
+        impl Core for SpyCore {
+            fn schema_server(&self) -> Arc<YangContext> {
                 schema()
             }
-            fn schema_equipement(&self, _: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
+            fn schema_device(&self, _: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
                 Box::pin(std::future::ready(Ok(schema())))
             }
-            fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+            fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
                 Box::pin(std::future::ready(Ok(Vec::new())))
             }
-            fn lire_config(
+            fn read_config(
                 &self,
-                _: &Identite,
+                _: &Identity,
                 _: Datastore,
-                _: &CibleNord,
-                _: VersionLue,
-            ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+                _: &NorthboundTarget,
+                _: ReadVersion,
+            ) -> FutureCore<'_, Option<DataTree>> {
                 let mut e = self.g();
-                e.appels.push("lire_config");
-                if e.echec_lecture {
-                    return Box::pin(std::future::ready(Err(Self::erreur_chemin())));
+                e.calls.push("lire_config");
+                if e.read_failure {
+                    return Box::pin(std::future::ready(Err(Self::path_error())));
                 }
                 Box::pin(std::future::ready(Ok(e.candidate.clone())))
             }
-            fn lire_etat(
+            fn read_state(
                 &self,
-                _: &Identite,
-                _: &CibleNord,
-            ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+                _: &Identity,
+                _: &NorthboundTarget,
+            ) -> FutureCore<'_, Option<DataTree>> {
                 Box::pin(std::future::ready(Ok(None)))
             }
-            fn preparer_plan(
+            fn prepare_plan(
                 &self,
-                _: &Identite,
-                _: Vec<ModificationNord>,
-            ) -> FuturCoeur<'_, PlanNord> {
-                self.g().appels.push("preparer_plan");
-                erreur()
+                _: &Identity,
+                _: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, NorthPlan> {
+                self.g().calls.push("preparer_plan");
+                error()
             }
-            fn preparer_plan_candidate(&self, _: &Identite) -> FuturCoeur<'_, PlanNord> {
-                self.g().appels.push("preparer_plan_candidate");
-                Box::pin(std::future::ready(Err(Self::erreur_chemin())))
+            fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
+                self.g().calls.push("preparer_plan_candidate");
+                Box::pin(std::future::ready(Err(Self::path_error())))
             }
-            fn appliquer_plan(
+            fn apply_plan(
                 &self,
-                _: &Identite,
-                _: &PlanNord,
-                _: &OptionsCommitNord,
-            ) -> FuturCoeur<'_, ResultatCommitNord> {
-                self.g().appels.push("appliquer_plan");
-                erreur()
+                _: &Identity,
+                _: &NorthPlan,
+                _: &NorthCommitOptions,
+            ) -> FutureCore<'_, NorthboundCommitResult> {
+                self.g().calls.push("appliquer_plan");
+                error()
             }
-            fn modifier_candidate(
+            fn modify_candidate(
                 &self,
-                _: &Identite,
-                modifications: Vec<ModificationNord>,
-            ) -> FuturCoeur<'_, ()> {
+                _: &Identity,
+                modifications: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, ()> {
                 let mut e = self.g();
-                e.appels.push("modifier_candidate");
-                if e.refuser {
-                    return Box::pin(std::future::ready(Err(Self::erreur_chemin())));
+                e.calls.push("modifier_candidate");
+                if e.refuse {
+                    return Box::pin(std::future::ready(Err(Self::path_error())));
                 }
                 if e.concurrent {
-                    if let Some(arbre) = e.candidate.as_mut() {
-                        let chemin =
-                            nos_data::chemin::CheminDonnees::analyser("/ex-cli:ex/top/description")
+                    if let Some(tree) = e.candidate.as_mut() {
+                        let path =
+                            nos_data::path::DataPath::parse("/ex-cli:ex/top/description")
                                 .expect("chemin de changement concurrent");
-                        let _ = arbre.definir_texte(&chemin, "concurrent");
+                        let _ = tree.define_text(&path, "concurrent");
                     }
                     e.concurrent = false;
                 }
-                if e.refuser_troisieme
-                    && e.appels
+                if e.refuse_third
+                    && e.calls
                         .iter()
-                        .filter(|appel| **appel == "modifier_candidate")
+                        .filter(|call| **call == "modifier_candidate")
                         .count()
                         == 3
                 {
-                    return erreur();
+                    return error();
                 }
-                if let Some(arbre) = e.candidate.as_mut() {
+                if let Some(tree) = e.candidate.as_mut() {
                     for m in &modifications {
-                        if let CibleModification::Edition(ed) = &m.cible
+                        if let ModificationTarget::Edition(ed) = &m.target
                             && let Err(err) =
-                                appliquer_edition(arbre, ed, OperationParDefaut::Fusion)
+                                apply_edition(tree, ed, DefaultOperation::Merge)
                         {
-                            return Box::pin(std::future::ready(Err(ErreurNord::Donnees(
+                            return Box::pin(std::future::ready(Err(NorthError::Data(
                                 Box::new(err),
                             ))));
                         }
@@ -2195,13 +2253,13 @@ module ex-cli {
                 e.modifications.extend(modifications);
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn valider(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
-                self.g().appels.push("valider");
-                if self.g().echec_validation {
-                    Box::pin(std::future::ready(Err(ErreurNord::Protocole {
-                        type_erreur: crate::erreurs::TypeErreur::Application,
-                        etiquette: crate::erreurs::EtiquetteErreur::InvalidValue,
-                        chemin: Some("/ex-cli:ex/top/name".to_owned()),
+            fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+                self.g().calls.push("valider");
+                if self.g().validation_failure {
+                    Box::pin(std::future::ready(Err(NorthError::Protocol {
+                        error_type: crate::errors::ErrorType::Application,
+                        label: crate::errors::ErrorLabel::InvalidValue,
+                        path: Some("/ex-cli:ex/top/name".to_owned()),
                         message: "valeur invalide".to_owned(),
                         app_tag: None,
                         info: Vec::new(),
@@ -2210,152 +2268,152 @@ module ex-cli {
                     Box::pin(std::future::ready(Ok(())))
                 }
             }
-            fn annuler_candidate(&self, _: &Identite) -> FuturCoeur<'_, ()> {
-                self.g().annulations += 1;
+            fn cancel_candidate(&self, _: &Identity) -> FutureCore<'_, ()> {
+                self.g().cancellations += 1;
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn poser_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            fn set_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn liberer_verrou(&self, _: &Identite, _: Datastore) -> FuturCoeur<'_, ()> {
+            fn release_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn session_terminee(&self, _: u32) -> FuturCoeur<'_, ()> {
-                self.g().terminees += 1;
+            fn session_terminated(&self, _: u32) -> FutureCore<'_, ()> {
+                self.g().terminated_items += 1;
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn tenant_verrou(
+            fn holding_lock(
                 &self,
                 _: Datastore,
-            ) -> FuturCoeur<'_, Option<crate::tls::VerrouNord>> {
+            ) -> FutureCore<'_, Option<crate::tls::NorthboundLock>> {
                 Box::pin(std::future::ready(Ok(None)))
             }
-            fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+            fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
                 Box::pin(std::future::ready(Ok(None)))
             }
-            fn confirmer(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            fn confirm(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn annuler_confirmation(&self, _: &Identite, _: Option<&str>) -> FuturCoeur<'_, ()> {
+            fn cancel_confirmation(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
                 Box::pin(std::future::ready(Ok(())))
             }
-            fn executer_operation(
+            fn execute_operation(
                 &self,
-                _: &Identite,
-                _: Option<&IdEquipement>,
-                _: ArbreOperation,
-            ) -> FuturCoeur<'_, Option<ArbreOperation>> {
+                _: &Identity,
+                _: Option<&DeviceId>,
+                _: OperationTree,
+            ) -> FutureCore<'_, Option<OperationTree>> {
                 Box::pin(std::future::ready(Ok(None)))
             }
-            fn source_module(&self, _: &str, _: Option<&str>) -> FuturCoeur<'_, String> {
+            fn source_module(&self, _: &str, _: Option<&str>) -> FutureCore<'_, String> {
                 Box::pin(std::future::ready(Ok(String::new())))
             }
-            fn historique(&self, _: &Identite, _: usize) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            fn history_log(&self, _: &Identity, _: usize) -> FutureCore<'_, Vec<CommitSummary>> {
                 Box::pin(std::future::ready(Ok(Vec::new())))
             }
-            fn autoriser(
+            fn authorize(
                 &self,
-                _: &Identite,
-                _: ActionAcces,
-                _: &CibleNord,
-            ) -> Result<(), ErreurNord> {
+                _: &Identity,
+                _: AccessAction,
+                _: &NorthboundTarget,
+            ) -> Result<(), NorthError> {
                 Ok(())
             }
         }
 
-        fn session() -> (SessionCli, Arc<CoeurSpy>) {
-            session_avec_lignes(24)
+        fn session() -> (SessionCli, Arc<SpyCore>) {
+            session_with_lines(24)
         }
 
-        fn session_avec_lignes(lignes: u16) -> (SessionCli, Arc<CoeurSpy>) {
-            let coeur = CoeurSpy::nouveau();
-            let contexte = Arc::new(ContextePortes::nouveau(
-                coeur.clone(),
+        fn session_with_lines(lines: u16) -> (SessionCli, Arc<SpyCore>) {
+            let core = SpyCore::new();
+            let context = Arc::new(ListenersContext::new(
+                core.clone(),
                 Arc::new(AuthSpy),
-                LimitesPortes::default(),
+                ListenerLimits::default(),
             ));
-            let identite = Identite::nouvelle(
+            let identity = Identity::new_value(
                 "alice",
-                Methode::MotDePasse,
+                Method::Password,
                 IpAddr::from([127, 0, 0, 1]),
-                Porte::Cli,
+                Listener::Cli,
             )
-            .avec_session(1);
+            .with_session(1);
             let info = InfoSession {
                 id: 1,
-                identite,
-                ouverte_le: Horodatage(0),
-                rpc_recus: 0,
-                rpc_en_erreur: 0,
+                identity,
+                opened_at: Timestamp(0),
+                rpc_received: 0,
+                rpc_in_error: 0,
             };
-            let terminal = ParametresTerminal {
-                lignes,
-                ..ParametresTerminal::par_defaut()
+            let terminal = TerminalParameters {
+                lines,
+                ..TerminalParameters::by_default()
             };
-            (SessionCli::nouvelle(contexte, info, terminal), coeur)
+            (SessionCli::new_value(context, info, terminal), core)
         }
 
-        async fn envoyer(s: &mut SessionCli, b: &[u8]) -> String {
-            String::from_utf8_lossy(&s.recevoir_octets(b).await.octets).into_owned()
+        async fn send(s: &mut SessionCli, b: &[u8]) -> String {
+            String::from_utf8_lossy(&s.receive_bytes(b).await.bytes).into_owned()
         }
 
         #[tokio::test]
-        async fn show_configuration_affiche_arbre_running_du_coeur() {
+        async fn show_configuration_displays_running_tree_of_core() {
             let (mut s, c) = session();
 
-            let sortie = envoyer(&mut s, b"show configuration\r").await;
+            let output = send(&mut s, b"show configuration\r").await;
 
-            assert!(sortie.contains("R1"), "configuration absente : {sortie:?}");
-            assert!(c.g().appels.contains(&"lire_config"));
+            assert!(output.contains("R1"), "configuration absente : {output:?}");
+            assert!(c.g().calls.contains(&"lire_config"));
         }
 
         #[tokio::test]
-        async fn commit_and_quit_operational_est_refuse_par_la_session() {
+        async fn commit_and_quit_operational_is_refused_by_session() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\rex top name R2\r\x1a").await;
-            let out = envoyer(&mut s, b"commit and-quit\r").await;
+            send(&mut s, b"configure\rex top name R2\r\x1a").await;
+            let out = send(&mut s, b"commit and-quit\r").await;
             assert!(out.contains("commande réservée au mode configuration"));
             assert_eq!(
                 c.g()
-                    .appels
+                    .calls
                     .iter()
                     .filter(|a| a.starts_with("preparer"))
                     .count(),
                 0
             );
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert_eq!(
-                c.valeur_running("/ex-cli:ex/top/name").as_deref(),
+                c.value_running("/ex-cli:ex/top/name").as_deref(),
                 Some("R1")
             );
         }
 
         #[tokio::test]
-        async fn commit_and_quit_garde_configuration_apres_refus_du_coeur() {
+        async fn commit_and_quit_guards_configuration_after_core_refusal() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\rex top name R2\r").await;
-            let out = envoyer(&mut s, b"commit and-quit\r").await;
+            send(&mut s, b"configure\rex top name R2\r").await;
+            let out = send(&mut s, b"commit and-quit\r").await;
             assert!(out.contains("Erreur : valeur invalide (/ex-cli:ex/top/name)"));
-            assert_eq!(s.invite(), "nos(config)# ");
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(s.prompt(), "nos(config)# ");
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
         }
 
         #[tokio::test]
-        async fn logout_termine_sans_annuler_candidate() {
+        async fn logout_terminated_without_cancelling_candidate() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\rex top name R2\r").await;
-            let out = envoyer(&mut s, b"logout\r").await;
+            send(&mut s, b"configure\rex top name R2\r").await;
+            let out = send(&mut s, b"logout\r").await;
             assert!(out.contains("Des changements non commités restent dans candidate."));
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
-            assert_eq!(c.g().annulations, 0);
-            assert_eq!(c.g().terminees, 1);
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(c.g().cancellations, 0);
+            assert_eq!(c.g().terminated_items, 1);
             let (mut sans_changement, _) = session();
-            let out = envoyer(&mut sans_changement, b"logout\r").await;
+            let out = send(&mut sans_changement, b"logout\r").await;
             assert!(!out.contains("Des changements non commités"));
         }
 
         #[tokio::test]
-        async fn commandes_configuration_sont_refusees_en_mode_operationnel() {
+        async fn commands_configuration_refused_in_operational_mode() {
             let (mut s, c) = session();
             for cmd in [
                 "delete ex top name",
@@ -2370,369 +2428,369 @@ module ex-cli {
                 "commit check",
                 "abort",
             ] {
-                let out = envoyer(&mut s, format!("{cmd}\r").as_bytes()).await;
+                let out = send(&mut s, format!("{cmd}\r").as_bytes()).await;
                 assert!(
                     out.contains("réservée au mode configuration"),
                     "{cmd}: {out}"
                 );
             }
-            assert_eq!(c.g().appels.len(), 0);
+            assert_eq!(c.g().calls.len(), 0);
         }
 
         #[tokio::test]
-        async fn sequence_csi_incomplete_traite_entree() {
+        async fn sequence_csi_incomplete_processes_entry() {
             let (mut s, _) = session();
-            envoyer(&mut s, b"configure\x1b[").await;
-            envoyer(&mut s, b"\r").await;
-            assert_eq!(s.invite(), "nos(config)# ");
+            send(&mut s, b"configure\x1b[").await;
+            send(&mut s, b"\r").await;
+            assert_eq!(s.prompt(), "nos(config)# ");
         }
 
         #[tokio::test]
-        async fn ss3_et_csi_inconnus_ne_sont_pas_inseres() {
+        async fn ss3_and_csi_unknown_not_inserted() {
             let (mut s, _) = session();
-            envoyer(&mut s, b"abc").await;
-            let a = envoyer(&mut s, b"\x1b[D").await;
+            send(&mut s, b"abc").await;
+            let a = send(&mut s, b"\x1b[D").await;
             let (mut ss3, _) = session();
-            envoyer(&mut ss3, b"abc").await;
-            let b = envoyer(&mut ss3, b"\x1bOD").await;
+            send(&mut ss3, b"abc").await;
+            let b = send(&mut ss3, b"\x1bOD").await;
             assert_eq!(a.as_bytes(), b"\x1b[D");
             assert_eq!(b.as_bytes(), b"\x1b[D");
             let (mut del, _) = session();
-            envoyer(&mut del, b"\x1b[3~configure\r").await;
-            assert_eq!(del.invite(), "nos(config)# ");
-            assert!(!del.ligne.contains("3~"));
+            send(&mut del, b"\x1b[3~configure\r").await;
+            assert_eq!(del.prompt(), "nos(config)# ");
+            assert!(!del.line.contains("3~"));
         }
 
         #[tokio::test]
-        async fn touche_esc_puis_entree_est_retraitee() {
+        async fn key_esc_then_enter_reprocessed() {
             let (mut s, _) = session();
-            envoyer(&mut s, b"configure\x1b").await;
-            envoyer(&mut s, b"\r").await;
-            assert_eq!(s.invite(), "nos(config)# ");
+            send(&mut s, b"configure\x1b").await;
+            send(&mut s, b"\r").await;
+            assert_eq!(s.prompt(), "nos(config)# ");
             let (mut combinée, _) = session();
-            envoyer(&mut combinée, b"configure\x1b\r").await;
-            assert_eq!(combinée.invite(), "nos(config)# ");
+            send(&mut combinée, b"configure\x1b\r").await;
+            assert_eq!(combinée.prompt(), "nos(config)# ");
         }
 
         #[tokio::test]
-        async fn utf8_incomplet_est_signale_et_entree_continue() {
+        async fn utf8_incomplete_is_signaled_and_input_continues() {
             let (mut s, _) = session();
-            let out = envoyer(&mut s, b"configure\xc3\r").await;
+            let out = send(&mut s, b"configure\xc3\r").await;
             assert!(out.contains("séquence UTF-8 incomplète"));
-            assert_eq!(s.invite(), "nos(config)# ");
+            assert_eq!(s.prompt(), "nos(config)# ");
             let (mut multioctet, c) = session();
-            envoyer(&mut multioctet, b"configure\r").await;
-            envoyer(&mut multioctet, b"ex top description \xc3").await;
-            envoyer(&mut multioctet, b"\xa9\r").await;
-            assert_eq!(c.valeur("/ex-cli:ex/top/description").as_deref(), Some("é"));
+            send(&mut multioctet, b"configure\r").await;
+            send(&mut multioctet, b"ex top description \xc3").await;
+            send(&mut multioctet, b"\xa9\r").await;
+            assert_eq!(c.value("/ex-cli:ex/top/description").as_deref(), Some("é"));
             let (mut emoji, c_emoji) = session();
-            envoyer(&mut emoji, "configure\rex top description 😀\r".as_bytes()).await;
+            send(&mut emoji, "configure\rex top description 😀\r".as_bytes()).await;
             assert_eq!(
-                c_emoji.valeur("/ex-cli:ex/top/description").as_deref(),
+                c_emoji.value("/ex-cli:ex/top/description").as_deref(),
                 Some("😀")
             );
-            let invalid = envoyer(&mut emoji, b"\xff").await;
+            let invalid = send(&mut emoji, b"\xff").await;
             assert!(invalid.contains("invalide"));
         }
 
         #[tokio::test]
-        async fn collage_bracketed_applique_la_commande() {
+        async fn paste_bracketed_applies_command() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\r").await;
-            envoyer(&mut s, b"\x1b[200~ex top name R9\x1b[201~\r").await;
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R9"));
+            send(&mut s, b"configure\r").await;
+            send(&mut s, b"\x1b[200~ex top name R9\x1b[201~\r").await;
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R9"));
         }
 
         #[tokio::test]
-        async fn collage_sans_marqueur_fin_peut_suivre_commande() {
+        async fn paste_without_end_marker_may_follow_command() {
             let (mut s, _) = session();
-            envoyer(&mut s, b"\x1b[200~").await;
-            envoyer(&mut s, b"configure\r").await;
-            assert_eq!(s.invite(), "nos(config)# ");
-            let (mut annule, _) = session();
-            envoyer(&mut annule, b"\x1b[200~abc\x03configure\r").await;
-            assert_eq!(annule.invite(), "nos(config)# ");
-            let (mut gros, _) = session();
-            envoyer(&mut gros, b"\x1b[200~").await;
+            send(&mut s, b"\x1b[200~").await;
+            send(&mut s, b"configure\r").await;
+            assert_eq!(s.prompt(), "nos(config)# ");
+            let (mut cancelled, _) = session();
+            send(&mut cancelled, b"\x1b[200~abc\x03configure\r").await;
+            assert_eq!(cancelled.prompt(), "nos(config)# ");
+            let (mut bulk, _) = session();
+            send(&mut bulk, b"\x1b[200~").await;
             let payload = vec![b'a'; 1_048_577];
-            let debut = std::time::Instant::now();
-            let out = gros.recevoir_octets(&payload).await;
-            let duree = debut.elapsed();
+            let start = std::time::Instant::now();
+            let out = bulk.receive_bytes(&payload).await;
+            let duration = start.elapsed();
             eprintln!(
                 "mesure collage 1 048 577 octets: {:.3} ms",
-                duree.as_secs_f64() * 1_000.0
+                duration.as_secs_f64() * 1_000.0
             );
-            assert!(String::from_utf8_lossy(&out.octets).contains("collage trop volumineux"));
-            assert!(!out.fermer);
-            envoyer(&mut gros, b"configure\r").await;
-            assert_eq!(gros.invite(), "nos(config)# ");
+            assert!(String::from_utf8_lossy(&out.bytes).contains("collage trop volumineux"));
+            assert!(!out.close);
+            send(&mut bulk, b"configure\r").await;
+            assert_eq!(bulk.prompt(), "nos(config)# ");
         }
 
         #[tokio::test]
-        async fn pagination_q_efface_pages_sans_inserer_q_et_autres_touches_sinsere() {
-            let (mut s, c) = session_avec_lignes(6);
+        async fn pagination_q_erases_pages_without_inserting_q_and_other_keys_inserted() {
+            let (mut s, c) = session_with_lines(6);
             {
                 let mut g = c.g();
-                let arbre = g.candidate.as_mut().expect("candidate préparée");
+                let tree = g.candidate.as_mut().expect("candidate préparée");
                 for n in 3..20 {
-                    let chemin = format!("/ex-cli:ex/top/slot[num='{n}']");
-                    arbre
-                        .creer(&nos_data::chemin::CheminDonnees::analyser(&chemin).unwrap())
+                    let path = format!("/ex-cli:ex/top/slot[num='{n}']");
+                    tree
+                        .create(&nos_data::path::DataPath::parse(&path).unwrap())
                         .unwrap();
                 }
             }
-            let out = envoyer(&mut s, b"show running-config\r").await;
+            let out = send(&mut s, b"show running-config\r").await;
             assert!(out.contains("--More--"));
-            envoyer(&mut s, b"q").await;
-            assert!(s.pages_suivantes.is_empty());
-            assert!(s.ligne.is_empty());
-            envoyer(&mut s, b"configure\r").await;
-            assert_eq!(s.invite(), "nos(config)# ");
+            send(&mut s, b"q").await;
+            assert!(s.next_pages.is_empty());
+            assert!(s.line.is_empty());
+            send(&mut s, b"configure\r").await;
+            assert_eq!(s.prompt(), "nos(config)# ");
 
-            let (mut x, c) = session_avec_lignes(6);
+            let (mut x, c) = session_with_lines(6);
             {
                 let mut g = c.g();
-                let arbre = g.candidate.as_mut().expect("candidate préparée");
+                let tree = g.candidate.as_mut().expect("candidate préparée");
                 for n in 3..20 {
-                    let chemin = format!("/ex-cli:ex/top/slot[num='{n}']");
-                    arbre
-                        .creer(&nos_data::chemin::CheminDonnees::analyser(&chemin).unwrap())
+                    let path = format!("/ex-cli:ex/top/slot[num='{n}']");
+                    tree
+                        .create(&nos_data::path::DataPath::parse(&path).unwrap())
                         .unwrap();
                 }
             }
-            envoyer(&mut x, b"show running-config\r").await;
-            assert!(!x.pages_suivantes.is_empty());
-            envoyer(&mut x, b"x").await;
-            assert!(x.pages_suivantes.is_empty());
-            assert_eq!(x.ligne, "x");
+            send(&mut x, b"show running-config\r").await;
+            assert!(!x.next_pages.is_empty());
+            send(&mut x, b"x").await;
+            assert!(x.next_pages.is_empty());
+            assert_eq!(x.line, "x");
         }
 
         #[tokio::test]
-        async fn historique_apres_ctrl_z_ne_panique_pas() {
-            // Retouche de l'orchestrateur : position d'historique de configuration lue dans l'historique
-            // opérationnel après Ctrl-Z (index hors limites, panique).
+        async fn history_after_ctrl_z_does_not_panic() {
+            // Orchestrator patch: configuration history position read in the
+            // operational history after Ctrl-Z (index out of bounds, panic).
             let (mut s, _) = session();
-            envoyer(&mut s, b"configure\r").await;
-            envoyer(&mut s, b"foo1\rfoo2\rfoo3\rfoo4\rfoo5\r").await;
-            envoyer(&mut s, b"\x1b[A").await;
-            envoyer(&mut s, b"\x1b[A").await;
-            envoyer(&mut s, b"\x1a").await;
-            envoyer(&mut s, b"\x1b[A").await;
-            assert_eq!(s.ligne, "configure");
-            assert_eq!(s.index_historique, Some(0));
+            send(&mut s, b"configure\r").await;
+            send(&mut s, b"foo1\rfoo2\rfoo3\rfoo4\rfoo5\r").await;
+            send(&mut s, b"\x1b[A").await;
+            send(&mut s, b"\x1b[A").await;
+            send(&mut s, b"\x1a").await;
+            send(&mut s, b"\x1b[A").await;
+            assert_eq!(s.line, "configure");
+            assert_eq!(s.index_history, Some(0));
         }
 
         #[tokio::test]
-        async fn historique_remonte_vers_les_commandes_anciennes() {
+        async fn history_climbs_to_old_commands() {
             let (mut s, _) = session();
-            envoyer(&mut s, b"foo1\rfoo2\r").await;
-            envoyer(&mut s, b"\x1b[A").await;
-            envoyer(&mut s, b"\x1b[A").await;
-            assert_eq!(s.ligne, "foo1");
-            envoyer(&mut s, b"\x1b[B").await;
-            assert_eq!(s.ligne, "foo2");
+            send(&mut s, b"foo1\rfoo2\r").await;
+            send(&mut s, b"\x1b[A").await;
+            send(&mut s, b"\x1b[A").await;
+            assert_eq!(s.line, "foo1");
+            send(&mut s, b"\x1b[B").await;
+            assert_eq!(s.line, "foo2");
         }
 
         #[tokio::test]
-        async fn historique_borne_les_lignes_et_omet_les_secrets() {
+        async fn history_bounds_lines_and_omits_secrets() {
             let (mut s, _) = session();
             for n in 0..150 {
-                envoyer(&mut s, format!("cmd{n}\r").as_bytes()).await;
+                send(&mut s, format!("cmd{n}\r").as_bytes()).await;
             }
-            assert_eq!(s.historique_operationnel.len(), HISTORIQUE_MAX);
-            let longue = format!("{}\r", "a".repeat(5_000));
-            envoyer(&mut s, longue.as_bytes()).await;
-            envoyer(
+            assert_eq!(s.history_operational.len(), HISTORY_MAX);
+            let long = format!("{}\r", "a".repeat(5_000));
+            send(&mut s, long.as_bytes()).await;
+            send(
                 &mut s,
                 b"foo password hunter2\rfoo enable-password x\rfoo api_key x\r",
             )
             .await;
-            let historique = s.historique_operationnel.join("\n");
-            assert!(!historique.contains("hunter2"));
-            assert!(!historique.contains("enable-password"));
-            assert!(!historique.contains("api_key"));
-            envoyer(&mut s, b"\x1b[A").await;
-            assert_eq!(s.ligne.len(), HISTORIQUE_LIGNE_MAX);
-            assert!(s.ligne.ends_with('…'));
+            let history_log = s.history_operational.join("\n");
+            assert!(!history_log.contains("hunter2"));
+            assert!(!history_log.contains("enable-password"));
+            assert!(!history_log.contains("api_key"));
+            send(&mut s, b"\x1b[A").await;
+            assert_eq!(s.line.len(), HISTORY_LINE_MAX);
+            assert!(s.line.ends_with('…'));
         }
 
         #[tokio::test]
-        async fn commit_check_erreur_affiche_display_et_chemin() {
+        async fn commit_check_error_display_and_path() {
             let (mut s, c) = session();
-            c.g().echec_validation = true;
-            envoyer(&mut s, b"configure\r").await;
-            let out = envoyer(&mut s, b"commit check\r").await;
+            c.g().validation_failure = true;
+            send(&mut s, b"configure\r").await;
+            let out = send(&mut s, b"commit check\r").await;
             assert!(out.contains("valeur invalide"));
             assert!(out.contains("/ex-cli:ex/top/name"));
             assert!(!out.contains("Protocole"));
         }
 
         #[tokio::test]
-        async fn erreurs_modifier_commit_et_show_affichent_le_chemin() {
-            let (mut modifier, c_modifier) = session();
-            c_modifier.g().refuser = true;
-            envoyer(&mut modifier, b"configure\r").await;
-            let sortie_modifier = envoyer(&mut modifier, b"ex top name R2\r").await;
-            assert!(sortie_modifier.contains("valeur invalide (/ex-cli:ex/top/name)"));
-            assert!(!sortie_modifier.contains("Protocole"));
+        async fn modify_commit_and_show_errors_display_the_path() {
+            let (mut modify, c_modifier) = session();
+            c_modifier.g().refuse = true;
+            send(&mut modify, b"configure\r").await;
+            let output_modify = send(&mut modify, b"ex top name R2\r").await;
+            assert!(output_modify.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!output_modify.contains("Protocole"));
 
             let (mut commit, _) = session();
-            envoyer(&mut commit, b"configure\r").await;
-            let sortie_commit = envoyer(&mut commit, b"commit\r").await;
-            assert!(sortie_commit.contains("valeur invalide (/ex-cli:ex/top/name)"));
-            assert!(!sortie_commit.contains("Protocole"));
+            send(&mut commit, b"configure\r").await;
+            let commit_output = send(&mut commit, b"commit\r").await;
+            assert!(commit_output.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!commit_output.contains("Protocole"));
 
             let (mut show, c_show) = session();
-            c_show.g().echec_lecture = true;
-            let sortie_show = envoyer(&mut show, b"show running-config\r").await;
-            assert!(sortie_show.contains("valeur invalide (/ex-cli:ex/top/name)"));
-            assert!(!sortie_show.contains("Protocole"));
+            c_show.g().read_failure = true;
+            let show_output = send(&mut show, b"show running-config\r").await;
+            assert!(show_output.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(!show_output.contains("Protocole"));
         }
 
         #[tokio::test]
-        async fn entree_vide_apres_suppression_absente_ne_modifie_pas_candidate() {
+        async fn empty_entry_after_absent_removal_does_not_modify_candidate() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\r").await;
-            let out = envoyer(&mut s, b"delete ex top description\r").await;
+            send(&mut s, b"configure\r").await;
+            let out = send(&mut s, b"delete ex top description\r").await;
             assert!(
                 c.g().modifications.is_empty(),
                 "sortie={out:?}, appels={:?}",
-                c.g().appels
+                c.g().calls
             );
         }
 
         #[tokio::test]
-        async fn feuille_simple_remplacement_garde_la_valeur() {
+        async fn simple_leaf_replacement_keeps_value() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\rex top name R2\r").await;
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            send(&mut s, b"configure\rex top name R2\r").await;
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert!(matches!(
-                c.g().modifications[0].cible,
-                CibleModification::Edition(_)
+                c.g().modifications[0].target,
+                ModificationTarget::Edition(_)
             ));
         }
 
         #[tokio::test]
-        async fn feuille_liste_garde_deux_valeurs_successives() {
+        async fn leaf_list_keeps_two_successive_values() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\r").await;
-            envoyer(&mut s, b"ex top\r").await;
-            envoyer(&mut s, b"tags premier\r").await;
-            let out = envoyer(&mut s, b"tags second\r").await;
+            send(&mut s, b"configure\r").await;
+            send(&mut s, b"ex top\r").await;
+            send(&mut s, b"tags premier\r").await;
+            let out = send(&mut s, b"tags second\r").await;
             assert_eq!(
-                c.valeurs("/ex-cli:ex/top/tags"),
+                c.values("/ex-cli:ex/top/tags"),
                 vec!["premier", "second"],
                 "sortie={out:?}, appels={:?}",
-                c.g().appels
+                c.g().calls
             );
             assert!(
                 c.g()
                     .modifications
                     .iter()
-                    .all(|m| matches!(m.cible, CibleModification::Edition(_)))
+                    .all(|m| matches!(m.target, ModificationTarget::Edition(_)))
             );
         }
 
         #[tokio::test]
-        async fn equipement_cible_modifie_avec_edition_et_preserve_concurrence() {
+        async fn device_target_modified_with_edit_and_preserves_concurrency() {
             let (mut s, c) = session();
             c.g().concurrent = true;
-            envoyer(&mut s, b"configure\r").await;
-            let out = envoyer(&mut s, b"devices device sim-r1 config ex top name R2\r").await;
+            send(&mut s, b"configure\r").await;
+            let out = send(&mut s, b"devices device sim-r1 config ex top name R2\r").await;
             assert!(!out.contains("Erreur :"), "{out}");
-            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
+            let id = DeviceId::new("sim-r1").expect("id de test");
             let g = c.g();
             assert_eq!(g.modifications.len(), 1);
-            assert_eq!(g.modifications[0].equipement.as_ref(), Some(&id));
+            assert_eq!(g.modifications[0].device.as_ref(), Some(&id));
             assert!(matches!(
-                g.modifications[0].cible,
-                CibleModification::Edition(_)
+                g.modifications[0].target,
+                ModificationTarget::Edition(_)
             ));
             drop(g);
-            assert_eq!(c.valeur("/ex-cli:ex/top/name").as_deref(), Some("R2"));
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
             assert_eq!(
-                c.valeur("/ex-cli:ex/top/description").as_deref(),
+                c.value("/ex-cli:ex/top/description").as_deref(),
                 Some("concurrent")
             );
         }
 
         #[tokio::test]
-        async fn cibles_multiples_continuent_apres_refus_dune_cible() {
+        async fn multiple_targets_continue_after_denial_of_target() {
             let (mut s, c) = session();
-            c.g().refuser_troisieme = true;
-            envoyer(&mut s, b"configure\r").await;
-            let analyse = s.analyser("ex top slot 1,2,99 mtu 1400").await;
+            c.g().refuse_third = true;
+            send(&mut s, b"configure\r").await;
+            let analysis = s.parse("ex top slot 1,2,99 mtu 1400").await;
             assert!(
-                matches!(analyse, Ok(CommandeCli::CiblesMultiples { .. })),
-                "{analyse:?}"
+                matches!(analysis, Ok(CliCommand::MultipleTargets { .. })),
+                "{analysis:?}"
             );
-            let out = envoyer(&mut s, b"ex top slot 1,2,99 mtu 1400\r").await;
+            let out = send(&mut s, b"ex top slot 1,2,99 mtu 1400\r").await;
             assert!(out.contains("Erreur : refus test"), "{out}");
             assert_eq!(
-                c.valeur("/ex-cli:ex/top/slot[num='1']/mtu").as_deref(),
+                c.value("/ex-cli:ex/top/slot[num='1']/mtu").as_deref(),
                 Some("1400")
             );
             assert_eq!(
-                c.valeur("/ex-cli:ex/top/slot[num='2']/mtu").as_deref(),
+                c.value("/ex-cli:ex/top/slot[num='2']/mtu").as_deref(),
                 Some("1400")
             );
             assert_eq!(c.g().modifications.len(), 2);
         }
 
         #[tokio::test]
-        async fn actions_equipement_sont_rendues_en_editions() {
+        async fn device_actions_returned_as_edits() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\r").await;
-            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
-            for commande in [
+            send(&mut s, b"configure\r").await;
+            let id = DeviceId::new("sim-r1").expect("id de test");
+            for command in [
                 "copy devices device sim-r1 config ex top item a b",
                 "rename devices device sim-r1 config ex top item a c",
                 "insert devices device sim-r1 config ex top item a first",
                 "move devices device sim-r1 config ex top item a last",
                 "delete devices device sim-r1 config ex top item a",
             ] {
-                let avant = c.g().modifications.len();
-                let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
-                assert!(!out.contains("Erreur :"), "{commande}: {out}");
+                let prior = c.g().modifications.len();
+                let out = send(&mut s, format!("{command}\r").as_bytes()).await;
+                assert!(!out.contains("Erreur :"), "{command}: {out}");
                 let g = c.g();
-                assert_eq!(g.modifications.len(), avant + 1, "{commande}");
-                let modification = &g.modifications[avant];
-                assert_eq!(modification.equipement.as_ref(), Some(&id));
-                assert!(matches!(modification.cible, CibleModification::Edition(_)));
+                assert_eq!(g.modifications.len(), prior + 1, "{command}");
+                let modification = &g.modifications[prior];
+                assert_eq!(modification.device.as_ref(), Some(&id));
+                assert!(matches!(modification.target, ModificationTarget::Edition(_)));
             }
-            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
-            let avant = c.g().modifications.len();
-            let out = envoyer(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
+            // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
+            let prior = c.g().modifications.len();
+            let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
             assert!(!out.contains("Erreur :"), "{out}");
-            assert_eq!(c.g().modifications.len(), avant);
+            assert_eq!(c.g().modifications.len(), prior);
         }
 
         #[tokio::test]
-        async fn actions_de_modification_gardent_la_cible_equipement() {
+        async fn modify_actions_keep_target_device() {
             let (mut s, c) = session();
-            envoyer(&mut s, b"configure\r").await;
-            let id = IdEquipement::nouveau("sim-r1").expect("id de test");
-            for commande in [
+            send(&mut s, b"configure\r").await;
+            let id = DeviceId::new("sim-r1").expect("id de test");
+            for command in [
                 "copy devices device sim-r1 config ex top item a b",
                 "rename devices device sim-r1 config ex top item a c",
                 "insert devices device sim-r1 config ex top item e first",
                 "move devices device sim-r1 config ex top item a last",
                 "delete devices device sim-r1 config ex top item a",
             ] {
-                let avant = c.g().modifications.len();
-                let out = envoyer(&mut s, format!("{commande}\r").as_bytes()).await;
-                assert!(!out.contains("Erreur :"), "{commande}: {out}");
+                let prior = c.g().modifications.len();
+                let out = send(&mut s, format!("{command}\r").as_bytes()).await;
+                assert!(!out.contains("Erreur :"), "{command}: {out}");
                 let g = c.g();
-                assert_eq!(g.modifications.len(), avant + 1, "{commande}: {out}");
-                let modification = &g.modifications[avant];
-                assert_eq!(modification.equipement.as_ref(), Some(&id));
-                assert!(matches!(modification.cible, CibleModification::Edition(_)));
+                assert_eq!(g.modifications.len(), prior + 1, "{command}: {out}");
+                let modification = &g.modifications[prior];
+                assert_eq!(modification.device.as_ref(), Some(&id));
+                assert!(matches!(modification.target, ModificationTarget::Edition(_)));
             }
-            // `revert` d'un nœud déjà égal à `running` : rien n'est envoyé (retouche de l'orchestrateur).
-            let avant = c.g().modifications.len();
-            let out = envoyer(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
+            // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
+            let prior = c.g().modifications.len();
+            let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
             assert!(!out.contains("Erreur :"), "{out}");
-            assert_eq!(c.g().modifications.len(), avant);
+            assert_eq!(c.g().modifications.len(), prior);
         }
     }
 }

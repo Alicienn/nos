@@ -1,6 +1,6 @@
-//! Propriétés du codec XML de `nos-data` (WP113T) : aller-retour, stabilité des octets, éditions,
-//! robustesse face à des octets hostiles. Les modules YANG viennent de
-//! `tests/fixtures/codec_xml/schema/`.
+//! Properties of the XML codec of `nos-data` (WP113T): round
+//! trip, byte stability, edits, robustness against
+//! hostile bytes. The YANG modules come from `tests/fixtures/codec_xml/schema/`.
 
 #[cfg(test)]
 mod tests {
@@ -9,16 +9,16 @@ mod tests {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
-    use nos_data::arbre::{ArbreDonnees, Position};
-    use nos_data::chemin::{CheminDonnees, Etape, Predicat};
+    use nos_data::tree::{DataTree, Position};
+    use nos_data::path::{DataPath, Step, Predicate};
     use nos_data::codec_xml::{
-        Inconnus, OptionsDecodage, OptionsEncodage, decoder_edition_xml, decoder_xml,
+        Unknowns, DecodingOptions, EncodingOptions, decoder_edition_xml, decoder_xml,
         encoder_edition_xml, encoder_xml,
     };
-    use nos_data::fusion::{Edition, GenreOperation, Insertion, NoeudEdition};
-    use nos_data::valeur::Valeur;
-    use nos_data::validation::Portee;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource, Identite};
+    use nos_data::merge::{Edition, OperationKind, Insertion, NodeEdition};
+    use nos_data::value::DataValue;
+    use nos_data::validation::Scope;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource, Identity};
     use proptest::prelude::*;
 
     const TD: &str = "t-donnees";
@@ -26,23 +26,23 @@ mod tests {
 
     // ------------------------------------------------------------------ aides
 
-    fn dossier() -> PathBuf {
+    fn folder() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codec_xml")
     }
 
-    fn texte_fichier(nom: &str) -> String {
-        std::fs::read_to_string(dossier().join(nom)).unwrap()
+    fn file_text(name: &str) -> String {
+        std::fs::read_to_string(folder().join(name)).unwrap()
     }
 
-    fn ctx() -> Arc<ContexteYang> {
-        static CTX: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+    fn ctx() -> Arc<YangContext> {
+        static CTX: OnceLock<Arc<YangContext>> = OnceLock::new();
         Arc::clone(CTX.get_or_init(|| {
-            let c = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(&texte_fichier("schema/t-donnees.yang"), FormatSource::Yang)
+            let c = ContextBuilder::new()
+                .add_module_text(&file_text("schema/t-donnees.yang"), FormatSource::Yang)
                 .unwrap()
-                .ajouter_module_texte(&texte_fichier("schema/t-aug.yang"), FormatSource::Yang)
+                .add_module_text(&file_text("schema/t-aug.yang"), FormatSource::Yang)
                 .unwrap()
-                .compiler()
+                .compile()
                 .unwrap();
             Arc::new(c)
         }))
@@ -56,78 +56,78 @@ mod tests {
         }
     }
 
-    /// Décodage avec les nœuds `config false` (I12).
-    fn tout() -> OptionsDecodage {
-        OptionsDecodage {
-            portee: Portee::Tout,
-            ..OptionsDecodage::default()
+    /// Decoding with the nodes `config false` (I12).
+    fn everything() -> DecodingOptions {
+        DecodingOptions {
+            scope: Scope::All,
+            ..DecodingOptions::default()
         }
     }
 
-    fn compact() -> OptionsEncodage {
-        OptionsEncodage::default()
+    fn compact() -> EncodingOptions {
+        EncodingOptions::default()
     }
 
-    fn indente() -> OptionsEncodage {
-        OptionsEncodage {
+    fn indented() -> EncodingOptions {
+        EncodingOptions {
             indentation: Some(2),
-            ..OptionsEncodage::default()
+            ..EncodingOptions::default()
         }
     }
 
-    fn e(module: &str, nom: &str) -> Etape {
-        Etape::simple(Some(module), nom)
+    fn e(module: &str, name: &str) -> Step {
+        Step::simple(Some(module), name)
     }
 
-    fn ek(module: &str, nom: &str, cles: &[(&str, &str)]) -> Etape {
-        let cles = cles
+    fn ek(module: &str, name: &str, keys: &[(&str, &str)]) -> Step {
+        let keys = keys
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        Etape::nouvelle(Some(module), nom, Predicat::Cles(cles))
+        Step::new_value(Some(module), name, Predicate::Keys(keys))
     }
 
-    fn ev(module: &str, nom: &str, valeur: &str) -> Etape {
-        Etape::nouvelle(Some(module), nom, Predicat::Valeur(valeur.to_owned()))
+    fn evnt(module: &str, name: &str, value: &str) -> Step {
+        Step::new_value(Some(module), name, Predicate::DataValue(value.to_owned()))
     }
 
-    fn racine_ch() -> CheminDonnees {
-        CheminDonnees::racine().joindre(e(TD, "racine"))
+    fn root_child() -> DataPath {
+        DataPath::root().join(e(TD, "racine"))
     }
 
-    fn ifc(nom: &str) -> CheminDonnees {
-        racine_ch().joindre(ek(TD, "interface", &[("nom", nom)]))
+    fn ifc(name: &str) -> DataPath {
+        root_child().join(ek(TD, "interface", &[("nom", name)]))
     }
 
-    fn fils(parent: &CheminDonnees, nom: &str) -> CheminDonnees {
-        parent.joindre(e(TD, nom))
+    fn son(parent: &DataPath, name: &str) -> DataPath {
+        parent.join(e(TD, name))
     }
 
-    fn chaine(s: &str) -> Valeur {
-        Valeur::Chaine(s.to_owned())
+    fn chain(s: &str) -> DataValue {
+        DataValue::Chain(s.to_owned())
     }
 
-    fn set(a: &mut ArbreDonnees, c: &CheminDonnees, v: Valeur) {
-        a.definir_feuille(c, v).unwrap();
+    fn set(a: &mut DataTree, c: &DataPath, v: DataValue) {
+        a.define_leaf(c, v).unwrap();
     }
 
-    fn mk(a: &mut ArbreDonnees, c: &CheminDonnees) {
-        a.creer(c).unwrap();
+    fn mk(a: &mut DataTree, c: &DataPath) {
+        a.create(c).unwrap();
     }
 
-    // ------------------------------------------------------------ générateurs
+    // ------------------------------------------------------------ generators
 
-    /// Texte libre : caractères spéciaux du XML, retours chariot, tabulations, accents.
-    fn texte() -> impl Strategy<Value = String> {
+    /// Free text: special XML characters, carriage returns, tabs, accents.
+    fn text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 <>&\"'é\r\n\t]{0,20}"
     }
 
-    fn texte_ne() -> impl Strategy<Value = String> {
+    fn not_text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 <>&\"'é\r\n\t]{1,20}"
     }
 
-    /// Texte sûr pour une valeur d'attribut (pas de `\n` ni de tabulation).
-    fn texte_attribut() -> impl Strategy<Value = String> {
+    /// Text safe for an attribute value (no `\n` or tab).
+    fn attribute_text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 <>&\"'é]{1,10}"
     }
 
@@ -135,24 +135,24 @@ mod tests {
     struct Iface {
         desc: Option<String>,
         mtu: Option<u16>,
-        etat: Option<bool>,
-        genre: Option<u8>,
-        vitesse: Option<Option<u32>>,
-        poids: Option<i64>,
-        drapeaux: Option<(bool, bool, bool)>,
-        boucle: bool,
-        cle: Option<Vec<u8>>,
-        groupes: Vec<String>,
-        etiquettes: BTreeSet<String>,
-        surveillance: Option<Option<u8>>,
+        state: Option<bool>,
+        kind: Option<u8>,
+        speed: Option<Option<u32>>,
+        weight: Option<i64>,
+        flags: Option<(bool, bool, bool)>,
+        iteration: bool,
+        key: Option<Vec<u8>>,
+        groups: Vec<String>,
+        labels: BTreeSet<String>,
+        watch: Option<Option<u8>>,
         mode: (u8, u16, BTreeSet<u16>),
-        cout: Option<u32>,
-        compteur: Option<u64>,
+        cost: Option<u32>,
+        counter: Option<u64>,
     }
 
     fn iface() -> impl Strategy<Value = Iface> {
         let a = (
-            proptest::option::of(texte()),
+            proptest::option::of(text()),
             proptest::option::of(68u16..=9216),
             proptest::option::of(any::<bool>()),
             proptest::option::of(0u8..3),
@@ -163,8 +163,8 @@ mod tests {
         let b = (
             any::<bool>(),
             proptest::option::of(proptest::collection::vec(any::<u8>(), 0..8)),
-            proptest::collection::vec(texte_ne(), 0..4),
-            proptest::collection::btree_set(texte_ne(), 0..4),
+            proptest::collection::vec(not_text(), 0..4),
+            proptest::collection::btree_set(not_text(), 0..4),
             proptest::option::of(proptest::option::of(any::<u8>())),
             (
                 0u8..3,
@@ -177,352 +177,352 @@ mod tests {
         (a, b).prop_map(|(a, b)| Iface {
             desc: a.0,
             mtu: a.1,
-            etat: a.2,
-            genre: a.3,
-            vitesse: a.4,
-            poids: a.5,
-            drapeaux: a.6,
-            boucle: b.0,
-            cle: b.1,
-            groupes: b.2,
-            etiquettes: b.3,
-            surveillance: b.4,
+            state: a.2,
+            kind: a.3,
+            speed: a.4,
+            weight: a.5,
+            flags: a.6,
+            iteration: b.0,
+            key: b.1,
+            groups: b.2,
+            labels: b.3,
+            watch: b.4,
             mode: b.5,
-            cout: b.6,
-            compteur: b.7,
+            cost: b.6,
+            counter: b.7,
         })
     }
 
     #[derive(Debug, Clone)]
     struct Spec {
-        nom_hote: Option<String>,
+        host_name: Option<String>,
         note: Option<String>,
-        actif: Option<bool>,
+        active: Option<bool>,
         ifaces: BTreeMap<String, Iface>,
-        voisins: BTreeMap<(String, String), Option<u8>>,
-        regles: Vec<(u32, bool, Option<String>)>,
-        serveurs: Vec<String>,
-        libres: BTreeSet<u16>,
+        neighbors: BTreeMap<(String, String), Option<u8>>,
+        rules: Vec<(u32, bool, Option<String>)>,
+        servers: Vec<String>,
+        free_list: BTreeSet<u16>,
     }
 
     fn spec() -> impl Strategy<Value = Spec> {
         (
-            proptest::option::of(texte_ne()),
-            proptest::option::of(texte()),
+            proptest::option::of(not_text()),
+            proptest::option::of(text()),
             proptest::option::of(any::<bool>()),
-            proptest::collection::btree_map(texte_ne(), iface(), 0..5),
+            proptest::collection::btree_map(not_text(), iface(), 0..5),
             proptest::collection::btree_map(
-                (texte_ne(), texte_ne()),
+                (not_text(), not_text()),
                 proptest::option::of(any::<u8>()),
                 0..4,
             ),
             proptest::collection::vec(
-                (any::<u32>(), any::<bool>(), proptest::option::of(texte())),
+                (any::<u32>(), any::<bool>(), proptest::option::of(text())),
                 0..6,
             ),
-            proptest::collection::vec(texte_ne(), 0..4),
+            proptest::collection::vec(not_text(), 0..4),
             proptest::collection::btree_set(any::<u16>(), 0..5),
         )
             .prop_map(
-                |(nom_hote, note, actif, ifaces, voisins, regles, serveurs, libres)| Spec {
-                    nom_hote: nom_hote.map(|s| s.chars().take(32).collect()),
+                |(host_name, note, active, ifaces, neighbors, rules, servers, free_list)| Spec {
+                    host_name: host_name.map(|s| s.chars().take(32).collect()),
                     note,
-                    actif,
+                    active,
                     ifaces,
-                    voisins,
-                    regles,
-                    serveurs,
-                    libres,
+                    neighbors,
+                    rules,
+                    servers,
+                    free_list,
                 },
             )
     }
 
-    fn ajouter_interface(a: &mut ArbreDonnees, nom: &str, i: &Iface, inverse: bool) {
-        let c = ifc(nom);
+    fn add_interface(a: &mut DataTree, name: &str, i: &Iface, inverse: bool) {
+        let c = ifc(name);
         mk(a, &c);
         if let Some(d) = &i.desc {
-            set(a, &fils(&c, "description"), chaine(d));
+            set(a, &son(&c, "description"), chain(d));
         }
         if let Some(m) = i.mtu {
-            set(a, &fils(&c, "mtu"), Valeur::Uint16(m));
+            set(a, &son(&c, "mtu"), DataValue::Uint16(m));
         }
-        if let Some(actif) = i.etat {
-            let nom_enum = if actif { "active" } else { "inactive" };
+        if let Some(active) = i.state {
+            let enum_name = if active { "active" } else { "inactive" };
             set(
                 a,
-                &fils(&c, "etat"),
-                Valeur::Enumeration(nom_enum.to_owned()),
+                &son(&c, "etat"),
+                DataValue::Enumeration(enum_name.to_owned()),
             );
         }
-        if let Some(g) = i.genre {
+        if let Some(g) = i.kind {
             let id = match g {
-                0 => Identite::nouvelle(TD, "ethernet"),
-                1 => Identite::nouvelle(TD, "boucle"),
-                _ => Identite::nouvelle(TA, "rapide"),
+                0 => Identity::new_value(TD, "ethernet"),
+                1 => Identity::new_value(TD, "boucle"),
+                _ => Identity::new_value(TA, "rapide"),
             };
-            set(a, &fils(&c, "genre"), Valeur::Identityref(id));
+            set(a, &son(&c, "genre"), DataValue::Identityref(id));
         }
-        match i.vitesse {
-            Some(Some(n)) => set(a, &fils(&c, "vitesse"), Valeur::Uint32(n)),
+        match i.speed {
+            Some(Some(n)) => set(a, &son(&c, "vitesse"), DataValue::Uint32(n)),
             Some(None) => set(
                 a,
-                &fils(&c, "vitesse"),
-                Valeur::Enumeration("auto".to_owned()),
+                &son(&c, "vitesse"),
+                DataValue::Enumeration("auto".to_owned()),
             ),
             None => {}
         }
-        if let Some(mantisse) = i.poids {
-            let v = Valeur::Decimal64 {
-                mantisse,
-                chiffres: 2,
+        if let Some(mantissa) = i.weight {
+            let v = DataValue::Decimal64 {
+                mantissa,
+                digits: 2,
             };
-            set(a, &fils(&c, "poids"), v);
+            set(a, &son(&c, "poids"), v);
         }
-        if let Some((x, y, z)) = i.drapeaux {
+        if let Some((x, y, z)) = i.flags {
             let mut bits = Vec::new();
             for (present, nom_bit) in [(x, "a"), (y, "b"), (z, "c")] {
                 if present {
                     bits.push(nom_bit.to_owned());
                 }
             }
-            set(a, &fils(&c, "drapeaux"), Valeur::Bits(bits));
+            set(a, &son(&c, "drapeaux"), DataValue::Bits(bits));
         }
-        if i.boucle {
-            mk(a, &fils(&c, "boucle-locale"));
+        if i.iteration {
+            mk(a, &son(&c, "boucle-locale"));
         }
-        if let Some(octets) = &i.cle {
+        if let Some(bytes) = &i.key {
             set(
                 a,
-                &fils(&c, "cle-publique"),
-                Valeur::Binaire(octets.clone()),
+                &son(&c, "cle-publique"),
+                DataValue::Binary(bytes.clone()),
             );
         }
-        let mut vus = HashSet::new();
-        for g in &i.groupes {
-            if vus.insert(g.clone()) {
-                set(a, &c.joindre(ev(TD, "groupes", g)), chaine(g));
+        let mut seen_items = HashSet::new();
+        for g in &i.groups {
+            if seen_items.insert(g.clone()) {
+                set(a, &c.join(evnt(TD, "groupes", g)), chain(g));
             }
         }
-        let etiquettes: Vec<&String> = if inverse {
-            i.etiquettes.iter().rev().collect()
+        let labels: Vec<&String> = if inverse {
+            i.labels.iter().rev().collect()
         } else {
-            i.etiquettes.iter().collect()
+            i.labels.iter().collect()
         };
-        for t in etiquettes {
-            set(a, &c.joindre(ev(TD, "etiquettes", t)), chaine(t));
+        for t in labels {
+            set(a, &c.join(evnt(TD, "etiquettes", t)), chain(t));
         }
-        match i.surveillance {
-            Some(Some(seuil)) => set(
+        match i.watch {
+            Some(Some(threshold)) => set(
                 a,
-                &fils(&fils(&c, "surveillance"), "seuil"),
-                Valeur::Uint8(seuil),
+                &son(&son(&c, "surveillance"), "seuil"),
+                DataValue::Uint8(threshold),
             ),
-            Some(None) => mk(a, &fils(&c, "surveillance")),
+            Some(None) => mk(a, &son(&c, "surveillance")),
             None => {}
         }
         match i.mode.0 {
-            1 => set(a, &fils(&c, "vlan"), Valeur::Uint16(i.mode.1)),
+            1 => set(a, &son(&c, "vlan"), DataValue::Uint16(i.mode.1)),
             2 => {
                 for v in &i.mode.2 {
                     set(
                         a,
-                        &c.joindre(ev(TD, "vlans", &v.to_string())),
-                        Valeur::Uint16(*v),
+                        &c.join(evnt(TD, "vlans", &v.to_string())),
+                        DataValue::Uint16(*v),
                     );
                 }
             }
             _ => {}
         }
-        if let Some(n) = i.compteur {
-            let c2 = fils(&fils(&c, "compteurs"), "entrees");
-            set(a, &c2, Valeur::Uint64(n));
+        if let Some(n) = i.counter {
+            let c2 = son(&son(&c, "compteurs"), "entrees");
+            set(a, &c2, DataValue::Uint64(n));
         }
-        if let Some(n) = i.cout {
-            set(a, &c.joindre(e(TA, "cout")), Valeur::Uint32(n));
+        if let Some(n) = i.cost {
+            set(a, &c.join(e(TA, "cout")), DataValue::Uint32(n));
         }
     }
 
-    /// Construit l'arbre de `s`. Avec `inverse`, les listes `ordered-by system` sont insérées
-    /// dans l'ordre inverse (l'arbre obtenu doit être le même).
-    fn construire(s: &Spec, inverse: bool) -> ArbreDonnees {
-        let mut a = ArbreDonnees::nouveau(ctx());
-        let r = racine_ch();
-        if let Some(n) = &s.nom_hote {
-            set(&mut a, &fils(&r, "nom-hote"), chaine(n));
+    /// Builds the tree of `s`. With `inverse`, the lists `ordered-by system` are inserted
+    /// in reverse order (the resulting tree must be the same).
+    fn build(s: &Spec, inverse: bool) -> DataTree {
+        let mut a = DataTree::new(ctx());
+        let r = root_child();
+        if let Some(n) = &s.host_name {
+            set(&mut a, &son(&r, "nom-hote"), chain(n));
         }
         if let Some(n) = &s.note {
-            set(&mut a, &fils(&r, "note"), chaine(n));
+            set(&mut a, &son(&r, "note"), chain(n));
         }
-        if let Some(b) = s.actif {
-            set(&mut a, &fils(&r, "actif"), Valeur::Booleen(b));
+        if let Some(b) = s.active {
+            set(&mut a, &son(&r, "actif"), DataValue::Boolean(b));
         }
         let ifaces: Vec<(&String, &Iface)> = if inverse {
             s.ifaces.iter().rev().collect()
         } else {
             s.ifaces.iter().collect()
         };
-        for (nom, i) in ifaces {
-            ajouter_interface(&mut a, nom, i, inverse);
+        for (name, i) in ifaces {
+            add_interface(&mut a, name, i, inverse);
         }
-        let voisins: Vec<(&(String, String), &Option<u8>)> = if inverse {
-            s.voisins.iter().rev().collect()
+        let neighbors: Vec<(&(String, String), &Option<u8>)> = if inverse {
+            s.neighbors.iter().rev().collect()
         } else {
-            s.voisins.iter().collect()
+            s.neighbors.iter().collect()
         };
-        for ((adresse, vrf), poids) in voisins {
-            let c = r.joindre(ek(TD, "voisin", &[("adresse", adresse), ("vrf", vrf)]));
+        for ((address, vrf), weight) in neighbors {
+            let c = r.join(ek(TD, "voisin", &[("adresse", address), ("vrf", vrf)]));
             mk(&mut a, &c);
-            if let Some(p) = poids {
-                set(&mut a, &fils(&c, "poids"), Valeur::Uint8(*p));
+            if let Some(p) = weight {
+                set(&mut a, &son(&c, "poids"), DataValue::Uint8(*p));
             }
         }
-        let mut vus = HashSet::new();
-        for (seq, accepter, commentaire) in &s.regles {
-            if !vus.insert(*seq) {
+        let mut seen_items = HashSet::new();
+        for (seq, accepter, comment) in &s.rules {
+            if !seen_items.insert(*seq) {
                 continue;
             }
-            let c = r.joindre(ek(TD, "regle", &[("seq", &seq.to_string())]));
+            let c = r.join(ek(TD, "regle", &[("seq", &seq.to_string())]));
             let action = if *accepter { "accepter" } else { "refuser" };
             set(
                 &mut a,
-                &fils(&c, "action"),
-                Valeur::Enumeration(action.to_owned()),
+                &son(&c, "action"),
+                DataValue::Enumeration(action.to_owned()),
             );
-            if let Some(t) = commentaire {
-                set(&mut a, &fils(&c, "commentaire"), chaine(t));
+            if let Some(t) = comment {
+                set(&mut a, &son(&c, "commentaire"), chain(t));
             }
         }
-        let mut vus = HashSet::new();
-        for t in &s.serveurs {
-            if vus.insert(t.clone()) {
-                set(&mut a, &r.joindre(ev(TD, "serveurs", t)), chaine(t));
+        let mut seen_items = HashSet::new();
+        for t in &s.servers {
+            if seen_items.insert(t.clone()) {
+                set(&mut a, &r.join(evnt(TD, "serveurs", t)), chain(t));
             }
         }
-        let libres: Vec<&u16> = if inverse {
-            s.libres.iter().rev().collect()
+        let free_list: Vec<&u16> = if inverse {
+            s.free_list.iter().rev().collect()
         } else {
-            s.libres.iter().collect()
+            s.free_list.iter().collect()
         };
-        for p in libres {
+        for p in free_list {
             set(
                 &mut a,
-                &r.joindre(ev(TD, "ports-libres", &p.to_string())),
-                Valeur::Uint16(*p),
+                &r.join(evnt(TD, "ports-libres", &p.to_string())),
+                DataValue::Uint16(*p),
             );
         }
         a
     }
 
-    // ------------------------------------------------------- éditions tirées
+    // ------------------------------------------------------- drawn edits
 
     #[derive(Debug, Clone)]
     struct EdIface {
         op: u8,
         mtu: Option<u16>,
-        groupes: BTreeMap<String, (u8, u8, String)>,
+        groups: BTreeMap<String, (u8, u8, String)>,
     }
 
     #[derive(Debug, Clone)]
     struct EdSpec {
-        nom_hote: (u8, String, bool),
+        host_name: (u8, String, bool),
         ifaces: BTreeMap<String, EdIface>,
-        regles: BTreeMap<u32, (u8, u8, u32, bool)>,
+        rules: BTreeMap<u32, (u8, u8, u32, bool)>,
     }
 
-    fn operation(n: u8) -> Option<GenreOperation> {
+    fn operation(n: u8) -> Option<OperationKind> {
         match n % 6 {
             0 => None,
-            1 => Some(GenreOperation::Fusion),
-            2 => Some(GenreOperation::Remplacement),
-            3 => Some(GenreOperation::Creation),
-            4 => Some(GenreOperation::Effacement),
-            _ => Some(GenreOperation::Retrait),
+            1 => Some(OperationKind::Merge),
+            2 => Some(OperationKind::Replacement),
+            3 => Some(OperationKind::Creation),
+            4 => Some(OperationKind::Erasure),
+            _ => Some(OperationKind::Removal),
         }
     }
 
     fn ed_spec() -> impl Strategy<Value = EdSpec> {
-        let groupe = (0u8..6, 0u8..5, texte_attribut());
+        let group = (0u8..6, 0u8..5, attribute_text());
         let iface_ed = (
             0u8..6,
             proptest::option::of(68u16..=9216),
-            proptest::collection::btree_map(texte_ne(), groupe, 0..4),
+            proptest::collection::btree_map(not_text(), group, 0..4),
         )
-            .prop_map(|(op, mtu, groupes)| EdIface { op, mtu, groupes });
+            .prop_map(|(op, mtu, groups)| EdIface { op, mtu, groups });
         (
-            (0u8..6, texte_ne(), any::<bool>()),
-            proptest::collection::btree_map(texte_ne(), iface_ed, 0..3),
+            (0u8..6, not_text(), any::<bool>()),
+            proptest::collection::btree_map(not_text(), iface_ed, 0..3),
             proptest::collection::btree_map(
                 any::<u32>(),
                 (0u8..6, 0u8..5, any::<u32>(), any::<bool>()),
                 0..4,
             ),
         )
-            .prop_map(|(nom_hote, ifaces, regles)| EdSpec {
-                nom_hote,
+            .prop_map(|(host_name, ifaces, rules)| EdSpec {
+                host_name,
                 ifaces,
-                regles,
+                rules,
             })
     }
 
-    fn position(code: u8, reference: Predicat) -> Option<Position> {
+    fn position(code: u8, reference: Predicate) -> Option<Position> {
         match code % 5 {
             0 => None,
-            1 => Some(Position::Premier),
-            2 => Some(Position::Dernier),
-            3 => Some(Position::Avant(reference)),
-            _ => Some(Position::Apres(reference)),
+            1 => Some(Position::First),
+            2 => Some(Position::Last),
+            3 => Some(Position::Before(reference)),
+            _ => Some(Position::After(reference)),
         }
     }
 
-    fn noeud(
-        chemin: CheminDonnees,
-        valeur: Option<Valeur>,
-        operation: Option<GenreOperation>,
+    fn node(
+        path: DataPath,
+        value: Option<DataValue>,
+        operation: Option<OperationKind>,
         insertion: Option<Position>,
-        enfants: Vec<NoeudEdition>,
-    ) -> NoeudEdition {
-        NoeudEdition {
-            chemin,
-            valeur,
+        children: Vec<NodeEdition>,
+    ) -> NodeEdition {
+        NodeEdition {
+            path,
+            value,
             operation,
             insertion: insertion.map(|position| Insertion { position }),
-            enfants,
+            children,
         }
     }
 
-    fn feuille(parent: &CheminDonnees, nom: &str, v: Valeur) -> NoeudEdition {
-        noeud(fils(parent, nom), Some(v), None, None, Vec::new())
+    fn leaf(parent: &DataPath, name: &str, v: DataValue) -> NodeEdition {
+        node(son(parent, name), Some(v), None, None, Vec::new())
     }
 
-    fn construire_edition(s: &EdSpec) -> Edition {
-        let r = racine_ch();
-        let mut enfants = Vec::new();
-        let (op, texte_nom, sans_valeur) = &s.nom_hote;
-        let op_nom = operation(*op);
-        let efface = matches!(
-            op_nom,
-            Some(GenreOperation::Effacement | GenreOperation::Retrait)
+    fn build_edition(s: &EdSpec) -> Edition {
+        let r = root_child();
+        let mut children = Vec::new();
+        let (op, texte_nom, without_value) = &s.host_name;
+        let op_name = operation(*op);
+        let erase = matches!(
+            op_name,
+            Some(OperationKind::Erasure | OperationKind::Removal)
         );
-        let valeur = if efface && *sans_valeur {
+        let value = if erase && *without_value {
             None
         } else {
-            Some(chaine(texte_nom))
+            Some(chain(texte_nom))
         };
-        enfants.push(noeud(
-            fils(&r, "nom-hote"),
-            valeur,
-            op_nom,
+        children.push(node(
+            son(&r, "nom-hote"),
+            value,
+            op_name,
             None,
             Vec::new(),
         ));
-        for (nom, i) in &s.ifaces {
-            let c = ifc(nom);
-            let mut sous = vec![feuille(&c, "nom", chaine(nom))];
+        for (name, i) in &s.ifaces {
+            let c = ifc(name);
+            let mut sub = vec![leaf(&c, "nom", chain(name))];
             if let Some(m) = i.mtu {
-                sous.push(feuille(&c, "mtu", Valeur::Uint16(m)));
+                sub.push(leaf(&c, "mtu", DataValue::Uint16(m)));
             }
-            for (valeur, (op, pos, reference)) in &i.groupes {
-                let mut reference = if reference == valeur {
+            for (value, (op, pos, reference)) in &i.groups {
+                let mut reference = if reference == value {
                     format!("{reference}z")
                 } else {
                     reference.clone()
@@ -530,46 +530,46 @@ mod tests {
                 if reference.contains('\'') && reference.contains('"') {
                     reference = reference.replace('\'', "");
                 }
-                sous.push(noeud(
-                    c.joindre(ev(TD, "groupes", valeur)),
-                    Some(chaine(valeur)),
+                sub.push(node(
+                    c.join(evnt(TD, "groupes", value)),
+                    Some(chain(value)),
                     operation(*op),
-                    position(*pos, Predicat::Valeur(reference)),
+                    position(*pos, Predicate::DataValue(reference)),
                     Vec::new(),
                 ));
             }
-            enfants.push(noeud(c, None, operation(i.op), None, sous));
+            children.push(node(c, None, operation(i.op), None, sub));
         }
-        for (seq, (op, pos, reference, accepter)) in &s.regles {
-            let c = r.joindre(ek(TD, "regle", &[("seq", &seq.to_string())]));
+        for (seq, (op, pos, reference, accepter)) in &s.rules {
+            let c = r.join(ek(TD, "regle", &[("seq", &seq.to_string())]));
             let action = if *accepter { "accepter" } else { "refuser" };
-            let sous = vec![
-                feuille(&c, "seq", Valeur::Uint32(*seq)),
-                feuille(&c, "action", Valeur::Enumeration(action.to_owned())),
+            let sub = vec![
+                leaf(&c, "seq", DataValue::Uint32(*seq)),
+                leaf(&c, "action", DataValue::Enumeration(action.to_owned())),
             ];
             let reference = if reference == seq {
                 reference.wrapping_add(1)
             } else {
                 *reference
             };
-            let ref_pred = Predicat::Cles(vec![("seq".to_owned(), reference.to_string())]);
-            enfants.push(noeud(
+            let ref_pred = Predicate::Keys(vec![("seq".to_owned(), reference.to_string())]);
+            children.push(node(
                 c,
                 None,
                 operation(*op),
                 position(*pos, ref_pred),
-                sous,
+                sub,
             ));
         }
         Edition {
             schema: ctx(),
-            racines: vec![noeud(racine_ch(), None, None, None, enfants)],
+            roots: vec![node(root_child(), None, None, None, children)],
         }
     }
 
-    // ------------------------------------------------------- octets hostiles
+    // ------------------------------------------------------- hostile bytes
 
-    fn octets_aleatoires() -> impl Strategy<Value = Vec<u8>> {
+    fn random_bytes() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..2048)
     }
 
@@ -581,33 +581,33 @@ mod tests {
             any::<usize>(),
             any::<u8>(),
         )
-            .prop_map(|(quel, genre, p, q, octet)| {
-                let nom = if quel == 0 {
+            .prop_map(|(quel, kind, p, q, byte)| {
+                let name = if quel == 0 {
                     "complet-compact.xml"
                 } else {
                     "edition.xml"
                 };
-                let mut doc = std::fs::read(dossier().join(nom)).unwrap();
+                let mut doc = std::fs::read(folder().join(name)).unwrap();
                 let n = doc.len();
-                match genre {
+                match kind {
                     0 => doc.truncate(p % (n + 1)),
                     1 => {
                         let i = p % n;
-                        doc[i] = octet;
+                        doc[i] = byte;
                     }
                     _ => {
-                        let debut = p % n;
-                        let fin = (debut + 1 + q % 64).min(n);
-                        let copie: Vec<u8> = doc[debut..fin].to_vec();
-                        let _ = doc.splice(debut..debut, copie);
+                        let start = p % n;
+                        let end = (start + 1 + q % 64).min(n);
+                        let copy: Vec<u8> = doc[start..end].to_vec();
+                        let _ = doc.splice(start..start, copy);
                     }
                 }
                 doc
             })
     }
 
-    fn soupe() -> impl Strategy<Value = Vec<u8>> {
-        let morceaux: Vec<&'static str> = vec![
+    fn soup() -> impl Strategy<Value = Vec<u8>> {
+        let chunks: Vec<&'static str> = vec![
             "<racine xmlns=\"urn:nos:test:donnees\">",
             "</racine>",
             "<interface>",
@@ -634,30 +634,30 @@ mod tests {
             "x",
             "/",
         ];
-        proptest::collection::vec(proptest::sample::select(morceaux), 0..40)
+        proptest::collection::vec(proptest::sample::select(chunks), 0..40)
             .prop_map(|v| v.concat().into_bytes())
     }
 
-    fn verifier_robuste(octets: &[u8]) -> Result<(), TestCaseError> {
+    fn verify_robust(bytes: &[u8]) -> Result<(), TestCaseError> {
         let c = ctx();
-        let variantes = [
-            OptionsDecodage::default(),
-            OptionsDecodage {
-                inconnus: Inconnus::Ignorer,
-                attribut_defaut: true,
-                ..OptionsDecodage::default()
+        let variants = [
+            DecodingOptions::default(),
+            DecodingOptions {
+                unknown_fields: Unknowns::Ignore,
+                attribute_default: true,
+                ..DecodingOptions::default()
             },
         ];
-        let debut = Instant::now();
-        for o in &variantes {
-            let _ = decoder_xml(&c, octets, o);
-            let _ = decoder_edition_xml(&c, octets, o);
+        let start = Instant::now();
+        for o in &variants {
+            let _ = decoder_xml(&c, bytes, o);
+            let _ = decoder_edition_xml(&c, bytes, o);
         }
-        prop_assert!(debut.elapsed() < Duration::from_secs(1));
+        prop_assert!(start.elapsed() < Duration::from_secs(1));
         Ok(())
     }
 
-    // ------------------------------------------------------------- propriétés
+    // ------------------------------------------------------------- properties
 
     proptest! {
         #![proptest_config(config())]
@@ -665,58 +665,58 @@ mod tests {
         #[test]
         fn x34_prop_aller_retour_arbre(s in spec()) {
             // exigence: RFC7950-9.1-MUST-2, RFC7950-7.8.5-MUST-1
-            let a = construire(&s, false);
-            for o in [compact(), indente()] {
+            let a = build(&s, false);
+            for o in [compact(), indented()] {
                 let xml = encoder_xml(&a, &o);
-                let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout());
-                prop_assert_eq!(relu, Ok(a.clone()));
+                let reread = decoder_xml(&ctx(), xml.as_bytes(), &everything());
+                prop_assert_eq!(reread, Ok(a.clone()));
             }
         }
 
         #[test]
         fn x35_prop_encodage_stable(s in spec()) {
             // exigence: RFC7950-9.1-MUST-2, RFC7950-7.7.8-MUST-1
-            let a = construire(&s, false);
+            let a = build(&s, false);
             let xml = encoder_xml(&a, &compact());
-            let relu = decoder_xml(&ctx(), xml.as_bytes(), &tout()).unwrap();
-            prop_assert_eq!(encoder_xml(&relu, &compact()), xml.clone());
-            let ind = encoder_xml(&a, &indente());
-            let relu_ind = decoder_xml(&ctx(), ind.as_bytes(), &tout()).unwrap();
-            prop_assert_eq!(encoder_xml(&relu_ind, &indente()), ind);
-            let autre_ordre = construire(&s, true);
+            let reread = decoder_xml(&ctx(), xml.as_bytes(), &everything()).unwrap();
+            prop_assert_eq!(encoder_xml(&reread, &compact()), xml.clone());
+            let ind = encoder_xml(&a, &indented());
+            let relu_ind = decoder_xml(&ctx(), ind.as_bytes(), &everything()).unwrap();
+            prop_assert_eq!(encoder_xml(&relu_ind, &indented()), ind);
+            let autre_ordre = build(&s, true);
             prop_assert_eq!(encoder_xml(&autre_ordre, &compact()), xml);
         }
 
         #[test]
         fn x36_prop_aller_retour_edition(s in ed_spec()) {
             // exigence: RFC6241-7.2-MUST-1, RFC6241-7.2-MUST-2, RFC7950-7.7.9-MUST-1, RFC7950-7.8.6-MUST-1
-            let edition = construire_edition(&s);
-            for o in [compact(), indente()] {
+            let edition = build_edition(&s);
+            for o in [compact(), indented()] {
                 let xml = encoder_edition_xml(&edition, &o).unwrap();
-                let relue = decoder_edition_xml(&ctx(), xml.as_bytes(), &OptionsDecodage::default());
-                match relue {
-                    Ok(r) => prop_assert_eq!(r.racines, edition.racines.clone()),
+                let reread_entry = decoder_edition_xml(&ctx(), xml.as_bytes(), &DecodingOptions::default());
+                match reread_entry {
+                    Ok(r) => prop_assert_eq!(r.roots, edition.roots.clone()),
                     Err(err) => prop_assert!(false, "décodage refusé : {err} pour {xml}"),
                 }
             }
         }
 
         #[test]
-        fn x37_prop_jamais_de_panique_aleatoire(octets in octets_aleatoires()) {
+        fn x37_prop_jamais_de_panique_aleatoire(bytes in random_bytes()) {
             // exigence: BRIEF-TEST-3
-            verifier_robuste(&octets)?;
+            verify_robust(&bytes)?;
         }
 
         #[test]
-        fn x37_prop_jamais_de_panique_mutations(octets in mutations()) {
+        fn x37_prop_jamais_de_panique_mutations(bytes in mutations()) {
             // exigence: BRIEF-TEST-3
-            verifier_robuste(&octets)?;
+            verify_robust(&bytes)?;
         }
 
         #[test]
-        fn x37_prop_jamais_de_panique_soupe(octets in soupe()) {
+        fn x37_prop_jamais_de_panique_soupe(bytes in soup()) {
             // exigence: BRIEF-TEST-3
-            verifier_robuste(&octets)?;
+            verify_robust(&bytes)?;
         }
     }
 }

@@ -1,23 +1,23 @@
-//! Tests de propriétés (WP115T) : validation minimale et valeurs par défaut de `nos_data` (L17, L18,
-//! T21, T22, T23). Les modules YANG sont inventés pour ces tests.
+//! Property tests (WP115T): minimal validation and default values of `nos_data` (L17,
+//! L18, T21, T22, T23). The YANG modules are invented for these tests.
 //!
-//! Écart à la spec, tranché en faveur du contrat : le `chemin` d'une erreur « obligatoire manquant »
-//! est celui du nœud sous lequel la feuille devrait se trouver (son parent), voir `validation.rs`.
+//! Spec deviation, settled in favour of the contract: the `path` of a "missing mandatory"
+//! error is that of the node under which the leaf should be located, see `validation.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::defauts::{forme_complete, forme_reduite};
-use nos_data::erreurs::GenreValidation;
-use nos_data::valeur::Valeur;
-use nos_data::validation::{OptionsValidation, valider};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
-use nos_yang::schema::GenreNoeud;
+use nos_data::tree::DataTree;
+use nos_data::path::DataPath;
+use nos_data::defaults::{full_form, reduced_form};
+use nos_data::errors::ValidationKind;
+use nos_data::value::DataValue;
+use nos_data::validation::{OptionsValidation, validate};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
+use nos_yang::schema::NodeKind;
 use proptest::prelude::*;
 
-const T_DONNEES: &str = r#"
+const T_DATA: &str = r#"
 module t-donnees {
   yang-version 1.1; namespace "urn:nos:test:donnees"; prefix td;
   identity type-if; identity ethernet { base type-if; } identity boucle { base type-if; }
@@ -75,7 +75,7 @@ module t-valid {
 }
 "#;
 
-const T_DEFAUTS: &str = r#"
+const T_DEFAULTS: &str = r#"
 module t-defauts {
   yang-version 1.1; namespace "urn:nos:test:defauts"; prefix tdf;
   typedef vitesse { type enumeration { enum lent; enum rapide; } default lent; }
@@ -90,153 +90,153 @@ module t-defauts {
 }
 "#;
 
-fn reussi<T, E: std::fmt::Debug>(r: Result<T, E>, quoi: &str) -> T {
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{quoi} : {e:?}"),
+        Err(e) => panic!("{what} : {e:?}"),
     }
 }
 
-fn construire(modules: &[&str]) -> Arc<ContexteYang> {
-    let mut b = ConstructeurContexte::nouveau();
+fn build(modules: &[&str]) -> Arc<YangContext> {
+    let mut b = ContextBuilder::new();
     for m in modules {
-        b = reussi(
-            b.ajouter_module_texte(m, FormatSource::Yang),
+        b = succeeded(
+            b.add_module_text(m, FormatSource::Yang),
             "module de test",
         );
     }
-    Arc::new(reussi(b.compiler(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
 
-fn ctx_v() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    Arc::clone(C.get_or_init(|| construire(&[T_DONNEES, T_VALID])))
+fn ctx_v() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+    Arc::clone(C.get_or_init(|| build(&[T_DATA, T_VALID])))
 }
 
-fn ctx_d() -> Arc<ContexteYang> {
-    static C: OnceLock<Arc<ContexteYang>> = OnceLock::new();
-    Arc::clone(C.get_or_init(|| construire(&[T_DONNEES, T_DEFAUTS])))
+fn ctx_data() -> Arc<YangContext> {
+    static C: OnceLock<Arc<YangContext>> = OnceLock::new();
+    Arc::clone(C.get_or_init(|| build(&[T_DATA, T_DEFAULTS])))
 }
 
-fn ch(texte: &str) -> CheminDonnees {
-    reussi(CheminDonnees::analyser(texte), texte)
+fn cur_path(text: &str) -> DataPath {
+    succeeded(DataPath::parse(text), text)
 }
 
-fn i(nom: &str) -> String {
-    format!("/t-donnees:racine/interface[nom='{nom}']")
+fn i(name: &str) -> String {
+    format!("/t-donnees:racine/interface[nom='{name}']")
 }
 
-fn regle(seq: u32) -> String {
+fn rule(seq: u32) -> String {
     format!("/t-donnees:racine/regle[seq='{seq}']")
 }
 
-fn txt(a: &mut ArbreDonnees, chemin: &str, texte: &str) {
-    reussi(a.definir_texte(&ch(chemin), texte), chemin);
+fn txt(a: &mut DataTree, path: &str, text: &str) {
+    succeeded(a.define_text(&cur_path(path), text), path);
 }
 
-fn cree(a: &mut ArbreDonnees, chemin: &str) {
-    reussi(a.creer(&ch(chemin)), chemin);
+fn created(a: &mut DataTree, path: &str) {
+    succeeded(a.create(&cur_path(path)), path);
 }
 
-fn mot() -> BoxedStrategy<String> {
+fn word() -> BoxedStrategy<String> {
     "[a-z]{1,6}".boxed()
 }
 
-// Générateur de arbres valides dans V ---------------------------------------------------------------
+// Generator of valid trees in V ---------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 enum OptV {
-    /// Cas `a` : `a1` toujours présent, `a2` facultatif.
+    /// Case `a`: `a1` always present, `a2` optional.
     A(String, Option<String>),
-    /// Cas `b`.
+    /// Case `b`.
     B(String),
 }
 
 #[derive(Debug, Clone)]
 struct IfV {
     mtu: Option<u16>,
-    /// `surveillance` présent avec son `seuil` et une `periode` facultative.
-    surveillance: Option<(u8, Option<u16>)>,
+    /// `watch` present with its `threshold` and an optional `period`.
+    watch: Option<(u8, Option<u16>)>,
 }
 
 #[derive(Debug, Clone)]
 struct PlanV {
     contact: String,
-    fuseau: Option<String>,
+    timezone: Option<String>,
     interfaces: BTreeMap<String, IfV>,
-    regles: BTreeMap<u32, Option<String>>,
-    /// `services` présent avec un cas `tcp` (`true`) ou `udp` (`false`).
+    rules: BTreeMap<u32, Option<String>>,
+    /// `services` present with a `tcp` case (`true`) or `udp` (`false`).
     services: Option<(bool, u16)>,
     options: Option<OptV>,
 }
 
 fn plan_v() -> impl Strategy<Value = PlanV> {
     let opt = prop_oneof![
-        (mot(), prop::option::of(mot())).prop_map(|(a1, a2)| OptV::A(a1, a2)),
-        mot().prop_map(OptV::B),
+        (word(), prop::option::of(word())).prop_map(|(a1, a2)| OptV::A(a1, a2)),
+        word().prop_map(OptV::B),
     ];
     let interface = (
         prop::option::of(68u16..=9216),
         prop::option::of((any::<u8>(), prop::option::of(any::<u16>()))),
     )
-        .prop_map(|(mtu, surveillance)| IfV { mtu, surveillance });
+        .prop_map(|(mtu, watch)| IfV { mtu, watch });
     (
-        mot(),
-        prop::option::of(mot()),
+        word(),
+        prop::option::of(word()),
         prop::collection::btree_map("[a-z]{1,4}", interface, 0..6),
-        prop::collection::btree_map(1u32..1000, prop::option::of(mot()), 0..6),
+        prop::collection::btree_map(1u32..1000, prop::option::of(word()), 0..6),
         prop::option::of((any::<bool>(), any::<u16>())),
         prop::option::of(opt),
     )
         .prop_map(
-            |(contact, fuseau, interfaces, regles, services, options)| PlanV {
+            |(contact, timezone, interfaces, rules, services, options)| PlanV {
                 contact,
-                fuseau,
+                timezone,
                 interfaces,
-                regles,
+                rules,
                 services,
                 options,
             },
         )
 }
 
-fn construire_v(p: &PlanV) -> ArbreDonnees {
-    let mut a = ArbreDonnees::nouveau(ctx_v());
+fn build_v(p: &PlanV) -> DataTree {
+    let mut a = DataTree::new(ctx_v());
     txt(&mut a, "/t-valid:systeme/contact", &p.contact);
-    if let Some(f) = &p.fuseau {
+    if let Some(f) = &p.timezone {
         txt(&mut a, "/t-valid:systeme/fuseau", f);
     }
-    for (nom, itf) in &p.interfaces {
-        cree(&mut a, &i(nom));
+    for (name, itf) in &p.interfaces {
+        created(&mut a, &i(name));
         if let Some(m) = itf.mtu {
-            txt(&mut a, &format!("{}/mtu", i(nom)), &m.to_string());
+            txt(&mut a, &format!("{}/mtu", i(name)), &m.to_string());
         }
-        if let Some((seuil, periode)) = itf.surveillance {
+        if let Some((threshold, period)) = itf.watch {
             txt(
                 &mut a,
-                &format!("{}/surveillance/seuil", i(nom)),
-                &seuil.to_string(),
+                &format!("{}/surveillance/seuil", i(name)),
+                &threshold.to_string(),
             );
-            if let Some(per) = periode {
+            if let Some(per) = period {
                 txt(
                     &mut a,
-                    &format!("{}/surveillance/periode", i(nom)),
+                    &format!("{}/surveillance/periode", i(name)),
                     &per.to_string(),
                 );
             }
         }
     }
-    for (seq, commentaire) in &p.regles {
-        txt(&mut a, &format!("{}/action", regle(*seq)), "accepter");
-        if let Some(c) = commentaire {
-            txt(&mut a, &format!("{}/commentaire", regle(*seq)), c);
+    for (seq, comment) in &p.rules {
+        txt(&mut a, &format!("{}/action", rule(*seq)), "accepter");
+        if let Some(c) = comment {
+            txt(&mut a, &format!("{}/commentaire", rule(*seq)), c);
         }
     }
     if let Some((tcp, port)) = p.services {
-        let feuille = if tcp { "port-tcp" } else { "port-udp" };
+        let leaf = if tcp { "port-tcp" } else { "port-udp" };
         txt(
             &mut a,
-            &format!("/t-valid:services/{feuille}"),
+            &format!("/t-valid:services/{leaf}"),
             &port.to_string(),
         );
     }
@@ -253,27 +253,27 @@ fn construire_v(p: &PlanV) -> ArbreDonnees {
     a
 }
 
-/// Feuilles obligatoires présentes dont le retrait laisse une erreur : (chemin de la feuille, chemin
-/// du parent attendu dans l'erreur, nom de la feuille).
-fn obligatoires_retirables(p: &PlanV) -> Vec<(String, String, &'static str)> {
+/// Mandatory leaves present whose removal leaves an error: (path of the
+/// leaf, path of the expected parent in the error, name of the leaf).
+fn mandatory_removable(p: &PlanV) -> Vec<(String, String, &'static str)> {
     let mut v = vec![(
         "/t-valid:systeme/contact".to_owned(),
         "/t-valid:systeme".to_owned(),
         "contact",
     )];
-    for seq in p.regles.keys() {
-        v.push((format!("{}/action", regle(*seq)), regle(*seq), "action"));
+    for seq in p.rules.keys() {
+        v.push((format!("{}/action", rule(*seq)), rule(*seq), "action"));
     }
-    for (nom, itf) in &p.interfaces {
-        if itf.surveillance.is_some() {
+    for (name, itf) in &p.interfaces {
+        if itf.watch.is_some() {
             v.push((
-                format!("{}/surveillance/seuil", i(nom)),
-                format!("{}/surveillance", i(nom)),
+                format!("{}/surveillance/seuil", i(name)),
+                format!("{}/surveillance", i(name)),
                 "seuil",
             ));
         }
     }
-    // Retirer `a1` seul ferait disparaître le cas `a` : on ne le retire que si `a2` reste.
+    // Removing `a1` alone would make the case `a` disappear: it is removed only if `a2` remains.
     if let Some(OptV::A(_, Some(_))) = &p.options {
         v.push((
             "/t-valid:options/a1".to_owned(),
@@ -284,145 +284,145 @@ fn obligatoires_retirables(p: &PlanV) -> Vec<(String, String, &'static str)> {
     v
 }
 
-// Générateur d'arbres dans D ---------------------------------------------------------------------
+// Generator of trees in D ---------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-enum ModeD {
+enum Mode {
     Vlan(u16),
     Vlans(Vec<u16>),
 }
 
 #[derive(Debug, Clone)]
-struct IfD {
+struct If {
     mtu: Option<u16>,
-    etat: Option<&'static str>,
-    mode: Option<ModeD>,
-    /// `surveillance` créé, avec une `periode` facultative.
-    surveillance: Option<Option<u16>>,
+    state: Option<&'static str>,
+    mode: Option<Mode>,
+    /// `watch` created, with an optional `period`.
+    watch: Option<Option<u16>>,
     description: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-enum StyleD {
-    Niveau(u8),
-    Avance(Option<u8>, Option<bool>),
+enum StyleOptionD {
+    Level(u8),
+    Advance(Option<u8>, Option<bool>),
 }
 
 #[derive(Debug, Clone)]
-struct RegD {
-    style: Option<StyleD>,
-    /// `journal` créé, avec une `taille` facultative.
-    journal: Option<Option<u32>>,
-    allure: Option<&'static str>,
-    imposee: Option<&'static str>,
+struct RegDelta {
+    style: Option<StyleOptionD>,
+    /// `log` created, with an optional `size`.
+    log: Option<Option<u32>>,
+    pace: Option<&'static str>,
+    imposed: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
-struct PlanD {
-    actif: Option<bool>,
-    serveurs: Vec<&'static str>,
-    interfaces: BTreeMap<String, IfD>,
-    reglages: Option<RegD>,
+struct PlanDelta {
+    active: Option<bool>,
+    servers: Vec<&'static str>,
+    interfaces: BTreeMap<String, If>,
+    settings: Option<RegDelta>,
 }
 
-fn plan_d() -> impl Strategy<Value = PlanD> {
+fn plan_d() -> impl Strategy<Value = PlanDelta> {
     let mode = prop_oneof![
-        prop::sample::select(vec![1u16, 2]).prop_map(ModeD::Vlan),
-        prop::collection::vec(prop::sample::select(vec![1u16, 2, 3]), 1..3).prop_map(ModeD::Vlans),
+        prop::sample::select(vec![1u16, 2]).prop_map(Mode::Vlan),
+        prop::collection::vec(prop::sample::select(vec![1u16, 2, 3]), 1..3).prop_map(Mode::Vlans),
     ];
     let interface = (
         prop::option::of(prop::sample::select(vec![1500u16, 9000, 1400])),
         prop::option::of(prop::sample::select(vec!["active", "inactive"])),
         prop::option::of(mode),
         prop::option::of(prop::option::of(prop::sample::select(vec![30u16, 60]))),
-        prop::option::of(mot()),
+        prop::option::of(word()),
     )
-        .prop_map(|(mtu, etat, mode, surveillance, description)| IfD {
+        .prop_map(|(mtu, state, mode, watch, description)| If {
             mtu,
-            etat,
+            state,
             mode,
-            surveillance,
+            watch,
             description,
         });
     let style = prop_oneof![
-        prop::sample::select(vec![1u8, 2]).prop_map(StyleD::Niveau),
+        prop::sample::select(vec![1u8, 2]).prop_map(StyleOptionD::Level),
         (
             prop::option::of(prop::sample::select(vec![5u8, 6])),
             prop::option::of(any::<bool>())
         )
-            .prop_map(|(p, t)| StyleD::Avance(p, t)),
+            .prop_map(|(p, t)| StyleOptionD::Advance(p, t)),
     ];
-    let reglages = (
+    let settings = (
         prop::option::of(style),
         prop::option::of(prop::option::of(prop::sample::select(vec![1024u32, 2048]))),
         prop::option::of(prop::sample::select(vec!["lent", "rapide"])),
         prop::option::of(prop::sample::select(vec!["lent", "rapide"])),
     )
-        .prop_map(|(style, journal, allure, imposee)| RegD {
+        .prop_map(|(style, log, pace, imposed)| RegDelta {
             style,
-            journal,
-            allure,
-            imposee,
+            log,
+            pace,
+            imposed,
         });
     (
         prop::option::of(any::<bool>()),
         prop::collection::vec(prop::sample::select(vec!["ntp1", "ntp2", "ntp9"]), 0..4),
         prop::collection::btree_map("[a-z]{1,3}", interface, 0..4),
-        prop::option::of(reglages),
+        prop::option::of(settings),
     )
-        .prop_map(|(actif, serveurs, interfaces, reglages)| PlanD {
-            actif,
-            serveurs,
+        .prop_map(|(active, servers, interfaces, settings)| PlanDelta {
+            active,
+            servers,
             interfaces,
-            reglages,
+            settings,
         })
 }
 
-fn construire_d(p: &PlanD) -> ArbreDonnees {
+fn build_data(p: &PlanDelta) -> DataTree {
     let g = "/t-defauts:reglages";
     let r = "/t-donnees:racine";
-    let mut a = ArbreDonnees::nouveau(ctx_d());
-    if let Some(b) = p.actif {
+    let mut a = DataTree::new(ctx_data());
+    if let Some(b) = p.active {
         txt(&mut a, &format!("{r}/actif"), &b.to_string());
     }
-    for s in &p.serveurs {
-        cree(&mut a, &format!("{r}/serveurs[.='{s}']"));
+    for s in &p.servers {
+        created(&mut a, &format!("{r}/serveurs[.='{s}']"));
     }
-    for (nom, itf) in &p.interfaces {
-        let base = i(nom);
-        cree(&mut a, &base);
+    for (name, itf) in &p.interfaces {
+        let base = i(name);
+        created(&mut a, &base);
         if let Some(m) = itf.mtu {
             txt(&mut a, &format!("{base}/mtu"), &m.to_string());
         }
-        if let Some(e) = itf.etat {
+        if let Some(e) = itf.state {
             txt(&mut a, &format!("{base}/etat"), e);
         }
         match &itf.mode {
-            Some(ModeD::Vlan(v)) => txt(&mut a, &format!("{base}/vlan"), &v.to_string()),
-            Some(ModeD::Vlans(vs)) => {
+            Some(Mode::Vlan(v)) => txt(&mut a, &format!("{base}/vlan"), &v.to_string()),
+            Some(Mode::Vlans(vs)) => {
                 for v in vs {
-                    cree(&mut a, &format!("{base}/vlans[.='{v}']"));
+                    created(&mut a, &format!("{base}/vlans[.='{v}']"));
                 }
             }
             None => {}
         }
-        match itf.surveillance {
+        match itf.watch {
             Some(Some(per)) => txt(
                 &mut a,
                 &format!("{base}/surveillance/periode"),
                 &per.to_string(),
             ),
-            Some(None) => cree(&mut a, &format!("{base}/surveillance")),
+            Some(None) => created(&mut a, &format!("{base}/surveillance")),
             None => {}
         }
         if let Some(d) = &itf.description {
             txt(&mut a, &format!("{base}/description"), d);
         }
     }
-    if let Some(rg) = &p.reglages {
+    if let Some(rg) = &p.settings {
         match &rg.style {
-            Some(StyleD::Niveau(n)) => txt(&mut a, &format!("{g}/niveau"), &n.to_string()),
-            Some(StyleD::Avance(prof, trace)) => {
+            Some(StyleOptionD::Level(n)) => txt(&mut a, &format!("{g}/niveau"), &n.to_string()),
+            Some(StyleOptionD::Advance(prof, trace)) => {
                 if let Some(pr) = prof {
                     txt(&mut a, &format!("{g}/profondeur"), &pr.to_string());
                 }
@@ -432,29 +432,29 @@ fn construire_d(p: &PlanD) -> ArbreDonnees {
             }
             None => {}
         }
-        match rg.journal {
+        match rg.log {
             Some(Some(t)) => txt(&mut a, &format!("{g}/journal/taille"), &t.to_string()),
-            Some(None) => cree(&mut a, &format!("{g}/journal")),
+            Some(None) => created(&mut a, &format!("{g}/journal")),
             None => {}
         }
-        if let Some(al) = rg.allure {
+        if let Some(al) = rg.pace {
             txt(&mut a, &format!("{g}/allure"), al);
         }
-        if let Some(im) = rg.imposee {
+        if let Some(im) = rg.imposed {
             txt(&mut a, &format!("{g}/allure-imposee"), im);
         }
     }
     a
 }
 
-/// Contenu avec les marques, dans l'ordre du parcours.
-fn contenu(a: &ArbreDonnees) -> Vec<(String, Option<String>, bool)> {
-    a.parcourir()
+/// Content with the marks, in traversal order.
+fn content(a: &DataTree) -> Vec<(String, Option<String>, bool)> {
+    a.browse()
         .map(|(c, v)| {
             (
                 c.to_string(),
-                v.valeur().map(Valeur::canonique),
-                v.est_defaut(),
+                v.value().map(DataValue::canonical_form),
+                v.is_default(),
             )
         })
         .collect()
@@ -467,31 +467,31 @@ proptest! {
     // exigence: RFC7950-7.6.5-MUST-1, RFC7950-7.6.5-MUST-2, RFC7950-7.6.5-MUST-3, RFC7950-7.9.4-MUST-1
     #[test]
     fn l17_prop_arbres_valides(plan in plan_v()) {
-        let a = construire_v(&plan);
-        let r = valider(&a, &OptionsValidation::default());
+        let a = build_v(&plan);
+        let r = validate(&a, &OptionsValidation::default());
         prop_assert!(r.is_ok(), "arbre refusé : {:?}\nplan : {:?}", r, plan);
     }
 
     // L18
     // exigence: RFC7950-7.6.5-MUST-1, RFC7950-7.6.5-MUST-2, RFC7950-7.6.5-MUST-3
     #[test]
-    fn l18_prop_retrait_obligatoire_detecte(plan in plan_v(), choix in any::<usize>()) {
-        let mut a = construire_v(&plan);
-        let candidats = obligatoires_retirables(&plan);
-        let (feuille, parent, nom) = &candidats[choix % candidats.len()];
-        let retire = a.supprimer(&ch(feuille));
-        prop_assert_eq!(retire.as_ref().ok(), Some(&true), "retrait de {}", feuille);
+    fn l18_prop_retrait_obligatoire_detecte(plan in plan_v(), choice in any::<usize>()) {
+        let mut a = build_v(&plan);
+        let candidates = mandatory_removable(&plan);
+        let (leaf, parent, name) = &candidates[choice % candidates.len()];
+        let removes = a.delete(&cur_path(leaf));
+        prop_assert_eq!(removes.as_ref().ok(), Some(&true), "retrait de {}", leaf);
 
-        let r = valider(&a, &OptionsValidation::default());
+        let r = validate(&a, &OptionsValidation::default());
         match r {
-            Ok(()) => prop_assert!(false, "retrait de {} non détecté", feuille),
-            Err(rapport) => {
-                prop_assert_eq!(rapport.erreurs.len(), 1, "rapport : {:?}", rapport);
-                let e = &rapport.erreurs[0];
-                prop_assert_eq!(&e.chemin, &ch(parent));
+            Ok(()) => prop_assert!(false, "retrait de {} non détecté", leaf),
+            Err(report) => {
+                prop_assert_eq!(report.errors.len(), 1, "rapport : {:?}", report);
+                let e = &report.errors[0];
+                prop_assert_eq!(&e.path, &cur_path(parent));
                 prop_assert_eq!(
-                    &e.genre,
-                    &GenreValidation::ObligatoireManquant { nom: (*nom).to_owned() }
+                    &e.kind,
+                    &ValidationKind::MissingMandatory { name: (*name).to_owned() }
                 );
             }
         }
@@ -501,57 +501,57 @@ proptest! {
     // exigence: RFC6243-2.2-MUST-1, RFC7950-7.6.1-MUST-2
     #[test]
     fn t21_prop_reduite_idempotente(plan in plan_d()) {
-        let a = construire_d(&plan);
-        let r = forme_reduite(&a);
-        prop_assert_eq!(contenu(&forme_reduite(&r)), contenu(&r));
-        let c = forme_complete(&a);
-        prop_assert_eq!(contenu(&forme_complete(&c)), contenu(&c));
+        let a = build_data(&plan);
+        let r = reduced_form(&a);
+        prop_assert_eq!(content(&reduced_form(&r)), content(&r));
+        let c = full_form(&a);
+        prop_assert_eq!(content(&full_form(&c)), content(&c));
     }
 
     // T22
     // exigence: RFC6243-2.2.1-MUST-1, RFC6243-3.1-MUST-1
     #[test]
     fn t22_prop_equivalences(plan in plan_d()) {
-        let a = construire_d(&plan);
-        prop_assert!(forme_reduite(&forme_complete(&a)) == forme_reduite(&a));
-        prop_assert!(forme_complete(&forme_reduite(&a)) == forme_complete(&a));
+        let a = build_data(&plan);
+        prop_assert!(reduced_form(&full_form(&a)) == reduced_form(&a));
+        prop_assert!(full_form(&reduced_form(&a)) == full_form(&a));
     }
 
     // T23
     // exigence: RFC7950-7.6.1-MUST-4, RFC7950-7.7.2-MUST-1
     #[test]
     fn t23_prop_complete_ne_change_que_des_defauts(plan in plan_d()) {
-        let a = construire_d(&plan);
-        let c = forme_complete(&a);
+        let a = build_data(&plan);
+        let c = full_form(&a);
 
-        // Tout nœud de A est dans la forme complète, avec la même valeur.
-        for (chemin, v) in a.parcourir() {
-            let n = c.obtenir(&chemin);
-            prop_assert!(n.is_some(), "nœud perdu : {}", chemin);
+        // Every node of A is in the complete form, with the same value.
+        for (path, v) in a.browse() {
+            let n = c.obtain(&path);
+            prop_assert!(n.is_some(), "nœud perdu : {}", path);
             prop_assert_eq!(
-                n.and_then(|x| x.valeur().cloned()),
-                v.valeur().cloned(),
-                "valeur changée : {}", chemin
+                n.and_then(|x| x.value().cloned()),
+                v.value().cloned(),
+                "valeur changée : {}", path
             );
         }
 
-        // Tout nœud ajouté est un défaut marqué et effectif, ou un conteneur nécessaire à un défaut.
-        for (chemin, v) in c.parcourir() {
-            if a.obtenir(&chemin).is_some() {
+        // Every added node is an effective marked default, or a container needed by a default.
+        for (path, v) in c.browse() {
+            if a.obtain(&path).is_some() {
                 continue;
             }
-            match v.valeur() {
+            match v.value() {
                 Some(val) => {
-                    prop_assert!(v.est_defaut(), "ajout non marqué : {}", chemin);
+                    prop_assert!(v.is_default(), "ajout non marqué : {}", path);
                     prop_assert!(
-                        v.schema().defauts().contains(&val.canonique()),
-                        "{} n'est pas un défaut de son nœud", chemin
+                        v.schema().defaults().contains(&val.canonical_form()),
+                        "{} n'est pas un défaut de son nœud", path
                     );
                 }
                 None => {
                     prop_assert!(
-                        matches!(v.schema().genre(), GenreNoeud::Conteneur { .. }),
-                        "ajout inattendu : {}", chemin
+                        matches!(v.schema().kind(), NodeKind::Container { .. }),
+                        "ajout inattendu : {}", path
                     );
                 }
             }

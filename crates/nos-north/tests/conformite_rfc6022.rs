@@ -1,11 +1,11 @@
-//! Tests de conformité verrouillés (WP422T) : RFC 6022 (surveillance NETCONF, `ietf-netconf-monitoring`),
-//! par la porte NETCONF (`OperationsNetconf` et serveur SSH).
+//! Locked conformance tests (WP422T): RFC 6022 (NETCONF monitoring, `ietf-netconf-monitoring`),
+//! through the NETCONF listener (`OperationsNetconf` and SSH server).
 //!
-//! Banc en mémoire : `Coeur` de test, registre de sessions réel du contexte (`RegistreSessions`), client
-//! SSH de `nos-testkit` pour la liste des capacités échangées à l'ouverture. Modèles YANG d'exemple
-//! écrits par le projet.
+//! In-memory bench: `Core` test, real session registry of the context (`SessionRegistry`), SSH
+//! client of `nos-testkit` for the list of capabilities exchanged at opening. Sample YANG models
+//! written by the project.
 
-// exigence-na: RFC6022-5-MUST-1 verrous partiels (`partial-lock`) non annoncés en J4 : la liste des verrous partiels n'existe pas
+// exigence-na: RFC6022-5-MUST-1 partial locks (`partial-lock`) not announced in J4: the list of partial locks does not exist
 
 #[cfg(test)]
 mod tests {
@@ -17,38 +17,38 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::time::Duration;
 
-    use nos_connect::profil::ReglagesEffectifs;
-    use nos_data::arbre::{ArbreDonnees, IdDatastore};
-    use nos_data::chemin::{CheminDonnees, Predicat};
+    use nos_connect::profile::EffectiveSettings;
+    use nos_data::tree::{DataTree, IdDatastore};
+    use nos_data::path::{DataPath, Predicate};
     use nos_data::codec_json::{
-        ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, decoder_operation_json,
+        OperationTree, JsonDecodingContext, JsonDecodingOptions, decoder_operation_json,
     };
-    use nos_data::defauts::ModeDefauts;
-    use nos_data::erreurs::ErreurDonnees;
-    use nos_data::fusion::{OperationParDefaut, Suppression, appliquer_edition};
-    use nos_data::validation::{OptionsValidationComplete, Portee, valider_complet};
-    use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-    use nos_north::netconf_serveur::operations::{OperationsNetconf, capacites_annoncees};
-    use nos_north::netconf_serveur::session::{
-        AlgorithmesSsh, CleHote, ConfigSsh, InfoSession, ServeurSsh, SousSysteme, TraitementRpc,
-        demarrer_serveur_ssh,
+    use nos_data::defaults::DefaultMode;
+    use nos_data::errors::DataError;
+    use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+    use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
+    use nos_north::errors::{NorthError, ErrorLabel, ErrorType};
+    use nos_north::netconf_server::operations::{OperationsNetconf, capabilities_announced};
+    use nos_north::netconf_server::session::{
+        SshAlgorithms, HostKey, ConfigSsh, InfoSession, SshServer, Subsystem, RpcProcessing,
+        start_ssh_server,
     };
 
     use nos_north::tls::{
-        ActionAcces, Authentificateur, CibleNord, Coeur, ConfirmeNord, ContextePortes, Datastore,
-        EtatConfirmationNord, FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord,
-        OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        AccessAction, Authenticator, NorthboundTarget, Core, ConfirmedNorthbound, ListenersContext, Datastore,
+        NorthConfirmationState, FutureCore, Identity, ListenerLimits, Method, NorthboundModification,
+        NorthCommitOptions, NorthPlan, Listener, NorthboundCommitResult, NorthboundLock, ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::{ConfigStockee, Horodatage, IdEquipement, NumeroCommit};
+    use nos_store::history_log::CommitSummary;
+    use nos_store::engine::{ConfigStored, Timestamp, DeviceId, CommitNumber};
     use nos_testkit::client_netconf::{
-        ClientNetconf, ParametresConnexion, PolitiqueCleHote, Secret, SessionNetconf,
+        ClientNetconf, ConnectionParameters, HostKeyPolicy, Secret, SessionNetconf,
     };
     use nos_testkit::sim_netconf::VersionBase;
-    use nos_txn::erreurs::ErreurTxn;
-    use nos_txn::plan::{CibleModification, EmpreintePlan, Plan, calculer_plan};
-    use nos_txn::suivi::IdTransaction;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_txn::errors::TxnError;
+    use nos_txn::plan::{ModificationTarget, PlanFingerprint, Plan, compute_plan};
+    use nos_txn::tracked::IdTransaction;
+    use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
     use russh::keys::PrivateKey;
     use russh::keys::ssh_key::LineEnding;
     use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -58,14 +58,14 @@ mod tests {
     const NS_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
     const NS_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
 
-    const MOT_DE_PASSE: &str = "mdp-test-wp422t";
+    const PASSWORD: &str = "mdp-test-wp422t";
 
-    // ------------------------------------------------------------------ modèles YANG d'exemple (écrits par le projet)
+    // ------------------------------------------------------------------ sample YANG models (written by the project)
 
-    /// Module du « serveur » : container, leaf à `default` et à plage, leaf-list et list `ordered-by user`,
-    /// clé composée, `identityref`, `union`, `anyxml`, `must` avec `error-app-tag`, nœuds `config false`,
-    /// RPC avec et sans entrée ou sortie.
-    const EX_YANG: &str = r#"module ex {
+    /// Server module: container, leaf with `default` and range, leaf-list and list `ordered-by user`,
+    /// composite key, `identityref`, `union`, `anyxml`, `must` with `error-app-tag`, nodes `config false`,
+    /// RPC with and without input or output.
+    const EXAMPLE_YANG: &str = r#"module ex {
   yang-version 1.1;
   namespace "urn:nos:ex422";
   prefix ex;
@@ -157,9 +157,9 @@ mod tests {
 }
 "#;
 
-    /// Deuxième module : `augment` (préfixe de module au changement de module) et identité d'un autre
+    /// Second module: `augment` (module prefix at module change) and identity from another
     /// module (RFC 7951 §6.8).
-    const EX_AUG_YANG: &str = r#"module ex-aug {
+    const EXAMPLE_AUG_YANG: &str = r#"module ex-aug {
   yang-version 1.1;
   namespace "urn:nos:ex422-aug";
   prefix exa;
@@ -172,8 +172,8 @@ mod tests {
 }
 "#;
 
-    /// Module de déviation (RFC 8525 §4, RFC 7895 §2.2) : il ne désigne pas le module dévié lui-même.
-    const EX_DEV_YANG: &str = r#"module ex-dev {
+    /// Deviation module (RFC 8525 §4, RFC 7895 §2.2): it does not designate the deviated module itself.
+    const EXAMPLE_DEV_YANG: &str = r#"module ex-dev {
   yang-version 1.1;
   namespace "urn:nos:ex422-dev";
   prefix exd;
@@ -185,7 +185,7 @@ mod tests {
 }
 "#;
 
-    /// Mini-modèle `ncs` : les équipements sont montés sous `devices/device/config`.
+    /// Mini model `ncs`: devices are mounted under `devices/device/config`.
     const NCS_YANG: &str = r#"module ncs {
   yang-version 1.1;
   namespace "urn:nos:ncs422";
@@ -201,8 +201,8 @@ mod tests {
 }
 "#;
 
-    /// Schéma d'un équipement.
-    const EQ_YANG: &str = r#"module eq {
+    /// Schema of a device.
+    const DEVICE_YANG: &str = r#"module eq {
   yang-version 1.1;
   namespace "urn:nos:eq422";
   prefix eq;
@@ -221,27 +221,27 @@ mod tests {
 "#;
 
     struct Schemas {
-        serveur: Arc<ContexteYang>,
-        equipement: Arc<ContexteYang>,
+        server: Arc<YangContext>,
+        device: Arc<YangContext>,
     }
 
-    fn compiler_serveur(supplement: Option<&str>) -> Arc<ContexteYang> {
-        let mut c = ConstructeurContexte::nouveau()
-            .ajouter_module_texte(EX_YANG, FormatSource::Yang)
-            .and_then(|c| c.ajouter_module_texte(EX_AUG_YANG, FormatSource::Yang))
-            .and_then(|c| c.ajouter_module_texte(EX_DEV_YANG, FormatSource::Yang))
-            .and_then(|c| c.ajouter_module_texte(NCS_YANG, FormatSource::Yang))
+    fn compile_server(supplement: Option<&str>) -> Arc<YangContext> {
+        let mut c = ContextBuilder::new()
+            .add_module_text(EXAMPLE_YANG, FormatSource::Yang)
+            .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
+            .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
+            .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
             .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
-        if let Some(texte) = supplement {
+        if let Some(text) = supplement {
             c = c
-                .ajouter_module_texte(texte, FormatSource::Yang)
+                .add_module_text(text, FormatSource::Yang)
                 .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
-            if texte.contains("feature extra-fn") {
-                c = c.activer_fonctionnalites("ex-extra", &["extra-fn"]);
+            if text.contains("feature extra-fn") {
+                c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
-            c.compiler()
+            c.compile()
                 .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
@@ -249,576 +249,576 @@ mod tests {
     fn schemas() -> &'static Schemas {
         static SCHEMAS: OnceLock<Schemas> = OnceLock::new();
         SCHEMAS.get_or_init(|| {
-            let equipement = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(EQ_YANG, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            let device = ContextBuilder::new()
+                .add_module_text(DEVICE_YANG, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
-                serveur: compiler_serveur(None),
-                equipement: Arc::new(equipement),
+                server: compile_server(None),
+                device: Arc::new(device),
             }
         })
     }
 
-    // ------------------------------------------------------------------ aides : arbres de données
+    // ------------------------------------------------------------------ helpers: data trees
 
-    fn ch(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).unwrap_or_else(|e| panic!("chemin « {texte} » : {e:?}"))
+    fn cur_path(text: &str) -> DataPath {
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
-    fn poser(arbre: &mut ArbreDonnees, chemin: &str, valeur: &str) {
-        arbre
-            .definir_texte(&ch(chemin), valeur)
-            .unwrap_or_else(|e| panic!("poser {chemin} = {valeur} : {e:?}"));
+    fn set(tree: &mut DataTree, path: &str, value: &str) {
+        tree
+            .define_text(&cur_path(path), value)
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
-    fn creer_noeud(arbre: &mut ArbreDonnees, chemin: &str) {
-        arbre
-            .creer(&ch(chemin))
-            .unwrap_or_else(|e| panic!("créer {chemin} : {e:?}"));
+    fn create_node(tree: &mut DataTree, path: &str) {
+        tree
+            .create(&cur_path(path))
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
-    /// Contenu initial de `running` du serveur.
-    fn peupler_serveur(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/nom", "coeur");
-        creer_noeud(a, "/ex:top/tags[.='rouge']");
-        creer_noeud(a, "/ex:top/tags[.='vert']");
-        poser(a, "/ex:top/a", "1");
-        poser(a, "/ex:top/b", "2");
-        poser(a, "/ex:top/item[name='eth0']/mtu", "1500");
-        poser(a, "/ex:top/item[name='eth0']/desc", "uplink");
-        poser(a, "/ex:top/item[name='eth1']/mtu", "9000");
-        poser(a, "/ex:top/item[name='eth1']/desc", "peer");
-        poser(a, "/ex:top/item[name='eth2']/mtu", "1500");
-        poser(a, "/ex:top/item[name='eth2']/desc", "autre");
-        poser(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
-        poser(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
-        poser(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
-        poser(a, "/ex:top/paire[k1='b'][k2='a']/val", "ba");
-        poser(a, "/ex:top/ordre[id='x']/val", "vx");
-        poser(a, "/ex:top/ordre[id='y']/val", "vy");
-        poser(a, "/ex:top/simple[id='a']/valeur", "va");
-        poser(a, "/ex:top/simple[id='a']/note", "na");
-        poser(a, "/ex:top/simple[id='b']/valeur", "vb");
-        poser(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
-        poser(a, "/ex:top/simple[id='a/b']/valeur", "barre");
-        poser(a, "/ex:top/simple[id='x%41']/valeur", "pct");
-        poser(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
-        creer_noeud(a, "/ex:top/tags[.='a/b']");
-        creer_noeud(a, "/ncs:devices/device[name='sim1']");
-        creer_noeud(a, "/ncs:devices/device[name='sim2']");
+    /// Initial content of `running` on the server.
+    fn populate_server(a: &mut DataTree) {
+        set(a, "/ex:top/nom", "coeur");
+        create_node(a, "/ex:top/tags[.='rouge']");
+        create_node(a, "/ex:top/tags[.='vert']");
+        set(a, "/ex:top/a", "1");
+        set(a, "/ex:top/b", "2");
+        set(a, "/ex:top/item[name='eth0']/mtu", "1500");
+        set(a, "/ex:top/item[name='eth0']/desc", "uplink");
+        set(a, "/ex:top/item[name='eth1']/mtu", "9000");
+        set(a, "/ex:top/item[name='eth1']/desc", "peer");
+        set(a, "/ex:top/item[name='eth2']/mtu", "1500");
+        set(a, "/ex:top/item[name='eth2']/desc", "autre");
+        set(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
+        set(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
+        set(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
+        set(a, "/ex:top/paire[k1='b'][k2='a']/val", "ba");
+        set(a, "/ex:top/ordre[id='x']/val", "vx");
+        set(a, "/ex:top/ordre[id='y']/val", "vy");
+        set(a, "/ex:top/simple[id='a']/valeur", "va");
+        set(a, "/ex:top/simple[id='a']/note", "na");
+        set(a, "/ex:top/simple[id='b']/valeur", "vb");
+        set(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
+        set(a, "/ex:top/simple[id='a/b']/valeur", "barre");
+        set(a, "/ex:top/simple[id='x%41']/valeur", "pct");
+        set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
+        create_node(a, "/ex:top/tags[.='a/b']");
+        create_node(a, "/ncs:devices/device[name='sim1']");
+        create_node(a, "/ncs:devices/device[name='sim2']");
     }
 
-    fn peupler_etat(a: &mut ArbreDonnees) {
-        poser(a, "/ex:top/etat/compteur", "42");
-        poser(a, "/ex:top/etat/mode", "auto");
+    fn populate_state(a: &mut DataTree) {
+        set(a, "/ex:top/etat/compteur", "42");
+        set(a, "/ex:top/etat/mode", "auto");
     }
 
-    fn peupler_equipement(a: &mut ArbreDonnees) {
-        poser(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
+    fn populate_device(a: &mut DataTree) {
+        set(a, "/eq:interfaces/interface[name='eth0']/mtu", "1500");
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
-    type Res<T> = Result<T, ErreurNord>;
+    type Res<T> = Result<T, NorthError>;
 
     fn usage<T>(message: &str) -> Res<T> {
-        Err(ErreurNord::Usage {
+        Err(NorthError::Usage {
             message: message.to_owned(),
         })
     }
 
-    fn id_equipement(nom: &str) -> IdEquipement {
-        IdEquipement::nouveau(nom).unwrap_or_else(|e| panic!("équipement {nom} : {e:?}"))
+    fn device_id(name: &str) -> DeviceId {
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
-    fn reglages_test() -> ReglagesEffectifs {
-        ReglagesEffectifs {
-            cible: IdDatastore::Running,
-            verrouiller: false,
-            valider: false,
-            suppression: Suppression::Delete,
-            operation_par_defaut: OperationParDefaut::Fusion,
-            mode_defauts: ModeDefauts::Explicite,
-            filtres_lecture: Vec::new(),
+    fn test_settings() -> EffectiveSettings {
+        EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: Vec::new(),
         }
     }
 
     fn protocole(
-        type_erreur: TypeErreur,
-        etiquette: EtiquetteErreur,
+        error_type: ErrorType,
+        label: ErrorLabel,
         message: &str,
         app_tag: Option<&str>,
         info: Vec<(String, String)>,
-    ) -> ErreurNord {
-        ErreurNord::Protocole {
-            type_erreur,
-            etiquette,
-            chemin: None,
+    ) -> NorthError {
+        NorthError::Protocol {
+            error_type,
+            label,
+            path: None,
             message: message.to_owned(),
             app_tag: app_tag.map(str::to_owned),
             info,
         }
     }
 
-    fn en_cours_par(session: u32) -> Vec<(String, String)> {
+    fn in_progress_by(session: u32) -> Vec<(String, String)> {
         vec![("session-id".to_owned(), session.to_string())]
     }
 
-    /// La configuration d'un datastore : arbre du serveur et copie de chaque équipement.
+    /// Datastore configuration: server tree and copy of each device.
     #[derive(Clone)]
-    struct Jeu {
-        serveur: ArbreDonnees,
-        equipements: BTreeMap<IdEquipement, ArbreDonnees>,
+    struct Set {
+        server: DataTree,
+        devices: BTreeMap<DeviceId, DataTree>,
     }
 
-    /// Un commit confirmé en attente.
+    /// A pending confirmed commit.
     struct Confirmation {
         persist: Option<String>,
-        echeance: u64,
+        deadline: u64,
         session: Option<u32>,
-        utilisateur: String,
-        avant: Jeu,
+        user: String,
+        prior: Set,
     }
 
-    /// Un plan préparé par la porte (ce que `appliquer_plan` doit retrouver).
+    /// A plan prepared by the listener (what `apply_plan` must find again).
     struct Prepare {
-        empreinte: EmpreintePlan,
-        voulue: Jeu,
-        depuis_candidate: bool,
+        fingerprint: PlanFingerprint,
+        desired: Set,
+        from_candidate: bool,
     }
 
-    /// Un commit appliqué (ce que `appliquer_plan` a reçu).
+    /// An applied commit (what `apply_plan` received).
     #[derive(Clone)]
-    struct Applique {
+    struct Applied {
         message: String,
-        equipements: Vec<IdEquipement>,
-        charge: Vec<u8>,
-        confirme: Option<ConfirmeNord>,
-        empreinte: EmpreintePlan,
+        devices: Vec<DeviceId>,
+        load: Vec<u8>,
+        confirmed: Option<ConfirmedNorthbound>,
+        fingerprint: PlanFingerprint,
         transaction: IdTransaction,
     }
 
-    impl std::fmt::Debug for Applique {
+    impl std::fmt::Debug for Applied {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Applique")
                 .field("message", &self.message)
-                .field("equipements", &self.equipements)
-                .field("charge", &self.charge.len())
-                .field("confirme", &self.confirme)
-                .field("empreinte", &self.empreinte)
+                .field("equipements", &self.devices)
+                .field("charge", &self.load.len())
+                .field("confirme", &self.confirmed)
+                .field("empreinte", &self.fingerprint)
                 .field("transaction", &self.transaction)
                 .finish()
         }
     }
 
-    struct EtatCoeur {
-        running: Jeu,
-        candidate: Jeu,
+    struct CoreState {
+        running: Set,
+        candidate: Set,
         version_running: u64,
         base_candidate: u64,
-        /// Session qui a modifié `candidate` depuis la dernière synchronisation.
-        candidate_modifie_par: Option<u32>,
-        etat: ArbreDonnees,
-        verrous: BTreeMap<&'static str, VerrouNord>,
+        /// Session that modified `candidate` since the last sync.
+        candidate_modified_by: Option<u32>,
+        state: DataTree,
+        locks: BTreeMap<&'static str, NorthboundLock>,
         confirmation: Option<Confirmation>,
-        maintenant: u64,
-        refuses: BTreeSet<IdEquipement>,
-        transaction_en_cours: bool,
-        dernier: Option<Prepare>,
-        appels: Vec<String>,
-        appliques: Vec<Applique>,
-        retours: usize,
-        historique: Vec<ResumeCommit>,
+        now: u64,
+        refused_items: BTreeSet<DeviceId>,
+        transaction_in_progress: bool,
+        last: Option<Prepare>,
+        calls: Vec<String>,
+        applied_list: Vec<Applied>,
+        returns: usize,
+        history_log: Vec<CommitSummary>,
     }
 
-    /// Un commit de plus dans l'historique (numéro = version de `running`).
-    fn noter_commit(etat: &mut EtatCoeur, auteur: &str, message: &str) {
-        let numero = etat.version_running;
-        etat.historique.push(ResumeCommit {
-            numero: NumeroCommit(numero),
-            auteur: auteur.to_owned(),
-            horodatage: Horodatage(1_800_000_000_000 + numero * 3_600_000),
+    /// One more commit in the history (number = version of `running`).
+    fn note_commit(state: &mut CoreState, author: &str, message: &str) {
+        let number_value = state.version_running;
+        state.history_log.push(CommitSummary {
+            number_value: CommitNumber(number_value),
+            author: author.to_owned(),
+            timestamp: Timestamp(1_800_000_000_000 + number_value * 3_600_000),
             message: message.to_owned(),
-            equipements: Vec::new(),
+            devices: Vec::new(),
         });
     }
 
-    struct CoeurTest {
-        schema_serveur: Mutex<Arc<ContexteYang>>,
-        etat: Mutex<EtatCoeur>,
+    struct TestCore {
+        schema_server: Mutex<Arc<YangContext>>,
+        state: Mutex<CoreState>,
     }
 
-    /// Extrait du `chemin` de `arbre` (ancêtres compris). `None` : le nœud n'existe pas.
-    fn extraire_chemin(arbre: &ArbreDonnees, chemin: &CheminDonnees) -> Option<ArbreDonnees> {
-        if chemin.est_racine() {
-            return Some(arbre.clone());
+    /// Extract of the `path` of `tree` (ancestors included). `None`: the node does not exist.
+    fn extract_path(tree: &DataTree, path: &DataPath) -> Option<DataTree> {
+        if path.is_root() {
+            return Some(tree.clone());
         }
-        let direct = arbre.extraire(std::slice::from_ref(chemin));
-        if !direct.est_vide() {
+        let direct = tree.extract(std::slice::from_ref(path));
+        if !direct.is_empty() {
             return Some(direct);
         }
-        let dernier = chemin.derniere_etape()?;
-        if dernier.predicat != Predicat::Aucun {
+        let last = path.last_step()?;
+        if last.predicate != Predicate::NoneValue {
             return None;
         }
-        let parent = chemin.parent()?;
-        let extrait = if parent.est_racine() {
-            arbre.clone()
+        let parent = path.parent()?;
+        let extracted = if parent.is_root() {
+            tree.clone()
         } else {
-            arbre.extraire(std::slice::from_ref(&parent))
+            tree.extract(std::slice::from_ref(&parent))
         };
-        let a_des_entrees = if parent.est_racine() {
-            extrait.racines().iter().any(|v| v.nom() == dernier.nom)
+        let has_entries = if parent.is_root() {
+            extracted.roots().iter().any(|v| v.name() == last.name)
         } else {
-            extrait
-                .obtenir(&parent)
-                .is_some_and(|v| v.enfants().iter().any(|e| e.nom() == dernier.nom))
+            extracted
+                .obtain(&parent)
+                .is_some_and(|v| v.children().iter().any(|e| e.name() == last.name))
         };
-        a_des_entrees.then_some(extrait)
+        has_entries.then_some(extracted)
     }
 
-    /// Validation complète (`must`, plages) ; `Tout` parce que `forme_complete` ajoute les défauts
-    /// `config false` de l'arbre.
+    /// Full validation (`must`, ranges); `All` because `full_form` adds the defaults
+    /// `config false` of the tree.
     fn options_validation() -> OptionsValidationComplete {
         OptionsValidationComplete {
-            portee: Portee::Tout,
+            scope: Scope::All,
             ..OptionsValidationComplete::default()
         }
     }
 
-    fn valider_arbre(arbre: &ArbreDonnees) -> Res<()> {
-        valider_complet(arbre, &options_validation())
-            .map_err(|r| ErreurNord::Donnees(Box::new(ErreurDonnees::Validation(r))))
+    fn validate_tree(tree: &DataTree) -> Res<()> {
+        validate_complete(tree, &options_validation())
+            .map_err(|r| NorthError::Data(Box::new(DataError::Validation(r))))
     }
 
-    fn valider_jeu(jeu: &Jeu) -> Res<()> {
-        valider_arbre(&jeu.serveur)?;
-        for arbre in jeu.equipements.values() {
-            valider_arbre(arbre)?;
+    fn validate_set(set: &Set) -> Res<()> {
+        validate_tree(&set.server)?;
+        for tree in set.devices.values() {
+            validate_tree(tree)?;
         }
         Ok(())
     }
 
-    /// Applique des modifications à un jeu (sans valider).
-    fn appliquer_modifications(jeu: &mut Jeu, modifications: Vec<ModificationNord>) -> Res<()> {
+    /// Applies changes to a set (without validating).
+    fn apply_modifications(set: &mut Set, modifications: Vec<NorthboundModification>) -> Res<()> {
         for m in modifications {
-            let arbre = match &m.equipement {
-                None => &mut jeu.serveur,
-                Some(id) => match jeu.equipements.get_mut(id) {
+            let tree = match &m.device {
+                None => &mut set.server,
+                Some(id) => match set.devices.get_mut(id) {
                     Some(a) => a,
                     None => {
-                        return Err(ErreurNord::Transaction(Box::new(
-                            ErreurTxn::EquipementInconnu {
-                                equipement: id.clone(),
+                        return Err(NorthError::Transaction(Box::new(
+                            TxnError::UnknownDevice {
+                                device: id.clone(),
                             },
                         )));
                     }
                 },
             };
-            match m.cible {
-                CibleModification::Voulue(voulue) => *arbre = voulue,
-                CibleModification::Edition(edition) => {
-                    appliquer_edition(arbre, &edition, OperationParDefaut::Fusion)
-                        .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
+            match m.target {
+                ModificationTarget::Wanted(desired) => *tree = desired,
+                ModificationTarget::Edition(edition) => {
+                    apply_edition(tree, &edition, DefaultOperation::Merge)
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
                 }
             }
         }
         Ok(())
     }
 
-    fn calculer(
-        id: &IdEquipement,
-        base: &ArbreDonnees,
-        voulue: &ArbreDonnees,
+    fn compute(
+        id: &DeviceId,
+        base: &DataTree,
+        desired: &DataTree,
         version: u64,
     ) -> Res<Plan> {
-        let stockee = ConfigStockee {
-            empreinte_schema: base.empreinte_schema(),
-            arbre: base.clone(),
-            version: NumeroCommit(version),
+        let stored = ConfigStored {
+            fingerprint_schema: base.fingerprint_schema(),
+            tree: base.clone(),
+            version: CommitNumber(version),
         };
-        calculer_plan(id, &stockee, voulue, &reglages_test())
-            .map_err(|e| ErreurNord::Transaction(Box::new(e)))
+        compute_plan(id, &stored, desired, &test_settings())
+            .map_err(|e| NorthError::Transaction(Box::new(e)))
     }
 
-    /// Les écritures sont refusées si une **autre** session tient le verrou de `running` (et de
-    /// `candidate` si `candidate_aussi`).
-    fn verifier_ecriture(etat: &EtatCoeur, identite: &Identite, candidate_aussi: bool) -> Res<()> {
-        let mut noms = vec!["running"];
-        if candidate_aussi {
-            noms.push("candidate");
+    /// Writes are refused if **another** session holds the lock on `running` (and of
+    /// `candidate` if `candidate_also`).
+    fn verify_write(state: &CoreState, identity: &Identity, candidate_also: bool) -> Res<()> {
+        let mut names = vec!["running"];
+        if candidate_also {
+            names.push("candidate");
         }
-        for nom in noms {
-            if let Some(v) = etat.verrous.get(nom)
-                && identite.session != Some(v.session)
+        for name in names {
+            if let Some(v) = state.locks.get(name)
+                && identity.session != Some(v.session)
             {
                 return Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "le datastore est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ));
             }
         }
         Ok(())
     }
 
-    fn retour_arriere(etat: &mut EtatCoeur) {
-        if let Some(c) = etat.confirmation.take() {
-            etat.running = c.avant;
-            etat.version_running += 1;
-            noter_commit(etat, "systeme", "retour arrière");
-            etat.retours += 1;
-            if etat.candidate_modifie_par.is_none() {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
+    fn rollback(state: &mut CoreState) {
+        if let Some(c) = state.confirmation.take() {
+            state.running = c.prior;
+            state.version_running += 1;
+            note_commit(state, "systeme", "retour arrière");
+            state.returns += 1;
+            if state.candidate_modified_by.is_none() {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
             }
         }
     }
 
-    impl CoeurTest {
-        fn nouveau() -> CoeurTest {
+    impl TestCore {
+        fn new() -> TestCore {
             let s = schemas();
-            let mut serveur = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_serveur(&mut serveur);
-            let mut equipements = BTreeMap::new();
-            for nom in ["sim1", "sim2"] {
-                let mut copie = ArbreDonnees::nouveau(Arc::clone(&s.equipement));
-                peupler_equipement(&mut copie);
-                equipements.insert(id_equipement(nom), copie);
+            let mut server = DataTree::new(Arc::clone(&s.server));
+            populate_server(&mut server);
+            let mut devices = BTreeMap::new();
+            for name in ["sim1", "sim2"] {
+                let mut copy = DataTree::new(Arc::clone(&s.device));
+                populate_device(&mut copy);
+                devices.insert(device_id(name), copy);
             }
-            let jeu = Jeu {
-                serveur,
-                equipements,
+            let set = Set {
+                server,
+                devices,
             };
-            let mut etat_donnees = ArbreDonnees::nouveau(Arc::clone(&s.serveur));
-            peupler_etat(&mut etat_donnees);
-            let coeur = CoeurTest {
-                schema_serveur: Mutex::new(Arc::clone(&s.serveur)),
-                etat: Mutex::new(EtatCoeur {
-                    running: jeu.clone(),
-                    candidate: jeu,
+            let mut data_state = DataTree::new(Arc::clone(&s.server));
+            populate_state(&mut data_state);
+            let core = TestCore {
+                schema_server: Mutex::new(Arc::clone(&s.server)),
+                state: Mutex::new(CoreState {
+                    running: set.clone(),
+                    candidate: set,
                     version_running: 1,
                     base_candidate: 1,
-                    candidate_modifie_par: None,
-                    etat: etat_donnees,
-                    verrous: BTreeMap::new(),
+                    candidate_modified_by: None,
+                    state: data_state,
+                    locks: BTreeMap::new(),
                     confirmation: None,
-                    maintenant: 0,
-                    refuses: BTreeSet::new(),
-                    transaction_en_cours: false,
-                    dernier: None,
-                    appels: Vec::new(),
-                    appliques: Vec::new(),
-                    retours: 0,
-                    historique: Vec::new(),
+                    now: 0,
+                    refused_items: BTreeSet::new(),
+                    transaction_in_progress: false,
+                    last: None,
+                    calls: Vec::new(),
+                    applied_list: Vec::new(),
+                    returns: 0,
+                    history_log: Vec::new(),
                 }),
             };
-            noter_commit(
-                &mut coeur.verrouiller(),
+            note_commit(
+                &mut core.acquire_lock(),
                 "systeme",
                 "configuration initiale",
             );
-            coeur
+            core
         }
 
-        fn verrouiller(&self) -> MutexGuard<'_, EtatCoeur> {
-            self.etat.lock().unwrap_or_else(|e| e.into_inner())
+        fn acquire_lock(&self) -> MutexGuard<'_, CoreState> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        // ---- ce que les tests inspectent ou provoquent, hors du trait
+        // ---- what the tests inspect or trigger, outside the trait
 
-        fn verrou(&self, datastore: Datastore) -> Option<VerrouNord> {
-            self.verrouiller().verrous.get(datastore.nom()).cloned()
+        fn lock(&self, datastore: Datastore) -> Option<NorthboundLock> {
+            self.acquire_lock().locks.get(datastore.name()).cloned()
         }
 
-        // ---- écriture
+        // ---- write
 
-        fn preparer_jeu(
-            etat: &mut EtatCoeur,
-            voulue: Jeu,
-            depuis_candidate: bool,
-        ) -> Res<PlanNord> {
-            valider_jeu(&voulue)?;
-            let version = etat.version_running;
-            let mut plans: Vec<(Option<IdEquipement>, Plan)> = Vec::new();
+        fn prepare_set(
+            state: &mut CoreState,
+            desired: Set,
+            from_candidate: bool,
+        ) -> Res<NorthPlan> {
+            validate_set(&desired)?;
+            let version = state.version_running;
+            let mut plans: Vec<(Option<DeviceId>, Plan)> = Vec::new();
             plans.push((
                 None,
-                calculer(
-                    &id_equipement("serveur"),
-                    &etat.running.serveur,
-                    &voulue.serveur,
+                compute(
+                    &device_id("serveur"),
+                    &state.running.server,
+                    &desired.server,
                     version,
                 )?,
             ));
-            for (id, arbre) in &voulue.equipements {
-                let Some(base) = etat.running.equipements.get(id) else {
-                    return Err(ErreurNord::Transaction(Box::new(
-                        ErreurTxn::EquipementInconnu {
-                            equipement: id.clone(),
+            for (id, tree) in &desired.devices {
+                let Some(base) = state.running.devices.get(id) else {
+                    return Err(NorthError::Transaction(Box::new(
+                        TxnError::UnknownDevice {
+                            device: id.clone(),
                         },
                     )));
                 };
-                plans.push((Some(id.clone()), calculer(id, base, arbre, version)?));
+                plans.push((Some(id.clone()), compute(id, base, tree, version)?));
             }
-            let vide = plans.iter().all(|(_, p)| p.est_vide());
-            let equipements: Vec<IdEquipement> = plans
+            let empty = plans.iter().all(|(_, p)| p.is_empty());
+            let devices: Vec<DeviceId> = plans
                 .iter()
-                .filter(|(id, p)| id.is_some() && !p.est_vide())
+                .filter(|(id, p)| id.is_some() && !p.is_empty())
                 .filter_map(|(id, _)| id.clone())
                 .collect();
-            let choisi = plans.iter().position(|(_, p)| !p.est_vide()).unwrap_or(0);
-            let (_, plan) = plans.swap_remove(choisi);
-            let empreinte = plan.empreinte;
-            etat.dernier = Some(Prepare {
-                empreinte,
-                voulue,
-                depuis_candidate,
+            let chosen = plans.iter().position(|(_, p)| !p.is_empty()).unwrap_or(0);
+            let (_, plan) = plans.swap_remove(chosen);
+            let fingerprint = plan.fingerprint;
+            state.last = Some(Prepare {
+                fingerprint,
+                desired,
+                from_candidate,
             });
-            Ok(PlanNord {
+            Ok(NorthPlan {
                 plan,
-                empreinte,
-                equipements,
-                vide,
+                fingerprint,
+                devices,
+                empty,
             })
         }
 
-        fn preparer(
+        fn prepare(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> Res<PlanNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("preparer_plan".to_owned());
-            verifier_ecriture(&etat, identite, false)?;
-            let mut voulue = etat.running.clone();
-            appliquer_modifications(&mut voulue, modifications)?;
-            Self::preparer_jeu(&mut etat, voulue, false)
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> Res<NorthPlan> {
+            let mut state = self.acquire_lock();
+            state.calls.push("prepare_plan".to_owned());
+            verify_write(&state, identity, false)?;
+            let mut desired = state.running.clone();
+            apply_modifications(&mut desired, modifications)?;
+            Self::prepare_set(&mut state, desired, false)
         }
 
-        fn preparer_candidate(&self, identite: &Identite) -> Res<PlanNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("preparer_plan_candidate".to_owned());
-            verifier_ecriture(&etat, identite, true)?;
-            if etat.base_candidate != etat.version_running {
+        fn prepare_candidate_state(&self, identity: &Identity) -> Res<NorthPlan> {
+            let mut state = self.acquire_lock();
+            state.calls.push("preparer_plan_candidate".to_owned());
+            verify_write(&state, identity, true)?;
+            if state.base_candidate != state.version_running {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
             }
-            let voulue = etat.candidate.clone();
-            Self::preparer_jeu(&mut etat, voulue, true)
+            let desired = state.candidate.clone();
+            Self::prepare_set(&mut state, desired, true)
         }
 
-        fn appliquer(
+        fn apply(
             &self,
-            identite: &Identite,
-            plan: &PlanNord,
-            options: &OptionsCommitNord,
-        ) -> Res<ResultatCommitNord> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("appliquer_plan".to_owned());
-            let Some(prepare) = etat.dernier.take() else {
+            identity: &Identity,
+            plan: &NorthPlan,
+            options: &NorthCommitOptions,
+        ) -> Res<NorthboundCommitResult> {
+            let mut state = self.acquire_lock();
+            state.calls.push("apply_plan".to_owned());
+            let Some(prepare) = state.last.take() else {
                 return usage("appliquer_plan sans preparer_plan");
             };
-            verifier_ecriture(&etat, identite, prepare.depuis_candidate)?;
-            if prepare.empreinte != plan.empreinte {
+            verify_write(&state, identity, prepare.from_candidate)?;
+            if prepare.fingerprint != plan.fingerprint {
                 return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
-            if options.sans_effet {
-                return Ok(ResultatCommitNord {
+            if options.without_effect {
+                return Ok(NorthboundCommitResult {
                     transaction: plan.plan.id,
                     version: None,
-                    plan_texte: Some(plan.plan.afficher()),
+                    plan_text: Some(plan.plan.display()),
                 });
             }
-            if plan.vide {
-                return Ok(ResultatCommitNord {
+            if plan.empty {
+                return Ok(NorthboundCommitResult {
                     transaction: plan.plan.id,
                     version: None,
-                    plan_texte: None,
+                    plan_text: None,
                 });
             }
-            if let Some(refuse) = plan
-                .equipements
+            if let Some(refused) = plan
+                .devices
                 .iter()
-                .find(|id| etat.refuses.contains(*id))
+                .find(|id| state.refused_items.contains(*id))
             {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
-                    &format!("l'équipement {refuse} a refusé la modification"),
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
             }
-            let avant = etat
+            let prior = state
                 .confirmation
                 .as_ref()
-                .map_or_else(|| etat.running.clone(), |c| c.avant.clone());
-            etat.running = prepare.voulue;
-            etat.version_running += 1;
-            noter_commit(&mut etat, &identite.nom, &options.message);
-            if prepare.depuis_candidate {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
-                etat.candidate_modifie_par = None;
-            } else if etat.candidate_modifie_par.is_none() {
-                etat.candidate = etat.running.clone();
-                etat.base_candidate = etat.version_running;
+                .map_or_else(|| state.running.clone(), |c| c.prior.clone());
+            state.running = prepare.desired;
+            state.version_running += 1;
+            note_commit(&mut state, &identity.name, &options.message);
+            if prepare.from_candidate {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
+                state.candidate_modified_by = None;
+            } else if state.candidate_modified_by.is_none() {
+                state.candidate = state.running.clone();
+                state.base_candidate = state.version_running;
             }
-            if let Some(confirme) = &options.confirme {
-                etat.confirmation = Some(Confirmation {
-                    persist: confirme.persist.clone(),
-                    echeance: etat.maintenant + confirme.delai.as_secs(),
-                    session: identite.session,
-                    utilisateur: identite.nom.clone(),
-                    avant,
+            if let Some(confirmed) = &options.confirmed {
+                state.confirmation = Some(Confirmation {
+                    persist: confirmed.persist.clone(),
+                    deadline: state.now + confirmed.timeout.as_secs(),
+                    session: identity.session,
+                    user: identity.name.clone(),
+                    prior,
                 });
             }
-            etat.appliques.push(Applique {
+            state.applied_list.push(Applied {
                 message: options.message.clone(),
-                equipements: plan.equipements.clone(),
-                charge: plan.plan.charge.clone(),
-                confirme: options.confirme.clone(),
-                empreinte: plan.empreinte,
+                devices: plan.devices.clone(),
+                load: plan.plan.load.clone(),
+                confirmed: options.confirmed.clone(),
+                fingerprint: plan.fingerprint,
                 transaction: plan.plan.id,
             });
-            let numero = NumeroCommit(etat.version_running);
-            Ok(ResultatCommitNord {
+            let number_value = CommitNumber(state.version_running);
+            Ok(NorthboundCommitResult {
                 transaction: plan.plan.id,
-                version: Some(numero),
-                plan_texte: None,
+                version: Some(number_value),
+                plan_text: None,
             })
         }
 
-        fn confirmer_ou_annuler(
+        fn confirm_or_cancel(
             &self,
-            identite: &Identite,
+            identity: &Identity,
             persist_id: Option<&str>,
-            annuler: bool,
+            cancel: bool,
         ) -> Res<()> {
-            let mut etat = self.verrouiller();
-            let Some(confirmation) = etat.confirmation.as_ref() else {
+            let mut state = self.acquire_lock();
+            let Some(confirmation) = state.confirmation.as_ref() else {
                 return Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
             };
             match (&confirmation.persist, persist_id) {
-                (Some(attendu), Some(recu)) if attendu == recu => {}
+                (Some(expected), Some(received)) if expected == received => {}
                 (Some(_), _) => {
                     return Err(protocole(
-                        TypeErreur::Protocol,
-                        EtiquetteErreur::InvalidValue,
+                        ErrorType::Protocol,
+                        ErrorLabel::InvalidValue,
                         "persist-id incorrect",
                         None,
                         Vec::new(),
@@ -826,18 +826,18 @@ mod tests {
                 }
                 (None, Some(_)) => {
                     return Err(protocole(
-                        TypeErreur::Protocol,
-                        EtiquetteErreur::InvalidValue,
+                        ErrorType::Protocol,
+                        ErrorLabel::InvalidValue,
                         "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
                 }
                 (None, None) => {
-                    if confirmation.session != identite.session {
+                    if confirmation.session != identity.session {
                         return Err(protocole(
-                            TypeErreur::Application,
-                            EtiquetteErreur::OperationFailed,
+                            ErrorType::Application,
+                            ErrorLabel::OperationFailed,
                             "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
@@ -845,311 +845,311 @@ mod tests {
                     }
                 }
             }
-            if annuler {
-                retour_arriere(&mut etat);
+            if cancel {
+                rollback(&mut state);
             } else {
-                etat.confirmation = None;
+                state.confirmation = None;
             }
             Ok(())
         }
     }
 
-    // ------------------------------------------------------------------ le trait Coeur
+    // ------------------------------------------------------------------ the Coeur trait
 
-    impl Coeur for CoeurTest {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
+    impl Core for TestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
             Arc::clone(
                 &self
-                    .schema_serveur
+                    .schema_server
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()),
             )
         }
 
-        fn schema_equipement(&self, id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            let resultat = if self.verrouiller().running.equipements.contains_key(id) {
-                Ok(Arc::clone(&schemas().equipement))
+        fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            let outcome = if self.acquire_lock().running.devices.contains_key(id) {
+                Ok(Arc::clone(&schemas().device))
             } else {
-                Err(ErreurNord::Transaction(Box::new(
-                    ErreurTxn::EquipementInconnu {
-                        equipement: id.clone(),
+                Err(NorthError::Transaction(Box::new(
+                    TxnError::UnknownDevice {
+                        device: id.clone(),
                     },
                 )))
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
             let ids = self
-                .verrouiller()
+                .acquire_lock()
                 .running
-                .equipements
+                .devices
                 .keys()
                 .cloned()
                 .collect();
             Box::pin(ready(Ok(ids)))
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             datastore: Datastore,
-            cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let etat = self.verrouiller();
-            let jeu = match datastore {
-                Datastore::Running => &etat.running,
-                Datastore::Candidate => &etat.candidate,
+            target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let state = self.acquire_lock();
+            let set = match datastore {
+                Datastore::Running => &state.running,
+                Datastore::Candidate => &state.candidate,
             };
-            let resultat = match cible {
-                CibleNord::Serveur(chemin) => Ok(extraire_chemin(&jeu.serveur, chemin)),
-                CibleNord::Equipement { id, chemin } => match jeu.equipements.get(id) {
-                    Some(a) => Ok(extraire_chemin(a, chemin)),
-                    None => Err(ErreurNord::Transaction(Box::new(
-                        ErreurTxn::EquipementInconnu {
-                            equipement: id.clone(),
+            let outcome = match target {
+                NorthboundTarget::Server(path) => Ok(extract_path(&set.server, path)),
+                NorthboundTarget::Device { id, path } => match set.devices.get(id) {
+                    Some(a) => Ok(extract_path(a, path)),
+                    None => Err(NorthError::Transaction(Box::new(
+                        TxnError::UnknownDevice {
+                            device: id.clone(),
                         },
                     ))),
                 },
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let resultat = match cible {
-                CibleNord::Serveur(chemin) => Ok(extraire_chemin(&self.verrouiller().etat, chemin)),
-                CibleNord::Equipement { .. } => Ok(None),
+            _identity: &Identity,
+            target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let outcome = match target {
+                NorthboundTarget::Server(path) => Ok(extract_path(&self.acquire_lock().state, path)),
+                NorthboundTarget::Device { .. } => Ok(None),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(ready(self.preparer(identite, modifications)))
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            Box::pin(ready(self.prepare(identity, modifications)))
         }
 
-        fn preparer_plan_candidate(&self, identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-            Box::pin(ready(self.preparer_candidate(identite)))
+        fn prepare_candidate_plan(&self, identity: &Identity) -> FutureCore<'_, NorthPlan> {
+            Box::pin(ready(self.prepare_candidate_state(identity)))
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            identite: &Identite,
-            plan: &PlanNord,
-            options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            Box::pin(ready(self.appliquer(identite, plan, options)))
+            identity: &Identity,
+            plan: &NorthPlan,
+            options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            Box::pin(ready(self.apply(identity, plan, options)))
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            identite: &Identite,
-            modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("modifier_candidate".to_owned());
-            if let Some(v) = etat.verrous.get("candidate")
-                && identite.session != Some(v.session)
+            identity: &Identity,
+            modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("modifier_candidate".to_owned());
+            if let Some(v) = state.locks.get("candidate")
+                && identity.session != Some(v.session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "candidate est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
-            let mut copie = etat.candidate.clone();
-            let resultat = appliquer_modifications(&mut copie, modifications);
-            if resultat.is_ok() {
-                etat.candidate = copie;
-                etat.candidate_modifie_par = Some(identite.session.unwrap_or(0));
+            let mut copy = state.candidate.clone();
+            let outcome = apply_modifications(&mut copy, modifications);
+            if outcome.is_ok() {
+                state.candidate = copy;
+                state.candidate_modified_by = Some(identity.session.unwrap_or(0));
             }
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn valider(&self, _identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push(format!("valider {}", datastore.nom()));
-            let resultat = match datastore {
-                Datastore::Running => valider_jeu(&etat.running),
-                Datastore::Candidate => valider_jeu(&etat.candidate),
+        fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push(format!("valider {}", datastore.name()));
+            let outcome = match datastore {
+                Datastore::Running => validate_set(&state.running),
+                Datastore::Candidate => validate_set(&state.candidate),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn annuler_candidate(&self, identite: &Identite) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("annuler_candidate".to_owned());
-            if let Some(v) = etat.verrous.get("candidate")
-                && identite.session != Some(v.session)
+        fn cancel_candidate(&self, identity: &Identity) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("annuler_candidate".to_owned());
+            if let Some(v) = state.locks.get("candidate")
+                && identity.session != Some(v.session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::InUse,
+                    ErrorType::Protocol,
+                    ErrorLabel::InUse,
                     "candidate est verrouillé par une autre session",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
-            etat.candidate = etat.running.clone();
-            etat.base_candidate = etat.version_running;
-            etat.candidate_modifie_par = None;
+            state.candidate = state.running.clone();
+            state.base_candidate = state.version_running;
+            state.candidate_modified_by = None;
             Box::pin(ready(Ok(())))
         }
 
-        fn poser_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let Some(session) = identite.session else {
+        fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let Some(session) = identity.session else {
                 return Box::pin(ready(usage("session exigée")));
             };
-            let mut etat = self.verrouiller();
-            etat.appels
-                .push(format!("poser_verrou {}", datastore.nom()));
-            if etat.transaction_en_cours {
+            let mut state = self.acquire_lock();
+            state.calls
+                .push(format!("poser_verrou {}", datastore.name()));
+            if state.transaction_in_progress {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "une transaction est en cours",
                     None,
-                    en_cours_par(0),
+                    in_progress_by(0),
                 ))));
             }
-            if let Some(v) = etat.verrous.get(datastore.nom()) {
+            if let Some(v) = state.locks.get(datastore.name()) {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "verrou déjà tenu",
                     None,
-                    en_cours_par(v.session),
+                    in_progress_by(v.session),
                 ))));
             }
             if datastore == Datastore::Candidate
-                && etat.candidate_modifie_par.is_some_and(|s| s != session)
+                && state.candidate_modified_by.is_some_and(|s| s != session)
             {
                 return Box::pin(ready(Err(protocole(
-                    TypeErreur::Protocol,
-                    EtiquetteErreur::LockDenied,
+                    ErrorType::Protocol,
+                    ErrorLabel::LockDenied,
                     "candidate contient des changements d'une autre session",
                     None,
-                    en_cours_par(0),
+                    in_progress_by(0),
                 ))));
             }
-            etat.verrous.insert(
-                datastore.nom(),
-                VerrouNord {
+            state.locks.insert(
+                datastore.name(),
+                NorthboundLock {
                     datastore,
                     session,
-                    utilisateur: identite.nom.clone(),
+                    user: identity.name.clone(),
                 },
             );
             Box::pin(ready(Ok(())))
         }
 
-        fn liberer_verrou(&self, identite: &Identite, datastore: Datastore) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels
-                .push(format!("liberer_verrou {}", datastore.nom()));
-            let tenu = etat
-                .verrous
-                .get(datastore.nom())
-                .is_some_and(|v| Some(v.session) == identite.session);
-            if tenu {
-                etat.verrous.remove(datastore.nom());
+        fn release_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls
+                .push(format!("liberer_verrou {}", datastore.name()));
+            let is_held = state
+                .locks
+                .get(datastore.name())
+                .is_some_and(|v| Some(v.session) == identity.session);
+            if is_held {
+                state.locks.remove(datastore.name());
                 return Box::pin(ready(Ok(())));
             }
             Box::pin(ready(Err(protocole(
-                TypeErreur::Protocol,
-                EtiquetteErreur::OperationFailed,
+                ErrorType::Protocol,
+                ErrorLabel::OperationFailed,
                 "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
         }
 
-        fn session_terminee(&self, session: u32) -> FuturCoeur<'_, ()> {
-            let mut etat = self.verrouiller();
-            etat.appels.push("session_terminee".to_owned());
-            etat.verrous.retain(|_, v| v.session != session);
-            if etat
+        fn session_terminated(&self, session: u32) -> FutureCore<'_, ()> {
+            let mut state = self.acquire_lock();
+            state.calls.push("session_terminee".to_owned());
+            state.locks.retain(|_, v| v.session != session);
+            if state
                 .confirmation
                 .as_ref()
                 .is_some_and(|c| c.session == Some(session) && c.persist.is_none())
             {
-                retour_arriere(&mut etat);
+                rollback(&mut state);
             }
             Box::pin(ready(Ok(())))
         }
 
-        fn tenant_verrou(&self, datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            Box::pin(ready(Ok(self.verrou(datastore))))
+        fn holding_lock(&self, datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            Box::pin(ready(Ok(self.lock(datastore))))
         }
 
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
-            let etat = self.verrouiller();
-            let c = etat.confirmation.as_ref().map(|c| EtatConfirmationNord {
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+            let state = self.acquire_lock();
+            let c = state.confirmation.as_ref().map(|c| NorthConfirmationState {
                 persist: c.persist.clone(),
-                secondes_restantes: c.echeance.saturating_sub(etat.maintenant),
-                utilisateur: c.utilisateur.clone(),
+                seconds_remaining: c.deadline.saturating_sub(state.now),
+                user: c.user.clone(),
             });
             Box::pin(ready(Ok(c)))
         }
 
-        fn confirmer(&self, identite: &Identite, persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
+        fn confirm(&self, identity: &Identity, persist_id: Option<&str>) -> FutureCore<'_, ()> {
             Box::pin(ready(
-                self.confirmer_ou_annuler(identite, persist_id, false),
+                self.confirm_or_cancel(identity, persist_id, false),
             ))
         }
 
-        fn annuler_confirmation(
+        fn cancel_confirmation(
             &self,
-            identite: &Identite,
+            identity: &Identity,
             persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
-            Box::pin(ready(self.confirmer_ou_annuler(identite, persist_id, true)))
+        ) -> FutureCore<'_, ()> {
+            Box::pin(ready(self.confirm_or_cancel(identity, persist_id, true)))
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            _equipement: Option<&IdEquipement>,
-            entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            let operation = entree.operation.to_string();
-            self.verrouiller()
-                .appels
+            _identity: &Identity,
+            _device: Option<&DeviceId>,
+            entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            let operation = entry.operation.to_string();
+            self.acquire_lock()
+                .calls
                 .push(format!("operation {operation}"));
-            let sortie = |json: &str| {
+            let output = |json: &str| {
                 decoder_operation_json(
-                    &entree.schema,
+                    &entry.schema,
                     json.as_bytes(),
-                    &ContexteDecodageJson::SortieOperation(entree.operation.clone()),
-                    &OptionsDecodageJson::default(),
+                    &JsonDecodingContext::OperationOutput(entry.operation.clone()),
+                    &JsonDecodingOptions::default(),
                 )
                 .map(Some)
-                .map_err(|e| ErreurNord::Donnees(Box::new(e)))
+                .map_err(|e| NorthError::Data(Box::new(e)))
             };
             let r = match operation.as_str() {
                 "/ex:redemarrer" => Ok(None),
-                "/ex:calculer" => sortie(r#"{"ex:output":{"resultat":42}}"#),
-                "/ex:ping" => sortie(r#"{"ex:output":{"pong":"pong"}}"#),
+                "/ex:calculer" => output(r#"{"ex:output":{"resultat":42}}"#),
+                "/ex:ping" => output(r#"{"ex:output":{"pong":"pong"}}"#),
                 "/ex:echouer" => Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationFailed,
+                    ErrorType::Application,
+                    ErrorLabel::OperationFailed,
                     "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::OperationNotSupported,
+                    ErrorType::Application,
+                    ErrorLabel::OperationNotSupported,
                     "opération inconnue",
                     None,
                     Vec::new(),
@@ -1158,176 +1158,176 @@ mod tests {
             Box::pin(ready(r))
         }
 
-        fn source_module(&self, nom: &str, revision: Option<&str>) -> FuturCoeur<'_, String> {
-            let inconnu = || {
+        fn source_module(&self, name: &str, revision: Option<&str>) -> FutureCore<'_, String> {
+            let unknown = || {
                 protocole(
-                    TypeErreur::Application,
-                    EtiquetteErreur::InvalidValue,
+                    ErrorType::Application,
+                    ErrorLabel::InvalidValue,
                     "module non servi",
                     None,
                     Vec::new(),
                 )
             };
-            let texte = match nom {
-                "ex" => Some((EX_YANG, "2025-01-10")),
-                "ex-aug" => Some((EX_AUG_YANG, "2025-01-10")),
-                "ex-dev" => Some((EX_DEV_YANG, "2025-02-01")),
+            let text = match name {
+                "ex" => Some((EXAMPLE_YANG, "2025-01-10")),
+                "ex-aug" => Some((EXAMPLE_AUG_YANG, "2025-01-10")),
+                "ex-dev" => Some((EXAMPLE_DEV_YANG, "2025-02-01")),
                 "ncs" => Some((NCS_YANG, "2025-01-10")),
                 _ => None,
             };
-            let resultat = match texte {
+            let outcome = match text {
                 Some((t, rev)) if revision.is_none_or(|r| r == rev) => Ok(t.to_owned()),
-                Some(_) => Err(inconnu()),
-                None if nom.starts_with("ietf-") => Ok(format!(
-                    "module {nom} {{ }}
+                Some(_) => Err(unknown()),
+                None if name.starts_with("ietf-") => Ok(format!(
+                    "module {name} {{ }}
 "
                 )),
-                None => Err(inconnu()),
+                None => Err(unknown()),
             };
-            Box::pin(ready(resultat))
+            Box::pin(ready(outcome))
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+            _identity: &Identity,
+            limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
             let h = self
-                .verrouiller()
-                .historique
+                .acquire_lock()
+                .history_log
                 .iter()
                 .rev()
-                .take(limite)
+                .take(limit)
                 .cloned()
                 .collect();
             Box::pin(ready(Ok(h)))
         }
 
-        fn autoriser(
+        fn authorize(
             &self,
-            _identite: &Identite,
-            _action: ActionAcces,
-            _cible: &CibleNord,
-        ) -> Result<(), ErreurNord> {
+            _identity: &Identity,
+            _action: AccessAction,
+            _target: &NorthboundTarget,
+        ) -> Result<(), NorthError> {
             Ok(())
         }
     }
 
-    /// Authentificateur de test : un seul mot de passe pour tous les noms.
-    struct AuthentificateurTest;
+    /// Test authenticator: a single password for all names.
+    struct TestAuthenticator;
 
-    impl Authentificateur for AuthentificateurTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for TestAuthenticator {
+        fn verify_password(
             &self,
-            nom: &str,
-            mot_de_passe: &str,
-            adresse: IpAddr,
-            porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            if mot_de_passe == MOT_DE_PASSE {
-                Ok(Identite::nouvelle(nom, Methode::MotDePasse, adresse, porte))
+            name: &str,
+            password: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            if password == PASSWORD {
+                Ok(Identity::new_value(name, Method::Password, address, listener))
             } else {
-                Err(ErreurNord::Authentification {
-                    raison: "refusé".to_owned(),
+                Err(NorthError::Authentication {
+                    reason: "refusé".to_owned(),
                 })
             }
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "refusé".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "refusé".to_owned(),
             })
         }
     }
 
-    // ------------------------------------------------------------------ lecture du XML des réponses
+    // ------------------------------------------------------------------ reading XML of the responses
 
-    /// Un élément XML lu : nom local, espace de noms résolu, attributs (espace, nom local, valeur), texte
-    /// direct et enfants.
+    /// An XML element read: local name, resolved namespace, attributes (space, local name, value), direct text
+    /// and children.
     #[derive(Clone, Default)]
-    struct Noeud {
-        nom: String,
-        espace: String,
-        attributs: Vec<(String, String, String)>,
-        texte: String,
-        enfants: Vec<Noeud>,
+    struct Node {
+        name: String,
+        space: String,
+        attributes: Vec<(String, String, String)>,
+        text: String,
+        children: Vec<Node>,
     }
 
-    impl std::fmt::Debug for Noeud {
+    impl std::fmt::Debug for Node {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Noeud")
-                .field("nom", &self.nom)
-                .field("espace", &self.espace)
-                .field("attributs", &self.attributs)
-                .field("texte", &self.texte)
-                .field("enfants", &self.enfants)
+                .field("nom", &self.name)
+                .field("espace", &self.space)
+                .field("attributs", &self.attributes)
+                .field("texte", &self.text)
+                .field("enfants", &self.children)
                 .finish()
         }
     }
 
-    impl Noeud {
-        fn enfant(&self, nom: &str) -> Option<&Noeud> {
-            self.enfants.iter().find(|e| e.nom == nom)
+    impl Node {
+        fn child(&self, name: &str) -> Option<&Node> {
+            self.children.iter().find(|e| e.name == name)
         }
 
-        fn enfants_nommes(&self, nom: &str) -> Vec<&Noeud> {
-            self.enfants.iter().filter(|e| e.nom == nom).collect()
+        fn named_children(&self, name: &str) -> Vec<&Node> {
+            self.children.iter().filter(|e| e.name == name).collect()
         }
 
-        fn texte_net(&self) -> String {
-            self.texte.trim().to_owned()
+        fn net_text(&self) -> String {
+            self.text.trim().to_owned()
         }
 
-        /// Texte de l'enfant `nom`.
-        fn texte_de(&self, nom: &str) -> Option<String> {
-            self.enfant(nom).map(Noeud::texte_net)
+        /// Text of child `name`.
+        fn text_of(&self, name: &str) -> Option<String> {
+            self.child(name).map(Node::net_text)
         }
 
-        /// Tous les descendants (profondeur d'abord) de nom local `nom`.
-        fn descendants(&self, nom: &str) -> Vec<&Noeud> {
-            let mut trouves = Vec::new();
-            for e in &self.enfants {
-                if e.nom == nom {
-                    trouves.push(e);
+        /// All descendants (depth first) with local name `name`.
+        fn descendants(&self, name: &str) -> Vec<&Node> {
+            let mut found_all = Vec::new();
+            for e in &self.children {
+                if e.name == name {
+                    found_all.push(e);
                 }
-                trouves.extend(e.descendants(nom));
+                found_all.extend(e.descendants(name));
             }
-            trouves
+            found_all
         }
 
-        fn attribut(&self, espace: &str, nom: &str) -> Option<&str> {
-            self.attributs
+        fn attribute(&self, space: &str, name: &str) -> Option<&str> {
+            self.attributes
                 .iter()
-                .find(|(e, n, _)| e == espace && n == nom)
+                .find(|(e, n, _)| e == space && n == name)
                 .map(|(_, _, v)| v.as_str())
         }
     }
 
-    fn decoder_entites(s: &str) -> String {
-        let mut sortie = String::new();
-        let mut reste = s;
-        while let Some(p) = reste.find('&') {
-            sortie.push_str(&reste[..p]);
-            let apres = &reste[p + 1..];
-            let remplacement = apres.find(';').and_then(|q| {
-                let ent = &apres[..q];
+    fn decode_entities(s: &str) -> String {
+        let mut output = String::new();
+        let mut remains = s;
+        while let Some(p) = remains.find('&') {
+            output.push_str(&remains[..p]);
+            let after = &remains[p + 1..];
+            let replacement = after.find(';').and_then(|q| {
+                let ent = &after[..q];
                 let c = match ent {
                     "lt" => Some('<'),
                     "gt" => Some('>'),
@@ -1342,45 +1342,45 @@ mod tests {
                 };
                 c.map(|c| (c, q))
             });
-            match remplacement {
+            match replacement {
                 Some((c, q)) => {
-                    sortie.push(c);
-                    reste = &apres[q + 1..];
+                    output.push(c);
+                    remains = &after[q + 1..];
                 }
                 None => {
-                    sortie.push('&');
-                    reste = apres;
+                    output.push('&');
+                    remains = after;
                 }
             }
         }
-        sortie.push_str(reste);
-        sortie
+        output.push_str(remains);
+        output
     }
 
-    fn scinder_nom(qualifie: &str) -> (&str, &str) {
-        match qualifie.split_once(':') {
+    fn split_name(qualified: &str) -> (&str, &str) {
+        match qualified.split_once(':') {
             Some((p, l)) => (p, l),
-            None => ("", qualifie),
+            None => ("", qualified),
         }
     }
 
-    fn resoudre(portees: &[Vec<(String, String)>], prefixe: &str) -> String {
-        for portee in portees.iter().rev() {
-            if let Some((_, uri)) = portee.iter().find(|(p, _)| p == prefixe) {
+    fn resolve(scopes: &[Vec<(String, String)>], path_prefix: &str) -> String {
+        for scope in scopes.iter().rev() {
+            if let Some((_, uri)) = scope.iter().find(|(p, _)| p == path_prefix) {
                 return uri.clone();
             }
         }
         String::new()
     }
 
-    /// Fin (`>`) de la balise qui commence à `reste[0]`, hors guillemets.
-    fn fin_de_balise(reste: &str) -> Option<usize> {
-        let mut guillemet: Option<char> = None;
-        for (i, c) in reste.char_indices() {
-            match guillemet {
-                Some(g) if c == g => guillemet = None,
+    /// End (`>`) of the tag starting at `remains[0]`, outside quotes.
+    fn end_of_tag(remains: &str) -> Option<usize> {
+        let mut quote: Option<char> = None;
+        for (i, c) in remains.char_indices() {
+            match quote {
+                Some(g) if c == g => quote = None,
                 Some(_) => {}
-                None if c == '"' || c == '\'' => guillemet = Some(c),
+                None if c == '"' || c == '\'' => quote = Some(c),
                 None if c == '>' => return Some(i),
                 None => {}
             }
@@ -1388,193 +1388,193 @@ mod tests {
         None
     }
 
-    /// Lit les attributs d'une balise : `(nom qualifié, valeur)`.
-    fn lire_attributs(mut s: &str) -> Result<Vec<(String, String)>, String> {
+    /// Reads the attributes of a tag: `(name qualifié, value)`.
+    fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
             s = s.trim_start();
             if s.is_empty() {
                 return Ok(attrs);
             }
-            let egal = s
+            let equal = s
                 .find('=')
                 .ok_or_else(|| format!("attribut sans « = » : {s}"))?;
-            let nom = s[..egal].trim().to_owned();
-            let apres = s[egal + 1..].trim_start();
-            let guillemet = apres
+            let name = s[..equal].trim().to_owned();
+            let after = s[equal + 1..].trim_start();
+            let quote = after
                 .chars()
                 .next()
                 .filter(|c| *c == '"' || *c == '\'')
                 .ok_or_else(|| format!("valeur d'attribut sans guillemet : {s}"))?;
-            let corps = &apres[1..];
-            let fin = corps
-                .find(guillemet)
+            let body = &after[1..];
+            let end = body
+                .find(quote)
                 .ok_or_else(|| format!("valeur d'attribut non fermée : {s}"))?;
-            attrs.push((nom, decoder_entites(&corps[..fin])));
-            s = &corps[fin + 1..];
+            attrs.push((name, decode_entities(&body[..end])));
+            s = &body[end + 1..];
         }
     }
 
-    /// Un lecteur XML minimal (les réponses du serveur sont du XML bien formé).
-    fn analyser_xml(texte: &str) -> Result<Noeud, String> {
-        let mut pile: Vec<Noeud> = Vec::new();
-        let mut portees: Vec<Vec<(String, String)>> = Vec::new();
-        let mut qualifies: Vec<String> = Vec::new();
-        let mut racine: Option<Noeud> = None;
+    /// A minimal XML reader (server responses are well-formed XML).
+    fn parse_xml(text: &str) -> Result<Node, String> {
+        let mut stack: Vec<Node> = Vec::new();
+        let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
+        let mut qualified_list: Vec<String> = Vec::new();
+        let mut root: Option<Node> = None;
         let mut i = 0usize;
-        while i < texte.len() {
-            let reste = &texte[i..];
-            if reste.starts_with("<?") {
-                let fin = reste.find("?>").ok_or("instruction non fermée")?;
-                i += fin + 2;
-            } else if reste.starts_with("<!--") {
-                let fin = reste.find("-->").ok_or("commentaire non fermé")?;
-                i += fin + 3;
-            } else if reste.starts_with("<![CDATA[") {
-                let fin = reste.find("]]>").ok_or("CDATA non fermé")?;
-                if let Some(n) = pile.last_mut() {
-                    n.texte.push_str(&reste[9..fin]);
+        while i < text.len() {
+            let remains = &text[i..];
+            if remains.starts_with("<?") {
+                let end = remains.find("?>").ok_or("instruction non fermée")?;
+                i += end + 2;
+            } else if remains.starts_with("<!--") {
+                let end = remains.find("-->").ok_or("commentaire non fermé")?;
+                i += end + 3;
+            } else if remains.starts_with("<![CDATA[") {
+                let end = remains.find("]]>").ok_or("CDATA non fermé")?;
+                if let Some(n) = stack.last_mut() {
+                    n.text.push_str(&remains[9..end]);
                 }
-                i += fin + 3;
-            } else if reste.starts_with("</") {
-                let fin = reste.find('>').ok_or("balise fermante non terminée")?;
-                let nom = reste[2..fin].trim();
-                let attendu = qualifies.pop().ok_or("fermeture orpheline")?;
-                if attendu != nom {
-                    return Err(format!("balise fermante {nom} pour {attendu}"));
+                i += end + 3;
+            } else if remains.starts_with("</") {
+                let end = remains.find('>').ok_or("balise fermante non terminée")?;
+                let name = remains[2..end].trim();
+                let expected = qualified_list.pop().ok_or("fermeture orpheline")?;
+                if expected != name {
+                    return Err(format!("balise fermante {name} pour {expected}"));
                 }
-                portees.pop();
-                let noeud = pile.pop().ok_or("fermeture orpheline")?;
-                match pile.last_mut() {
-                    Some(parent) => parent.enfants.push(noeud),
-                    None => racine = Some(noeud),
+                scopes.pop();
+                let node = stack.pop().ok_or("fermeture orpheline")?;
+                match stack.last_mut() {
+                    Some(parent) => parent.children.push(node),
+                    None => root = Some(node),
                 }
-                i += fin + 1;
-            } else if reste.starts_with('<') {
-                let fin = fin_de_balise(reste).ok_or("balise non terminée")?;
-                let mut contenu = &reste[1..fin];
-                let auto = contenu.ends_with('/');
+                i += end + 1;
+            } else if remains.starts_with('<') {
+                let end = end_of_tag(remains).ok_or("balise non terminée")?;
+                let mut content = &remains[1..end];
+                let auto = content.ends_with('/');
                 if auto {
-                    contenu = &contenu[..contenu.len() - 1];
+                    content = &content[..content.len() - 1];
                 }
-                let (qualifie, attrs_texte) = match contenu.find(|c: char| c.is_whitespace()) {
-                    Some(p) => (&contenu[..p], &contenu[p..]),
-                    None => (contenu, ""),
+                let (qualified, attrs_texte) = match content.find(|c: char| c.is_whitespace()) {
+                    Some(p) => (&content[..p], &content[p..]),
+                    None => (content, ""),
                 };
-                let attrs = lire_attributs(attrs_texte)?;
-                let mut portee = Vec::new();
-                let mut bruts = Vec::new();
+                let attrs = read_attributes(attrs_texte)?;
+                let mut scope = Vec::new();
+                let mut raw_list = Vec::new();
                 for (n, v) in attrs {
                     if n == "xmlns" {
-                        portee.push((String::new(), v));
+                        scope.push((String::new(), v));
                     } else if let Some(p) = n.strip_prefix("xmlns:") {
-                        portee.push((p.to_owned(), v));
+                        scope.push((p.to_owned(), v));
                     } else {
-                        bruts.push((n, v));
+                        raw_list.push((n, v));
                     }
                 }
-                portees.push(portee);
-                let (prefixe, local) = scinder_nom(qualifie);
-                let mut noeud = Noeud {
-                    nom: local.to_owned(),
-                    espace: resoudre(&portees, prefixe),
-                    ..Noeud::default()
+                scopes.push(scope);
+                let (path_prefix, local) = split_name(qualified);
+                let mut node = Node {
+                    name: local.to_owned(),
+                    space: resolve(&scopes, path_prefix),
+                    ..Node::default()
                 };
-                for (n, v) in bruts {
-                    let (p, l) = scinder_nom(&n);
-                    let espace = if p.is_empty() {
+                for (n, v) in raw_list {
+                    let (p, l) = split_name(&n);
+                    let space = if p.is_empty() {
                         String::new()
                     } else {
-                        resoudre(&portees, p)
+                        resolve(&scopes, p)
                     };
-                    noeud.attributs.push((espace, l.to_owned(), v));
+                    node.attributes.push((space, l.to_owned(), v));
                 }
                 if auto {
-                    portees.pop();
-                    match pile.last_mut() {
-                        Some(parent) => parent.enfants.push(noeud),
-                        None => racine = Some(noeud),
+                    scopes.pop();
+                    match stack.last_mut() {
+                        Some(parent) => parent.children.push(node),
+                        None => root = Some(node),
                     }
                 } else {
-                    qualifies.push(qualifie.to_owned());
-                    pile.push(noeud);
+                    qualified_list.push(qualified.to_owned());
+                    stack.push(node);
                 }
-                i += fin + 1;
+                i += end + 1;
             } else {
-                let fin = reste.find('<').map_or(texte.len(), |p| i + p);
-                if let Some(n) = pile.last_mut() {
-                    n.texte.push_str(&decoder_entites(&texte[i..fin]));
+                let end = remains.find('<').map_or(text.len(), |p| i + p);
+                if let Some(n) = stack.last_mut() {
+                    n.text.push_str(&decode_entities(&text[i..end]));
                 }
-                i = fin;
+                i = end;
             }
         }
-        if !pile.is_empty() {
+        if !stack.is_empty() {
             return Err("élément non fermé".to_owned());
         }
-        racine.ok_or_else(|| "aucun élément".to_owned())
+        root.ok_or_else(|| "aucun élément".to_owned())
     }
 
-    /// Une réponse du serveur lue.
+    /// A server response read.
     struct Rep {
-        brut: String,
-        racine: Noeud,
+        raw: String,
+        root: Node,
     }
 
     impl Rep {
-        fn depuis_texte(brut: &str) -> Rep {
-            let racine = analyser_xml(brut)
-                .unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {brut}"));
+        fn from_text(raw: &str) -> Rep {
+            let root = parse_xml(raw)
+                .unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
             Rep {
-                brut: brut.to_owned(),
-                racine,
+                raw: raw.to_owned(),
+                root,
             }
         }
 
-        fn erreurs(&self) -> Vec<&Noeud> {
-            self.racine.enfants_nommes("rpc-error")
+        fn errors(&self) -> Vec<&Node> {
+            self.root.named_children("rpc-error")
         }
 
-        fn donnees(&self) -> Option<&Noeud> {
-            self.racine.enfant("data")
+        fn data(&self) -> Option<&Node> {
+            self.root.child("data")
         }
 
         fn tag(&self) -> Option<String> {
-            self.erreurs().first().and_then(|e| e.texte_de("error-tag"))
+            self.errors().first().and_then(|e| e.text_of("error-tag"))
         }
     }
 
-    fn attend_erreur(r: &Rep, tags: &[&str]) {
+    fn wait_error(r: &Rep, tags: &[&str]) {
         let tag = r.tag();
         assert!(
             tag.as_deref().is_some_and(|t| tags.contains(&t)),
             "rpc-error {tags:?} attendue : {}",
-            r.brut
+            r.raw
         );
         assert!(
-            r.donnees().is_none(),
+            r.data().is_none(),
             "aucune donnée avec une erreur : {}",
-            r.brut
+            r.raw
         );
     }
 
-    /// Le `<data>` de la réponse, ou échec du test.
-    fn donnees_de(r: &Rep) -> &Noeud {
-        r.donnees()
-            .unwrap_or_else(|| panic!("<data> attendu : {}", r.brut))
+    /// The `<data>` of the response, or test failure.
+    fn data_of(r: &Rep) -> &Node {
+        r.data()
+            .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
     }
 
-    // ------------------------------------------------------------------ le banc
+    // ------------------------------------------------------------------ the bench
 
-    struct Banc {
-        coeur: Arc<CoeurTest>,
-        contexte: Arc<ContextePortes>,
+    struct Bench {
+        core: Arc<TestCore>,
+        context: Arc<ListenersContext>,
         ops: Arc<OperationsNetconf>,
     }
 
-    impl std::fmt::Debug for Banc {
+    impl std::fmt::Debug for Bench {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Banc")
-                .field("contexte", &self.contexte)
+                .field("contexte", &self.context)
                 .field("ops", &self.ops)
                 .finish_non_exhaustive()
         }
@@ -1582,204 +1582,204 @@ mod tests {
 
     static MESSAGES: AtomicU64 = AtomicU64::new(1);
 
-    fn adresse_test() -> IpAddr {
+    fn test_address() -> IpAddr {
         IpAddr::from([192, 0, 2, 7])
     }
 
-    impl Banc {
-        fn nouveau() -> Banc {
-            Banc::avec_limites(LimitesPortes::default())
+    impl Bench {
+        fn new() -> Bench {
+            Bench::with_limits(ListenerLimits::default())
         }
 
-        fn avec_limites(limites: LimitesPortes) -> Banc {
-            let coeur = Arc::new(CoeurTest::nouveau());
-            let contexte = Arc::new(ContextePortes::nouveau(
-                Arc::clone(&coeur) as Arc<dyn Coeur>,
-                Arc::new(AuthentificateurTest),
-                limites,
+        fn with_limits(limits: ListenerLimits) -> Bench {
+            let core = Arc::new(TestCore::new());
+            let context = Arc::new(ListenersContext::new(
+                Arc::clone(&core) as Arc<dyn Core>,
+                Arc::new(TestAuthenticator),
+                limits,
             ));
-            let ops = Arc::new(OperationsNetconf::nouvelles(Arc::clone(&contexte)));
-            Banc {
-                coeur,
-                contexte,
+            let ops = Arc::new(OperationsNetconf::new_items(Arc::clone(&context)));
+            Bench {
+                core,
+                context,
                 ops,
             }
         }
 
-        /// Une session fabriquée (hors registre) : numéro `id`.
-        fn session(&self, id: u32, nom: &str) -> InfoSession {
+        /// A fabricated session (outside the registry): number `id`.
+        fn session(&self, id: u32, name: &str) -> InfoSession {
             InfoSession {
                 id,
-                identite: Identite::nouvelle(
-                    nom,
-                    Methode::MotDePasse,
-                    adresse_test(),
-                    Porte::Netconf,
+                identity: Identity::new_value(
+                    name,
+                    Method::Password,
+                    test_address(),
+                    Listener::Netconf,
                 )
-                .avec_session(id),
-                ouverte_le: Horodatage(1_800_000_000_000),
-                rpc_recus: 0,
-                rpc_en_erreur: 0,
+                .with_session(id),
+                opened_at: Timestamp(1_800_000_000_000),
+                rpc_received: 0,
+                rpc_in_error: 0,
             }
         }
 
-        /// Une session ouverte dans le registre du contexte.
-        fn session_registre(&self, nom: &str) -> InfoSession {
-            let identite =
-                Identite::nouvelle(nom, Methode::MotDePasse, adresse_test(), Porte::Netconf);
-            self.contexte
+        /// A session opened in the context registry.
+        fn session_registry(&self, name: &str) -> InfoSession {
+            let identity =
+                Identity::new_value(name, Method::Password, test_address(), Listener::Netconf);
+            self.context
                 .sessions
-                .ouvrir(&identite, Horodatage(1_800_000_000_000))
+                .open(&identity, Timestamp(1_800_000_000_000))
                 .unwrap_or_else(|e| panic!("ouverture de session : {e:?}"))
                 .info
         }
 
-        /// Envoie `<rpc>` avec `contenu` et lit la réponse.
-        async fn rpc(&self, session: &InfoSession, contenu: &str) -> Rep {
+        /// Sends `<rpc>` with `content` and reads the response.
+        async fn rpc(&self, session: &InfoSession, content: &str) -> Rep {
             let id = MESSAGES.fetch_add(1, Ordering::SeqCst);
-            let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{contenu}</rpc>");
-            let r = self.ops.traiter_rpc(message.as_bytes(), session).await;
-            let texte = String::from_utf8_lossy(&r.xml).into_owned();
-            let rep = Rep::depuis_texte(&texte);
+            let message = format!("<rpc xmlns=\"{NS_BASE}\" message-id=\"{id}\">{content}</rpc>");
+            let r = self.ops.process_rpc(message.as_bytes(), session).await;
+            let text = String::from_utf8_lossy(&r.xml).into_owned();
+            let rep = Rep::from_text(&text);
             assert_eq!(
-                rep.racine.attribut("", "message-id"),
+                rep.root.attribute("", "message-id"),
                 Some(id.to_string().as_str()),
-                "le rpc-reply recopie le message-id : {texte}"
+                "le rpc-reply recopie le message-id : {text}"
             );
             rep
         }
     }
 
-    // ------------------------------------------------------------------ constructeurs de requêtes
+    // ------------------------------------------------------------------ request builders
 
-    fn get_monitoring(sous_arbre: &str) -> String {
+    fn get_monitoring(sub_tree: &str) -> String {
         format!(
-            "<get><filter type=\"subtree\"><netconf-state xmlns=\"{NS_MONITORING}\">{sous_arbre}</netconf-state></filter></get>"
+            "<get><filter type=\"subtree\"><netconf-state xmlns=\"{NS_MONITORING}\">{sub_tree}</netconf-state></filter></get>"
         )
     }
 
-    // ------------------------------------------------------------------ le banc SSH
+    // ------------------------------------------------------------------ the SSH bench
 
-    struct BancSsh {
-        banc: Banc,
-        serveur: ServeurSsh,
-        dossier: PathBuf,
+    struct SshBench {
+        bench: Bench,
+        server: SshServer,
+        folder: PathBuf,
     }
 
-    impl std::fmt::Debug for BancSsh {
+    impl std::fmt::Debug for SshBench {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("BancSsh")
-                .field("banc", &self.banc)
-                .field("serveur", &self.serveur)
-                .field("dossier", &self.dossier)
+                .field("banc", &self.bench)
+                .field("serveur", &self.server)
+                .field("dossier", &self.folder)
                 .finish()
         }
     }
 
-    static DOSSIERS: AtomicU64 = AtomicU64::new(0);
+    static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
-    fn ecrire_cle_hote() -> (PathBuf, PathBuf) {
-        let dossier = std::env::temp_dir().join(format!(
+    fn write_host_key() -> (PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!(
             "nos-wp422t-{}-{}",
             std::process::id(),
-            DOSSIERS.fetch_add(1, Ordering::SeqCst)
+            FOLDERS.fetch_add(1, Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&dossier).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
-        let paire = Ed25519Keypair::from_seed(&[7_u8; 32]);
-        let cle = PrivateKey::new(KeypairData::Ed25519(paire), "wp422t")
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
+        let pair = Ed25519Keypair::from_seed(&[7_u8; 32]);
+        let key = PrivateKey::new(KeypairData::Ed25519(pair), "wp422t")
             .unwrap_or_else(|e| panic!("clé d'hôte : {e}"));
-        let texte = cle
+        let text = key
             .to_openssh(LineEnding::LF)
             .unwrap_or_else(|e| panic!("clé d'hôte au format OpenSSH : {e}"));
-        let chemin = dossier.join("hote_ed25519");
-        std::fs::write(&chemin, texte.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
-        (dossier, chemin)
+        let path = folder.join("hote_ed25519");
+        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
+        (folder, path)
     }
 
-    impl BancSsh {
-        async fn demarrer() -> BancSsh {
-            BancSsh::demarrer_avec(LimitesPortes::default()).await
+    impl SshBench {
+        async fn start() -> SshBench {
+            SshBench::start_with(ListenerLimits::default()).await
         }
 
-        async fn demarrer_avec(limites: LimitesPortes) -> BancSsh {
-            let banc = Banc::avec_limites(limites);
-            let (dossier, chemin) = ecrire_cle_hote();
-            let mut config = ConfigSsh::nouvelle(
+        async fn start_with(limits: ListenerLimits) -> SshBench {
+            let bench = Bench::with_limits(limits);
+            let (folder, path) = write_host_key();
+            let mut config = ConfigSsh::new_value(
                 ([127, 0, 0, 1], 0).into(),
-                vec![CleHote {
-                    algorithme: "ssh-ed25519".to_owned(),
-                    chemin,
+                vec![HostKey {
+                    algorithm: "ssh-ed25519".to_owned(),
+                    path,
                 }],
             );
-            config.algorithmes = AlgorithmesSsh::par_defaut()
-                .restreindre(None, None, Some(&["ssh-ed25519".to_owned()]), None)
+            config.algorithms = SshAlgorithms::by_default()
+                .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
                 .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
-            let traitement: Arc<dyn TraitementRpc> =
-                Arc::clone(&banc.ops) as Arc<dyn TraitementRpc>;
-            let serveur = demarrer_serveur_ssh(
+            let processing: Arc<dyn RpcProcessing> =
+                Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
+            let server = start_ssh_server(
                 &config,
-                Arc::new(AuthentificateurTest),
-                SousSysteme::Netconf(traitement),
-                Arc::clone(&banc.contexte.sessions),
-                &banc.contexte.limites,
+                Arc::new(TestAuthenticator),
+                Subsystem::Netconf(processing),
+                Arc::clone(&bench.context.sessions),
+                &bench.context.limits,
             )
             .await
             .unwrap_or_else(|e| panic!("démarrage du serveur SSH : {e:?}"));
-            BancSsh {
-                banc,
-                serveur,
-                dossier,
+            SshBench {
+                bench,
+                server,
+                folder,
             }
         }
 
         fn port(&self) -> u16 {
-            self.serveur.adresse_locale().port()
+            self.server.local_address().port()
         }
 
-        async fn connecter(&self, utilisateur: &str) -> SessionNetconf {
-            ClientNetconf::connecter(ParametresConnexion {
-                hote: "127.0.0.1".to_owned(),
+        async fn connect(&self, user: &str) -> SessionNetconf {
+            ClientNetconf::connect(ConnectionParameters {
+                host: "127.0.0.1".to_owned(),
                 port: self.port(),
-                utilisateur: utilisateur.to_owned(),
-                secret: Secret::MotDePasse(MOT_DE_PASSE.to_owned()),
-                cle_hote: PolitiqueCleHote::AccepterTout,
-                delai: Duration::from_secs(10),
+                user: user.to_owned(),
+                secret: Secret::Password(PASSWORD.to_owned()),
+                host_key: HostKeyPolicy::AcceptEverything,
+                timeout: Duration::from_secs(10),
                 versions: vec![VersionBase::V1_0, VersionBase::V1_1],
             })
             .await
-            .unwrap_or_else(|e| panic!("connexion NETCONF de {utilisateur} : {e:?}"))
+            .unwrap_or_else(|e| panic!("connexion NETCONF de {user} : {e:?}"))
         }
 
-        async fn arreter(self) {
-            self.serveur.arreter().await;
-            let _ = std::fs::remove_dir_all(&self.dossier);
+        async fn stop(self) {
+            self.server.stop().await;
+            let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
 
-    async fn rpc_ssh(s: &mut SessionNetconf, contenu: &str) -> Rep {
+    async fn rpc_ssh(s: &mut SessionNetconf, content: &str) -> Rep {
         let r = s
-            .rpc(contenu)
+            .rpc(content)
             .await
             .unwrap_or_else(|e| panic!("échange NETCONF : {e:?}"));
-        Rep::depuis_texte(&r.brut)
+        Rep::from_text(&r.raw)
     }
 
-    // ------------------------------------------------------------------ inventaire des exigences
+    // ------------------------------------------------------------------ requirements inventory
 
-    /// Identifiants `MUST` du fichier d'exigences de la RFC.
-    fn must_de_la_rfc(numero: &str) -> Vec<String> {
-        let chemin = format!(
-            "{}/../../connaissances/exigences/rfc/RFC{numero}.md",
+    /// Identifiers `MUST` of the RFC requirements file.
+    fn must_rfc(number_value: &str) -> Vec<String> {
+        let path = format!(
+            "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
             env!("CARGO_MANIFEST_DIR")
         );
-        let contenu = std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"));
-        let prefixe = format!("RFC{numero}-");
-        let mut ids: Vec<String> = contenu
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
+        let path_prefix = format!("RFC{number_value}-");
+        let mut ids: Vec<String> = content
             .lines()
             .filter_map(|l| l.strip_prefix("| "))
             .filter_map(|l| l.split(" |").next())
             .map(str::trim)
-            .filter(|id| id.starts_with(&prefixe) && id.contains("-MUST-"))
+            .filter(|id| id.starts_with(&path_prefix) && id.contains("-MUST-"))
             .map(str::to_owned)
             .collect();
         ids.sort();
@@ -1787,105 +1787,105 @@ mod tests {
         ids
     }
 
-    /// Identifiants cités dans le fichier de test par les commentaires de citation.
-    fn citations_du_fichier(nom: &str) -> BTreeSet<String> {
-        let chemin = format!("{}/tests/{nom}", env!("CARGO_MANIFEST_DIR"));
-        let contenu = std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"));
+    /// Identifiers cited in the test file by the citation comments.
+    fn file_quotes(name: &str) -> BTreeSet<String> {
+        let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
         let mut cites = BTreeSet::new();
-        for ligne in contenu.lines() {
-            let Some(reste) = ligne.trim_start().strip_prefix("//") else {
+        for line in content.lines() {
+            let Some(remains) = line.trim_start().strip_prefix("//") else {
                 continue;
             };
-            let reste = reste.trim_start();
-            let Some(liste) = reste
+            let remains = remains.trim_start();
+            let Some(list) = remains
                 .strip_prefix("exigence-na:")
-                .or_else(|| reste.strip_prefix("exigence:"))
+                .or_else(|| remains.strip_prefix("exigence:"))
             else {
                 continue;
             };
-            for mot in liste.split([',', ';', ' ', '\t']) {
-                if !mot.is_empty() {
-                    cites.insert(mot.to_owned());
+            for word in list.split([',', ';', ' ', '\t']) {
+                if !word.is_empty() {
+                    cites.insert(word.to_owned());
                 }
             }
         }
         cites
     }
 
-    /// Chaque `MUST` de la RFC est cité par un test ou classé `exigence-na`.
-    fn exiger_inventaire(numero: &str) {
-        let cites = citations_du_fichier(&format!("conformite_rfc{numero}.rs"));
-        let manquants: Vec<String> = must_de_la_rfc(numero)
+    /// Each `MUST` of the RFC is cited by a test or classified `exigence-na`.
+    fn require_inventory(number_value: &str) {
+        let cites = file_quotes(&format!("conformite_rfc{number_value}.rs"));
+        let missing_list: Vec<String> = must_rfc(number_value)
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(manquants.is_empty(), "MUST non cités : {manquants:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 6022
 
-    /// Les paires (identifiant, version) du `get` de `/netconf-state/schemas`.
-    fn schemas_annonces(r: &Rep) -> Vec<(String, String)> {
-        donnees_de(r)
+    /// Pairs (identifier, version) of the `get` of `/netconf-state/schemas`.
+    fn schemas_announced(r: &Rep) -> Vec<(String, String)> {
+        data_of(r)
             .descendants("schema")
             .iter()
             .filter_map(|s| {
                 Some((
-                    s.texte_de("identifier")?,
-                    s.texte_de("version").unwrap_or_default(),
+                    s.text_of("identifier")?,
+                    s.text_of("version").unwrap_or_default(),
                 ))
             })
             .collect()
     }
 
-    fn get_schema(identifiant: &str, version: Option<&str>, format: Option<&str>) -> String {
-        let mut corps = format!("<identifier>{identifiant}</identifier>");
+    fn get_schema(identifier: &str, version: Option<&str>, format: Option<&str>) -> String {
+        let mut body = format!("<identifier>{identifier}</identifier>");
         if let Some(v) = version {
-            corps.push_str(&format!("<version>{v}</version>"));
+            body.push_str(&format!("<version>{v}</version>"));
         }
         if let Some(f) = format {
-            corps.push_str(&format!("<format>{f}</format>"));
+            body.push_str(&format!("<format>{f}</format>"));
         }
-        format!("<get-schema xmlns=\"{NS_MONITORING}\">{corps}</get-schema>")
+        format!("<get-schema xmlns=\"{NS_MONITORING}\">{body}</get-schema>")
     }
 
     fn ids_sessions(r: &Rep) -> BTreeSet<String> {
-        donnees_de(r)
+        data_of(r)
             .descendants("session")
             .iter()
-            .filter_map(|s| s.texte_de("session-id"))
+            .filter_map(|s| s.text_of("session-id"))
             .collect()
     }
 
     // exigence: RFC6022-2-MUST-1
     #[tokio::test]
     async fn rfc6022_2_must_1() {
-        let banc = Banc::nouveau();
-        let a = banc.session(101, "alice");
-        // Le module est implémenté : `get` de /netconf-state répond, avec son espace de noms.
-        let r = banc.rpc(&a, &get_monitoring("")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let etat = donnees_de(&r)
-            .enfant("netconf-state")
-            .unwrap_or_else(|| panic!("netconf-state attendu : {}", r.brut));
-        assert_eq!(etat.espace, NS_MONITORING, "{}", r.brut);
-        assert!(etat.enfant("schemas").is_some(), "{}", r.brut);
-        // Le module est servi par get-schema.
-        let r = banc
+        let bench = Bench::new();
+        let a = bench.session(101, "alice");
+        // The module is implemented: `get` of /netconf-state responds, with its namespace.
+        let r = bench.rpc(&a, &get_monitoring("")).await;
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let state = data_of(&r)
+            .child("netconf-state")
+            .unwrap_or_else(|| panic!("netconf-state attendu : {}", r.raw));
+        assert_eq!(state.space, NS_MONITORING, "{}", r.raw);
+        assert!(state.child("schemas").is_some(), "{}", r.raw);
+        // The module is served by get-schema.
+        let r = bench
             .rpc(
                 &a,
                 &get_schema("ietf-netconf-monitoring", None, Some("yang")),
             )
             .await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
+        assert!(r.errors().is_empty(), "{}", r.raw);
         assert!(
-            donnees_de(&r).texte.contains("ietf-netconf-monitoring"),
+            data_of(&r).text.contains("ietf-netconf-monitoring"),
             "{}",
-            r.brut
+            r.raw
         );
-        // Et annoncé à l'ouverture de session.
+        // And announced at session opening.
         assert!(
-            capacites_annoncees("x")
+            capabilities_announced("x")
                 .iter()
                 .any(|c| c.contains("module=ietf-netconf-monitoring")),
             "capacité de surveillance annoncée"
@@ -1895,82 +1895,82 @@ mod tests {
     // exigence: RFC6022-2.1.1-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn rfc6022_2_1_1_must_1() {
-        let ssh = BancSsh::demarrer().await;
-        let mut a = ssh.connecter("alice").await;
-        let hello = a.capacites_serveur().to_vec();
+        let ssh = SshBench::start().await;
+        let mut a = ssh.connect("alice").await;
+        let hello = a.capabilities_server().to_vec();
         let r = rpc_ssh(&mut a, &get_monitoring("<capabilities/>")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let liste: Vec<String> = donnees_de(&r)
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let list: Vec<String> = data_of(&r)
             .descendants("capability")
             .iter()
-            .map(|c| c.texte_net())
+            .map(|c| c.net_text())
             .collect();
-        assert!(!liste.is_empty(), "{}", r.brut);
-        // Toutes les capacités échangées à l'ouverture figurent dans la liste.
+        assert!(!list.is_empty(), "{}", r.raw);
+        // All capabilities exchanged at opening appear in the list.
         for c in &hello {
             assert!(
-                liste.iter().any(|l| l == c),
-                "{c} absente de la liste : {liste:?}"
+                list.iter().any(|l| l == c),
+                "{c} absente de la liste : {list:?}"
             );
         }
-        ssh.arreter().await;
+        ssh.stop().await;
     }
 
-    async fn verifier_schemas_par_version() -> Rep {
-        let banc = Banc::nouveau();
-        let a = banc.session(101, "alice");
-        let r = banc.rpc(&a, &get_monitoring("<schemas/>")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let schemas = schemas_annonces(&r);
-        // Chaque module du schéma du serveur est rapporté avec sa révision.
-        for m in banc.coeur.schema_serveur().modules() {
+    async fn verify_schemas_by_version() -> Rep {
+        let bench = Bench::new();
+        let a = bench.session(101, "alice");
+        let r = bench.rpc(&a, &get_monitoring("<schemas/>")).await;
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let schemas = schemas_announced(&r);
+        // Each module of the server schema is reported with its revision.
+        for m in bench.core.schema_server().modules() {
             let version = m.revision.clone().unwrap_or_default();
             assert!(
-                schemas.contains(&(m.nom.clone(), version.clone())),
+                schemas.contains(&(m.name.clone(), version.clone())),
                 "{} {version} absent des schémas : {schemas:?}",
-                m.nom
+                m.name
             );
         }
-        // Chaque version séparément, sans doublon.
+        // Each version separately, without duplicate.
         let uniques: BTreeSet<&(String, String)> = schemas.iter().collect();
         assert_eq!(uniques.len(), schemas.len(), "{schemas:?}");
-        // Chaque entrée dit son format et son espace de noms.
-        for s in donnees_de(&r).descendants("schema") {
-            assert_eq!(s.texte_de("format").as_deref(), Some("yang"), "{}", r.brut);
-            assert!(s.enfant("namespace").is_some(), "{}", r.brut);
+        // Each entry states its format and its namespace.
+        for s in data_of(&r).descendants("schema") {
+            assert_eq!(s.text_of("format").as_deref(), Some("yang"), "{}", r.raw);
+            assert!(s.child("namespace").is_some(), "{}", r.raw);
         }
         r
     }
 
-    async fn verifier_sessions_actives() -> Rep {
-        let banc = Banc::nouveau();
-        let a = banc.session_registre("alice");
-        let b = banc.session_registre("bob");
+    async fn verify_active_sessions() -> Rep {
+        let bench = Bench::new();
+        let a = bench.session_registry("alice");
+        let b = bench.session_registry("bob");
         assert_ne!(a.id, b.id);
-        let r = banc.rpc(&a, &get_monitoring("<sessions/>")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let attendus: BTreeSet<String> = [a.id, b.id].iter().map(u32::to_string).collect();
+        let r = bench.rpc(&a, &get_monitoring("<sessions/>")).await;
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let expected_all: BTreeSet<String> = [a.id, b.id].iter().map(u32::to_string).collect();
         assert_eq!(
             ids_sessions(&r),
-            attendus,
+            expected_all,
             "toutes les sessions : {}",
-            r.brut
+            r.raw
         );
-        // La session courante est dans la liste, avec son utilisateur.
-        let sessions = donnees_de(&r).descendants("session");
-        let courante = sessions
+        // The current session is in the list, with its user.
+        let sessions = data_of(&r).descendants("session");
+        let current_entry = sessions
             .iter()
-            .find(|s| s.texte_de("session-id").as_deref() == Some(a.id.to_string().as_str()))
-            .unwrap_or_else(|| panic!("session courante absente : {}", r.brut));
-        assert_eq!(courante.texte_de("username").as_deref(), Some("alice"));
-        // Une session fermée quitte la liste.
-        banc.contexte.sessions.fermer(b.id);
-        let r = banc.rpc(&a, &get_monitoring("<sessions/>")).await;
+            .find(|s| s.text_of("session-id").as_deref() == Some(a.id.to_string().as_str()))
+            .unwrap_or_else(|| panic!("session courante absente : {}", r.raw));
+        assert_eq!(current_entry.text_of("username").as_deref(), Some("alice"));
+        // A closed session leaves the list.
+        bench.context.sessions.close(b.id);
+        let r = bench.rpc(&a, &get_monitoring("<sessions/>")).await;
         assert_eq!(
             ids_sessions(&r),
             [a.id.to_string()].into_iter().collect(),
             "{}",
-            r.brut
+            r.raw
         );
         r
     }
@@ -1978,103 +1978,103 @@ mod tests {
     // exigence: RFC6022-2.1.3-MUST-1
     #[tokio::test]
     async fn rfc6022_2_1_3_must_1() {
-        let r = verifier_schemas_par_version().await;
-        assert_eq!(r.racine.nom, "rpc-reply");
+        let r = verify_schemas_by_version().await;
+        assert_eq!(r.root.name, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-3
     #[tokio::test]
     async fn rfc6022_5_must_3() {
-        let r = verifier_schemas_par_version().await;
-        assert_eq!(r.racine.nom, "rpc-reply");
+        let r = verify_schemas_by_version().await;
+        assert_eq!(r.root.name, "rpc-reply");
     }
 
     // exigence: RFC6022-2.1.4-MUST-1
     #[tokio::test]
     async fn rfc6022_2_1_4_must_1() {
-        let r = verifier_sessions_actives().await;
-        assert_eq!(r.racine.nom, "rpc-reply");
+        let r = verify_active_sessions().await;
+        assert_eq!(r.root.name, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-5
     #[tokio::test]
     async fn rfc6022_5_must_5() {
-        let r = verifier_sessions_actives().await;
-        assert_eq!(r.racine.nom, "rpc-reply");
+        let r = verify_active_sessions().await;
+        assert_eq!(r.root.name, "rpc-reply");
     }
 
     // exigence: RFC6022-5-MUST-2
     #[tokio::test]
     async fn rfc6022_5_must_2() {
-        let banc = Banc::nouveau();
-        let a = banc.session(101, "alice");
-        let r = banc.rpc(&a, &get_monitoring("<schemas/>")).await;
-        let noms: BTreeSet<String> = banc
-            .coeur
-            .schema_serveur()
+        let bench = Bench::new();
+        let a = bench.session(101, "alice");
+        let r = bench.rpc(&a, &get_monitoring("<schemas/>")).await;
+        let names: BTreeSet<String> = bench
+            .core
+            .schema_server()
             .modules()
             .into_iter()
-            .map(|m| m.nom)
+            .map(|m| m.name)
             .collect();
-        let schemas = schemas_annonces(&r);
-        assert!(!schemas.is_empty(), "{}", r.brut);
-        // L'identifiant d'un schéma de module du serveur est le nom du module YANG.
-        for nom in &noms {
+        let schemas = schemas_announced(&r);
+        assert!(!schemas.is_empty(), "{}", r.raw);
+        // The identifier of a server module schema is the YANG module name.
+        for name in &names {
             assert!(
-                schemas.iter().any(|(id, _)| id == nom),
-                "{nom} absent : {schemas:?}"
+                schemas.iter().any(|(id, _)| id == name),
+                "{name} absent : {schemas:?}"
             );
         }
-        // Et cet identifiant sert à `get-schema`.
-        let r = banc.rpc(&a, &get_schema("ex", None, Some("yang"))).await;
-        assert_eq!(donnees_de(&r).texte, EX_YANG, "{}", r.brut);
+        // And this identifier is used for `get-schema`.
+        let r = bench.rpc(&a, &get_schema("ex", None, Some("yang"))).await;
+        assert_eq!(data_of(&r).text, EXAMPLE_YANG, "{}", r.raw);
     }
 
     // exigence: RFC6022-5-MUST-4
     #[tokio::test]
     async fn rfc6022_5_must_4() {
-        let banc = Banc::nouveau();
-        let a = banc.session(101, "alice");
-        let r = banc
+        let bench = Bench::new();
+        let a = bench.session(101, "alice");
+        let r = bench
             .rpc(&a, &get_schema("ex", Some("2025-01-10"), Some("yang")))
             .await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let data = donnees_de(&r);
-        assert_eq!(data.espace, NS_MONITORING, "{}", r.brut);
-        assert_eq!(data.texte, EX_YANG, "le texte du module : {}", r.brut);
-        // Un autre format que yang est refusé.
-        let r = banc.rpc(&a, &get_schema("ex", None, Some("xsd"))).await;
-        attend_erreur(&r, &["invalid-value"]);
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let data = data_of(&r);
+        assert_eq!(data.space, NS_MONITORING, "{}", r.raw);
+        assert_eq!(data.text, EXAMPLE_YANG, "le texte du module : {}", r.raw);
+        // A format other than yang is refused.
+        let r = bench.rpc(&a, &get_schema("ex", None, Some("xsd"))).await;
+        wait_error(&r, &["invalid-value"]);
     }
 
     // exigence: RFC6022-5-MUST-6
     #[tokio::test]
     async fn rfc6022_5_must_6() {
-        let banc = Banc::nouveau();
-        let netconf = banc.session_registre("alice");
-        // Une session de la CLI passe par le même registre : elle figure aussi dans la liste.
-        let cli = banc
-            .contexte
+        let bench = Bench::new();
+        let netconf = bench.session_registry("alice");
+        // A CLI session goes through the same registry: it also appears in the list.
+        let cli = bench
+            .context
             .sessions
-            .ouvrir(
-                &Identite::nouvelle("carole", Methode::MotDePasse, adresse_test(), Porte::Cli),
-                Horodatage(1_800_000_000_000),
+            .open(
+                &Identity::new_value("carole", Method::Password, test_address(), Listener::Cli),
+                Timestamp(1_800_000_000_000),
             )
             .unwrap_or_else(|e| panic!("ouverture de la session CLI : {e:?}"))
             .info;
-        let r = banc.rpc(&netconf, &get_monitoring("<sessions/>")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        let attendus: BTreeSet<String> = [netconf.id, cli.id].iter().map(u32::to_string).collect();
-        assert_eq!(ids_sessions(&r), attendus, "NETCONF et CLI : {}", r.brut);
+        let r = bench.rpc(&netconf, &get_monitoring("<sessions/>")).await;
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        let expected_all: BTreeSet<String> = [netconf.id, cli.id].iter().map(u32::to_string).collect();
+        assert_eq!(ids_sessions(&r), expected_all, "NETCONF et CLI : {}", r.raw);
     }
 
     // exigence: RFC6022-2-MUST-1
     #[tokio::test]
-    async fn inventaire_rfc6022() {
-        let banc = Banc::nouveau();
-        let a = banc.session(101, "alice");
-        let r = banc.rpc(&a, &get_monitoring("")).await;
-        assert!(r.erreurs().is_empty(), "{}", r.brut);
-        exiger_inventaire("6022");
+    async fn inventory_rfc6022() {
+        let bench = Bench::new();
+        let a = bench.session(101, "alice");
+        let r = bench.rpc(&a, &get_monitoring("")).await;
+        assert!(r.errors().is_empty(), "{}", r.raw);
+        require_inventory("6022");
     }
 }

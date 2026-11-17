@@ -1,16 +1,16 @@
 version: 1
-nom: kit_sans_cible
+name: kit_sans_cible
 description: "Étape kit sans cible"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
+  - name: etape_fautive
     kit:
-      profil: profils/nominal
+      profile: profils/nominal
       controles: [KIT-01]

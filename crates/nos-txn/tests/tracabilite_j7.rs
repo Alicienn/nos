@@ -1,19 +1,19 @@
-//! Tests et justifications de traçabilité du périmètre J7 de `nos-txn`.
+//! Tests and traceability justifications for the J7 scope of `nos-txn`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nos_data::arbre::{ArbreDonnees, IdDatastore};
-use nos_data::defauts::ModeDefauts;
+use nos_data::tree::{DataTree, IdDatastore};
+use nos_data::defaults::DefaultMode;
 use nos_data::diff::diff;
-use nos_data::fusion::{Edition, OperationParDefaut};
-use nos_store::moteur::{IdEquipement, NumeroCommit};
-use nos_txn::plan::{EmpreintePlan, Plan};
-use nos_txn::regles::{ContexteEquipement, ContexteRegle, Issue, JeuRegles, ModeDeploiement};
-use nos_txn::suivi::IdTransaction;
-use nos_txn::transaction::{ModeProtection, PlanEquipement, PlanTransaction, SequenceEquipement};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_data::merge::{Edition, DefaultOperation};
+use nos_store::engine::{DeviceId, CommitNumber};
+use nos_txn::plan::{PlanFingerprint, Plan};
+use nos_txn::rules::{DeviceContext, RuleContext, Issue, RuleSet, DeploymentMode};
+use nos_txn::tracked::IdTransaction;
+use nos_txn::transaction::{ModeProtection, DevicePlan, PlanTransaction, DeviceSequence};
+use nos_yang::context::{ContextBuilder, YangContext, FormatSource};
 
 const MODULE_TEST: &str = r#"
 module wp726-tracabilite {
@@ -30,97 +30,97 @@ module wp726-tracabilite {
 }
 "#;
 
-fn schema_test() -> Arc<ContexteYang> {
-    let constructeur = ConstructeurContexte::nouveau();
-    let constructeur = match constructeur.ajouter_module_texte(MODULE_TEST, FormatSource::Yang) {
-        Ok(constructeur) => constructeur,
-        Err(erreur) => panic!("module YANG de test refusé: {erreur}"),
+fn schema_test() -> Arc<YangContext> {
+    let builder = ContextBuilder::new();
+    let builder = match builder.add_module_text(MODULE_TEST, FormatSource::Yang) {
+        Ok(builder) => builder,
+        Err(error) => panic!("module YANG de test refusé: {error}"),
     };
-    match constructeur.compiler() {
+    match builder.compile() {
         Ok(schema) => Arc::new(schema),
-        Err(erreur) => panic!("compilation du module YANG de test refusée: {erreur}"),
+        Err(error) => panic!("compilation du module YANG de test refusée: {error}"),
     }
 }
 
-fn configuration(shutdown: bool) -> ArbreDonnees {
+fn configuration(shutdown: bool) -> DataTree {
     let schema = schema_test();
-    let mut arbre = ArbreDonnees::nouveau(Arc::clone(&schema));
-    let chemin = match nos_data::chemin::CheminDonnees::analyser(
+    let mut tree = DataTree::new(Arc::clone(&schema));
+    let path = match nos_data::path::DataPath::parse(
         "/wp726-tracabilite:system/interface[name='mgmt']/shutdown",
     ) {
-        Ok(chemin) => chemin,
-        Err(erreur) => panic!("chemin de management invalide: {erreur}"),
+        Ok(path) => path,
+        Err(error) => panic!("chemin de management invalide: {error}"),
     };
-    if let Err(erreur) = arbre.definir_texte(&chemin, &shutdown.to_string()) {
-        panic!("configuration de management invalide: {erreur}");
+    if let Err(error) = tree.define_text(&path, &shutdown.to_string()) {
+        panic!("configuration de management invalide: {error}");
     }
-    arbre
+    tree
 }
 
 // exigence: BRIEF-PRUD-3
 #[test]
-fn plan_standard_bloque_la_coupure_de_l_interface_management() {
+fn plan_standard_blocks_management_interface_outage() {
     let base = configuration(false);
-    let voulue = configuration(true);
-    let difference = match diff(&base, &voulue) {
+    let desired = configuration(true);
+    let difference = match diff(&base, &desired) {
         Ok(difference) => difference,
-        Err(erreur) => panic!("différence de configuration impossible: {erreur}"),
+        Err(error) => panic!("différence de configuration impossible: {error}"),
     };
-    assert_eq!(difference.changements().len(), 1);
+    assert_eq!(difference.changes().len(), 1);
 
-    let equipement = match IdEquipement::nouveau("edge-wp726") {
-        Ok(equipement) => equipement,
-        Err(erreur) => panic!("identifiant d'équipement invalide: {erreur}"),
+    let device = match DeviceId::new("edge-wp726") {
+        Ok(device) => device,
+        Err(error) => panic!("identifiant d'équipement invalide: {error}"),
     };
     let plan = Plan {
-        id: IdTransaction::depuis_valeur(1),
-        equipement: equipement.clone(),
-        version_base: NumeroCommit::PREMIER,
-        cible: IdDatastore::Running,
+        id: IdTransaction::from_value(1),
+        device: device.clone(),
+        version_base: CommitNumber::PREMIER,
+        target: IdDatastore::Running,
         difference,
-        voulue: voulue.clone(),
-        edition_envoyee: Edition::nouvelle(Arc::clone(voulue.schema())),
-        charge: Vec::new(),
-        etapes: Vec::new(),
-        empreinte: EmpreintePlan::depuis_octets([1; 32]),
-        operation_defaut: OperationParDefaut::Fusion,
-        empreinte_schema: voulue.empreinte_schema(),
-        mode_defauts: ModeDefauts::Explicite,
+        desired: desired.clone(),
+        revision_sent: Edition::new_value(Arc::clone(desired.schema())),
+        load: Vec::new(),
+        steps: Vec::new(),
+        fingerprint: PlanFingerprint::from_bytes([1; 32]),
+        default_operation: DefaultOperation::Merge,
+        fingerprint_schema: desired.fingerprint_schema(),
+        defaults_mode: DefaultMode::Explicit,
     };
     let plan = PlanTransaction {
-        id: IdTransaction::depuis_valeur(1),
-        equipements: vec![PlanEquipement {
+        id: IdTransaction::from_value(1),
+        devices: vec![DevicePlan {
             plan,
-            sequence: SequenceEquipement {
-                equipement: equipement.clone(),
-                mode: ModeProtection::RunningSeul,
+            sequence: DeviceSequence {
+                device: device.clone(),
+                mode: ModeProtection::RunningOnly,
                 preparation: Vec::new(),
                 decision: Vec::new(),
-                fin: Vec::new(),
+                end: Vec::new(),
             },
         }],
-        empreinte: EmpreintePlan::depuis_octets([2; 32]),
-        confirme: None,
-        jeton: "wp726-test".to_owned(),
-        delai_decision: Duration::from_secs(30),
+        fingerprint: PlanFingerprint::from_bytes([2; 32]),
+        confirmed: None,
+        token: "wp726-test".to_owned(),
+        decision_timeout: Duration::from_secs(30),
         annexes: BTreeMap::new(),
     };
-    let contexte = ContexteRegle {
-        acteur: None,
-        droits: None,
-        mode: ModeDeploiement::CommitDirect,
-        equipements: BTreeMap::from([(equipement, ContexteEquipement::default())]),
+    let context = RuleContext {
+        actor: None,
+        permissions: None,
+        mode: DeploymentMode::CommitDirect,
+        devices: BTreeMap::from([(device, DeviceContext::default())]),
     };
 
-    let verdicts = JeuRegles::standard().evaluer(&plan, &contexte);
+    let verdicts = RuleSet::standard().evaluate(&plan, &context);
     assert!(matches!(
         verdicts,
         Ok(verdicts) if verdicts.iter().any(|verdict| {
-            verdict.regle == "management-intouchable" && verdict.issue == Issue::Bloque
+            verdict.rule == "management-intouchable" && verdict.issue == Issue::Blocked
         })
     ));
 }
 
-// WP702 §6 spécifie les alarmes de source d'équipement, mais pas le raccordement de cette alarme
-// à l'erreur de commit nommant simultanément l'équipement et la cause de connexion refusée.
-// exigence-na: NSO-TXN-ATOMIQUE-04 WP702 §6 ne spécifie que le signalement d'alarme, pas l'erreur de commit nommée.
+// WP702 §6 specifies device-source alarms, but not the connection of this alarm
+// to the commit error naming at once the device and the cause of the refused connection.
+// exigence-na: NSO-TXN-ATOMIQUE-04 WP702 §6 only specifies alarm reporting, not the named commit error.

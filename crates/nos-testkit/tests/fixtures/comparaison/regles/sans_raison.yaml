@@ -1,2 +1,2 @@
-ignorer:
-  - chemin: /system/horloge
+ignore:
+  - path: /system/horloge
