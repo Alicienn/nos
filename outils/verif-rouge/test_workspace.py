@@ -22,6 +22,8 @@ ALLOWED = {
     "tokio-rustls", "hyper-util",
     # Human decision of 2026-11-17 (DECISIONS.md): regex, tower, rustls-pki-types, tokio-stream, opentelemetry_sdk.
     "regex", "tower", "rustls-pki-types", "tokio-stream", "opentelemetry_sdk",
+    # Human decision of 2026-11-17 (DECISIONS.md): HTTP bodies of the RESTCONF client (WP1101).
+    "bytes", "http-body-util",
 }
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
