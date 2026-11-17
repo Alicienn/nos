@@ -632,7 +632,14 @@ struct Active {
     finalizing: bool,
     /// Serialized size, for the admission limits.
     bytes: usize,
+    /// Annexes of the top store written in the same commit as the accepted changes (the memory and
+    /// the data of the service instances of a service commit). Nothing is written when the element
+    /// does not end well.
+    top_annexes: Vec<TopAnnex>,
 }
+
+/// An annex of the top store: its key and its new content (`None` removes it).
+pub type TopAnnex = (String, Option<Vec<u8>>);
 
 #[derive(Default)]
 struct Data {
@@ -951,6 +958,21 @@ fn encode(active: &Active) -> Result<Vec<u8>, LsaError> {
         }
         put_opt_u64(&mut b, c.rollback_item_id.map(|v| v.0));
     }
+    // Trailing section, absent from the records written before it existed.
+    if !active.top_annexes.is_empty() {
+        let n = u32::try_from(active.top_annexes.len()).map_err(|_| invalid("too many annexes"))?;
+        b.extend_from_slice(&n.to_le_bytes());
+        for (key, bytes) in &active.top_annexes {
+            put_field(&mut b, key.as_bytes())?;
+            match bytes {
+                Some(bytes) => {
+                    b.push(1);
+                    put_field(&mut b, bytes)?;
+                }
+                None => b.push(0),
+            }
+        }
+    }
     let checksum = Sha256::digest(&b);
     b.extend_from_slice(&checksum);
     if b.len() > LSA_ELEMENT_MAX_BYTES {
@@ -1141,8 +1163,24 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
             return Err(corrupted("duplicate lower node"));
         }
     }
+    let mut top_annexes = Vec::new();
     if r.remaining() != 0 {
-        return Err(corrupted("trailing bytes"));
+        let count = r.u32()?;
+        if count > r.remaining() / 5 {
+            return Err(corrupted("invalid annex count"));
+        }
+        for _ in 0..count {
+            let key = r.text(4096)?;
+            let bytes = match r.u8()? {
+                0 => None,
+                1 => Some(r.field(LSA_ELEMENT_MAX_BYTES)?.to_vec()),
+                _ => return Err(corrupted("invalid annex flag")),
+            };
+            top_annexes.push((key, bytes));
+        }
+        if r.remaining() != 0 {
+            return Err(corrupted("trailing bytes"));
+        }
     }
     Ok(Active {
         id,
@@ -1158,6 +1196,7 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
         raised: Vec::new(),
         finalizing: false,
         bytes: bytes.len(),
+        top_annexes,
     })
 }
 
@@ -1480,6 +1519,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         author: String,
         message: String,
         nodes: BTreeMap<LowerNodeId, LowerNodeChange>,
+        annexes: Vec<TopAnnex>,
     }
     let snap = {
         let mut d = inner.data();
@@ -1498,6 +1538,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
             policy: a.error_option,
             author: a.author.clone(),
             message: a.message.clone(),
+            annexes: a.top_annexes.clone(),
             nodes: a
                 .nodes
                 .iter()
@@ -1582,7 +1623,14 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
             Mode::NotAtomic => groups.extend(entries.into_iter().map(|e| vec![e])),
         }
     }
-    let written = write_top_store(inner, id, &snap.author, &snap.message, groups);
+    let written = write_top_store(
+        inner,
+        id,
+        &snap.author,
+        &snap.message,
+        groups,
+        &snap.annexes,
+    );
 
     let mut d = inner.data();
     let Some(a) = d.active.get_mut(&id) else {
@@ -1671,6 +1719,7 @@ fn write_top_store(
     author: &str,
     message: &str,
     groups: Vec<Vec<(DeviceId, Vec<u8>)>>,
+    annexes: &[TopAnnex],
 ) -> Result<(), LsaError> {
     let delete = || Operation {
         space: ELEMENT_SPACE.to_owned(),
@@ -1714,6 +1763,14 @@ fn write_top_store(
                 .read_record(&device)
                 .map_err(|_| storage_error())?;
             changes.push(DeviceChange::Record { device, record });
+        }
+        if index == last {
+            for (key, bytes) in annexes {
+                changes.push(DeviceChange::Annex {
+                    key: key.clone(),
+                    bytes: bytes.clone(),
+                });
+            }
         }
         let operations = if index == last {
             vec![delete()]
@@ -2018,6 +2075,20 @@ impl LsaQueue {
         plan: LowerNodePlan,
         options: LsaOptions,
     ) -> Result<LsaDepositResult, LsaError> {
+        self.deposit_with_annexes(client, plan, options, Vec::new())
+            .await
+    }
+
+    /// Like [`LsaQueue::deposit`], with annexes of the top store that are written in the commit that
+    /// records the accepted changes, and only then (the memory and the data of the service instances
+    /// of a service commit). The annexes are kept with the element, so they survive a restart.
+    pub async fn deposit_with_annexes(
+        &self,
+        client: &dyn LowerQueueClient,
+        plan: LowerNodePlan,
+        options: LsaOptions,
+        annexes: Vec<TopAnnex>,
+    ) -> Result<LsaDepositResult, LsaError> {
         let inner = &*self.inner;
         let policy = options
             .error_option
@@ -2111,6 +2182,7 @@ impl LsaQueue {
                 raised: Vec::new(),
                 finalizing: false,
                 bytes: 0,
+                top_annexes: annexes,
             };
             let encoded = encode(&active)?;
             active.bytes = encoded.len();
@@ -2934,6 +3006,10 @@ mod tests {
             raised: Vec::new(),
             finalizing: false,
             bytes: 0,
+            top_annexes: vec![
+                ("service/memory/a".to_owned(), Some(vec![1, 2, 3])),
+                ("service/data/a".to_owned(), None),
+            ],
         }
     }
 
@@ -2959,6 +3035,7 @@ mod tests {
             assert_eq!(back.error_option, original.error_option);
             assert!(back.phase == phase);
             assert_eq!(back.nodes.len(), 2);
+            assert_eq!(back.top_annexes, original.top_annexes);
             for (name, rt) in &original.nodes {
                 let other = &back.nodes[name].change;
                 assert_eq!(other.base, rt.change.base);

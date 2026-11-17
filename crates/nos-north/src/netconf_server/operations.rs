@@ -761,6 +761,7 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
         };
         return error_response(attributes, &mapped);
     }
+    let readable;
     let (kind, tag, path, message, app, info) = match error {
         NorthError::Protocol {
             error_type,
@@ -777,14 +778,17 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
             app_tag.as_deref(),
             info.as_slice(),
         ),
-        _ => (
-            "application",
-            "operation-failed",
-            None,
-            "échec de l'opération NETCONF",
-            None,
-            &[][..],
-        ),
+        _ => {
+            readable = readable_message(error);
+            (
+                "application",
+                "operation-failed",
+                None,
+                readable.as_str(),
+                None,
+                &[][..],
+            )
+        }
     };
     let mut out = String::from("<rpc-reply");
     for (k, v) in attributes {
@@ -823,6 +827,29 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
     }
     out.push_str("</rpc-error></rpc-reply>");
     out
+}
+
+/// Longest text of an `error-message` built from an error that has no protocol label.
+const ERROR_MESSAGE_MAX_BYTES: usize = 1024;
+
+/// The text of an error that has no protocol label, for the `error-message` of the reply: the text
+/// the error already gives to the CLI (it names what failed, never a secret or configuration data),
+/// on one line and bounded. A caller that only got "operation failed" could not tell a lower node
+/// that refuses a change from a node that is down.
+fn readable_message(error: &NorthError) -> String {
+    let mut text = String::new();
+    for c in error.to_string().chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if text.len() + c.len_utf8() > ERROR_MESSAGE_MAX_BYTES {
+            break;
+        }
+        text.push(c);
+    }
+    if text.trim().is_empty() {
+        "échec de l'opération NETCONF".to_owned()
+    } else {
+        text
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -2702,6 +2729,34 @@ impl OperationsNetconf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn error_response_without_label_carries_the_readable_message() {
+        let attributes = vec![("message-id".to_owned(), "1".to_owned())];
+        let error = NorthError::Usage {
+            message: "device r1: refused\nthe change".to_owned(),
+        };
+        let xml = error_response(&attributes, &error);
+        assert!(
+            xml.contains("<error-tag>operation-failed</error-tag>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<error-message>device r1: refused the change</error-message>"),
+            "{xml}"
+        );
+        // The text is bounded.
+        let long = NorthError::Usage {
+            message: "x".repeat(10_000),
+        };
+        let xml = error_response(&attributes, &long);
+        assert!(xml.len() < 2_000, "{}", xml.len());
+        // An empty text keeps the generic message.
+        let empty = NorthError::Usage {
+            message: String::new(),
+        };
+        assert!(error_response(&attributes, &empty).contains("échec de l&apos;opération NETCONF"));
+    }
+
     use std::net::IpAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

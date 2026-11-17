@@ -226,6 +226,37 @@ pub fn build_filter(
     Ok(Filter::Subtree(bytes))
 }
 
+/// `true` when the content of a `get-config` reply is made of empty elements only
+/// (`<name xmlns="..."/>`): the shape of a repeated filter. The reply is the content of the `<data>`
+/// element, or the `<data>` element itself. Anything else, including an element with children or
+/// text, is not an echo.
+pub fn is_filter_echo(reply: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(reply) else {
+        return false;
+    };
+    let text = text.trim();
+    let inner = if text.starts_with("<data") {
+        let Some(open_end) = text.find('>').map(|end| end + 1) else {
+            return false;
+        };
+        let Some(inner) = text
+            .rfind("</data>")
+            .and_then(|close| text.get(open_end..close))
+        else {
+            return false;
+        };
+        inner
+    } else {
+        text
+    };
+    !inner.trim().is_empty()
+        && !inner.contains("</")
+        && inner
+            .split('>')
+            .filter(|piece| !piece.trim().is_empty())
+            .all(|piece| piece.trim_start().starts_with('<') && piece.ends_with('/'))
+}
+
 /// Reads the device's config: `get-config` of the datastore `running` with the
 /// filter of [`build_filter`], then `decoder_xml` in `Config` scope with `Unknowns::Reject` (see the
 /// module rules). `attribute_default` is `true` only if `settings.defaults_mode` is `ReportAllBrands`, and the
@@ -273,10 +304,19 @@ pub async fn read_device_config<S: DeviceSession>(
         options.attribute_default = true;
     }
 
-    let mut tree = decoder_xml(schema, &bytes, &options).map_err(|e| DeviceError::Data {
-        device: device.clone(),
-        source: e,
-    })?;
+    let mut tree = match decoder_xml(schema, &bytes, &options) {
+        Ok(tree) => tree,
+        // A node with nothing to return for a filter may answer by repeating the filter: an empty
+        // element of each selected root, without its keys when the root is a list. That is "no
+        // entry", not data: the decoder refuses it only because the keys are missing.
+        Err(_) if is_filter_echo(&bytes) => return Ok(DataTree::new(Arc::clone(schema))),
+        Err(e) => {
+            return Err(DeviceError::Data {
+                device: device.clone(),
+                source: e,
+            });
+        }
+    };
 
     if matches!(settings.defaults_mode, DefaultMode::ReportAllBrands) {
         tree = explicit_form(&tree);
@@ -590,6 +630,29 @@ pub async fn sync_from<C: Connector>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sync_filter_echo_is_only_empty_elements() {
+        let echo = b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></data>";
+        assert!(super::is_filter_echo(echo));
+        let two = b"<data><a xmlns=\"urn:a\"/><b xmlns=\"urn:b\"/></data>";
+        assert!(super::is_filter_echo(two));
+        let real =
+            b"<data><vlan-rfs xmlns=\"urn:example:rfs-vlan\"><name>v1</name></vlan-rfs></data>";
+        assert!(!super::is_filter_echo(real));
+        let mixed = b"<data><a xmlns=\"urn:a\"/><b xmlns=\"urn:b\"><c>1</c></b></data>";
+        assert!(!super::is_filter_echo(mixed));
+        assert!(!super::is_filter_echo(b"<data></data>"));
+        assert!(!super::is_filter_echo(b"<data/>"));
+        assert!(!super::is_filter_echo(&[0xff, 0xfe]));
+        // The content of `<data>` without the wrapper, as the NETCONF client hands it over.
+        assert!(super::is_filter_echo(
+            b"<vlan-rfs xmlns=\"urn:example:rfs-vlan\"/>"
+        ));
+        assert!(!super::is_filter_echo(
+            b"<vlan-rfs xmlns=\"urn:x\"><name>a</name></vlan-rfs>"
+        ));
+    }
+
     use super::*;
     use crate::inventory::{CredentialsSource, Device, Inventory};
     use nos_connect::errors::ConnectionError;

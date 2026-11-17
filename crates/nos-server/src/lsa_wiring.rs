@@ -343,6 +343,11 @@ fn drop_filter_echo(reply: &[u8]) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(reply) else {
         return reply.to_vec();
     };
+    // The NETCONF client hands over the content of `<data>` without the wrapper: an echo is then the
+    // whole reply, and nothing is left once it is dropped.
+    if !text.contains("<data") && nos_devices::sync::is_filter_echo(reply) {
+        return Vec::new();
+    }
     let Some(open_end) = text.find("<data").and_then(|start| {
         text.get(start..)
             .and_then(|rest| rest.find('>'))
@@ -934,6 +939,23 @@ impl TopWiring {
         self.queue.deposit(&*self.queue_client, plan, options).await
     }
 
+    /// Like [`TopWiring::deposit`], with annexes of the top store that are written when the element
+    /// ends well (the memory and the data of the service instances of a service commit).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LsaQueue::deposit_with_annexes`].
+    pub async fn deposit_with_annexes(
+        &self,
+        plan: LowerNodePlan,
+        options: LsaOptions,
+        annexes: Vec<nos_txn::lsa_queue::TopAnnex>,
+    ) -> Result<LsaDepositResult, LsaError> {
+        self.queue
+            .deposit_with_annexes(&*self.queue_client, plan, options, annexes)
+            .await
+    }
+
     /// Rolls back a completed element: each lower node that finished it is asked, through the
     /// `queue-item-rollback` of the `nos-lsa` module, to undo its own item. Returns the number of the
     /// new element that records the rollback.
@@ -1086,6 +1108,14 @@ fn render_compare(report: &DeepCompareReport) -> ActionText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lsa_wiring_unwrapped_filter_echo_is_dropped() {
+        let echo = b"<vlan-rfs xmlns=\"urn:example:rfs-vlan\"/>";
+        assert!(super::drop_filter_echo(echo).is_empty());
+        let real = b"<vlan-rfs xmlns=\"urn:example:rfs-vlan\"><name>v1</name></vlan-rfs>";
+        assert_eq!(super::drop_filter_echo(real), real);
+    }
+
     #[test]
     fn lsa_wiring_filter_echo_is_dropped_only_when_nothing_else_is_there() {
         let echo = b"<data xmlns=\"urn:x\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></data>";

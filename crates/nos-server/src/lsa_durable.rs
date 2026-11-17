@@ -59,6 +59,9 @@ pub(crate) struct JobRecord {
     /// The configuration of the devices before the item, recorded before each one is changed so that
     /// an item interrupted by a crash and run again does not take its own change for the old state.
     pub(crate) previous: Vec<DeviceBlob>,
+    /// Annexes of the node store written when the item ended well (the memory and the data of the
+    /// service instances of a service commit); `None` removes the annex.
+    pub(crate) annexes: Vec<(String, Option<Vec<u8>>)>,
 }
 
 /// What a finished item left behind.
@@ -150,6 +153,21 @@ impl<'a> Reader<'a> {
         Ok(blobs)
     }
 
+    fn annexes(&mut self) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+        let count = self.count()?;
+        let mut annexes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let key = self.text()?;
+            let bytes = match self.take(1)?.first().copied() {
+                Some(0) => None,
+                Some(1) => Some(self.bytes()?.to_vec()),
+                _ => return Err("invalid annex flag".to_owned()),
+            };
+            annexes.push((key, bytes));
+        }
+        Ok(annexes)
+    }
+
     fn finish(self) -> Result<(), String> {
         if self.rest.is_empty() {
             Ok(())
@@ -166,17 +184,35 @@ impl JobRecord {
         put_bytes(&mut out, self.message.as_bytes())?;
         put_blobs(&mut out, &self.targets)?;
         put_blobs(&mut out, &self.previous)?;
+        // Trailing section, absent from the records written before it existed.
+        if !self.annexes.is_empty() {
+            put_count(&mut out, self.annexes.len())?;
+            for (key, bytes) in &self.annexes {
+                put_bytes(&mut out, key.as_bytes())?;
+                match bytes {
+                    Some(bytes) => {
+                        out.push(1);
+                        put_bytes(&mut out, bytes)?;
+                    }
+                    None => out.push(0),
+                }
+            }
+        }
         Ok(out)
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = Reader::new(bytes, JOB_TAG)?;
-        let record = Self {
+        let mut record = Self {
             author: reader.text()?,
             message: reader.text()?,
             targets: reader.blobs()?,
             previous: reader.blobs()?,
+            annexes: Vec::new(),
         };
+        if !reader.rest.is_empty() {
+            record.annexes = reader.annexes()?;
+        }
         reader.finish()?;
         Ok(record)
     }
@@ -467,6 +503,10 @@ mod tests {
                 ("r2".to_owned(), Vec::new()),
             ],
             previous: vec![("r1".to_owned(), vec![9])],
+            annexes: vec![
+                ("service/memory/a".to_owned(), Some(vec![4, 5])),
+                ("service/data/a".to_owned(), None),
+            ],
         };
         let bytes = job.encode().expect("encode");
         assert_eq!(JobRecord::decode(&bytes).expect("decode"), job);
@@ -499,6 +539,7 @@ mod tests {
             message: "m".to_owned(),
             targets: Vec::new(),
             previous: Vec::new(),
+            annexes: Vec::new(),
         };
         lower.save_job(7, &job).expect("save job");
         assert_eq!(lower.job_transactions().expect("jobs"), vec![7]);
