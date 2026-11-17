@@ -1,5 +1,5 @@
 version: 1
-nom: gnmi_get_valeur
+name: gnmi_get_valeur
 description: "Étape gnmi get : valeurs lues comparées aux valeurs attendues, dans l'ordre des chemins"
 exigences: [BRIEF-TEST-4, gNMI-spec-3.3-MUST-1]
 cibles:
@@ -11,29 +11,29 @@ cibles:
           interface:
             - name: eth1
               config: {name: eth1, mtu: 1500, description: lien}
-etapes:
-  - nom: lire_mtu
-    cible: eq
+steps:
+  - name: lire_mtu
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
-        encodage: json_ietf
-    attendu:
+        encoding: json_ietf
+    expected:
       valeurs: [1500]
-  - nom: lire_deux_chemins_dans_l_ordre
-    cible: eq
+  - name: lire_deux_chemins_dans_l_ordre
+    target: eq
     gnmi:
       get:
         chemins:
           - "openconfig:/interfaces/interface[name=eth1]/config/description"
           - "openconfig:/interfaces/interface[name=eth1]/config/mtu"
-    attendu:
+    expected:
       valeurs: ["lien", 1500]
-  - nom: lire_conteneur
-    cible: eq
+  - name: lire_conteneur
+    target: eq
     gnmi:
       get:
         chemins: ["openconfig:/interfaces/interface[name=eth1]/config"]
-    attendu:
+    expected:
       valeurs:
         - {name: eth1, mtu: 1500, description: lien}

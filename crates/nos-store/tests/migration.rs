@@ -1,84 +1,79 @@
-//! Scénarios verrouillés pour la migration de configurations entre deux schémas YANG.
+//! Locked scenarios for the migration of configurations between two YANG schemas.
 
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
 use nos_data::diff::diff;
-use nos_store::erreurs::ErreurStockage;
-use nos_store::historique::FiltreJournal;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
+use nos_store::engine::{
+    CommitNumber, DeviceChange, DeviceId, GatewayWrite, NewCommit, ReplicatedWrite, Store,
+    Timestamp,
+};
+use nos_store::errors::StorageError;
+use nos_store::history_log::LogFilter;
 use nos_store::migration::{
-    EtatMigration, GenreChangement, GenreProbleme, Migration, OptionsMigration, PlanMigration,
-    PorteeMigration, Renommage,
+    ChangeKind, Migration, MigrationScope, MigrationState, OptionsMigration, PlanMigration,
+    ProblemKind, Rename,
 };
-use nos_store::moteur::{
-    ChangementEquipement, EcritureRepliquee, Horodatage, IdEquipement, Magasin, NouveauCommit,
-    NumeroCommit, PasserelleEcriture,
-};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
-type Resultat<T> = Result<T, Box<dyn Error>>;
+type Outcome<T> = Result<T, Box<dyn Error>>;
 
 #[derive(Debug)]
-struct PasserelleTest {
-    magasin: Arc<Magasin>,
-    prochain_commit: AtomicU64,
-    propositions: Mutex<Vec<EcritureRepliquee>>,
-    echouer: AtomicBool,
-    conflit: AtomicBool,
+struct TestGateway {
+    store: Arc<Store>,
+    next_commit: AtomicU64,
+    proposals: Mutex<Vec<ReplicatedWrite>>,
+    fail: AtomicBool,
+    conflict: AtomicBool,
 }
 
-impl PasserelleTest {
-    fn nouvelle(magasin: Arc<Magasin>) -> Resultat<PasserelleTest> {
-        let prochain = magasin
-            .dernier_commit()?
-            .map_or(1, |numero| numero.0.saturating_add(1));
-        Ok(PasserelleTest {
-            magasin,
-            prochain_commit: AtomicU64::new(prochain),
-            propositions: Mutex::new(Vec::new()),
-            echouer: AtomicBool::new(false),
-            conflit: AtomicBool::new(false),
+impl TestGateway {
+    fn new_value(store: Arc<Store>) -> Outcome<TestGateway> {
+        let next = store
+            .last_commit()?
+            .map_or(1, |number_value| number_value.0.saturating_add(1));
+        Ok(TestGateway {
+            store,
+            next_commit: AtomicU64::new(next),
+            proposals: Mutex::new(Vec::new()),
+            fail: AtomicBool::new(false),
+            conflict: AtomicBool::new(false),
         })
     }
 }
 
-impl PasserelleEcriture for PasserelleTest {
-    fn proposer(&self, ecriture: EcritureRepliquee) -> Result<NumeroCommit, ErreurStockage> {
-        let mut propositions = self
-            .propositions
-            .lock()
-            .map_err(|_| ErreurStockage::Moteur {
-                message: "verrou de passerelle empoisonné".to_owned(),
-            })?;
-        propositions.push(ecriture.clone());
-        if self.conflit.swap(false, Ordering::SeqCst)
-            && let Some(ChangementEquipement::Config {
-                equipement, base, ..
-            }) = ecriture
+impl GatewayWrite for TestGateway {
+    fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
+        let mut proposals = self.proposals.lock().map_err(|_| StorageError::Engine {
+            message: "verrou de passerelle empoisonné".to_owned(),
+        })?;
+        proposals.push(writing.clone());
+        if self.conflict.swap(false, Ordering::SeqCst)
+            && let Some(DeviceChange::Config { device, base, .. }) = writing
                 .commit
-                .changements
+                .changes
                 .iter()
-                .find(|changement| matches!(changement, ChangementEquipement::Config { .. }))
+                .find(|change| matches!(change, DeviceChange::Config { .. }))
         {
-            return Err(ErreurStockage::BaseObsolete {
-                equipement: equipement.clone(),
-                attendue: *base,
-                actuelle: base.map(|version| version.suivant()),
+            return Err(StorageError::BaseObsolete {
+                device: device.clone(),
+                expected_value: *base,
+                present: base.map(|version| version.next()),
             });
         }
-        if self.echouer.load(Ordering::SeqCst) {
-            return Err(ErreurStockage::EspaceInsuffisant {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(StorageError::InsufficientSpace {
                 message: "panne injectée par le test".to_owned(),
             });
         }
-        let numero = NumeroCommit(self.prochain_commit.load(Ordering::SeqCst));
-        self.magasin.appliquer_entree_repliquee(numero, &ecriture)?;
-        self.prochain_commit.fetch_add(1, Ordering::SeqCst);
-        Ok(numero)
+        let number_value = CommitNumber(self.next_commit.load(Ordering::SeqCst));
+        self.store.apply_replicated_entry(number_value, &writing)?;
+        self.next_commit.fetch_add(1, Ordering::SeqCst);
+        Ok(number_value)
     }
 }
 
@@ -101,8 +96,8 @@ module ex-mig {
 }
 "#;
 
-// Correction de l'orchestrateur (WP826) : le schéma cible porte une révision, sinon son empreinte
-// (nom + révision des modules) est celle de MODULE_V1.
+// Orchestrator fix (WP826): the target schema carries a revision, otherwise its fingerprint
+// (name + revision of the modules) is that of MODULE_V1.
 fn module_v2(variant: char) -> String {
     let mtu_type = if variant == 'E' { "uint8" } else { "uint16" };
     let mtu_default = match variant {
@@ -129,7 +124,7 @@ fn module_v2(variant: char) -> String {
     } else {
         ""
     };
-    let ancien = if variant == 'C' {
+    let old = if variant == 'C' {
         ""
     } else {
         "container ancien { leaf x { type string; } }"
@@ -144,295 +139,291 @@ module ex-mig {{
     leaf mtu {{ type {mtu_type}; default {mtu_default}; }}
     leaf vitesse {{ type {speed_type}; }}
     leaf mode {{ type enumeration {{ enum auto; enum fixe; {extra_enum} }} }}
-    {desc} {description} {ancien} {addition}
+    {desc} {description} {old} {addition}
   }} }}
 }}
 "#
     )
 }
 
-fn contexte(texte: &str) -> Resultat<Arc<ContexteYang>> {
-    let constructeur =
-        ConstructeurContexte::nouveau().ajouter_module_texte(texte, FormatSource::Yang)?;
-    Ok(Arc::new(constructeur.compiler()?))
+fn context(text: &str) -> Outcome<Arc<YangContext>> {
+    let builder = ContextBuilder::new().add_module_text(text, FormatSource::Yang)?;
+    Ok(Arc::new(builder.compile()?))
 }
 
-fn v1() -> Resultat<Arc<ContexteYang>> {
-    contexte(MODULE_V1)
+fn v1() -> Outcome<Arc<YangContext>> {
+    context(MODULE_V1)
 }
-fn v2(variant: char) -> Resultat<Arc<ContexteYang>> {
-    contexte(&module_v2(variant))
-}
-
-fn id(n: usize) -> Resultat<IdEquipement> {
-    Ok(IdEquipement::nouveau(&format!("e{n:06}"))?)
+fn v2(variant: char) -> Outcome<Arc<YangContext>> {
+    context(&module_v2(variant))
 }
 
-fn chemin(texte: &str) -> Resultat<CheminDonnees> {
-    Ok(CheminDonnees::analyser(texte)?)
+fn id(n: usize) -> Outcome<DeviceId> {
+    Ok(DeviceId::new(&format!("e{n:06}"))?)
 }
 
-fn arbre(ctx: Arc<ContexteYang>, n: usize, mtu: u16, vitesse: i16) -> Resultat<ArbreDonnees> {
-    arbre_avec_mtu(ctx, n, Some(mtu), vitesse)
+fn path(text: &str) -> Outcome<DataPath> {
+    Ok(DataPath::parse(text)?)
 }
 
-fn arbre_avec_mtu(
-    ctx: Arc<ContexteYang>,
+fn tree(ctx: Arc<YangContext>, n: usize, mtu: u16, speed: i16) -> Outcome<DataTree> {
+    tree_with_mtu(ctx, n, Some(mtu), speed)
+}
+
+fn tree_with_mtu(
+    ctx: Arc<YangContext>,
     n: usize,
     mtu: Option<u16>,
-    vitesse: i16,
-) -> Resultat<ArbreDonnees> {
-    arbre_avec_interfaces(ctx, n, mtu, vitesse, 3)
+    speed: i16,
+) -> Outcome<DataTree> {
+    tree_with_interfaces(ctx, n, mtu, speed, 3)
 }
 
-fn arbre_avec_interfaces(
-    ctx: Arc<ContexteYang>,
+fn tree_with_interfaces(
+    ctx: Arc<YangContext>,
     n: usize,
     mtu: Option<u16>,
-    vitesse: i16,
+    speed: i16,
     interfaces: usize,
-) -> Resultat<ArbreDonnees> {
-    let mut arbre = ArbreDonnees::nouveau(ctx);
+) -> Outcome<DataTree> {
+    let mut tree = DataTree::new(ctx);
     for i in 0..interfaces {
         let base = format!("/ex-mig:conf/interface[name='if{i}']");
-        arbre.definir_texte(&chemin(&format!("{base}/name"))?, &format!("if{i}"))?;
+        tree.define_text(&path(&format!("{base}/name"))?, &format!("if{i}"))?;
         if let Some(mtu) = mtu {
-            arbre.definir_texte(&chemin(&format!("{base}/mtu"))?, &mtu.to_string())?;
+            tree.define_text(&path(&format!("{base}/mtu"))?, &mtu.to_string())?;
         }
-        arbre.definir_texte(&chemin(&format!("{base}/vitesse"))?, &vitesse.to_string())?;
-        arbre.definir_texte(&chemin(&format!("{base}/mode"))?, "auto")?;
-        arbre.definir_texte(&chemin(&format!("{base}/desc"))?, &format!("port-{n}-{i}"))?;
-        arbre.definir_texte(&chemin(&format!("{base}/ancien/x"))?, "legacy")?;
+        tree.define_text(&path(&format!("{base}/vitesse"))?, &speed.to_string())?;
+        tree.define_text(&path(&format!("{base}/mode"))?, "auto")?;
+        tree.define_text(&path(&format!("{base}/desc"))?, &format!("port-{n}-{i}"))?;
+        tree.define_text(&path(&format!("{base}/ancien/x"))?, "legacy")?;
     }
-    Ok(arbre)
+    Ok(tree)
 }
 
-fn texte_feuille(arbre: &ArbreDonnees, chemin_cible: &str) -> Option<String> {
-    arbre
-        .parcourir()
-        .find(|(chemin, _)| chemin.to_string() == chemin_cible)
-        .and_then(|(_, vue)| vue.valeur().map(|valeur| valeur.canonique()))
+fn leaf_text(tree: &DataTree, path_target: &str) -> Option<String> {
+    tree.browse()
+        .find(|(path, _)| path.to_string() == path_target)
+        .and_then(|(_, view)| view.value().map(|value| value.canonical_form()))
 }
 
-fn commit(changements: Vec<ChangementEquipement>, numero: u64) -> NouveauCommit {
-    NouveauCommit {
-        auteur: "tests-migration".to_owned(),
-        message: format!("configuration {numero}"),
-        horodatage: Horodatage(1_800_000_000_000 + numero),
-        changements,
+fn commit(changes: Vec<DeviceChange>, number_value: u64) -> NewCommit {
+    NewCommit {
+        author: "tests-migration".to_owned(),
+        message: format!("configuration {number_value}"),
+        timestamp: Timestamp(1_800_000_000_000 + number_value),
+        changes,
     }
 }
 
-fn equipements(
-    magasin: &Magasin,
-    ctx: &Arc<ContexteYang>,
+fn devices(
+    store: &Store,
+    ctx: &Arc<YangContext>,
     n: usize,
     mtu: u16,
-    vitesse: i16,
-) -> Resultat<Vec<IdEquipement>> {
+    speed: i16,
+) -> Outcome<Vec<DeviceId>> {
     let ids = (0..n).map(id).collect::<Result<Vec<_>, _>>()?;
-    for lot in ids.chunks(100) {
-        let mut changements = Vec::new();
-        for (position, equipement) in lot.iter().enumerate() {
-            let config = arbre(Arc::clone(ctx), position, mtu, vitesse)?;
-            let vide = ArbreDonnees::nouveau(Arc::clone(ctx));
-            changements.push(ChangementEquipement::Fiche {
-                equipement: equipement.clone(),
-                fiche: Some(b"inventaire-test".to_vec()),
+    for batch in ids.chunks(100) {
+        let mut changes = Vec::new();
+        for (position, device) in batch.iter().enumerate() {
+            let config = tree(Arc::clone(ctx), position, mtu, speed)?;
+            let empty = DataTree::new(Arc::clone(ctx));
+            changes.push(DeviceChange::Record {
+                device: device.clone(),
+                record: Some(b"inventaire-test".to_vec()),
             });
-            changements.push(ChangementEquipement::Config {
-                equipement: equipement.clone(),
+            changes.push(DeviceChange::Config {
+                device: device.clone(),
                 base: None,
-                difference: diff(&vide, &config)?,
+                difference: diff(&empty, &config)?,
             });
         }
-        magasin.valider_commit(commit(changements, lot[0].to_string().len() as u64))?;
+        store.validate_commit(commit(changes, batch[0].to_string().len() as u64))?;
     }
     Ok(ids)
 }
 
 fn plan(
-    ancien: &Arc<ContexteYang>,
-    nouveau: &Arc<ContexteYang>,
-    ids: Vec<IdEquipement>,
-    renommages: Vec<Renommage>,
-) -> Result<PlanMigration, ErreurStockage> {
-    PlanMigration::nouveau(
-        ancien.empreinte(),
-        nouveau.empreinte(),
-        PorteeMigration::Equipements(ids),
-        renommages,
+    old: &Arc<YangContext>,
+    new: &Arc<YangContext>,
+    ids: Vec<DeviceId>,
+    renames: Vec<Rename>,
+) -> Result<PlanMigration, StorageError> {
+    PlanMigration::new(
+        old.fingerprint(),
+        new.fingerprint(),
+        MigrationScope::Devices(ids),
+        renames,
     )
 }
 
 fn migration(
-    magasin: Arc<Magasin>,
-    ancien: Arc<ContexteYang>,
-    nouveau: Arc<ContexteYang>,
-    ids: Vec<IdEquipement>,
-    renommages: Vec<Renommage>,
-) -> Result<Migration, ErreurStockage> {
-    Migration::preparer(
-        magasin,
-        Arc::clone(&ancien),
-        Arc::clone(&nouveau),
-        plan(&ancien, &nouveau, ids, renommages)?,
+    store: Arc<Store>,
+    old: Arc<YangContext>,
+    new: Arc<YangContext>,
+    ids: Vec<DeviceId>,
+    renames: Vec<Rename>,
+) -> Result<Migration, StorageError> {
+    Migration::prepare(
+        store,
+        Arc::clone(&old),
+        Arc::clone(&new),
+        plan(&old, &new, ids, renames)?,
     )
 }
 
-fn finir(m: &Migration) -> Resultat<()> {
-    m.lancer(OptionsMigration::default())?;
+fn finish(m: &Migration) -> Outcome<()> {
+    m.launch(OptionsMigration::default())?;
     loop {
-        match m.executer_lot()? {
-            EtatMigration::Terminee => return Ok(()),
-            EtatMigration::EnCours { .. } => {}
-            autre => return Err(format!("état inattendu: {autre:?}").into()),
+        match m.execute_batch()? {
+            MigrationState::Terminated => return Ok(()),
+            MigrationState::InProgress { .. } => {}
+            other => return Err(format!("état inattendu: {other:?}").into()),
         }
     }
 }
 
-fn nombre_commits(m: &Magasin) -> Resultat<usize> {
-    Ok(m.journal(&FiltreJournal::default())?.len())
+fn commit_count(m: &Store) -> Outcome<usize> {
+    Ok(m.log(&LogFilter::default())?.len())
 }
 
 #[test]
-fn mig_ajout_feuille_avec_defaut_compatible() -> Resultat<()> {
+fn mig_add_leaf_with_compatible_default() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-01
     // exigence: NSO-PKG-SCHEMA-02
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 5, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    assert!(m.rapport().compatible);
-    finir(&m)?;
-    let config = magasin
-        .lire_config(&ids[0], &b)?
+    let ids = devices(&store, &a, 5, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    assert!(m.report().compatible);
+    finish(&m)?;
+    let config = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        texte_feuille(&config.arbre, "/ex-mig:conf/interface[name='if0']/qos").as_deref(),
+        leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/qos").as_deref(),
         Some("be")
     );
     assert_eq!(
-        texte_feuille(&config.arbre, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
+        leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
         Some("port-0-0")
     );
     Ok(())
 }
 
 #[test]
-fn mig_ajout_obligatoire_sans_defaut_incompatible_avant_tout_changement() -> Resultat<()> {
+fn mig_add_mandatory_without_default_incompatible_before_any_change() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-02
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('B')?;
-    let ids = equipements(&magasin, &a, 5, 1500, 100)?;
-    let avant = nombre_commits(&magasin)?;
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    assert!(!m.rapport().compatible);
+    let ids = devices(&store, &a, 5, 1500, 100)?;
+    let prior = commit_count(&store)?;
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    assert!(!m.report().compatible);
     assert!(matches!(
-        m.lancer(OptionsMigration::default()),
-        Err(ErreurStockage::MigrationIncompatible { .. })
+        m.launch(OptionsMigration::default()),
+        Err(StorageError::MigrationIncompatible { .. })
     ));
-    assert_eq!(nombre_commits(&magasin)?, avant);
+    assert_eq!(commit_count(&store)?, prior);
     Ok(())
 }
 
 #[test]
-fn mig_suppression_retire_et_liste_les_donnees() -> Resultat<()> {
+fn mig_deletion_removes_and_lists_data() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-02
     // exigence: BRIEF-SIG-3
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('C')?;
-    let ids = equipements(&magasin, &a, 1, 1500, 100)?;
+    let ids = devices(&store, &a, 1, 1500, 100)?;
     let m = migration(
-        Arc::clone(&magasin),
+        Arc::clone(&store),
         Arc::clone(&a),
         Arc::clone(&b),
         ids.clone(),
         vec![],
     )?;
     assert!(
-        m.rapport()
-            .changements
+        m.report()
+            .changes
             .iter()
-            .any(|c| matches!(c.genre, GenreChangement::Suppression))
+            .any(|c| matches!(c.kind, ChangeKind::Deletion))
     );
-    assert!(m.rapport().noeuds_retires >= 2);
-    finir(&m)?;
-    let config = magasin
-        .lire_config(&ids[0], &b)?
+    assert!(m.report().removed_nodes >= 2);
+    finish(&m)?;
+    let config = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
-    assert!(texte_feuille(&config.arbre, "/ex-mig:conf/interface[name='if0']/desc").is_none());
-    assert!(texte_feuille(&config.arbre, "/ex-mig:conf/interface[name='if0']/ancien/x").is_none());
+    assert!(leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/desc").is_none());
+    assert!(leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/ancien/x").is_none());
     Ok(())
 }
 
 #[test]
-fn mig_elargissement_de_type_sans_perte() -> Resultat<()> {
+fn mig_type_widening_without_loss() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-03
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('D')?;
-    let ids = equipements(&magasin, &a, 2, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    assert!(m.rapport().changements.iter().any(|c| matches!(&c.genre, GenreChangement::ConversionType { de, vers } if de == "int8" && vers == "int16")));
-    finir(&m)?;
-    let config = magasin
-        .lire_config(&ids[0], &b)?
+    let ids = devices(&store, &a, 2, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    assert!(m.report().changes.iter().any(|c| matches!(&c.kind, ChangeKind::ConversionType { de, to } if de == "int8" && to == "int16")));
+    finish(&m)?;
+    let config = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        texte_feuille(&config.arbre, "/ex-mig:conf/interface[name='if0']/vitesse").as_deref(),
+        leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/vitesse").as_deref(),
         Some("100")
     );
     Ok(())
 }
 
 #[test]
-fn mig_restriction_de_type_valeurs_fautives_listees() -> Resultat<()> {
+fn mig_type_restriction_faulty_values_listed() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-03
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('E')?;
-    let ids = equipements(&magasin, &a, 4, 1500, 100)?;
-    let avant = nombre_commits(&magasin)?;
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    assert!(!m.rapport().compatible);
+    let ids = devices(&store, &a, 4, 1500, 100)?;
+    let prior = commit_count(&store)?;
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    assert!(!m.report().compatible);
     assert_eq!(
-        m.rapport()
-            .problemes
+        m.report()
+            .problems
             .iter()
-            .filter(
-                |p| matches!(&p.genre, GenreProbleme::ValeurHorsType { valeur } if valeur == "1500")
-            )
+            .filter(|p| matches!(&p.kind, ProblemKind::ValueOutOfType { value } if value == "1500"))
             .count(),
         12
     );
-    assert_eq!(nombre_commits(&magasin)?, avant);
+    assert_eq!(commit_count(&store)?, prior);
     Ok(())
 }
 
 #[test]
-fn mig_renommage_declare_deplace_les_donnees() -> Resultat<()> {
+fn mig_rename_declared_moves_data() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-01
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('F')?;
-    let ids = equipements(&magasin, &a, 1, 1500, 100)?;
-    let renommages = vec![Renommage {
-        de: chemin("/ex-mig:conf/interface/desc")?,
-        vers: chemin("/ex-mig:conf/interface/description")?,
+    let ids = devices(&store, &a, 1, 1500, 100)?;
+    let renames = vec![Rename {
+        de: path("/ex-mig:conf/interface/desc")?,
+        to: path("/ex-mig:conf/interface/description")?,
     }];
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), renommages)?;
-    assert!(m.rapport().compatible);
-    finir(&m)?;
-    let config = magasin
-        .lire_config(&ids[0], &b)?
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), renames)?;
+    assert!(m.report().compatible);
+    finish(&m)?;
+    let config = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        texte_feuille(
-            &config.arbre,
+        leaf_text(
+            &config.tree,
             "/ex-mig:conf/interface[name='if0']/description"
         )
         .as_deref(),
@@ -442,546 +433,560 @@ fn mig_renommage_declare_deplace_les_donnees() -> Resultat<()> {
 }
 
 #[test]
-fn mig_defaut_ancien_devient_nouveau_defaut() -> Resultat<()> {
+fn mig_default_old_becomes_new_default() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-07
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('G')?;
     let ids = vec![id(0)?, id(1)?];
-    for (index, equipement) in ids.iter().enumerate() {
-        let config = arbre_avec_interfaces(
+    for (index, device) in ids.iter().enumerate() {
+        let config = tree_with_interfaces(
             Arc::clone(&a),
             index,
             if index == 0 { None } else { Some(1400) },
             100,
             3,
         )?;
-        let vide = ArbreDonnees::nouveau(Arc::clone(&a));
-        magasin.valider_commit(commit(
+        let empty = DataTree::new(Arc::clone(&a));
+        store.validate_commit(commit(
             vec![
-                ChangementEquipement::Fiche {
-                    equipement: equipement.clone(),
-                    fiche: Some(b"fiche".to_vec()),
+                DeviceChange::Record {
+                    device: device.clone(),
+                    record: Some(b"fiche".to_vec()),
                 },
-                ChangementEquipement::Config {
-                    equipement: equipement.clone(),
+                DeviceChange::Config {
+                    device: device.clone(),
                     base: None,
-                    difference: diff(&vide, &config)?,
+                    difference: diff(&empty, &config)?,
                 },
             ],
             index as u64 + 1,
         ))?;
     }
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    assert!(m.rapport().compatible);
-    finir(&m)?;
-    let convertie = magasin
-        .lire_config(&ids[0], &b)?
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    assert!(m.report().compatible);
+    finish(&m)?;
+    let converted_entry = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
-    let explicite = magasin
-        .lire_config(&ids[1], &b)?
+    let explicit = store
+        .read_config(&ids[1], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        texte_feuille(&convertie.arbre, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(
+            &converted_entry.tree,
+            "/ex-mig:conf/interface[name='if0']/mtu"
+        )
+        .as_deref(),
         Some("9000")
     );
     assert_eq!(
-        texte_feuille(&explicite.arbre, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(&explicit.tree, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
         Some("1400")
     );
-    finir(&m)?;
-    let convertie = magasin
-        .lire_config(&ids[0], &b)?
+    finish(&m)?;
+    let converted_entry = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
-    let explicite = magasin
-        .lire_config(&ids[1], &b)?
+    let explicit = store
+        .read_config(&ids[1], &b)?
         .ok_or("configuration absente")?;
     assert_eq!(
-        texte_feuille(&convertie.arbre, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(
+            &converted_entry.tree,
+            "/ex-mig:conf/interface[name='if0']/mtu"
+        )
+        .as_deref(),
         Some("9000")
     );
     assert_eq!(
-        texte_feuille(&explicite.arbre, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
+        leaf_text(&explicit.tree, "/ex-mig:conf/interface[name='if0']/mtu").as_deref(),
         Some("1400")
     );
     Ok(())
 }
 
 #[test]
-fn mig_preparer_ne_modifie_rien() -> Resultat<()> {
+fn mig_prepare_modifies_nothing() -> Outcome<()> {
     // exigence: NSO-PKG-CHARGEMENT-05
     // exigence: BRIEF-TRACE-1
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
-    let ids = equipements(&magasin, &a, 2, 1500, 100)?;
-    let avant = nombre_commits(&magasin)?;
-    let _m = migration(Arc::clone(&magasin), a.clone(), v2('A')?, ids, vec![])?;
-    assert_eq!(nombre_commits(&magasin)?, avant);
-    assert!(magasin.lire_aux("migration", "etat")?.is_none());
-    drop(magasin.ecriture()?);
+    let ids = devices(&store, &a, 2, 1500, 100)?;
+    let prior = commit_count(&store)?;
+    let _m = migration(Arc::clone(&store), a.clone(), v2('A')?, ids, vec![])?;
+    assert_eq!(commit_count(&store)?, prior);
+    assert!(store.read_auxiliary("migration", "etat")?.is_none());
+    drop(store.writing()?);
     Ok(())
 }
 
 #[test]
-fn mig_lancer_refuse_si_incompatible() -> Resultat<()> {
+fn mig_launch_refused_if_incompatible() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-02
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
-    let ids = equipements(&magasin, &a, 5, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, v2('B')?, ids, vec![])?;
+    let ids = devices(&store, &a, 5, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, v2('B')?, ids, vec![])?;
     assert!(
-        matches!(m.lancer(OptionsMigration::default()), Err(ErreurStockage::MigrationIncompatible { problemes }) if problemes.len() == 5)
+        matches!(m.launch(OptionsMigration::default()), Err(StorageError::MigrationIncompatible { problems }) if problems.len() == 5)
     );
-    assert_eq!(m.etat()?, EtatMigration::Preparee);
+    assert_eq!(m.state()?, MigrationState::Prepared);
     Ok(())
 }
 
 #[test]
-fn mig_un_lot_est_un_commit_avec_son_etat() -> Resultat<()> {
+fn mig_batch_is_commit_with_state() -> Outcome<()> {
     // exigence: BRIEF-TECH-8
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 120, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let avant = nombre_commits(&magasin)?;
+    let ids = devices(&store, &a, 120, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let prior = commit_count(&store)?;
     assert!(matches!(
-        m.executer_lot()?,
-        EtatMigration::EnCours { lots_faits: 1, .. }
+        m.execute_batch()?,
+        MigrationState::InProgress {
+            done_batches: 1,
+            ..
+        }
     ));
-    assert_eq!(nombre_commits(&magasin)?, avant + 1);
+    assert_eq!(commit_count(&store)?, prior + 1);
     assert!(matches!(
-        m.executer_lot()?,
-        EtatMigration::EnCours { lots_faits: 2, .. }
+        m.execute_batch()?,
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
-    assert_eq!(nombre_commits(&magasin)?, avant + 2);
-    assert_eq!(m.executer_lot()?, EtatMigration::Terminee);
-    assert_eq!(nombre_commits(&magasin)?, avant + 3);
+    assert_eq!(commit_count(&store)?, prior + 2);
+    assert_eq!(m.execute_batch()?, MigrationState::Terminated);
+    assert_eq!(commit_count(&store)?, prior + 3);
     Ok(())
 }
 
 #[test]
-fn mig_lectures_pendant_la_migration_jamais_melangees() -> Resultat<()> {
+fn mig_reads_during_migration_never_mixed() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('D')?;
-    let ids = equipements(&magasin, &a, 120, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a.clone(), b, ids.clone(), vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let _ = m.executer_lot()?;
-    for equipement in &ids {
-        assert!(m.lire_config_pendant(equipement)?.is_some());
+    let ids = devices(&store, &a, 120, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a.clone(), b, ids.clone(), vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let _ = m.execute_batch()?;
+    for device in &ids {
+        assert!(m.read_config_during(device)?.is_some());
     }
     assert!(matches!(
-        magasin.lire_config(&ids[0], &a),
-        Err(ErreurStockage::SchemaIncompatible { .. })
+        store.read_config(&ids[0], &a),
+        Err(StorageError::SchemaIncompatible { .. })
     ));
     Ok(())
 }
 
 #[test]
-fn mig_schema_de_selon_l_avancement() -> Resultat<()> {
+fn mig_schema_by_progress() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('D')?;
-    let ids = equipements(&magasin, &a, 60, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a.clone(), b, ids.clone(), vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let _ = m.executer_lot()?;
-    assert_ne!(m.schema_de(&ids[0])?, a.empreinte());
-    assert_eq!(m.schema_de(&ids[59])?, a.empreinte());
+    let ids = devices(&store, &a, 60, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a.clone(), b, ids.clone(), vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let _ = m.execute_batch()?;
+    assert_ne!(m.schema_of(&ids[0])?, a.fingerprint());
+    assert_eq!(m.schema_of(&ids[59])?, a.fingerprint());
     Ok(())
 }
 
 #[test]
-fn mig_ecriture_concurrente_conflit_de_base_rejoue() -> Resultat<()> {
+fn mig_concurrent_write_base_conflict_replayed() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 2, 1500, 100)?;
-    let passerelle = Arc::new(PasserelleTest::nouvelle(Arc::clone(&magasin))?);
-    magasin.brancher_replication(passerelle.clone())?;
+    let ids = devices(&store, &a, 2, 1500, 100)?;
+    let gateway = Arc::new(TestGateway::new_value(Arc::clone(&store))?);
+    store.attach_replication(gateway.clone())?;
     let m = migration(
-        Arc::clone(&magasin),
+        Arc::clone(&store),
         a.clone(),
         b.clone(),
         ids.clone(),
         vec![],
     )?;
-    m.lancer(OptionsMigration::default())?;
-    passerelle
-        .propositions
+    m.launch(OptionsMigration::default())?;
+    gateway
+        .proposals
         .lock()
         .map_err(|_| "verrou de propositions empoisonné")?
         .clear();
-    passerelle.conflit.store(true, Ordering::SeqCst);
-    assert_eq!(m.executer_lot()?, EtatMigration::Terminee);
-    let propositions = passerelle
-        .propositions
+    gateway.conflict.store(true, Ordering::SeqCst);
+    assert_eq!(m.execute_batch()?, MigrationState::Terminated);
+    let proposals = gateway
+        .proposals
         .lock()
         .map_err(|_| "verrou de propositions empoisonné")?;
-    assert_eq!(propositions.len(), 2);
+    assert_eq!(proposals.len(), 2);
     let config = m
-        .lire_config_pendant(&ids[0])?
+        .read_config_during(&ids[0])?
         .ok_or("configuration migrée absente")?;
     assert_eq!(
-        texte_feuille(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
+        leaf_text(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
         Some("port-0-0")
     );
     Ok(())
 }
 
 #[test]
-fn mig_arret_brutal_a_mi_migration_reprise() -> Resultat<()> {
+fn mig_abrupt_stop_mid_migration_resumption() -> Outcome<()> {
     // exigence: BRIEF-TEST-6
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 120, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a.clone(), b.clone(), ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let _ = m.executer_lot()?;
-    let _ = m.executer_lot()?;
+    let ids = devices(&store, &a, 120, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a.clone(), b.clone(), ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let _ = m.execute_batch()?;
+    let _ = m.execute_batch()?;
     drop(m);
-    let reprise = Migration::reprendre(Arc::clone(&magasin), a, b)?;
+    let resumption = Migration::resume(Arc::clone(&store), a, b)?;
     assert!(matches!(
-        reprise.etat()?,
-        EtatMigration::EnCours { lots_faits: 2, .. }
+        resumption.state()?,
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
-    finir(&reprise)?;
-    assert_eq!(reprise.etat()?, EtatMigration::Terminee);
+    finish(&resumption)?;
+    assert_eq!(resumption.state()?, MigrationState::Terminated);
     Ok(())
 }
 
 #[test]
-fn mig_arret_brutal_puis_annulation() -> Resultat<()> {
+fn mig_abrupt_stop_then_cancel() -> Outcome<()> {
     // exigence: BRIEF-TEST-6
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 60, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let _ = m.executer_lot()?;
-    let _ = m.executer_lot()?;
-    assert!(m.annuler().is_ok());
+    let ids = devices(&store, &a, 60, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let _ = m.execute_batch()?;
+    let _ = m.execute_batch()?;
+    assert!(m.cancel().is_ok());
     Ok(())
 }
 
 #[test]
-fn mig_annuler_reconvertit_les_equipements_migres() -> Resultat<()> {
+fn mig_cancel_reconverts_migrated_devices() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('D')?;
-    let ids = equipements(&magasin, &a, 60, 1500, 100)?;
-    let original = magasin
-        .lire_config(&ids[0], &a)?
+    let ids = devices(&store, &a, 60, 1500, 100)?;
+    let original = store
+        .read_config(&ids[0], &a)?
         .ok_or("configuration ancienne absente")?
-        .arbre;
-    let m = migration(Arc::clone(&magasin), a.clone(), b, ids.clone(), vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let _ = m.executer_lot()?;
-    m.annuler()?;
-    assert_eq!(m.etat()?, EtatMigration::Annulee);
-    let reconvertie = magasin
-        .lire_config(&ids[0], &a)?
+        .tree;
+    let m = migration(Arc::clone(&store), a.clone(), b, ids.clone(), vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let _ = m.execute_batch()?;
+    m.cancel()?;
+    assert_eq!(m.state()?, MigrationState::WasCancelled);
+    let reconverted = store
+        .read_config(&ids[0], &a)?
         .ok_or("configuration reconvertie absente")?;
-    assert_eq!(reconvertie.arbre, original);
+    assert_eq!(reconverted.tree, original);
     Ok(())
 }
 
 #[test]
-fn mig_annuler_impossible_valeurs_trop_larges() -> Resultat<()> {
+fn mig_cancel_impossible_values_too_large() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('D')?;
-    let ids = equipements(&magasin, &a, 1, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b.clone(), ids.clone(), vec![])?;
-    finir(&m)?;
-    let actuelle = magasin
-        .lire_config(&ids[0], &b)?
+    let ids = devices(&store, &a, 1, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b.clone(), ids.clone(), vec![])?;
+    finish(&m)?;
+    let present = store
+        .read_config(&ids[0], &b)?
         .ok_or("configuration absente")?;
-    let mut trop_large = actuelle.arbre.clone();
-    trop_large.definir_texte(
-        &chemin("/ex-mig:conf/interface[name='if0']/vitesse")?,
-        "300",
-    )?;
-    magasin.valider_commit(commit(
-        vec![ChangementEquipement::Config {
-            equipement: ids[0].clone(),
-            base: Some(actuelle.version),
-            difference: diff(&actuelle.arbre, &trop_large)?,
+    let mut too_wide = present.tree.clone();
+    too_wide.define_text(&path("/ex-mig:conf/interface[name='if0']/vitesse")?, "300")?;
+    store.validate_commit(commit(
+        vec![DeviceChange::Config {
+            device: ids[0].clone(),
+            base: Some(present.version),
+            difference: diff(&present.tree, &too_wide)?,
         }],
         2,
     ))?;
-    let avant_annulation = nombre_commits(&magasin)?;
+    let before_cancel = commit_count(&store)?;
     assert!(matches!(
-        m.annuler(),
-        Err(ErreurStockage::MigrationIncompatible { .. })
+        m.cancel(),
+        Err(StorageError::MigrationIncompatible { .. })
     ));
-    assert_eq!(nombre_commits(&magasin)?, avant_annulation);
+    assert_eq!(commit_count(&store)?, before_cancel);
     Ok(())
 }
 
 #[test]
-fn mig_deux_migrations_en_meme_temps_refusees() -> Resultat<()> {
+fn mig_two_migrations_same_time_refused() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 60, 1500, 100)?;
+    let ids = devices(&store, &a, 60, 1500, 100)?;
     let m = migration(
-        Arc::clone(&magasin),
+        Arc::clone(&store),
         a.clone(),
         b.clone(),
         ids.clone(),
         vec![],
     )?;
-    m.lancer(OptionsMigration::default())?;
-    let seconde = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let second = migration(Arc::clone(&store), a, b, ids, vec![])?;
     assert!(matches!(
-        seconde.lancer(OptionsMigration::default()),
-        Err(ErreurStockage::MigrationEnCours)
+        second.launch(OptionsMigration::default()),
+        Err(StorageError::MigrationInProgress)
     ));
     Ok(())
 }
 
 #[test]
-fn mig_reprendre_sans_migration_inconnue() -> Resultat<()> {
+fn mig_resume_without_unknown_migration() -> Outcome<()> {
     // exigence: BRIEF-TEST-6
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
     assert!(matches!(
-        Migration::reprendre(magasin, a, b),
-        Err(ErreurStockage::MigrationInconnue)
+        Migration::resume(store, a, b),
+        Err(StorageError::MigrationUnknown)
     ));
     Ok(())
 }
 
 #[test]
-fn mig_historique_ancien_reste_lisible_avec_l_ancien_schema() -> Resultat<()> {
+fn mig_history_old_remains_readable_with_old_schema() -> Outcome<()> {
     // exigence: BRIEF-SIG-3
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
-    let ids = equipements(&magasin, &a, 1, 1500, 100)?;
-    let ancien_commit: NumeroCommit = magasin.dernier_commit()?.ok_or("commit absent")?;
-    let m = migration(
-        Arc::clone(&magasin),
-        a.clone(),
-        v2('C')?,
-        ids.clone(),
-        vec![],
-    )?;
-    finir(&m)?;
-    assert!(magasin.lire_version(&ids[0], ancien_commit, &a)?.is_some());
+    let ids = devices(&store, &a, 1, 1500, 100)?;
+    let old_commit: CommitNumber = store.last_commit()?.ok_or("commit absent")?;
+    let m = migration(Arc::clone(&store), a.clone(), v2('C')?, ids.clone(), vec![])?;
+    finish(&m)?;
+    assert!(store.read_version(&ids[0], old_commit, &a)?.is_some());
     Ok(())
 }
 
 #[test]
-fn mig_echec_d_ecriture_pendant_un_lot_etat_intact() -> Resultat<()> {
+fn mig_write_failure_during_batch_state_intact() -> Outcome<()> {
     // exigence: BRIEF-TEST-6
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    // Correction de l'orchestrateur (WP826) : 120 équipements, pour que le deuxième lot de 50 soit un lot du milieu.
-    let ids = equipements(&magasin, &a, 120, 1500, 100)?;
-    let passerelle = Arc::new(PasserelleTest::nouvelle(Arc::clone(&magasin))?);
-    magasin.brancher_replication(passerelle.clone())?;
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
+    // Orchestrator fix (WP826): 120 devices, so that the second batch of 50 is a middle batch.
+    let ids = devices(&store, &a, 120, 1500, 100)?;
+    let gateway = Arc::new(TestGateway::new_value(Arc::clone(&store))?);
+    store.attach_replication(gateway.clone())?;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
     assert!(matches!(
-        m.executer_lot()?,
-        EtatMigration::EnCours { lots_faits: 1, .. }
+        m.execute_batch()?,
+        MigrationState::InProgress {
+            done_batches: 1,
+            ..
+        }
     ));
-    let etat = m.etat()?;
-    passerelle.echouer.store(true, Ordering::SeqCst);
+    let state = m.state()?;
+    gateway.fail.store(true, Ordering::SeqCst);
     assert!(matches!(
-        m.executer_lot(),
-        Err(ErreurStockage::EspaceInsuffisant { .. })
+        m.execute_batch(),
+        Err(StorageError::InsufficientSpace { .. })
     ));
-    assert_eq!(m.etat()?, etat);
-    passerelle.echouer.store(false, Ordering::SeqCst);
+    assert_eq!(m.state()?, state);
+    gateway.fail.store(false, Ordering::SeqCst);
     assert!(matches!(
-        m.executer_lot()?,
-        EtatMigration::EnCours { lots_faits: 2, .. }
+        m.execute_batch()?,
+        MigrationState::InProgress {
+            done_batches: 2,
+            ..
+        }
     ));
     Ok(())
 }
 
 #[test]
-fn mig_en_mode_replique_chaque_lot_passe_par_la_passerelle() -> Resultat<()> {
+fn mig_replica_mode_each_batch_passes_through_gateway() -> Outcome<()> {
     // exigence: BRIEF-TECH-8
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 1, 1500, 100)?;
-    let passerelle = Arc::new(PasserelleTest::nouvelle(Arc::clone(&magasin))?);
-    magasin.brancher_replication(passerelle.clone())?;
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    passerelle
-        .propositions
+    let ids = devices(&store, &a, 1, 1500, 100)?;
+    let gateway = Arc::new(TestGateway::new_value(Arc::clone(&store))?);
+    store.attach_replication(gateway.clone())?;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    gateway
+        .proposals
         .lock()
         .map_err(|_| "verrou de propositions empoisonné")?
         .clear();
-    let _ = m.executer_lot()?;
-    let propositions = passerelle
-        .propositions
+    let _ = m.execute_batch()?;
+    let proposals = gateway
+        .proposals
         .lock()
         .map_err(|_| "verrou de propositions empoisonné")?;
-    assert_eq!(m.rapport().equipements_concernes, 1);
-    assert_eq!(propositions.len(), 1);
-    assert!(!propositions[0].commit.changements.is_empty());
+    assert_eq!(m.report().affected_devices, 1);
+    assert_eq!(proposals.len(), 1);
+    assert!(!proposals[0].commit.changes.is_empty());
     assert!(
-        propositions[0]
-            .auxiliaires
+        proposals[0]
+            .auxiliaries
             .iter()
-            .any(|operation| operation.espace == "migration" && operation.cle == "etat")
+            .any(|operation| operation.space == "migration" && operation.key == "etat")
     );
     Ok(())
 }
 
 #[test]
-fn mig_memes_octets_sur_deux_magasins() -> Resultat<()> {
+fn mig_same_bytes_on_two_stores() -> Outcome<()> {
     // exigence: BRIEF-TECH-8
-    let gauche = Arc::new(Magasin::en_memoire()?);
-    let droite = Arc::new(Magasin::en_memoire()?);
+    let left = Arc::new(Store::in_memory()?);
+    let right = Arc::new(Store::in_memory()?);
     let a = v1()?;
-    let ids_g = equipements(&gauche, &a, 1, 1500, 100)?;
-    let ids_d = equipements(&droite, &a, 1, 1500, 100)?;
+    let ids_g = devices(&left, &a, 1, 1500, 100)?;
+    let ids = devices(&right, &a, 1, 1500, 100)?;
     let b_g = v2('A')?;
-    let b_d = v2('A')?;
+    let b_dest = v2('A')?;
     let m_g = migration(
-        Arc::clone(&gauche),
+        Arc::clone(&left),
         a.clone(),
         b_g.clone(),
         ids_g.clone(),
         vec![],
     )?;
-    let m_d = migration(Arc::clone(&droite), a, b_d.clone(), ids_d.clone(), vec![])?;
-    assert_eq!(m_g.rapport().compatible, m_d.rapport().compatible);
-    finir(&m_g)?;
-    finir(&m_d)?;
+    let m_d = migration(Arc::clone(&right), a, b_dest.clone(), ids.clone(), vec![])?;
+    assert_eq!(m_g.report().compatible, m_d.report().compatible);
+    finish(&m_g)?;
+    finish(&m_d)?;
     assert_eq!(
-        gauche.journal(&FiltreJournal::default())?,
-        droite.journal(&FiltreJournal::default())?
+        left.log(&LogFilter::default())?,
+        right.log(&LogFilter::default())?
     );
-    let config_g = gauche
-        .lire_config(&ids_g[0], &b_g)?
+    let config_g = left
+        .read_config(&ids_g[0], &b_g)?
         .ok_or("configuration absente")?;
-    let config_d = droite
-        .lire_config(&ids_d[0], &b_d)?
+    let config = right
+        .read_config(&ids[0], &b_dest)?
         .ok_or("configuration absente")?;
-    assert_eq!(config_g.arbre, config_d.arbre);
+    assert_eq!(config_g.tree, config.tree);
     Ok(())
 }
 
 #[test]
-fn mig_equipement_sans_config_ignore() -> Resultat<()> {
+fn mig_device_without_config_ignored() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-01
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let id = id(1)?;
-    magasin.valider_commit(commit(
-        vec![ChangementEquipement::Fiche {
-            equipement: id.clone(),
-            fiche: Some(b"fiche".to_vec()),
+    store.validate_commit(commit(
+        vec![DeviceChange::Record {
+            device: id.clone(),
+            record: Some(b"fiche".to_vec()),
         }],
         1,
     ))?;
-    let m = migration(Arc::clone(&magasin), a, v2('A')?, vec![id], vec![])?;
-    assert_eq!(m.rapport().equipements_concernes, 0);
+    let m = migration(Arc::clone(&store), a, v2('A')?, vec![id], vec![])?;
+    assert_eq!(m.report().affected_devices, 0);
     Ok(())
 }
 
 #[test]
-fn mig_portee_vide_termine_aussitot() -> Resultat<()> {
+fn mig_empty_scope_terminates_immediately() -> Outcome<()> {
     // exigence: NSO-PKG-SCHEMA-01
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
-    let m = migration(Arc::clone(&magasin), a, v2('A')?, vec![], vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    assert_eq!(m.executer_lot()?, EtatMigration::Terminee);
+    let m = migration(Arc::clone(&store), a, v2('A')?, vec![], vec![])?;
+    m.launch(OptionsMigration::default())?;
+    assert_eq!(m.execute_batch()?, MigrationState::Terminated);
     Ok(())
 }
 
 #[test]
-fn mig_mille_equipements_lots_de_cinquante_sous_la_seconde() -> Resultat<()> {
+fn mig_thousand_devices_batches_of_fifty_under_second() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 1000, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    let mut lots = 0;
+    let ids = devices(&store, &a, 1000, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    m.launch(OptionsMigration::default())?;
+    let mut batches = 0;
     loop {
-        let debut = std::time::Instant::now();
-        let etat = m.executer_lot()?;
-        assert!(debut.elapsed() < Duration::from_secs(1));
-        lots += 1;
-        if etat == EtatMigration::Terminee {
+        let start = std::time::Instant::now();
+        let state = m.execute_batch()?;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        batches += 1;
+        if state == MigrationState::Terminated {
             break;
         }
-        assert!(matches!(etat, EtatMigration::EnCours { .. }));
+        assert!(matches!(state, MigrationState::InProgress { .. }));
     }
-    assert_eq!(lots, 20);
+    assert_eq!(batches, 20);
     Ok(())
 }
 
 #[test]
-fn mig_lectures_et_ecritures_pendant_migration_aucune_coupure() -> Resultat<()> {
+fn mig_reads_and_writes_during_migration_no_outage() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
-    let ids = equipements(&magasin, &a, 400, 1500, 100)?;
-    let m = migration(Arc::clone(&magasin), a.clone(), b, ids.clone(), vec![])?;
-    m.lancer(OptionsMigration::default())?;
-    for lot in 0..8 {
-        if lot == 7 {
-            for (offset, equipement) in ids[398..400].iter().enumerate() {
-                let actuelle = magasin
-                    .lire_config(equipement, &a)?
+    let ids = devices(&store, &a, 400, 1500, 100)?;
+    let m = migration(Arc::clone(&store), a.clone(), b, ids.clone(), vec![])?;
+    m.launch(OptionsMigration::default())?;
+    for batch in 0..8 {
+        if batch == 7 {
+            for (offset, device) in ids[398..400].iter().enumerate() {
+                let present = store
+                    .read_config(device, &a)?
                     .ok_or("configuration ancienne absente")?;
-                let mut modifiee = actuelle.arbre.clone();
-                modifiee.definir_texte(
-                    &chemin("/ex-mig:conf/interface[name='if0']/desc")?,
+                let mut altered = present.tree.clone();
+                altered.define_text(
+                    &path("/ex-mig:conf/interface[name='if0']/desc")?,
                     &format!("ecriture-{offset}"),
                 )?;
-                let numero = magasin.valider_commit(commit(
-                    vec![ChangementEquipement::Config {
-                        equipement: equipement.clone(),
-                        base: Some(actuelle.version),
-                        difference: diff(&actuelle.arbre, &modifiee)?,
+                let number_value = store.validate_commit(commit(
+                    vec![DeviceChange::Config {
+                        device: device.clone(),
+                        base: Some(present.version),
+                        difference: diff(&present.tree, &altered)?,
                     }],
                     20 + offset as u64,
                 ))?;
-                assert_ne!(numero, actuelle.version);
+                assert_ne!(number_value, present.version);
             }
         }
         assert!(matches!(
-            m.executer_lot()?,
-            EtatMigration::EnCours { .. } | EtatMigration::Terminee
+            m.execute_batch()?,
+            MigrationState::InProgress { .. } | MigrationState::Terminated
         ));
-        for equipement in &ids {
-            assert!(m.lire_config_pendant(equipement)?.is_some());
+        for device in &ids {
+            assert!(m.read_config_during(device)?.is_some());
         }
     }
-    assert_eq!(m.etat()?, EtatMigration::Terminee);
-    for (offset, equipement) in ids[398..400].iter().enumerate() {
+    assert_eq!(m.state()?, MigrationState::Terminated);
+    for (offset, device) in ids[398..400].iter().enumerate() {
         let config = m
-            .lire_config_pendant(equipement)?
+            .read_config_during(device)?
             .ok_or("configuration migrée absente")?;
         assert_eq!(
-            texte_feuille(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
+            leaf_text(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
             Some(if offset == 0 {
                 "ecriture-0"
             } else {
@@ -993,44 +998,44 @@ fn mig_lectures_et_ecritures_pendant_migration_aucune_coupure() -> Resultat<()> 
 }
 
 #[test]
-fn mig_un_million_de_noeuds_machine() -> Resultat<()> {
+fn mig_million_machine_nodes() -> Outcome<()> {
     // exigence: BRIEF-PERF-7
-    let magasin = Arc::new(Magasin::en_memoire()?);
+    let store = Arc::new(Store::in_memory()?);
     let a = v1()?;
     let b = v2('A')?;
     let ids = (0..2000).map(id).collect::<Result<Vec<_>, _>>()?;
-    for lot in ids.chunks(20) {
-        let mut changements = Vec::new();
-        for (position, equipement) in lot.iter().enumerate() {
-            let config = arbre_avec_interfaces(Arc::clone(&a), position, Some(1500), 100, 63)?;
-            let vide = ArbreDonnees::nouveau(Arc::clone(&a));
-            changements.push(ChangementEquipement::Fiche {
-                equipement: equipement.clone(),
-                fiche: Some(b"inventaire-test".to_vec()),
+    for batch in ids.chunks(20) {
+        let mut changes = Vec::new();
+        for (position, device) in batch.iter().enumerate() {
+            let config = tree_with_interfaces(Arc::clone(&a), position, Some(1500), 100, 63)?;
+            let empty = DataTree::new(Arc::clone(&a));
+            changes.push(DeviceChange::Record {
+                device: device.clone(),
+                record: Some(b"inventaire-test".to_vec()),
             });
-            changements.push(ChangementEquipement::Config {
-                equipement: equipement.clone(),
+            changes.push(DeviceChange::Config {
+                device: device.clone(),
                 base: None,
-                difference: diff(&vide, &config)?,
+                difference: diff(&empty, &config)?,
             });
         }
-        magasin.valider_commit(commit(changements, lot[0].to_string().len() as u64))?;
+        store.validate_commit(commit(changes, batch[0].to_string().len() as u64))?;
     }
-    let m = migration(Arc::clone(&magasin), a, b, ids, vec![])?;
-    assert_eq!(m.rapport().equipements_concernes, 2000);
-    assert_eq!(m.rapport().noeuds_retires, 0);
-    m.lancer(OptionsMigration::default())?;
-    let mut lots = 0;
+    let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
+    assert_eq!(m.report().affected_devices, 2000);
+    assert_eq!(m.report().removed_nodes, 0);
+    m.launch(OptionsMigration::default())?;
+    let mut batches = 0;
     loop {
-        let debut = std::time::Instant::now();
-        let etat = m.executer_lot()?;
-        assert!(debut.elapsed() < Duration::from_secs(1));
-        lots += 1;
-        if etat == EtatMigration::Terminee {
+        let start = std::time::Instant::now();
+        let state = m.execute_batch()?;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        batches += 1;
+        if state == MigrationState::Terminated {
             break;
         }
-        assert!(matches!(etat, EtatMigration::EnCours { .. }));
+        assert!(matches!(state, MigrationState::InProgress { .. }));
     }
-    assert_eq!(lots, 40);
+    assert_eq!(batches, 40);
     Ok(())
 }

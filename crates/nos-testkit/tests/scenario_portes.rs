@@ -1,22 +1,22 @@
-//! Tests d'acceptation (WP426T) des étapes de `nos-scenario` pour les portes d'entrée :
-//! `restconf`, `jsonrpc`, `cli_ssh` et `parallele`, plus `--verifier` et les secrets.
+//! Acceptance tests (WP426T) for the steps of `nos-scenario` for the listeners:
+//! `restconf`, `jsonrpc`, `cli_ssh` and `parallel`, plus `--verify` and the secrets.
 //!
-//! Les faux serveurs sont écrits ici (oracle indépendant, aucun crate produit) :
-//! - un serveur HTTPS (écouteur TCP, TLS `rustls` avec un certificat `rcgen` signé par une
-//!   autorité de test, réponses HTTP/1.1 fixes, compteur de requêtes simultanées) ;
-//! - un faux serveur JSON-RPC (cookie `sessionid`, erreurs à `type`) bâti sur le précédent ;
-//! - un serveur SSH `russh` qui répond comme une CLI (invite, `configure`, écho des lignes).
+//! The fake servers are written here (independent oracle, no product crate):
+//! - an HTTPS server (TCP listener, TLS `rustls` with a certificate `rcgen` signed by a test
+//!   authority, fixed HTTP/1.1 responses, concurrent request counter);
+//! - a fake JSON-RPC server (session cookie `sessionid`, errors at `type`) built on the previous one;
+//! - an SSH server `russh` that answers like a CLI (prompt, `configure`, echo of the lines).
 //!
-//! Certificats, clés et mots de passe sont tirés au hasard à chaque test. Le moteur est
-//! appelé par `Scenario::analyser` puis `Scenario::executer` ; les variables passent par
-//! `OptionsExecution.environnement`.
+//! Certificates, keys and passwords are drawn at random for each test. The engine is
+//! called by `Scenario::parse` then `Scenario::execute`; the variables go through
+//! `OptionsExecution.environment`.
 //!
-//! **Interprétations** (le contrat ne les fixe pas, voir le rapport) : un échec d'attente
-//! peut être rendu soit par un rapport (`StatutEtape::Echouee`), soit par
-//! `ErreurScenario::Execution` : les tests acceptent les deux (`echec_de`). Les empreintes
-//! (certificat et clé d'hôte) sont `SHA256:` suivi du SHA-256 en base64 sans remplissage.
-//! Les répétitions d'une étape `parallele` se suivent ; les branches d'une répétition
-//! partent ensemble.
+//! **Interpretations** (the contract does not fix them, see the report): a wait failure
+//! can be reported either by a report (`StepStatus::Unsuccessful`), or by
+//! `ScenarioError::Execution`: the tests accept both (`failure_of`). The fingerprints
+//! (certificate and host key) are `SHA256:` followed by the SHA-256 in base64 without padding.
+//! The repetitions of a step `parallel` follow one another; the branches of a repetition
+//! start together.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nos_testkit::scenario::{
-    ErreurScenario, OptionsExecution, Probleme, RapportScenario, Scenario, StatutEtape,
+    OptionsExecution, Problem, Scenario, ScenarioError, ScenarioReport, StepStatus,
 };
 use proptest::prelude::*;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
@@ -44,88 +44,88 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
 // ---------------------------------------------------------------------------------------
-// Aides générales (sans unwrap ni expect)
+// General helpers (without unwrap or expect)
 // ---------------------------------------------------------------------------------------
 
-/// Nom de la variable qui porte le mot de passe (nom reconnu comme secret par le moteur).
-const VAR_MDP: &str = "NOS_MOT_DE_PASSE";
+/// Name of the variable that holds the password (name recognized as a secret by the engine).
+const VAR_PASSWD: &str = "NOS_MOT_DE_PASSE";
 
-fn ok<T, E: std::fmt::Debug>(resultat: Result<T, E>, contexte: &str) -> T {
-    resultat.unwrap_or_else(|e| panic!("{contexte} : {e:?}"))
+fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
+    outcome.unwrap_or_else(|e| panic!("{context} : {e:?}"))
 }
 
-fn some<T>(option: Option<T>, contexte: &str) -> T {
-    option.unwrap_or_else(|| panic!("{contexte} : valeur absente"))
+fn some<T>(option: Option<T>, context: &str) -> T {
+    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
-fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Borne la durée d'un test : un blocage devient un échec.
-async fn borne<T>(futur: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), futur)
+/// Bounds the duration of a test: a blockage becomes a failure.
+async fn bound<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), future)
         .await
         .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
-/// Attend qu'une condition devienne vraie (au plus 8 s).
-async fn attendre_jusque(contexte: &str, condition: impl Fn() -> bool) {
-    let limite = Instant::now() + Duration::from_secs(8);
+/// Waits until a condition becomes true (at most 8 s).
+async fn wait_until(context: &str, condition: impl Fn() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(8);
     while !condition() {
         assert!(
-            Instant::now() < limite,
-            "condition jamais atteinte : {contexte}"
+            Instant::now() < limit,
+            "condition jamais atteinte : {context}"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
-/// Chaîne aléatoire (hexadécimale, 32 chiffres) précédée de `prefixe`, générée à l'exécution.
-fn aleatoire(prefixe: &str) -> String {
+/// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
+fn random(path_prefix: &str) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
-    static COMPTEUR: AtomicU64 = AtomicU64::new(0);
-    let mut sortie = String::from(prefixe);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut output = String::from(path_prefix);
     for _ in 0..2 {
         let mut h = RandomState::new().build_hasher();
-        h.write_u64(COMPTEUR.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         h.write_u128(nanos);
-        sortie.push_str(&format!("{:016x}", h.finish()));
+        output.push_str(&format!("{:016x}", h.finish()));
     }
-    sortie
+    output
 }
 
-/// Dossier temporaire supprimé à la fin du test.
-struct Tmp(PathBuf);
+/// Temporary directory deleted at the end of the test.
+struct Temp(PathBuf);
 
-impl Tmp {
-    fn nouveau() -> Tmp {
-        let chemin = std::env::temp_dir().join(aleatoire("portes-"));
+impl Temp {
+    fn new() -> Temp {
+        let path = std::env::temp_dir().join(random("portes-"));
         ok(
-            std::fs::create_dir_all(&chemin),
+            std::fs::create_dir_all(&path),
             "création du dossier temporaire",
         );
-        Tmp(chemin)
+        Temp(path)
     }
 
-    fn chemin(&self) -> &Path {
+    fn path(&self) -> &Path {
         &self.0
     }
 
-    fn ecrire(&self, nom: &str, contenu: &str) {
+    fn write(&self, name: &str, content: &str) {
         ok(
-            std::fs::write(self.0.join(nom), contenu),
+            std::fs::write(self.0.join(name), content),
             "écriture d'un fichier de test",
         );
     }
 }
 
-impl Drop for Tmp {
+impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -138,379 +138,374 @@ fn fixtures() -> PathBuf {
         .join("scenario_portes")
 }
 
-/// Base64 standard (RFC 4648), avec ou sans remplissage.
-fn b64(octets: &[u8], remplissage: bool) -> String {
+/// Standard base64 (RFC 4648), with or without padding.
+fn b64(bytes: &[u8], filling: bool) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut sortie = String::new();
-    for bloc in octets.chunks(3) {
-        let a = u32::from(bloc[0]);
-        let b = u32::from(bloc.get(1).copied().unwrap_or(0));
-        let c = u32::from(bloc.get(2).copied().unwrap_or(0));
+    let mut output = String::new();
+    for block in bytes.chunks(3) {
+        let a = u32::from(block[0]);
+        let b = u32::from(block.get(1).copied().unwrap_or(0));
+        let c = u32::from(block.get(2).copied().unwrap_or(0));
         let n = (a << 16) | (b << 8) | c;
         let indices = [(n >> 18) & 63, (n >> 12) & 63, (n >> 6) & 63, n & 63];
-        let utiles = bloc.len() + 1;
-        for (i, indice) in indices.iter().enumerate() {
-            if i < utiles {
-                sortie.push(char::from(TABLE[*indice as usize]));
-            } else if remplissage {
-                sortie.push('=');
+        let useful = block.len() + 1;
+        for (i, index_value) in indices.iter().enumerate() {
+            if i < useful {
+                output.push(char::from(TABLE[*index_value as usize]));
+            } else if filling {
+                output.push('=');
             }
         }
     }
-    sortie
+    output
 }
 
-fn empreinte_octets(octets: &[u8]) -> String {
-    let condense = Sha256::digest(octets);
+fn fingerprint_bytes(bytes: &[u8]) -> String {
+    let condense = Sha256::digest(bytes);
     format!("SHA256:{}", b64(condense.as_slice(), false))
 }
 
-fn basic(utilisateur: &str, mot_de_passe: &str) -> String {
+fn basic(user: &str, password: &str) -> String {
     format!(
         "Basic {}",
-        b64(format!("{utilisateur}:{mot_de_passe}").as_bytes(), true)
+        b64(format!("{user}:{password}").as_bytes(), true)
     )
 }
 
-fn pourcent_decode(texte: &str) -> Option<String> {
-    let octets = texte.as_bytes();
-    let mut sortie = Vec::new();
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut output = Vec::new();
     let mut i = 0;
-    while i < octets.len() {
-        if octets[i] == b'%' {
-            let hex = std::str::from_utf8(octets.get(i + 1..i + 3)?).ok()?;
-            sortie.push(u8::from_str_radix(hex, 16).ok()?);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            output.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
-            sortie.push(octets[i]);
+            output.push(bytes[i]);
             i += 1;
         }
     }
-    String::from_utf8(sortie).ok()
+    String::from_utf8(output).ok()
 }
 
-fn parametres_de(requete: &str) -> Vec<(String, String)> {
-    requete
+fn parameters_of(request: &str) -> Vec<(String, String)> {
+    request
         .split('&')
         .filter(|p| !p.is_empty())
         .map(|p| {
             let (n, v) = p.split_once('=').unwrap_or((p, ""));
             (
-                pourcent_decode(n).unwrap_or_default(),
-                pourcent_decode(v).unwrap_or_default(),
+                percent_decode(n).unwrap_or_default(),
+                percent_decode(v).unwrap_or_default(),
             )
         })
         .collect()
 }
 
 // ---------------------------------------------------------------------------------------
-// Exécution d'un scénario et lecture du résultat
+// Running a scenario and reading the result
 // ---------------------------------------------------------------------------------------
 
-type Resultat = Result<RapportScenario, ErreurScenario>;
+type Outcome = Result<ScenarioReport, ScenarioError>;
 
-fn options(captures: &Path, mdp: &str) -> OptionsExecution {
+fn options(captures: &Path, password: &str) -> OptionsExecution {
     OptionsExecution {
-        dossier_captures: captures.to_path_buf(),
-        environnement: BTreeMap::from([(VAR_MDP.to_string(), mdp.to_string())]),
-        dossier_binaires: None,
+        folder_captures: captures.to_path_buf(),
+        environment: BTreeMap::from([(VAR_PASSWD.to_string(), password.to_string())]),
+        folder_binaries: None,
     }
 }
 
-async fn jouer(texte: &str, dossier: &Path, captures: &Path, mdp: &str) -> Resultat {
-    let scenario = ok(
-        Scenario::analyser(texte, dossier),
-        "analyse du scénario de test",
-    );
-    scenario.executer(&options(captures, mdp)).await
+async fn play(text: &str, folder: &Path, captures: &Path, password: &str) -> Outcome {
+    let scenario = ok(Scenario::parse(text, folder), "analyse du scénario de test");
+    scenario.execute(&options(captures, password)).await
 }
 
-/// Premier échec d'un résultat : (nom de l'étape si connu, texte). `None` : tout a réussi.
-fn echec_de(resultat: &Resultat) -> Option<(Option<String>, String)> {
-    match resultat {
-        Ok(rapport) => rapport.etapes.iter().find_map(|e| match &e.statut {
-            StatutEtape::Echouee(m) => Some((Some(e.nom.clone()), m.clone())),
+/// First failure of a result: (name of the step if known, text). `None`: everything succeeded.
+fn failure_of(outcome: &Outcome) -> Option<(Option<String>, String)> {
+    match outcome {
+        Ok(report) => report.steps.iter().find_map(|e| match &e.status {
+            StepStatus::Unsuccessful(m) => Some((Some(e.name.clone()), m.clone())),
             _ => None,
         }),
-        Err(ErreurScenario::Execution { etape, raison }) => {
-            Some((Some(etape.clone()), raison.clone()))
+        Err(ScenarioError::Execution { step, reason }) => {
+            Some((Some(step.clone()), reason.clone()))
         }
-        Err(autre) => Some((None, autre.to_string())),
+        Err(other) => Some((None, other.to_string())),
     }
 }
 
-fn exiger_reussite(resultat: &Resultat, contexte: &str) {
-    if let Some((etape, texte)) = echec_de(resultat) {
-        panic!("{contexte} : échec inattendu à l'étape {etape:?} : {texte}");
+fn require_success(outcome: &Outcome, context: &str) {
+    if let Some((step, text)) = failure_of(outcome) {
+        panic!("{context} : échec inattendu à l'étape {step:?} : {text}");
     }
 }
 
-/// Exige un échec à l'étape `etape` ; rend le texte du message.
-fn exiger_echec(resultat: &Resultat, etape: &str, contexte: &str) -> String {
-    match echec_de(resultat) {
-        None => panic!("{contexte} : l'étape « {etape} » aurait dû échouer"),
-        Some((nom, texte)) => {
+/// Requires a failure at step `step`; returns the text of the message.
+fn require_failure(outcome: &Outcome, step: &str, context: &str) -> String {
+    match failure_of(outcome) {
+        None => panic!("{context} : l'étape « {step} » aurait dû échouer"),
+        Some((name, text)) => {
             assert_eq!(
-                nom.as_deref(),
-                Some(etape),
-                "{contexte} : l'échec doit nommer l'étape « {etape} » ({texte})"
+                name.as_deref(),
+                Some(step),
+                "{context} : l'échec doit nommer l'étape « {step} » ({text})"
             );
-            texte
+            text
         }
     }
 }
 
-/// Tout ce que le résultat peut montrer : rapport YAML, `Debug`, messages d'erreur.
-fn tout_texte(resultat: &Resultat) -> String {
-    match resultat {
-        Ok(rapport) => format!("{}\n{rapport:?}", rapport.vers_yaml()),
-        Err(erreur) => format!("{erreur}\n{erreur:?}"),
+/// Everything the result can show: YAML report, `Debug`, error messages.
+fn all_text(outcome: &Outcome) -> String {
+    match outcome {
+        Ok(report) => format!("{}\n{report:?}", report.to_yaml()),
+        Err(error) => format!("{error}\n{error:?}"),
     }
 }
 
-fn duree_de(resultat: &Resultat, etape: &str) -> u64 {
-    let rapport = ok(resultat.as_ref(), "rapport attendu");
+fn duration_of(outcome: &Outcome, step: &str) -> u64 {
+    let report = ok(outcome.as_ref(), "rapport attendu");
     some(
-        rapport.etapes.iter().find(|e| e.nom == etape),
+        report.steps.iter().find(|e| e.name == step),
         "étape absente du rapport",
     )
-    .duree_ms
+    .duration_ms
 }
 
-fn sans_secret(texte: &str, secrets: &[&str], contexte: &str) {
+fn without_secret(text: &str, secrets: &[&str], context: &str) {
     for secret in secrets {
         assert!(
-            !texte.contains(secret),
-            "{contexte} : le secret « {secret} » est visible dans : {texte}"
+            !text.contains(secret),
+            "{context} : le secret « {secret} » est visible dans : {text}"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Texte des scénarios
+// Scenario text
 // ---------------------------------------------------------------------------------------
 
-fn cible_http_yaml(port: u16, auth: &str) -> String {
+fn http_yaml_target(port: u16, auth: &str) -> String {
     format!(
-        "cibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: {port}\n    utilisateur: admin\n    mot_de_passe: \"${{{VAR_MDP}}}\"\n    {auth}\n"
+        "cibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: {port}\n    user: admin\n    mot_de_passe: \"${{{VAR_PASSWD}}}\"\n    {auth}\n"
     )
 }
 
-fn cible_ssh_yaml(port: u16, empreinte: &str) -> String {
+fn ssh_yaml_target(port: u16, fingerprint: &str) -> String {
     format!(
-        "cibles:\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: {port}\n    utilisateur: admin\n    mot_de_passe: \"${{{VAR_MDP}}}\"\n    empreinte: \"{empreinte}\"\n"
+        "cibles:\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: {port}\n    user: admin\n    mot_de_passe: \"${{{VAR_PASSWD}}}\"\n    fingerprint: \"{fingerprint}\"\n"
     )
 }
 
-fn scenario_texte(cibles: &str, etapes: &str) -> String {
+fn scenario_text(targets: &str, steps: &str) -> String {
     format!(
-        "version: 1\nnom: portes\ndescription: scénario de test des portes\nexigences: [BRIEF-TEST-4]\n{cibles}etapes:\n{etapes}"
+        "version: 1\nname: portes\ndescription: scénario de test des portes\nexigences: [BRIEF-TEST-4]\n{targets}steps:\n{steps}"
     )
 }
 
-/// Une étape `restconf` sur la cible `nos`. `attendu` vide : pas d'attendu.
-fn etape_rc(nom: &str, action: &str, attendu: &str, extra: &str) -> String {
-    let mut texte = format!("  - nom: {nom}\n    cible: nos\n    restconf: {action}\n");
-    if !attendu.is_empty() {
-        texte.push_str(&format!("    attendu: {attendu}\n"));
+/// A step `restconf` on the target `nos`. `expected` empty: no expectation.
+fn step_rc(name: &str, action: &str, expected: &str, extra: &str) -> String {
+    let mut text = format!("  - name: {name}\n    target: nos\n    restconf: {action}\n");
+    if !expected.is_empty() {
+        text.push_str(&format!("    expected: {expected}\n"));
     }
-    texte.push_str(extra);
-    texte
+    text.push_str(extra);
+    text
 }
 
-fn get(chemin: &str) -> String {
-    format!("{{\"methode\": \"GET\", \"chemin\": \"{chemin}\"}}")
+fn get(path: &str) -> String {
+    format!("{{\"methode\": \"GET\", \"path\": \"{path}\"}}")
 }
 
-/// Une étape `jsonrpc` sur la cible `nos`.
-fn etape_rpc(
-    nom: &str,
+/// A step `jsonrpc` on the target `nos`.
+fn step_rpc(
+    name: &str,
     session: &str,
-    methode: &str,
-    parametres: &str,
-    attendu: &str,
+    method: &str,
+    parameters: &str,
+    expected: &str,
     extra: &str,
 ) -> String {
-    let mut texte = format!(
-        "  - nom: {nom}\n    cible: nos\n    session: {session}\n    jsonrpc: {{\"methode\": \"{methode}\", \"parametres\": {parametres}}}\n"
+    let mut text = format!(
+        "  - name: {name}\n    target: nos\n    session: {session}\n    jsonrpc: {{\"methode\": \"{method}\", \"parametres\": {parameters}}}\n"
     );
-    if !attendu.is_empty() {
-        texte.push_str(&format!("    attendu: {attendu}\n"));
+    if !expected.is_empty() {
+        text.push_str(&format!("    expected: {expected}\n"));
     }
-    texte.push_str(extra);
-    texte
+    text.push_str(extra);
+    text
 }
 
 fn login_params() -> String {
-    format!("{{\"user\": \"admin\", \"passwd\": \"${{{VAR_MDP}}}\"}}")
+    format!("{{\"user\": \"admin\", \"passwd\": \"${{{VAR_PASSWD}}}\"}}")
 }
 
-/// Une étape `cli_ssh` sur la cible `cli`.
-fn etape_cli(nom: &str, session: &str, action: &str, attendu: &str, extra: &str) -> String {
-    let mut texte =
-        format!("  - nom: {nom}\n    cible: cli\n    session: {session}\n    cli_ssh: {action}\n");
-    if !attendu.is_empty() {
-        texte.push_str(&format!("    attendu: {attendu}\n"));
+/// A step `cli_ssh` on the target `cli`.
+fn step_cli(name: &str, session: &str, action: &str, expected: &str, extra: &str) -> String {
+    let mut text = format!(
+        "  - name: {name}\n    target: cli\n    session: {session}\n    cli_ssh: {action}\n"
+    );
+    if !expected.is_empty() {
+        text.push_str(&format!("    expected: {expected}\n"));
     }
-    texte.push_str(extra);
-    texte
+    text.push_str(extra);
+    text
 }
 
-/// Problèmes d'un texte de scénario : structurels (`analyser`) puis sémantiques (`verifier`).
-fn problemes_texte(texte: &str, dossier: &Path) -> Vec<Probleme> {
-    match Scenario::analyser(texte, dossier) {
-        Ok(scenario) => scenario.verifier(),
-        Err(ErreurScenario::Invalide { problemes, .. }) => problemes,
-        Err(autre) => panic!("erreur inattendue (ni valide ni invalide) : {autre}"),
+/// Problems of a scenario text: structural (`parse`) then semantic (`verify`).
+fn text_problems(text: &str, folder: &Path) -> Vec<Problem> {
+    match Scenario::parse(text, folder) {
+        Ok(scenario) => scenario.verify(),
+        Err(ScenarioError::Invalid { problems, .. }) => problems,
+        Err(other) => panic!("erreur inattendue (ni valide ni invalide) : {other}"),
     }
 }
 
-fn cite(problemes: &[Probleme], fragment: &str) -> bool {
+fn cite(problems: &[Problem], fragment: &str) -> bool {
     let fragment = fragment.to_lowercase();
-    problemes
+    problems
         .iter()
         .any(|p| p.message.to_lowercase().contains(&fragment))
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur HTTPS
+// Fake HTTPS server
 // ---------------------------------------------------------------------------------------
 
-/// Requête reçue par un faux serveur HTTP.
+/// Request received by a fake HTTP server.
 #[derive(Clone, Debug)]
 struct Req {
-    methode: String,
-    cible: String,
-    en_tetes: Vec<(String, String)>,
-    corps: Vec<u8>,
+    method: String,
+    target: String,
+    in_headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Req {
-    fn en_tete(&self, nom: &str) -> Option<String> {
-        self.en_tetes
+    fn in_header(&self, name: &str) -> Option<String> {
+        self.in_headers
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(nom))
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     }
 
-    fn chemin(&self) -> &str {
-        self.cible.split('?').next().unwrap_or("")
+    fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or("")
     }
 
-    fn requete(&self) -> &str {
-        self.cible.split_once('?').map_or("", |(_, q)| q)
+    fn request(&self) -> &str {
+        self.target.split_once('?').map_or("", |(_, q)| q)
     }
 
     fn json(&self) -> Option<serde_json::Value> {
-        serde_json::from_slice(&self.corps).ok()
+        serde_json::from_slice(&self.body).ok()
     }
 }
 
-/// Réponse d'un faux serveur HTTP.
+/// Response of a fake HTTP server.
 struct Rep {
-    statut: u16,
-    en_tetes: Vec<(String, String)>,
-    corps: Vec<u8>,
+    status: u16,
+    in_headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Rep {
-    fn vide(statut: u16) -> Rep {
+    fn empty(status: u16) -> Rep {
         Rep {
-            statut,
-            en_tetes: Vec::new(),
-            corps: Vec::new(),
+            status,
+            in_headers: Vec::new(),
+            body: Vec::new(),
         }
     }
 
-    fn brut(statut: u16, type_contenu: &str, corps: &str) -> Rep {
+    fn raw(status: u16, content_type: &str, body: &str) -> Rep {
         Rep {
-            statut,
-            en_tetes: vec![("Content-Type".to_string(), type_contenu.to_string())],
-            corps: corps.as_bytes().to_vec(),
+            status,
+            in_headers: vec![("Content-Type".to_string(), content_type.to_string())],
+            body: body.as_bytes().to_vec(),
         }
     }
 
-    fn json(statut: u16, valeur: &serde_json::Value) -> Rep {
-        Rep::brut(statut, "application/yang-data+json", &valeur.to_string())
+    fn json(status: u16, value: &serde_json::Value) -> Rep {
+        Rep::raw(status, "application/yang-data+json", &value.to_string())
     }
 
-    fn avec(mut self, nom: &str, valeur: &str) -> Rep {
-        self.en_tetes.push((nom.to_string(), valeur.to_string()));
+    fn with(mut self, name: &str, value: &str) -> Rep {
+        self.in_headers.push((name.to_string(), value.to_string()));
         self
     }
 }
 
-type Gestionnaire = Arc<dyn Fn(&Req) -> Rep + Send + Sync>;
+type Manager = Arc<dyn Fn(&Req) -> Rep + Send + Sync>;
 
-/// Réglages d'un faux serveur HTTPS.
+/// Settings of a fake HTTPS server.
 #[derive(Clone, Copy)]
-struct Reglages {
-    /// Attente avant de répondre.
-    attente: Duration,
-    /// Ne jamais répondre (la connexion reste ouverte).
-    muet: bool,
+struct Settings {
+    /// Wait before responding.
+    waiting: Duration,
+    /// Never respond (the connection stays open).
+    silent: bool,
 }
 
-impl Reglages {
-    const NORMAL: Reglages = Reglages {
-        attente: Duration::ZERO,
-        muet: false,
+impl Settings {
+    const NORMAL: Settings = Settings {
+        waiting: Duration::ZERO,
+        silent: false,
     };
 }
 
-struct EtatHttps {
-    reglages: Reglages,
-    gestionnaire: Gestionnaire,
-    journal: Mutex<Vec<Req>>,
-    en_cours: AtomicUsize,
-    max_simultanees: AtomicUsize,
-    terminees: AtomicUsize,
+struct HttpsState {
+    settings: Settings,
+    manager: Manager,
+    log: Mutex<Vec<Req>>,
+    in_progress: AtomicUsize,
+    max_concurrent: AtomicUsize,
+    terminated_items: AtomicUsize,
 }
 
-struct FauxHttps {
+struct FakeHttps {
     port: u16,
-    etat: Arc<EtatHttps>,
-    tache: JoinHandle<()>,
+    state: Arc<HttpsState>,
+    task: JoinHandle<()>,
 }
 
-impl Drop for FauxHttps {
+impl Drop for FakeHttps {
     fn drop(&mut self) {
-        self.tache.abort();
+        self.task.abort();
     }
 }
 
-impl FauxHttps {
-    fn journal(&self) -> Vec<Req> {
-        verrou(&self.etat.journal).clone()
+impl FakeHttps {
+    fn log(&self) -> Vec<Req> {
+        lock(&self.state.log).clone()
     }
 
-    fn max_simultanees(&self) -> usize {
-        self.etat.max_simultanees.load(Ordering::SeqCst)
+    fn max_concurrent(&self) -> usize {
+        self.state.max_concurrent.load(Ordering::SeqCst)
     }
 
-    fn terminees(&self) -> usize {
-        self.etat.terminees.load(Ordering::SeqCst)
+    fn terminated_items(&self) -> usize {
+        self.state.terminated_items.load(Ordering::SeqCst)
     }
 
-    /// Nombre de requêtes reçues pour ce chemin.
-    fn compte(&self, chemin: &str) -> usize {
-        self.journal()
-            .iter()
-            .filter(|r| r.chemin() == chemin)
-            .count()
+    /// Number of requests received for this path.
+    fn count(&self, path: &str) -> usize {
+        self.log().iter().filter(|r| r.path() == path).count()
     }
 }
 
-/// Autorité de test et certificat de serveur pour `127.0.0.1`, tirés au hasard.
+/// Test authority and server certificate for `127.0.0.1`, drawn at random.
 struct Pki {
     ca_pem: String,
     cert: CertificateDer<'static>,
-    cle: PrivateKeyDer<'static>,
+    key: PrivateKeyDer<'static>,
 }
 
 impl Pki {
-    fn nouvelle() -> Pki {
-        let ca_cle = ok(KeyPair::generate(), "clé de l'autorité");
+    fn new_value() -> Pki {
+        let ca_key = ok(KeyPair::generate(), "clé de l'autorité");
         let mut ca_params = ok(
             CertificateParams::new(Vec::<String>::new()),
             "paramètres de l'autorité",
@@ -519,118 +514,118 @@ impl Pki {
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         ca_params
             .distinguished_name
-            .push(DnType::CommonName, aleatoire("autorite-de-test-"));
-        let ca = ok(ca_params.self_signed(&ca_cle), "certificat de l'autorité");
-        let emetteur = Issuer::from_params(&ca_params, &ca_cle);
-        let cle = ok(KeyPair::generate(), "clé du serveur");
+            .push(DnType::CommonName, random("autorite-de-test-"));
+        let ca = ok(ca_params.self_signed(&ca_key), "certificat de l'autorité");
+        let emitter = Issuer::from_params(&ca_params, &ca_key);
+        let key = ok(KeyPair::generate(), "clé du serveur");
         let mut params = ok(
             CertificateParams::new(vec!["127.0.0.1".to_string()]),
             "paramètres du serveur",
         );
         params
             .distinguished_name
-            .push(DnType::CommonName, aleatoire("serveur-de-test-"));
-        let cert = ok(params.signed_by(&cle, &emetteur), "certificat du serveur");
+            .push(DnType::CommonName, random("serveur-de-test-"));
+        let cert = ok(params.signed_by(&key, &emitter), "certificat du serveur");
         Pki {
             ca_pem: ca.pem(),
             cert: cert.der().clone(),
-            cle: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cle.serialize_der())),
+            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
         }
     }
 
-    fn empreinte(&self) -> String {
-        empreinte_octets(self.cert.as_ref())
+    fn fingerprint(&self) -> String {
+        fingerprint_bytes(self.cert.as_ref())
     }
 }
 
-fn trouver(foin: &[u8], aiguille: &[u8]) -> Option<usize> {
-    foin.windows(aiguille.len()).position(|f| f == aiguille)
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|f| f == needle)
 }
 
-/// Décode un corps `chunked` complet ; `None` s'il manque des octets.
-fn decoder_chunked(brut: &[u8]) -> Option<Vec<u8>> {
-    let mut sortie = Vec::new();
+/// Decodes a complete `chunked` body; `None` if bytes are missing.
+fn decoder_chunked(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
     let mut position = 0;
     loop {
-        let fin = trouver(brut.get(position..)?, b"\r\n")? + position;
-        let ligne = std::str::from_utf8(&brut[position..fin]).ok()?;
-        let taille = usize::from_str_radix(ligne.split(';').next()?.trim(), 16).ok()?;
-        position = fin + 2;
-        if taille == 0 {
-            return Some(sortie);
+        let end = find(raw.get(position..)?, b"\r\n")? + position;
+        let line = std::str::from_utf8(&raw[position..end]).ok()?;
+        let size = usize::from_str_radix(line.split(';').next()?.trim(), 16).ok()?;
+        position = end + 2;
+        if size == 0 {
+            return Some(output);
         }
-        if brut.len() < position + taille + 2 {
+        if raw.len() < position + size + 2 {
             return None;
         }
-        sortie.extend_from_slice(&brut[position..position + taille]);
-        position += taille + 2;
+        output.extend_from_slice(&raw[position..position + size]);
+        position += size + 2;
     }
 }
 
-async fn lire_requete<S: AsyncRead + Unpin>(flux: &mut S) -> Option<Req> {
-    let mut tampon: Vec<u8> = Vec::new();
-    let mut bloc = [0u8; 4096];
-    let fin_entetes = loop {
-        if let Some(p) = trouver(&tampon, b"\r\n\r\n") {
+async fn read_request<S: AsyncRead + Unpin>(flow: &mut S) -> Option<Req> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut block = [0u8; 4096];
+    let headers_end = loop {
+        if let Some(p) = find(&buffer, b"\r\n\r\n") {
             break p;
         }
-        let n = flux.read(&mut bloc).await.ok()?;
-        if n == 0 || tampon.len() > (1 << 20) {
+        let n = flow.read(&mut block).await.ok()?;
+        if n == 0 || buffer.len() > (1 << 20) {
             return None;
         }
-        tampon.extend_from_slice(&bloc[..n]);
+        buffer.extend_from_slice(&block[..n]);
     };
-    let tete = String::from_utf8_lossy(&tampon[..fin_entetes]).into_owned();
-    let mut lignes = tete.split("\r\n");
-    let mut mots = lignes.next()?.split(' ');
-    let methode = mots.next()?.to_string();
-    let cible = mots.next()?.to_string();
-    let en_tetes: Vec<(String, String)> = lignes
+    let head = String::from_utf8_lossy(&buffer[..headers_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut words = lines.next()?.split(' ');
+    let method = words.next()?.to_string();
+    let target = words.next()?.to_string();
+    let in_headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
         .collect();
-    let mut corps = tampon[fin_entetes + 4..].to_vec();
-    let valeur = |nom: &str| {
-        en_tetes
+    let mut body = buffer[headers_end + 4..].to_vec();
+    let value = |name: &str| {
+        in_headers
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(nom))
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.to_ascii_lowercase())
     };
-    if valeur("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+    if value("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
         loop {
-            if let Some(decode) = decoder_chunked(&corps) {
-                corps = decode;
+            if let Some(decode) = decoder_chunked(&body) {
+                body = decode;
                 break;
             }
-            let n = flux.read(&mut bloc).await.ok()?;
+            let n = flow.read(&mut block).await.ok()?;
             if n == 0 {
                 return None;
             }
-            corps.extend_from_slice(&bloc[..n]);
+            body.extend_from_slice(&block[..n]);
         }
     } else {
-        let longueur: usize = valeur("content-length")
+        let length: usize = value("content-length")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        while corps.len() < longueur {
-            let n = flux.read(&mut bloc).await.ok()?;
+        while body.len() < length {
+            let n = flow.read(&mut block).await.ok()?;
             if n == 0 {
                 return None;
             }
-            corps.extend_from_slice(&bloc[..n]);
+            body.extend_from_slice(&block[..n]);
         }
-        corps.truncate(longueur);
+        body.truncate(length);
     }
     Some(Req {
-        methode,
-        cible,
-        en_tetes,
-        corps,
+        method,
+        target,
+        in_headers,
+        body,
     })
 }
 
-fn raison(statut: u16) -> &'static str {
-    match statut {
+fn reason(status: u16) -> &'static str {
+    match status {
         200 => "OK",
         201 => "Created",
         204 => "No Content",
@@ -644,247 +639,252 @@ fn raison(statut: u16) -> &'static str {
     }
 }
 
-async fn ecrire_reponse<S: AsyncWrite + Unpin>(flux: &mut S, reponse: &Rep) {
-    let mut tete = format!("HTTP/1.1 {} {}\r\n", reponse.statut, raison(reponse.statut));
-    for (nom, valeur) in &reponse.en_tetes {
-        tete.push_str(&format!("{nom}: {valeur}\r\n"));
+async fn write_response<S: AsyncWrite + Unpin>(flow: &mut S, response: &Rep) {
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason(response.status)
+    );
+    for (name, value) in &response.in_headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
-    tete.push_str(&format!(
+    head.push_str(&format!(
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        reponse.corps.len()
+        response.body.len()
     ));
-    let _ = flux.write_all(tete.as_bytes()).await;
-    let _ = flux.write_all(&reponse.corps).await;
-    let _ = flux.flush().await;
+    let _ = flow.write_all(head.as_bytes()).await;
+    let _ = flow.write_all(&response.body).await;
+    let _ = flow.flush().await;
 }
 
-async fn servir_https(flux: TcpStream, acceptation: TlsAcceptor, etat: Arc<EtatHttps>) {
-    let Ok(mut tls) = acceptation.accept(flux).await else {
+async fn serve_https(flow: TcpStream, acceptance: TlsAcceptor, state: Arc<HttpsState>) {
+    let Ok(mut tls) = acceptance.accept(flow).await else {
         return;
     };
-    let Some(requete) = lire_requete(&mut tls).await else {
+    let Some(request) = read_request(&mut tls).await else {
         return;
     };
-    verrou(&etat.journal).push(requete.clone());
-    let n = etat.en_cours.fetch_add(1, Ordering::SeqCst) + 1;
-    etat.max_simultanees.fetch_max(n, Ordering::SeqCst);
-    if etat.reglages.muet {
+    lock(&state.log).push(request.clone());
+    let n = state.in_progress.fetch_add(1, Ordering::SeqCst) + 1;
+    state.max_concurrent.fetch_max(n, Ordering::SeqCst);
+    if state.settings.silent {
         std::future::pending::<()>().await;
     }
-    tokio::time::sleep(etat.reglages.attente).await;
-    let reponse = (etat.gestionnaire)(&requete);
-    etat.en_cours.fetch_sub(1, Ordering::SeqCst);
-    etat.terminees.fetch_add(1, Ordering::SeqCst);
-    ecrire_reponse(&mut tls, &reponse).await;
+    tokio::time::sleep(state.settings.waiting).await;
+    let response = (state.manager)(&request);
+    state.in_progress.fetch_sub(1, Ordering::SeqCst);
+    state.terminated_items.fetch_add(1, Ordering::SeqCst);
+    write_response(&mut tls, &response).await;
     let _ = tls.shutdown().await;
 }
 
-async fn demarrer_https(pki: &Pki, reglages: Reglages, gestionnaire: Gestionnaire) -> FauxHttps {
-    let ecouteur = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur HTTPS");
-    let port = ok(ecouteur.local_addr(), "adresse de l'écouteur").port();
-    let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+async fn start_https(pki: &Pki, settings: Settings, manager: Manager) -> FakeHttps {
+    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur HTTPS");
+    let port = ok(listener.local_addr(), "adresse de l'écouteur").port();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ok(
         ok(
-            rustls::ServerConfig::builder_with_provider(fournisseur)
+            rustls::ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions(),
             "versions TLS",
         )
         .with_no_client_auth()
-        .with_single_cert(vec![pki.cert.clone()], pki.cle.clone_key()),
+        .with_single_cert(vec![pki.cert.clone()], pki.key.clone_key()),
         "configuration TLS du faux serveur",
     );
-    let acceptation = TlsAcceptor::from(Arc::new(config));
-    let etat = Arc::new(EtatHttps {
-        reglages,
-        gestionnaire,
-        journal: Mutex::new(Vec::new()),
-        en_cours: AtomicUsize::new(0),
-        max_simultanees: AtomicUsize::new(0),
-        terminees: AtomicUsize::new(0),
+    let acceptance = TlsAcceptor::from(Arc::new(config));
+    let state = Arc::new(HttpsState {
+        settings,
+        manager,
+        log: Mutex::new(Vec::new()),
+        in_progress: AtomicUsize::new(0),
+        max_concurrent: AtomicUsize::new(0),
+        terminated_items: AtomicUsize::new(0),
     });
-    let etat_tache = Arc::clone(&etat);
-    let tache = tokio::spawn(async move {
-        let mut connexions = JoinSet::new();
-        while let Ok((flux, _)) = ecouteur.accept().await {
-            connexions.spawn(servir_https(
-                flux,
-                acceptation.clone(),
-                Arc::clone(&etat_tache),
+    let task_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        while let Ok((flow, _)) = listener.accept().await {
+            connections.spawn(serve_https(
+                flow,
+                acceptance.clone(),
+                Arc::clone(&task_state),
             ));
         }
     });
-    FauxHttps { port, etat, tache }
+    FakeHttps { port, state, task }
 }
 
-/// Un faux serveur HTTPS, son autorité, un mot de passe aléatoire et un dossier de travail.
-struct Banc {
-    tmp: Tmp,
+/// A fake HTTPS server, its authority, a random password and a working directory.
+struct Bench {
+    tmp: Temp,
     pki: Pki,
-    mdp: String,
-    serveur: FauxHttps,
+    password: String,
+    server: FakeHttps,
     captures: PathBuf,
 }
 
-impl Banc {
-    /// `construire` reçoit le mot de passe. Avec `basic`, toute requête sans l'en-tête
-    /// `Authorization: Basic` attendu reçoit `401` avant d'atteindre le gestionnaire.
-    async fn nouveau(
-        reglages: Reglages,
-        basic_exige: bool,
-        construire: impl FnOnce(&str) -> Gestionnaire,
-    ) -> Banc {
-        let mdp = aleatoire("mdp-");
-        let interne = construire(&mdp);
-        let attendu = basic("admin", &mdp);
-        let gestionnaire: Gestionnaire = Arc::new(move |requete: &Req| {
-            if basic_exige && requete.en_tete("authorization").as_deref() != Some(attendu.as_str())
+impl Bench {
+    /// `build` receives the password. With `basic`, any request without the expected `Authorization: Basic` header
+    /// receives `401` before reaching the handler.
+    async fn new(
+        settings: Settings,
+        basic_requires: bool,
+        build: impl FnOnce(&str) -> Manager,
+    ) -> Bench {
+        let password = random("mdp-");
+        let internal = build(&password);
+        let expected = basic("admin", &password);
+        let manager: Manager = Arc::new(move |request: &Req| {
+            if basic_requires
+                && request.in_header("authorization").as_deref() != Some(expected.as_str())
             {
-                return Rep::vide(401);
+                return Rep::empty(401);
             }
-            interne(requete)
+            internal(request)
         });
-        let pki = Pki::nouvelle();
-        let serveur = demarrer_https(&pki, reglages, gestionnaire).await;
-        let tmp = Tmp::nouveau();
-        tmp.ecrire("ca.pem", &pki.ca_pem);
-        let captures = tmp.chemin().join("captures");
-        Banc {
+        let pki = Pki::new_value();
+        let server = start_https(&pki, settings, manager).await;
+        let tmp = Temp::new();
+        tmp.write("ca.pem", &pki.ca_pem);
+        let captures = tmp.path().join("captures");
+        Bench {
             tmp,
             pki,
-            mdp,
-            serveur,
+            password,
+            server,
             captures,
         }
     }
 
-    fn texte(&self, auth: &str, etapes: &str) -> String {
-        scenario_texte(&cible_http_yaml(self.serveur.port, auth), etapes)
+    fn text(&self, auth: &str, steps: &str) -> String {
+        scenario_text(&http_yaml_target(self.server.port, auth), steps)
     }
 
-    async fn jouer_avec(&self, auth: &str, etapes: &str) -> Resultat {
-        jouer(
-            &self.texte(auth, etapes),
-            self.tmp.chemin(),
+    async fn play_with(&self, auth: &str, steps: &str) -> Outcome {
+        play(
+            &self.text(auth, steps),
+            self.tmp.path(),
             &self.captures,
-            &self.mdp,
+            &self.password,
         )
         .await
     }
 
-    /// Joue les étapes avec l'autorité de test comme racine de confiance.
-    async fn jouer(&self, etapes: &str) -> Resultat {
-        self.jouer_avec("autorite: ca.pem", etapes).await
+    /// Plays the steps with the test authority as the root of trust.
+    async fn play(&self, steps: &str) -> Outcome {
+        self.play_with("authority: ca.pem", steps).await
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur JSON-RPC (cookie de session, erreurs à type)
+// Fake JSON-RPC server (session cookie, typed errors)
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Defaut {
-    Aucun,
-    IdFaux,
-    SansVersion,
-    VersionFausse,
+enum DefaultValue {
+    NoneValue,
+    FakeId,
+    WithoutVersion,
+    FalseVersion,
 }
 
-struct EtatRpc {
-    mdp: String,
-    /// Attributs ajoutés au cookie (`; Secure; HttpOnly`, ou rien).
-    attributs: String,
-    defaut: Defaut,
-    compteur: AtomicUsize,
+struct RpcState {
+    password: String,
+    /// Attributes added to the cookie (`; Secure; HttpOnly`, or nothing).
+    attributes: String,
+    default_value: DefaultValue,
+    counter: AtomicUsize,
     sessions: Mutex<Vec<String>>,
 }
 
-fn sessionid_de(requete: &Req) -> Option<String> {
-    requete
-        .en_tete("cookie")?
+fn session_id_of(request: &Req) -> Option<String> {
+    request
+        .in_header("cookie")?
         .split(';')
         .filter_map(|c| c.trim().strip_prefix("sessionid="))
         .map(str::to_string)
         .next()
 }
 
-fn erreur_rpc(type_erreur: &str) -> (serde_json::Value, Option<String>) {
+fn rpc_error(error_type: &str) -> (serde_json::Value, Option<String>) {
     (
-        serde_json::json!({"error": {"code": -32000, "type": type_erreur, "message": "erreur de test"}}),
+        serde_json::json!({"error": {"code": -32000, "type": error_type, "message": "erreur de test"}}),
         None,
     )
 }
 
-fn gestionnaire_jsonrpc(etat: Arc<EtatRpc>) -> Gestionnaire {
-    Arc::new(move |requete: &Req| {
-        let Some(corps) = requete.json() else {
-            return Rep::vide(400);
+fn manager_jsonrpc(state: Arc<RpcState>) -> Manager {
+    Arc::new(move |request: &Req| {
+        let Some(body) = request.json() else {
+            return Rep::empty(400);
         };
-        let methode = corps["method"].as_str().unwrap_or("").to_string();
-        let params = corps["params"].clone();
-        let (partie, cookie) = if methode == "login" {
-            if params["user"] == "admin" && params["passwd"] == etat.mdp.as_str() {
-                let n = etat.compteur.fetch_add(1, Ordering::SeqCst) + 1;
+        let method = body["method"].as_str().unwrap_or("").to_string();
+        let params = body["params"].clone();
+        let (part, cookie) = if method == "login" {
+            if params["user"] == "admin" && params["passwd"] == state.password.as_str() {
+                let n = state.counter.fetch_add(1, Ordering::SeqCst) + 1;
                 let sid = format!("sid-{n}");
-                verrou(&etat.sessions).push(sid.clone());
+                lock(&state.sessions).push(sid.clone());
                 (
                     serde_json::json!({"result": {"ok": true, "extra": {"n": 1}}}),
-                    Some(format!("sessionid={sid}; Path=/{}", etat.attributs)),
+                    Some(format!("sessionid={sid}; Path=/{}", state.attributes)),
                 )
             } else {
-                erreur_rpc("auth.failed")
+                rpc_error("auth.failed")
             }
         } else {
-            match sessionid_de(requete).filter(|s| verrou(&etat.sessions).contains(s)) {
-                None => erreur_rpc("session.invalid_sessionid"),
-                Some(sid) => match methode.as_str() {
+            match session_id_of(request).filter(|s| lock(&state.sessions).contains(s)) {
+                None => rpc_error("session.invalid_sessionid"),
+                Some(sid) => match method.as_str() {
                     "new_trans" => (serde_json::json!({"result": {"th": "t-42"}}), None),
                     "commit" | "get" | "get_system_setting" | "validate_commit" => (
                         serde_json::json!({"result": {"cookie": sid, "th_recu": params["th"]}}),
                         None,
                     ),
-                    _ => erreur_rpc("rpc.method.not_found"),
+                    _ => rpc_error("rpc.method.not_found"),
                 },
             }
         };
-        let mut objet = serde_json::Map::new();
-        match etat.defaut {
-            Defaut::SansVersion => {}
-            Defaut::VersionFausse => {
-                objet.insert("jsonrpc".to_string(), "1.0".into());
+        let mut object_value = serde_json::Map::new();
+        match state.default_value {
+            DefaultValue::WithoutVersion => {}
+            DefaultValue::FalseVersion => {
+                object_value.insert("jsonrpc".to_string(), "1.0".into());
             }
             _ => {
-                objet.insert("jsonrpc".to_string(), "2.0".into());
+                object_value.insert("jsonrpc".to_string(), "2.0".into());
             }
         }
-        let id = if etat.defaut == Defaut::IdFaux {
-            serde_json::json!(corps["id"].as_i64().unwrap_or(0) + 1000)
+        let id = if state.default_value == DefaultValue::FakeId {
+            serde_json::json!(body["id"].as_i64().unwrap_or(0) + 1000)
         } else {
-            corps["id"].clone()
+            body["id"].clone()
         };
-        objet.insert("id".to_string(), id);
-        if let serde_json::Value::Object(champs) = partie {
-            objet.extend(champs);
+        object_value.insert("id".to_string(), id);
+        if let serde_json::Value::Object(fields) = part {
+            object_value.extend(fields);
         }
-        let reponse = Rep::brut(
+        let response = Rep::raw(
             200,
             "application/json",
-            &serde_json::Value::Object(objet).to_string(),
+            &serde_json::Value::Object(object_value).to_string(),
         );
         match cookie {
-            Some(valeur) => reponse.avec("Set-Cookie", &valeur),
-            None => reponse,
+            Some(value) => response.with("Set-Cookie", &value),
+            None => response,
         }
     })
 }
 
-async fn banc_jsonrpc(attributs: &str, defaut: Defaut) -> Banc {
-    let attributs = attributs.to_string();
-    Banc::nouveau(Reglages::NORMAL, false, move |mdp| {
-        gestionnaire_jsonrpc(Arc::new(EtatRpc {
-            mdp: mdp.to_string(),
-            attributs,
-            defaut,
-            compteur: AtomicUsize::new(0),
+async fn bench_jsonrpc(attributes: &str, default_value: DefaultValue) -> Bench {
+    let attributes = attributes.to_string();
+    Bench::new(Settings::NORMAL, false, move |password| {
+        manager_jsonrpc(Arc::new(RpcState {
+            password: password.to_string(),
+            attributes,
+            default_value,
+            counter: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
         }))
     })
@@ -892,72 +892,72 @@ async fn banc_jsonrpc(attributs: &str, defaut: Defaut) -> Banc {
 }
 
 // ---------------------------------------------------------------------------------------
-// Faux serveur SSH qui répond comme une CLI
+// Fake SSH server that answers like a CLI
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
-struct ReglagesCli {
-    /// Invites et sortie avec des séquences d'échappement ANSI.
-    colore: bool,
-    /// Défaut de la CLI : renvoie en écho le mot de passe saisi.
-    echo_mot_de_passe: bool,
+struct CliSettings {
+    /// Prompts and output with ANSI escape sequences.
+    colored: bool,
+    /// Faulty CLI default: echoes back the password that was typed.
+    echo_password: bool,
 }
 
-struct EtatCli {
-    mdp: String,
-    reglages: ReglagesCli,
-    /// Lignes reçues, toutes sessions confondues, dans l'ordre.
-    lignes: Mutex<Vec<String>>,
-    /// Mots de passe présentés à l'authentification SSH.
-    mdp_recus: Mutex<Vec<String>>,
-    connexions: AtomicUsize,
-    fermees: AtomicUsize,
+struct CliState {
+    password: String,
+    settings: CliSettings,
+    /// Lines received, across all sessions, in order.
+    lines: Mutex<Vec<String>>,
+    /// Passwords presented to SSH authentication.
+    received_passwords: Mutex<Vec<String>>,
+    connections: AtomicUsize,
+    closed_ones: AtomicUsize,
     pty: AtomicBool,
     shell: AtomicBool,
     exec: AtomicBool,
 }
 
-struct FauxCli {
+struct FakeCli {
     port: u16,
-    empreinte: String,
-    etat: Arc<EtatCli>,
-    tache: JoinHandle<()>,
+    fingerprint: String,
+    state: Arc<CliState>,
+    task: JoinHandle<()>,
 }
 
-impl Drop for FauxCli {
+impl Drop for FakeCli {
     fn drop(&mut self) {
-        self.tache.abort();
+        self.task.abort();
     }
 }
 
-impl FauxCli {
-    fn lignes(&self) -> Vec<String> {
-        verrou(&self.etat.lignes).clone()
+impl FakeCli {
+    fn lines(&self) -> Vec<String> {
+        lock(&self.state.lines).clone()
     }
 
-    fn connexions(&self) -> usize {
-        self.etat.connexions.load(Ordering::SeqCst)
+    fn connections(&self) -> usize {
+        self.state.connections.load(Ordering::SeqCst)
     }
 
-    fn fermees(&self) -> usize {
-        self.etat.fermees.load(Ordering::SeqCst)
+    fn closed_ones(&self) -> usize {
+        self.state.closed_ones.load(Ordering::SeqCst)
     }
 }
 
-/// Clé privée Ed25519 tirée au hasard (générée par `rcgen`).
-fn cle_ed25519() -> PrivateKey {
-    let paire = ok(
+/// Ed25519 private key drawn at random (generated by `rcgen`).
+fn ed25519_key() -> PrivateKey {
+    let pair = ok(
         KeyPair::generate_for(&rcgen::PKCS_ED25519),
         "clé d'hôte de test",
     );
     ok(
-        russh::keys::decode_secret_key(&paire.serialize_pem(), None),
+        russh::keys::decode_secret_key(&pair.serialize_pem(), None),
         "décodage de la clé d'hôte",
     )
 }
 
-fn empreinte_cle(cle: &PrivateKey) -> String {
-    cle.public_key().fingerprint(HashAlg::Sha256).to_string()
+fn fingerprint_key(key: &PrivateKey) -> String {
+    key.public_key().fingerprint(HashAlg::Sha256).to_string()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -966,18 +966,18 @@ enum ModeCli {
     Config,
 }
 
-struct GestionnaireCli {
-    etat: Arc<EtatCli>,
-    canaux: HashMap<ChannelId, Channel<Msg>>,
-    tampon: Vec<u8>,
-    dernier_cr: bool,
+struct CliManager {
+    state: Arc<CliState>,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    buffer: Vec<u8>,
+    last_report: bool,
     mode: ModeCli,
-    attend_mdp: bool,
+    wait_password: bool,
 }
 
-impl GestionnaireCli {
-    fn invite(&self) -> String {
-        match (self.mode, self.etat.reglages.colore) {
+impl CliManager {
+    fn prompt(&self) -> String {
+        match (self.mode, self.state.settings.colored) {
             (ModeCli::Normal, false) => "nos#".to_string(),
             (ModeCli::Config, false) => "nos(config)#".to_string(),
             (ModeCli::Normal, true) => "\u{1b}[32mnos\u{1b}[0m#".to_string(),
@@ -985,66 +985,62 @@ impl GestionnaireCli {
         }
     }
 
-    /// Réagit à une ligne ; `None` : ne rien répondre (CLI qui se bloque).
-    fn traiter(&mut self, ligne: &str) -> Option<String> {
-        verrou(&self.etat.lignes).push(ligne.to_string());
-        if self.attend_mdp {
-            self.attend_mdp = false;
-            let mut sortie = String::new();
-            if self.etat.reglages.echo_mot_de_passe {
-                sortie.push_str(&format!("{ligne}\r\n"));
+    /// Reacts to a line; `None`: answer nothing (a CLI that hangs).
+    fn process(&mut self, line: &str) -> Option<String> {
+        lock(&self.state.lines).push(line.to_string());
+        if self.wait_password {
+            self.wait_password = false;
+            let mut output = String::new();
+            if self.state.settings.echo_password {
+                output.push_str(&format!("{line}\r\n"));
             }
-            sortie.push_str(if ligne == self.etat.mdp {
+            output.push_str(if line == self.state.password {
                 "Privileged mode\r\n"
             } else {
                 "Bad password\r\n"
             });
-            sortie.push_str(&self.invite());
-            return Some(sortie);
+            output.push_str(&self.prompt());
+            return Some(output);
         }
-        let mut sortie = format!("{ligne}\r\n");
-        match ligne {
+        let mut output = format!("{line}\r\n");
+        match line {
             "configure" => {
                 self.mode = ModeCli::Config;
-                sortie.push_str("Entering configuration mode terminal\r\n");
+                output.push_str("Entering configuration mode terminal\r\n");
             }
-            "commit" if self.mode == ModeCli::Config => sortie.push_str("Commit complete.\r\n"),
+            "commit" if self.mode == ModeCli::Config => output.push_str("Commit complete.\r\n"),
             "exit" | "end" => self.mode = ModeCli::Normal,
             "enable" => {
-                self.attend_mdp = true;
-                sortie.push_str("Password: ");
-                return Some(sortie);
+                self.wait_password = true;
+                output.push_str("Password: ");
+                return Some(output);
             }
             "bloque" => return None,
-            "show version" if self.etat.reglages.colore => {
-                sortie
+            "show version" if self.state.settings.colored => {
+                output
                     .push_str("\u{1b}]0;titre\u{7}\u{1b}[1;32mversion\u{1b}[0m 1.2.3\u{1b}[K\r\n");
             }
-            "show version" => sortie.push_str("version 1.2.3\r\n"),
+            "show version" => output.push_str("version 1.2.3\r\n"),
             l if l.starts_with("ex ") && self.mode == ModeCli::Config => {}
-            _ => sortie.push_str("Unknown command\r\n"),
+            _ => output.push_str("Unknown command\r\n"),
         }
-        sortie.push_str(&self.invite());
-        Some(sortie)
+        output.push_str(&self.prompt());
+        Some(output)
     }
 }
 
-impl Drop for GestionnaireCli {
+impl Drop for CliManager {
     fn drop(&mut self) {
-        self.etat.fermees.fetch_add(1, Ordering::SeqCst);
+        self.state.closed_ones.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-impl Handler for GestionnaireCli {
+impl Handler for CliManager {
     type Error = russh::Error;
 
-    async fn auth_password(
-        &mut self,
-        utilisateur: &str,
-        mot_de_passe: &str,
-    ) -> Result<Auth, Self::Error> {
-        verrou(&self.etat.mdp_recus).push(mot_de_passe.to_string());
-        Ok(if utilisateur == "admin" && mot_de_passe == self.etat.mdp {
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        lock(&self.state.received_passwords).push(password.to_string());
+        Ok(if user == "admin" && password == self.state.password {
             Auth::Accept
         } else {
             Auth::reject()
@@ -1053,187 +1049,187 @@ impl Handler for GestionnaireCli {
 
     async fn channel_open_session(
         &mut self,
-        canal: Channel<Msg>,
-        reponse: ChannelOpenHandle,
+        channel: Channel<Msg>,
+        response: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.canaux.insert(canal.id(), canal);
-        reponse.accept().await;
+        self.channels.insert(channel.id(), channel);
+        response.accept().await;
         Ok(())
     }
 
     async fn pty_request(
         &mut self,
-        canal: ChannelId,
+        channel: ChannelId,
         _terminal: &str,
-        _colonnes: u32,
-        _lignes: u32,
-        _largeur: u32,
-        _hauteur: u32,
+        _columns: u32,
+        _lines: u32,
+        _width: u32,
+        _height: u32,
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.etat.pty.store(true, Ordering::SeqCst);
-        session.channel_success(canal)
+        self.state.pty.store(true, Ordering::SeqCst);
+        session.channel_success(channel)
     }
 
     async fn shell_request(
         &mut self,
-        canal: ChannelId,
+        channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.etat.shell.store(true, Ordering::SeqCst);
-        session.channel_success(canal)?;
-        let accueil = format!("Bienvenue sur la CLI de test\r\n{}", self.invite());
-        session.data(canal, accueil.into_bytes())
+        self.state.shell.store(true, Ordering::SeqCst);
+        session.channel_success(channel)?;
+        let welcome = format!("Bienvenue sur la CLI de test\r\n{}", self.prompt());
+        session.data(channel, welcome.into_bytes())
     }
 
     async fn exec_request(
         &mut self,
-        canal: ChannelId,
-        _commande: &[u8],
+        channel: ChannelId,
+        _command: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.etat.exec.store(true, Ordering::SeqCst);
-        session.channel_failure(canal)
+        self.state.exec.store(true, Ordering::SeqCst);
+        session.channel_failure(channel)
     }
 
     async fn data(
         &mut self,
-        canal: ChannelId,
-        donnees: &[u8],
+        channel: ChannelId,
+        data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        for &octet in donnees {
-            if octet == b'\r' || octet == b'\n' {
-                if octet == b'\n' && self.dernier_cr {
-                    self.dernier_cr = false;
+        for &byte in data {
+            if byte == b'\r' || byte == b'\n' {
+                if byte == b'\n' && self.last_report {
+                    self.last_report = false;
                     continue;
                 }
-                self.dernier_cr = octet == b'\r';
-                let ligne = String::from_utf8_lossy(&self.tampon).into_owned();
-                self.tampon.clear();
-                if let Some(sortie) = self.traiter(&ligne) {
-                    session.data(canal, sortie.into_bytes())?;
+                self.last_report = byte == b'\r';
+                let line = String::from_utf8_lossy(&self.buffer).into_owned();
+                self.buffer.clear();
+                if let Some(output) = self.process(&line) {
+                    session.data(channel, output.into_bytes())?;
                 }
             } else {
-                self.dernier_cr = false;
-                self.tampon.push(octet);
+                self.last_report = false;
+                self.buffer.push(byte);
             }
         }
         Ok(())
     }
 }
 
-async fn demarrer_cli(mdp: &str, reglages: ReglagesCli) -> FauxCli {
-    let cle = cle_ed25519();
-    let empreinte = empreinte_cle(&cle);
-    let ecouteur = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur SSH");
-    let port = ok(ecouteur.local_addr(), "adresse de l'écouteur").port();
-    let etat = Arc::new(EtatCli {
-        mdp: mdp.to_string(),
-        reglages,
-        lignes: Mutex::new(Vec::new()),
-        mdp_recus: Mutex::new(Vec::new()),
-        connexions: AtomicUsize::new(0),
-        fermees: AtomicUsize::new(0),
+async fn start_cli(password: &str, settings: CliSettings) -> FakeCli {
+    let key = ed25519_key();
+    let fingerprint = fingerprint_key(&key);
+    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur SSH");
+    let port = ok(listener.local_addr(), "adresse de l'écouteur").port();
+    let state = Arc::new(CliState {
+        password: password.to_string(),
+        settings,
+        lines: Mutex::new(Vec::new()),
+        received_passwords: Mutex::new(Vec::new()),
+        connections: AtomicUsize::new(0),
+        closed_ones: AtomicUsize::new(0),
         pty: AtomicBool::new(false),
         shell: AtomicBool::new(false),
         exec: AtomicBool::new(false),
     });
     let config = Arc::new(ConfigSsh {
-        keys: vec![cle],
+        keys: vec![key],
         auth_rejection_time: Duration::from_millis(5),
         auth_rejection_time_initial: Some(Duration::ZERO),
         inactivity_timeout: None,
         ..ConfigSsh::default()
     });
-    let etat_tache = Arc::clone(&etat);
-    let tache = tokio::spawn(async move {
-        let mut connexions = JoinSet::new();
-        while let Ok((flux, _)) = ecouteur.accept().await {
-            etat_tache.connexions.fetch_add(1, Ordering::SeqCst);
-            let gestionnaire = GestionnaireCli {
-                etat: Arc::clone(&etat_tache),
-                canaux: HashMap::new(),
-                tampon: Vec::new(),
-                dernier_cr: false,
+    let task_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        while let Ok((flow, _)) = listener.accept().await {
+            task_state.connections.fetch_add(1, Ordering::SeqCst);
+            let manager = CliManager {
+                state: Arc::clone(&task_state),
+                channels: HashMap::new(),
+                buffer: Vec::new(),
+                last_report: false,
                 mode: ModeCli::Normal,
-                attend_mdp: false,
+                wait_password: false,
             };
             let config = Arc::clone(&config);
-            connexions.spawn(async move {
-                if let Ok(session) = run_stream(config, flux, gestionnaire).await {
+            connections.spawn(async move {
+                if let Ok(session) = run_stream(config, flow, manager).await {
                     let _ = session.await;
                 }
             });
         }
     });
-    FauxCli {
+    FakeCli {
         port,
-        empreinte,
-        etat,
-        tache,
+        fingerprint,
+        state,
+        task,
     }
 }
 
-struct BancSsh {
-    tmp: Tmp,
-    mdp: String,
-    serveur: FauxCli,
+struct SshBench {
+    tmp: Temp,
+    password: String,
+    server: FakeCli,
     captures: PathBuf,
 }
 
-impl BancSsh {
-    async fn nouveau(reglages: ReglagesCli) -> BancSsh {
-        let mdp = aleatoire("mdp-");
-        let serveur = demarrer_cli(&mdp, reglages).await;
-        let tmp = Tmp::nouveau();
-        let captures = tmp.chemin().join("captures");
-        BancSsh {
+impl SshBench {
+    async fn new(settings: CliSettings) -> SshBench {
+        let password = random("mdp-");
+        let server = start_cli(&password, settings).await;
+        let tmp = Temp::new();
+        let captures = tmp.path().join("captures");
+        SshBench {
             tmp,
-            mdp,
-            serveur,
+            password,
+            server,
             captures,
         }
     }
 
-    async fn normal() -> BancSsh {
-        BancSsh::nouveau(ReglagesCli {
-            colore: false,
-            echo_mot_de_passe: false,
+    async fn normal() -> SshBench {
+        SshBench::new(CliSettings {
+            colored: false,
+            echo_password: false,
         })
         .await
     }
 
-    async fn jouer_avec(&self, empreinte: &str, etapes: &str) -> Resultat {
-        let texte = scenario_texte(&cible_ssh_yaml(self.serveur.port, empreinte), etapes);
-        jouer(&texte, self.tmp.chemin(), &self.captures, &self.mdp).await
+    async fn play_with(&self, fingerprint: &str, steps: &str) -> Outcome {
+        let text = scenario_text(&ssh_yaml_target(self.server.port, fingerprint), steps);
+        play(&text, self.tmp.path(), &self.captures, &self.password).await
     }
 
-    async fn jouer(&self, etapes: &str) -> Resultat {
-        let empreinte = self.serveur.empreinte.clone();
-        self.jouer_avec(&empreinte, etapes).await
+    async fn play(&self, steps: &str) -> Outcome {
+        let fingerprint = self.server.fingerprint.clone();
+        self.play_with(&fingerprint, steps).await
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `restconf`
+// Step `restconf`
 // ---------------------------------------------------------------------------------------
 
-const TOP_JSON: &str = r#"{"ex:top": {"name": "R1", "valeur": 7}}"#;
+const TOP_JSON: &str = r#"{"ex:top": {"name": "R1", "value": 7}}"#;
 
-fn json_de(texte: &str) -> serde_json::Value {
-    ok(serde_json::from_str(texte), "JSON de test")
+fn json_of(text: &str) -> serde_json::Value {
+    ok(serde_json::from_str(text), "JSON de test")
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_get_statut_et_corps() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|r: &Req| match (r.methode.as_str(), r.chemin()) {
-                ("GET", "/restconf/data/ex:top") => Rep::json(200, &json_de(TOP_JSON)),
+async fn step_restconf_get_status_and_body() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|r: &Req| match (r.method.as_str(), r.path()) {
+                ("GET", "/restconf/data/ex:top") => Rep::json(200, &json_of(TOP_JSON)),
                 _ => Rep::json(
                     404,
                     &serde_json::json!({"ietf-restconf:errors": {"error": []}}),
@@ -1241,69 +1237,70 @@ async fn etape_restconf_get_statut_et_corps() {
             })
         })
         .await;
-        banc.tmp.ecrire("reference.json", TOP_JSON);
-        banc.tmp
-            .ecrire("autre.json", r#"{"ex:top": {"name": "R2"}}"#);
+        bench.tmp.write("reference.json", TOP_JSON);
+        bench
+            .tmp
+            .write("autre.json", r#"{"ex:top": {"name": "R2"}}"#);
 
-        // statut 200 et corps égal au fichier de référence : réussi, avec l'en-tête Basic envoyé
-        let ok_ = banc
-            .jouer(&etape_rc(
+        // status 200 and body equal to the reference file: succeeds, with the Basic header sent
+        let ok_ = bench
+            .play(&step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
-                r#"{"statut": 200, "corps_json_egal": "reference.json"}"#,
+                r#"{"status": 200, "corps_json_egal": "reference.json"}"#,
                 "",
             ))
             .await;
-        exiger_reussite(&ok_, "GET conforme");
-        let journal = banc.serveur.journal();
-        assert_eq!(journal.len(), 1, "une seule requête attendue");
-        assert_eq!(journal[0].methode, "GET");
-        assert_eq!(journal[0].chemin(), "/restconf/data/ex:top");
+        require_success(&ok_, "GET conforme");
+        let log = bench.server.log();
+        assert_eq!(log.len(), 1, "une seule requête attendue");
+        assert_eq!(log[0].method, "GET");
+        assert_eq!(log[0].path(), "/restconf/data/ex:top");
         assert_eq!(
-            journal[0].en_tete("authorization"),
-            Some(basic("admin", &banc.mdp)),
+            log[0].in_header("authorization"),
+            Some(basic("admin", &bench.password)),
             "l'en-tête Basic doit être envoyé"
         );
 
-        // écart de statut : l'échec nomme l'étape, l'attendu (200) et l'obtenu (404)
-        let statut = banc
-            .jouer(&etape_rc(
+        // status mismatch: the failure names the step, the expected (200) and the obtained (404)
+        let status = bench
+            .play(&step_rc(
                 "lire_absent",
                 &get("/restconf/data/ex:absent"),
-                r#"{"statut": 200}"#,
+                r#"{"status": 200}"#,
                 "",
             ))
             .await;
-        let texte = exiger_echec(&statut, "lire_absent", "écart de statut");
+        let text = require_failure(&status, "lire_absent", "écart de statut");
         assert!(
-            texte.contains("200") && texte.contains("404"),
-            "attendu et obtenu : {texte}"
+            text.contains("200") && text.contains("404"),
+            "attendu et obtenu : {text}"
         );
-        sans_secret(
-            &tout_texte(&statut),
+        without_secret(
+            &all_text(&status),
             &[
-                &banc.mdp,
-                &b64(format!("admin:{}", banc.mdp).as_bytes(), true),
+                &bench.password,
+                &b64(format!("admin:{}", bench.password).as_bytes(), true),
                 "Authorization",
             ],
             "échec de statut",
         );
 
-        // écart de corps
-        let corps = banc
-            .jouer(&etape_rc(
+        // body mismatch
+        let body = bench
+            .play(&step_rc(
                 "lire_autre",
                 &get("/restconf/data/ex:top"),
-                r#"{"statut": 200, "corps_json_egal": "autre.json"}"#,
+                r#"{"status": 200, "corps_json_egal": "autre.json"}"#,
                 "",
             ))
             .await;
-        exiger_echec(&corps, "lire_autre", "écart de corps");
-        sans_secret(
-            &tout_texte(&corps),
+        require_failure(&body, "lire_autre", "écart de corps");
+        without_secret(
+            &all_text(&body),
             &[
-                &banc.mdp,
-                &b64(format!("admin:{}", banc.mdp).as_bytes(), true),
+                &bench.password,
+                &b64(format!("admin:{}", bench.password).as_bytes(), true),
                 "Authorization",
             ],
             "échec de corps",
@@ -1315,40 +1312,40 @@ async fn etape_restconf_get_statut_et_corps() {
 // exigence: BRIEF-TEST-4
 // exigence: RFC8040-5.2-MUST-2
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_put_corps_json_et_fichier() {
-    borne(async {
-        let attendu = json_de(r#"{"ex:top": {"name": "R2"}}"#);
-        let banc = Banc::nouveau(Reglages::NORMAL, true, move |_| {
+async fn step_restconf_put_json_body_and_file() {
+    bound(async {
+        let expected = json_of(r#"{"ex:top": {"name": "R2"}}"#);
+        let bench = Bench::new(Settings::NORMAL, true, move |_| {
             Arc::new(move |r: &Req| {
-                let bon_type = r.en_tete("content-type").as_deref() == Some("application/yang-data+json");
-                let bon_corps = r.json().as_ref() == Some(&attendu);
-                if r.methode == "PUT" && r.chemin() == "/restconf/data/ex:top" && bon_type && bon_corps {
-                    Rep::vide(204)
+                let good_type = r.in_header("content-type").as_deref() == Some("application/yang-data+json");
+                let good_body = r.json().as_ref() == Some(&expected);
+                if r.method == "PUT" && r.path() == "/restconf/data/ex:top" && good_type && good_body {
+                    Rep::empty(204)
                 } else {
-                    Rep::vide(400)
+                    Rep::empty(400)
                 }
             })
         })
         .await;
-        banc.tmp.ecrire("corps.json", r#"{"ex:top": {"name": "R2"}}"#);
-        let json_en_ligne = r#"{"methode": "PUT", "chemin": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"json": {"ex:top": {"name": "R2"}}}}"#;
-        let fichier = r#"{"methode": "PUT", "chemin": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "corps.json"}}"#;
-        let etapes = format!(
+        bench.tmp.write("corps.json", r#"{"ex:top": {"name": "R2"}}"#);
+        let json_inline = r#"{"methode": "PUT", "path": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"json": {"ex:top": {"name": "R2"}}}}"#;
+        let file = r#"{"methode": "PUT", "path": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "corps.json"}}"#;
+        let steps = format!(
             "{}{}",
-            etape_rc("ecrire_json", json_en_ligne, r#"{"statut": 204}"#, ""),
-            etape_rc("ecrire_fichier", fichier, r#"{"statut": 204}"#, "")
+            step_rc("ecrire_json", json_inline, r#"{"status": 204}"#, ""),
+            step_rc("ecrire_fichier", file, r#"{"status": 204}"#, "")
         );
-        let resultat = banc.jouer(&etapes).await;
-        exiger_reussite(&resultat, "PUT json puis fichier");
-        let journal = banc.serveur.journal();
-        assert_eq!(journal.len(), 2, "deux PUT attendus");
-        for requete in &journal {
+        let outcome = bench.play(&steps).await;
+        require_success(&outcome, "PUT json puis fichier");
+        let log = bench.server.log();
+        assert_eq!(log.len(), 2, "deux PUT attendus");
+        for request in &log {
             assert_eq!(
-                requete.en_tete("content-type").as_deref(),
+                request.in_header("content-type").as_deref(),
                 Some("application/yang-data+json"),
                 "le Content-Type donné est celui envoyé (RFC 8040 §5.2)"
             );
-            assert_eq!(requete.json(), Some(json_de(r#"{"ex:top": {"name": "R2"}}"#)));
+            assert_eq!(request.json(), Some(json_of(r#"{"ex:top": {"name": "R2"}}"#)));
         }
     })
     .await;
@@ -1356,48 +1353,43 @@ async fn etape_restconf_put_corps_json_et_fichier() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_statut_parmi() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|r: &Req| match r.chemin() {
-                "/restconf/data/ex:conflit" => Rep::vide(409),
-                "/restconf/data/ex:panne" => Rep::vide(500),
-                _ => Rep::vide(204),
+async fn step_restconf_status_among() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|r: &Req| match r.path() {
+                "/restconf/data/ex:conflit" => Rep::empty(409),
+                "/restconf/data/ex:panne" => Rep::empty(500),
+                _ => Rep::empty(204),
             })
         })
         .await;
-        let put = |chemin: &str| format!("{{\"methode\": \"DELETE\", \"chemin\": \"{chemin}\"}}");
-        let parmi = r#"{"statut_parmi": [204, 409]}"#;
-        let conflit = banc
-            .jouer(&etape_rc(
-                "supprimer",
+        let put = |path: &str| format!("{{\"methode\": \"DELETE\", \"path\": \"{path}\"}}");
+        let among = r#"{"statut_parmi": [204, 409]}"#;
+        let conflict = bench
+            .play(&step_rc(
+                "delete",
                 &put("/restconf/data/ex:conflit"),
-                parmi,
+                among,
                 "",
             ))
             .await;
-        exiger_reussite(&conflit, "409 fait partie de [204, 409]");
-        let nominal = banc
-            .jouer(&etape_rc(
-                "supprimer",
-                &put("/restconf/data/ex:ok"),
-                parmi,
-                "",
-            ))
+        require_success(&conflict, "409 fait partie de [204, 409]");
+        let nominal = bench
+            .play(&step_rc("delete", &put("/restconf/data/ex:ok"), among, ""))
             .await;
-        exiger_reussite(&nominal, "204 fait partie de [204, 409]");
-        let panne = banc
-            .jouer(&etape_rc(
-                "supprimer",
+        require_success(&nominal, "204 fait partie de [204, 409]");
+        let failure = bench
+            .play(&step_rc(
+                "delete",
                 &put("/restconf/data/ex:panne"),
-                parmi,
+                among,
                 "",
             ))
             .await;
-        let texte = exiger_echec(&panne, "supprimer", "500 hors de [204, 409]");
+        let text = require_failure(&failure, "delete", "500 hors de [204, 409]");
         assert!(
-            texte.contains("500"),
-            "le statut obtenu doit figurer : {texte}"
+            text.contains("500"),
+            "le statut obtenu doit figurer : {text}"
         );
     })
     .await;
@@ -1405,66 +1397,66 @@ async fn etape_restconf_statut_parmi() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_attendus_en_tetes_corps() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|r: &Req| match r.chemin() {
+async fn step_restconf_expected_headers_body() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|r: &Req| match r.path() {
                 "/restconf/data/ex:top" => Rep::json(
                     200,
-                    &json_de(r#"{"ex:top": {"name": "R1", "valeur": 7, "autre": {"x": 1}}}"#),
+                    &json_of(r#"{"ex:top": {"name": "R1", "value": 7, "autre": {"x": 1}}}"#),
                 )
-                .avec("Location", "/restconf/data/ex:top"),
-                "/restconf/data/ex:vide" => Rep::vide(204),
-                "/restconf/data/ex:xml" => Rep::brut(
+                .with("Location", "/restconf/data/ex:top"),
+                "/restconf/data/ex:vide" => Rep::empty(204),
+                "/restconf/data/ex:xml" => Rep::raw(
                     200,
                     "application/yang-data+xml",
                     r#"<top xmlns="urn:ex"><name>R1</name></top>"#,
                 ),
-                _ => Rep::vide(404),
+                _ => Rep::empty(404),
             })
         })
         .await;
-        banc.tmp.ecrire(
+        bench.tmp.write(
             "attendu.xml",
             "<top xmlns=\"urn:ex\">\n  <name>R1</name>\n</top>\n",
         );
-        banc.tmp.ecrire(
+        bench.tmp.write(
             "faux.xml",
             "<top xmlns=\"urn:ex\">\n  <name>R2</name>\n</top>\n",
         );
 
         let top = get("/restconf/data/ex:top");
-        let positifs = [
-            etape_rc(
-                "en_tete",
+        let positives = [
+            step_rc(
+                "in_header",
                 &top,
-                r#"{"statut": 200, "en_tetes_contiennent": {"location": "/restconf/data/ex:top"}}"#,
+                r#"{"status": 200, "en_tetes_contiennent": {"location": "/restconf/data/ex:top"}}"#,
                 "",
             ),
-            etape_rc(
+            step_rc(
                 "sous_arbre",
                 &top,
                 r#"{"corps_json_contient": {"ex:top": {"name": "R1"}}}"#,
                 "",
             ),
-            etape_rc(
+            step_rc(
                 "vide",
                 &get("/restconf/data/ex:vide"),
-                r#"{"statut": 204, "corps_vide": true}"#,
+                r#"{"status": 204, "corps_vide": true}"#,
                 "",
             ),
-            etape_rc(
+            step_rc(
                 "xml",
                 &get("/restconf/data/ex:xml"),
-                r#"{"egal_xml": "attendu.xml"}"#,
+                r#"{"equal_xml": "attendu.xml"}"#,
                 "",
             ),
         ]
         .concat();
-        exiger_reussite(&banc.jouer(&positifs).await, "attendus satisfaits");
+        require_success(&bench.play(&positives).await, "attendus satisfaits");
 
         let xml = get("/restconf/data/ex:xml");
-        let negatifs = [
+        let negatives = [
             (
                 "en-tête de valeur différente",
                 top.clone(),
@@ -1486,55 +1478,55 @@ async fn etape_restconf_attendus_en_tetes_corps() {
                 r#"{"corps_json_contient": {"ex:top": {"absent": 1}}}"#,
             ),
             ("corps non vide", top.clone(), r#"{"corps_vide": true}"#),
-            ("XML différent", xml, r#"{"egal_xml": "faux.xml"}"#),
+            ("XML différent", xml, r#"{"equal_xml": "faux.xml"}"#),
         ];
-        for (cas, action, attendu) in &negatifs {
-            let resultat = banc.jouer(&etape_rc("verifier", action, attendu, "")).await;
-            exiger_echec(&resultat, "verifier", cas);
+        for (case, action, expected) in &negatives {
+            let outcome = bench.play(&step_rc("verify", action, expected, "")).await;
+            require_failure(&outcome, "verify", case);
         }
-        assert!(echec_de(&banc.jouer(&positifs).await).is_none());
+        assert!(failure_of(&bench.play(&positives).await).is_none());
     })
     .await;
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_parametres_encodes() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
+async fn step_restconf_encoded_parameters() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
             Arc::new(|_: &Req| Rep::json(200, &serde_json::json!({})))
         })
         .await;
-        let valeur = "a&b=c%dé";
-        let avec_parametres = format!(
-            r#"{{"methode": "GET", "chemin": "/restconf/data/ex:top", "parametres": {{"fields": "{valeur}", "depth": "1"}}}}"#
+        let value = "a&b=c%dé";
+        let with_parameters = format!(
+            r#"{{"methode": "GET", "path": "/restconf/data/ex:top", "parametres": {{"fields": "{value}", "depth": "1"}}}}"#
         );
-        let deja_encodes = get("/restconf/data/ex:top/liste=a%2Fb");
-        let etapes = [
-            etape_rc("avec_parametres", &avec_parametres, r#"{"statut": 200}"#, ""),
-            etape_rc("deja_encode", &deja_encodes, r#"{"statut": 200}"#, ""),
+        let already_encoded = get("/restconf/data/ex:top/liste=a%2Fb");
+        let steps = [
+            step_rc("avec_parametres", &with_parameters, r#"{"status": 200}"#, ""),
+            step_rc("deja_encode", &already_encoded, r#"{"status": 200}"#, ""),
         ]
         .concat();
-        exiger_reussite(&banc.jouer(&etapes).await, "paramètres et chemin encodé");
-        let journal = banc.serveur.journal();
-        assert_eq!(journal.len(), 2);
+        require_success(&bench.play(&steps).await, "paramètres et chemin encodé");
+        let log = bench.server.log();
+        assert_eq!(log.len(), 2);
 
-        let brut = journal[0].requete();
-        assert!(brut.is_ascii(), "la requête doit être encodée en %xx : {brut}");
-        assert_eq!(journal[0].chemin(), "/restconf/data/ex:top");
-        let mut parametres = parametres_de(brut);
-        parametres.sort();
+        let raw = log[0].request();
+        assert!(raw.is_ascii(), "la requête doit être encodée en %xx : {raw}");
+        assert_eq!(log[0].path(), "/restconf/data/ex:top");
+        let mut parameters = parameters_of(raw);
+        parameters.sort();
         assert_eq!(
-            parametres,
+            parameters,
             vec![
                 ("depth".to_string(), "1".to_string()),
-                ("fields".to_string(), valeur.to_string()),
+                ("fields".to_string(), value.to_string()),
             ],
-            "valeurs décodées une seule fois ({brut})"
+            "valeurs décodées une seule fois ({raw})"
         );
 
         assert_eq!(
-            journal[1].chemin(),
+            log[1].path(),
             "/restconf/data/ex:top/liste=a%2Fb",
             "un chemin déjà encodé n'est pas encodé deux fois"
         );
@@ -1544,45 +1536,45 @@ async fn etape_restconf_parametres_encodes() {
 
 // exigence: BRIEF-SEC-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_tls_toujours_verifie() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|_: &Req| Rep::vide(204))
+async fn step_restconf_tls_always_verified() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|_: &Req| Rep::empty(204))
         })
         .await;
-        let etapes = etape_rc(
+        let steps = step_rc(
             "lire",
             &get("/restconf/data/ex:top"),
-            r#"{"statut": 204}"#,
+            r#"{"status": 204}"#,
             "",
         );
 
-        // contrôle : l'autorité qui a signé le certificat est acceptée
-        exiger_reussite(&banc.jouer(&etapes).await, "autorité du certificat");
+        // check: the authority that signed the certificate is accepted
+        require_success(&bench.play(&steps).await, "autorité du certificat");
 
-        // un certificat non signé par l'autorité donnée est refusé : erreur de connexion
-        let autre = Pki::nouvelle();
-        banc.tmp.ecrire("autre_ca.pem", &autre.ca_pem);
-        let avant = banc.serveur.journal().len();
-        let refuse = banc.jouer_avec("autorite: autre_ca.pem", &etapes).await;
-        exiger_echec(&refuse, "lire", "autorité différente");
+        // a certificate not signed by the given authority is refused: connection error
+        let other = Pki::new_value();
+        bench.tmp.write("autre_ca.pem", &other.ca_pem);
+        let prior = bench.server.log().len();
+        let refused = bench.play_with("authority: autre_ca.pem", &steps).await;
+        require_failure(&refused, "lire", "autorité différente");
         assert_eq!(
-            banc.serveur.journal().len(),
-            avant,
+            bench.server.log().len(),
+            prior,
             "aucune requête HTTP ne doit partir si la vérification TLS échoue"
         );
 
-        // `verifier_tls: false` n'existe pas : refus par la vérification statique
-        let sans = banc.texte("autorite: ca.pem", &etapes);
+        // `verifier_tls: false` does not exist: refused by static verification
+        let without = bench.text("authority: ca.pem", &steps);
         assert!(
-            problemes_texte(&sans, banc.tmp.chemin()).is_empty(),
+            text_problems(&without, bench.tmp.path()).is_empty(),
             "le scénario de référence doit être valide"
         );
-        let avec = banc.texte("autorite: ca.pem\n    verifier_tls: false", &etapes);
-        let problemes = problemes_texte(&avec, banc.tmp.chemin());
+        let with = bench.text("authority: ca.pem\n    verifier_tls: false", &steps);
+        let problems = text_problems(&with, bench.tmp.path());
         assert!(
-            cite(&problemes, "verifier_tls"),
-            "refus attendu : {problemes:?}"
+            cite(&problems, "verifier_tls"),
+            "refus attendu : {problems:?}"
         );
     })
     .await;
@@ -1590,103 +1582,100 @@ async fn etape_restconf_tls_toujours_verifie() {
 
 // exigence: BRIEF-SEC-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_empreinte_du_certificat() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|_: &Req| Rep::vide(204))
+async fn step_restconf_certificate_fingerprint() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|_: &Req| Rep::empty(204))
         })
         .await;
-        let etapes = etape_rc(
+        let steps = step_rc(
             "lire",
             &get("/restconf/data/ex:top"),
-            r#"{"statut": 204}"#,
+            r#"{"status": 204}"#,
             "",
         );
-        let empreinte = banc.pki.empreinte();
-        let auth = |e: &str| format!("empreinte: \"{e}\"");
+        let fingerprint = bench.pki.fingerprint();
+        let auth = |e: &str| format!("fingerprint: \"{e}\"");
 
-        exiger_reussite(
-            &banc.jouer_avec(&auth(&empreinte), &etapes).await,
+        require_success(
+            &bench.play_with(&auth(&fingerprint), &steps).await,
             "empreinte exacte du certificat",
         );
-        let autre = Pki::nouvelle().empreinte();
-        for (cas, fausse) in [
-            ("empreinte d'un autre certificat", autre),
+        let other = Pki::new_value().fingerprint();
+        for (case, spurious) in [
+            ("empreinte d'un autre certificat", other),
             (
                 "préfixe de la bonne empreinte",
-                empreinte[..empreinte.len() - 8].to_string(),
+                fingerprint[..fingerprint.len() - 8].to_string(),
             ),
             (
                 "bonne empreinte suivie d'un caractère",
-                format!("{empreinte}A"),
+                format!("{fingerprint}A"),
             ),
         ] {
-            let resultat = banc.jouer_avec(&auth(&fausse), &etapes).await;
-            exiger_echec(&resultat, "lire", cas);
+            let outcome = bench.play_with(&auth(&spurious), &steps).await;
+            require_failure(&outcome, "lire", case);
         }
-        assert!(echec_de(&banc.jouer_avec(&auth(&empreinte), &etapes).await).is_none());
+        assert!(failure_of(&bench.play_with(&auth(&fingerprint), &steps).await).is_none());
     })
     .await;
 }
 
 // exigence: BRIEF-SEC-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_basic_sans_secret_dans_le_rapport() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|_: &Req| Rep::vide(204))
+async fn step_restconf_basic_without_secret_in_report() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|_: &Req| Rep::empty(204))
         })
         .await;
-        let etapes = etape_rc(
+        let steps = step_rc(
             "lire",
             &get("/restconf/data/ex:top"),
-            r#"{"statut": 204}"#,
+            r#"{"status": 204}"#,
             "",
         );
 
-        let resultat = banc.jouer(&etapes).await;
-        exiger_reussite(&resultat, "authentification Basic");
+        let outcome = bench.play(&steps).await;
+        require_success(&outcome, "authentification Basic");
         assert_eq!(
-            banc.serveur.journal()[0].en_tete("authorization"),
-            Some(basic("admin", &banc.mdp))
+            bench.server.log()[0].in_header("authorization"),
+            Some(basic("admin", &bench.password))
         );
-        let jeton = b64(format!("admin:{}", banc.mdp).as_bytes(), true);
-        sans_secret(
-            &tout_texte(&resultat),
-            &[&banc.mdp, &jeton],
+        let token = b64(format!("admin:{}", bench.password).as_bytes(), true);
+        without_secret(
+            &all_text(&outcome),
+            &[&bench.password, &token],
             "rapport de réussite",
         );
 
-        // mot de passe faux : 401 et aucun secret dans le message d'échec
-        let faux = aleatoire("faux-");
-        let texte = banc.texte("autorite: ca.pem", &etapes);
-        let scenario = ok(Scenario::analyser(&texte, banc.tmp.chemin()), "analyse");
-        let refus = scenario.executer(&options(&banc.captures, &faux)).await;
-        let message = exiger_echec(&refus, "lire", "mot de passe faux");
+        // wrong password: 401 and no secret in the failure message
+        let bogus = random("faux-");
+        let text = bench.text("authority: ca.pem", &steps);
+        let scenario = ok(Scenario::parse(&text, bench.tmp.path()), "analyse");
+        let denial = scenario.execute(&options(&bench.captures, &bogus)).await;
+        let message = require_failure(&denial, "lire", "mot de passe faux");
         assert!(message.contains("401"), "statut obtenu : {message}");
-        let jeton_faux = b64(format!("admin:{faux}").as_bytes(), true);
-        sans_secret(
-            &tout_texte(&refus),
-            &[&faux, &jeton_faux, &banc.mdp, "Basic "],
+        let token_false = b64(format!("admin:{bogus}").as_bytes(), true);
+        without_secret(
+            &all_text(&denial),
+            &[&bogus, &token_false, &bench.password, "Basic "],
             "rapport d'échec",
         );
 
-        // un mot de passe littéral est refusé par la vérification statique
-        let litteral = texte.replace(
-            &format!("\"${{{VAR_MDP}}}\""),
+        // a literal password is refused by static verification
+        let literal = text.replace(
+            &format!("\"${{{VAR_PASSWD}}}\""),
             "\"motdepasse-litteral-de-test\"",
         );
-        assert_ne!(
-            litteral, texte,
-            "le remplacement doit viser le mot de passe"
-        );
-        let problemes = problemes_texte(&litteral, banc.tmp.chemin());
+        assert_ne!(literal, text, "le remplacement doit viser le mot de passe");
+        let problems = text_problems(&literal, bench.tmp.path());
         assert!(
-            cite(&problemes, "mot_de_passe"),
-            "refus attendu : {problemes:?}"
+            cite(&problems, "mot_de_passe"),
+            "refus attendu : {problems:?}"
         );
         assert!(
-            problemes_texte(&texte, banc.tmp.chemin()).is_empty(),
+            text_problems(&text, bench.tmp.path()).is_empty(),
             "la version avec ${{VAR}} doit être valide"
         );
     })
@@ -1695,132 +1684,128 @@ async fn etape_restconf_basic_sans_secret_dans_le_rapport() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_capture_de_la_reponse() {
-    borne(async {
-        let banc = Banc::nouveau(Reglages::NORMAL, true, |_| {
-            Arc::new(|r: &Req| match (r.methode.as_str(), r.chemin()) {
-                ("GET", "/restconf/data/ex:top") => Rep::json(200, &json_de(TOP_JSON)),
-                ("PUT", "/restconf/data/ex:copie") if r.json() == Some(json_de(TOP_JSON)) => Rep::vide(204),
-                _ => Rep::vide(400),
+async fn step_restconf_response_capture() {
+    bound(async {
+        let bench = Bench::new(Settings::NORMAL, true, |_| {
+            Arc::new(|r: &Req| match (r.method.as_str(), r.path()) {
+                ("GET", "/restconf/data/ex:top") => Rep::json(200, &json_of(TOP_JSON)),
+                ("PUT", "/restconf/data/ex:copie") if r.json() == Some(json_of(TOP_JSON)) => Rep::empty(204),
+                _ => Rep::empty(400),
             })
         })
         .await;
-        let rejouer = r#"{"methode": "PUT", "chemin": "/restconf/data/ex:copie", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "capture:http/reponse.json"}}"#;
-        let etapes = [
-            etape_rc(
+        let replay = r#"{"methode": "PUT", "path": "/restconf/data/ex:copie", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "capture:http/reponse.json"}}"#;
+        let steps = [
+            step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
-                r#"{"statut": 200}"#,
+                r#"{"status": 200}"#,
                 "    capturer_sous: http/reponse.json\n",
             ),
-            etape_rc("rejouer", rejouer, r#"{"statut": 204}"#, ""),
+            step_rc("rejouer", replay, r#"{"status": 204}"#, ""),
         ]
         .concat();
-        let resultat = banc.jouer(&etapes).await;
-        exiger_reussite(&resultat, "capture puis relecture");
-        let capture = banc.captures.join("http").join("reponse.json");
-        let contenu = ok(std::fs::read_to_string(&capture), "capture écrite dans le dossier de captures");
-        assert_eq!(json_de(&contenu), json_de(TOP_JSON), "contenu de la capture");
-        let rejoue = banc.serveur.journal();
-        assert_eq!(rejoue.len(), 2);
-        assert_eq!(rejoue[1].json(), Some(json_de(TOP_JSON)), "la capture est relue par l'étape suivante");
+        let outcome = bench.play(&steps).await;
+        require_success(&outcome, "capture puis relecture");
+        let capture = bench.captures.join("http").join("reponse.json");
+        let content = ok(std::fs::read_to_string(&capture), "capture écrite dans le dossier de captures");
+        assert_eq!(json_of(&content), json_of(TOP_JSON), "contenu de la capture");
+        let replayed = bench.server.log();
+        assert_eq!(replayed.len(), 2);
+        assert_eq!(replayed[1].json(), Some(json_of(TOP_JSON)), "la capture est relue par l'étape suivante");
     })
     .await;
 }
 
 // exigence: BRIEF-PERF-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_duree_maximale_ms() {
-    borne(async {
-        let reglages = Reglages { attente: Duration::from_millis(300), muet: false };
-        let banc = Banc::nouveau(reglages, true, |_| Arc::new(|_: &Req| Rep::vide(200))).await;
-        let etape = |borne_ms: u64| {
-            etape_rc(
+async fn step_max_duration_ms() {
+    bound(async {
+        let settings = Settings { waiting: Duration::from_millis(300), silent: false };
+        let bench = Bench::new(settings, true, |_| Arc::new(|_: &Req| Rep::empty(200))).await;
+        let step = |bound_ms: u64| {
+            step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
-                &format!("{{\"statut\": 200, \"duree_max_ms\": {borne_ms}}}"),
+                &format!("{{\"status\": 200, \"duree_max_ms\": {bound_ms}}}"),
                 "",
             )
         };
 
-        // borne trop courte : échec
-        let trop_court = banc.jouer(&etape(50)).await;
-        let texte = exiger_echec(&trop_court, "lire", "borne de 50 ms");
-        assert!(texte.contains("50"), "la borne doit figurer : {texte}");
+        // timeout too short: failure
+        let too_short = bench.play(&step(50)).await;
+        let text = require_failure(&too_short, "lire", "borne de 50 ms");
+        assert!(text.contains("50"), "la borne doit figurer : {text}");
 
-        // borne large : réussi, et la durée mesurée est dans le rapport
-        let large = banc.jouer(&etape(20_000)).await;
-        exiger_reussite(&large, "borne de 20 s");
-        let duree = duree_de(&large, "lire");
+        // generous timeout: succeeds, and the measured duration is in the report
+        let large = bench.play(&step(20_000)).await;
+        require_success(&large, "borne de 20 s");
+        let duration = duration_of(&large, "lire");
         assert!(
-            (250..20_000).contains(&duree),
-            "durée mesurée plausible (serveur lent de 300 ms) : {duree} ms"
+            (250..20_000).contains(&duration),
+            "durée mesurée plausible (serveur lent de 300 ms) : {duration} ms"
         );
-        let yaml = ok(large.as_ref(), "rapport").vers_yaml();
-        assert!(yaml.contains("duree_ms"), "durée écrite dans le rapport : {yaml}");
+        let yaml = ok(large.as_ref(), "rapport").to_yaml();
+        assert!(yaml.contains("duration_ms"), "durée écrite dans le rapport : {yaml}");
 
-        // groupe parallele : la borne vaut pour le groupe entier
-        let branche = format!(
-            "        - {{\"cible\": \"nos\", \"restconf\": {}, \"attendu\": {{\"statut\": 200}}}}\n",
+        // parallel group: the timeout applies to the whole group
+        let branch = format!(
+            "        - {{\"target\": \"nos\", \"restconf\": {}, \"expected\": {{\"status\": 200}}}}\n",
             get("/restconf/data/ex:top")
         );
-        let groupe = |borne_ms: u64| {
+        let group = |bound_ms: u64| {
             format!(
-                "  - nom: groupe\n    parallele:\n      repetitions: 2\n      branches:\n{branche}{branche}    attendu: {{\"duree_max_ms\": {borne_ms}}}\n"
+                "  - name: groupe\n    parallele:\n      repetitions: 2\n      branches:\n{branch}{branch}    expected: {{\"duree_max_ms\": {bound_ms}}}\n"
             )
         };
-        let groupe_court = banc.jouer(&groupe(100)).await;
-        exiger_echec(&groupe_court, "groupe", "groupe de répétitions hors borne");
-        let groupe_large = banc.jouer(&groupe(60_000)).await;
-        exiger_reussite(&groupe_large, "groupe dans la borne");
-        assert!(duree_de(&groupe_large, "groupe") >= 250, "durée du groupe mesurée");
+        let short_group = bench.play(&group(100)).await;
+        require_failure(&short_group, "groupe", "groupe de répétitions hors borne");
+        let wide_group = bench.play(&group(60_000)).await;
+        require_success(&wide_group, "groupe dans la borne");
+        assert!(duration_of(&wide_group, "groupe") >= 250, "durée du groupe mesurée");
     })
     .await;
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_restconf_serveur_muet() {
-    borne(async {
-        let reglages = Reglages {
-            attente: Duration::ZERO,
-            muet: true,
+async fn step_restconf_silent_server() {
+    bound(async {
+        let settings = Settings {
+            waiting: Duration::ZERO,
+            silent: true,
         };
-        let banc = Banc::nouveau(reglages, true, |_| Arc::new(|_: &Req| Rep::vide(204))).await;
-        let etapes = etape_rc(
+        let bench = Bench::new(settings, true, |_| Arc::new(|_: &Req| Rep::empty(204))).await;
+        let steps = step_rc(
             "lire",
             &get("/restconf/data/ex:top"),
-            r#"{"statut": 204}"#,
-            "    delai_s: 1\n",
+            r#"{"status": 204}"#,
+            "    timeout_s: 1\n",
         );
-        let debut = Instant::now();
-        let resultat = banc.jouer(&etapes).await;
-        let ecoule = debut.elapsed();
-        exiger_echec(&resultat, "lire", "serveur muet");
+        let start = Instant::now();
+        let outcome = bench.play(&steps).await;
+        let elapsed = start.elapsed();
+        require_failure(&outcome, "lire", "serveur muet");
         assert!(
-            ecoule < Duration::from_secs(15),
-            "aucun blocage : {ecoule:?}"
+            elapsed < Duration::from_secs(15),
+            "aucun blocage : {elapsed:?}"
         );
-        assert_eq!(
-            banc.serveur.journal().len(),
-            1,
-            "la requête est bien partie"
-        );
+        assert_eq!(bench.server.log().len(), 1, "la requête est bien partie");
     })
     .await;
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `jsonrpc`
+// Step `jsonrpc`
 // ---------------------------------------------------------------------------------------
 
 // exigence: NSO-NB-JSONRPC-03
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_cookie_de_session() {
-    borne(async {
-        let banc = banc_jsonrpc("", Defaut::Aucun).await;
-        let etapes = [
-            etape_rpc(
+async fn step_jsonrpc_session_cookie() {
+    bound(async {
+        let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        let steps = [
+            step_rpc(
                 "connexion_a",
                 "principale",
                 "login",
@@ -1828,8 +1813,8 @@ async fn etape_jsonrpc_cookie_de_session() {
                 "",
                 "",
             ),
-            etape_rpc("connexion_b", "autre", "login", &login_params(), "", ""),
-            etape_rpc(
+            step_rpc("connexion_b", "autre", "login", &login_params(), "", ""),
+            step_rpc(
                 "appel_a",
                 "principale",
                 "get_system_setting",
@@ -1837,7 +1822,7 @@ async fn etape_jsonrpc_cookie_de_session() {
                 r#"{"resultat_contient": {"cookie": "sid-1"}}"#,
                 "",
             ),
-            etape_rpc(
+            step_rpc(
                 "appel_b",
                 "autre",
                 "get_system_setting",
@@ -1847,26 +1832,26 @@ async fn etape_jsonrpc_cookie_de_session() {
             ),
         ]
         .concat();
-        exiger_reussite(&banc.jouer(&etapes).await, "deux sessions, deux cookies");
-        let journal = banc.serveur.journal();
-        assert_eq!(journal.len(), 4);
-        for requete in &journal {
-            assert_eq!(requete.methode, "POST");
+        require_success(&bench.play(&steps).await, "deux sessions, deux cookies");
+        let log = bench.server.log();
+        assert_eq!(log.len(), 4);
+        for request in &log {
+            assert_eq!(request.method, "POST");
             assert!(
-                requete
-                    .en_tete("content-type")
+                request
+                    .in_header("content-type")
                     .is_some_and(|t| t.starts_with("application/json")),
                 "Content-Type JSON attendu : {:?}",
-                requete.en_tete("content-type")
+                request.in_header("content-type")
             );
-            let corps = some(requete.json(), "corps JSON-RPC");
-            assert_eq!(corps["jsonrpc"], "2.0");
+            let body = some(request.json(), "corps JSON-RPC");
+            assert_eq!(body["jsonrpc"], "2.0");
             assert!(
-                corps["id"].is_number() || corps["id"].is_string(),
-                "id présent : {corps}"
+                body["id"].is_number() || body["id"].is_string(),
+                "id présent : {body}"
             );
         }
-        let cookies: Vec<Option<String>> = journal.iter().map(sessionid_de).collect();
+        let cookies: Vec<Option<String>> = log.iter().map(session_id_of).collect();
         assert_eq!(
             cookies,
             vec![
@@ -1878,7 +1863,7 @@ async fn etape_jsonrpc_cookie_de_session() {
             "chaque session rejoue son propre cookie, jamais celui d'une autre"
         );
         assert_eq!(
-            journal[0].json().map(|j| j["method"].clone()),
+            log[0].json().map(|j| j["method"].clone()),
             Some(serde_json::json!("login"))
         );
     })
@@ -1887,41 +1872,51 @@ async fn etape_jsonrpc_cookie_de_session() {
 
 // exigence: NSO-NB-JSONRPC-02
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_erreur_type() {
-    borne(async {
-        let banc = banc_jsonrpc("", Defaut::Aucun).await;
-        let attendu = r#"{"erreur_type": "session.invalid_sessionid"}"#;
+async fn step_jsonrpc_error_type() {
+    bound(async {
+        let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        let expected = r#"{"erreur_type": "session.invalid_sessionid"}"#;
 
-        // sans connexion : l'erreur de session est celle qui est attendue
-        let sans_session = etape_rpc("echec", "principale", "commit", r#"{"th": 1}"#, attendu, "");
-        exiger_reussite(&banc.jouer(&sans_session).await, "erreur du type attendu");
+        // without connection: the session error is the one that is expected
+        let without_session = step_rpc(
+            "echec",
+            "principale",
+            "commit",
+            r#"{"th": 1}"#,
+            expected,
+            "",
+        );
+        require_success(
+            &bench.play(&without_session).await,
+            "erreur du type attendu",
+        );
 
-        // avec connexion : la réponse porte un résultat, l'attente d'une erreur échoue
-        let avec_session = [
-            etape_rpc("connexion", "principale", "login", &login_params(), "", ""),
-            etape_rpc("echec", "principale", "get", r#"{"th": 1}"#, attendu, ""),
+        // with connection: the response carries a result, the expectation of an error fails
+        let with_session = [
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc("echec", "principale", "get", r#"{"th": 1}"#, expected, ""),
         ]
         .concat();
-        exiger_echec(
-            &banc.jouer(&avec_session).await,
+        require_failure(
+            &bench.play(&with_session).await,
             "echec",
             "résultat au lieu d'une erreur",
         );
 
-        // une erreur d'un autre type n'est pas celle qui est attendue
-        let autre_type = [
-            etape_rpc("connexion", "principale", "login", &login_params(), "", ""),
-            etape_rpc("echec", "principale", "inconnue", "{}", attendu, ""),
+        // an error of another type is not the one that is expected
+        let other_type = [
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc("echec", "principale", "inconnue", "{}", expected, ""),
         ]
         .concat();
-        let texte = exiger_echec(
-            &banc.jouer(&autre_type).await,
+        let text = require_failure(
+            &bench.play(&other_type).await,
             "echec",
             "erreur d'un autre type",
         );
         assert!(
-            texte.contains("rpc.method.not_found") || texte.contains("session.invalid_sessionid"),
-            "le message doit citer un type d'erreur : {texte}"
+            text.contains("rpc.method.not_found") || text.contains("session.invalid_sessionid"),
+            "le message doit citer un type d'erreur : {text}"
         );
     })
     .await;
@@ -1929,42 +1924,42 @@ async fn etape_jsonrpc_erreur_type() {
 
 // exigence: NSO-NB-JSONRPC-03
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_resultat_et_cookie_pose() {
-    borne(async {
-        let banc = banc_jsonrpc("", Defaut::Aucun).await;
-        let login = |attendu: &str| {
-            etape_rpc(
+async fn step_jsonrpc_result_and_cookie_set() {
+    bound(async {
+        let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        let login = |expected: &str| {
+            step_rpc(
                 "connexion",
                 "principale",
                 "login",
                 &login_params(),
-                attendu,
+                expected,
                 "",
             )
         };
 
-        exiger_reussite(
-            &banc
-                .jouer(&login(
+        require_success(
+            &bench
+                .play(&login(
                     r#"{"resultat_contient": {"extra": {"n": 1}}, "cookie_pose": true}"#,
                 ))
                 .await,
             "sous-arbre du résultat et cookie posé",
         );
-        for (cas, attendu) in [
+        for (case, expected) in [
             (
                 "valeur différente",
                 r#"{"resultat_contient": {"ok": false}}"#,
             ),
             ("clé absente", r#"{"resultat_contient": {"inconnue": 1}}"#),
         ] {
-            exiger_echec(&banc.jouer(&login(attendu)).await, "connexion", cas);
+            require_failure(&bench.play(&login(expected)).await, "connexion", case);
         }
 
-        // un appel qui ne pose pas de cookie ne satisfait pas `cookie_pose`
-        let sans_cookie = [
-            etape_rpc("connexion", "principale", "login", &login_params(), "", ""),
-            etape_rpc(
+        // a call that sets no cookie does not satisfy `cookie_set`
+        let without_cookie = [
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc(
                 "appel",
                 "principale",
                 "get",
@@ -1974,34 +1969,34 @@ async fn etape_jsonrpc_resultat_et_cookie_pose() {
             ),
         ]
         .concat();
-        exiger_echec(
-            &banc.jouer(&sans_cookie).await,
+        require_failure(
+            &bench.play(&without_cookie).await,
             "appel",
             "aucun Set-Cookie dans la réponse",
         );
-        let echec = echec_de(&banc.jouer(&sans_cookie).await);
-        assert_eq!(echec.and_then(|(nom, _)| nom).as_deref(), Some("appel"));
+        let failure = failure_of(&bench.play(&without_cookie).await);
+        assert_eq!(failure.and_then(|(name, _)| name).as_deref(), Some("appel"));
     })
     .await;
 }
 
 // exigence: NSO-NB-JSONRPC-02
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_retenir_une_variable() {
-    borne(async {
-        let banc = banc_jsonrpc("", Defaut::Aucun).await;
-        let connexion = etape_rpc("connexion", "principale", "login", &login_params(), "", "");
-        let garder = |selecteur: &str| {
-            etape_rpc(
+async fn step_jsonrpc_retain_variable() {
+    bound(async {
+        let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        let connection = step_rpc("connexion", "principale", "login", &login_params(), "", "");
+        let keep = |selector: &str| {
+            step_rpc(
                 "garder",
                 "principale",
                 "new_trans",
                 r#"{"db": "running"}"#,
                 "",
-                &format!("    retenir: {{\"TH\": \"{selecteur}\"}}\n"),
+                &format!("    retenir: {{\"TH\": \"{selector}\"}}\n"),
             )
         };
-        let utiliser = etape_rpc(
+        let using = step_rpc(
             "utiliser",
             "principale",
             "commit",
@@ -2010,24 +2005,24 @@ async fn etape_jsonrpc_retenir_une_variable() {
             "",
         );
 
-        let bon = [connexion.clone(), garder("resultat.th"), utiliser.clone()].concat();
-        exiger_reussite(&banc.jouer(&bon).await, "variable retenue puis utilisée");
-        let derniere = some(banc.serveur.journal().last().cloned(), "dernière requête");
+        let good = [connection.clone(), keep("resultat.th"), using.clone()].concat();
+        require_success(&bench.play(&good).await, "variable retenue puis utilisée");
+        let latest = some(bench.server.log().last().cloned(), "dernière requête");
         assert_eq!(
-            some(derniere.json(), "corps")["params"]["th"],
+            some(latest.json(), "corps")["params"]["th"],
             "t-42",
             "${{TH}} est remplacée par la valeur retenue"
         );
 
-        let absent = [connexion, garder("resultat.inexistant"), utiliser].concat();
-        let texte = exiger_echec(
-            &banc.jouer(&absent).await,
+        let absent = [connection, keep("resultat.inexistant"), using].concat();
+        let text = require_failure(
+            &bench.play(&absent).await,
             "garder",
             "sélecteur absent de la réponse",
         );
         assert!(
-            texte.contains("inexistant") || texte.contains("TH"),
-            "l'échec doit nommer le sélecteur ou la variable : {texte}"
+            text.contains("inexistant") || text.contains("TH"),
+            "l'échec doit nommer le sélecteur ou la variable : {text}"
         );
     })
     .await;
@@ -2035,30 +2030,30 @@ async fn etape_jsonrpc_retenir_une_variable() {
 
 // exigence: NSO-NB-JSONRPC-02
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_id_ou_version_faux() {
-    borne(async {
-        let etapes = etape_rpc("connexion", "principale", "login", &login_params(), "", "");
-        let banc = banc_jsonrpc("", Defaut::Aucun).await;
-        exiger_reussite(&banc.jouer(&etapes).await, "réponse conforme");
-        for (cas, defaut) in [
-            ("id différent de celui de la requête", Defaut::IdFaux),
-            ("champ jsonrpc absent", Defaut::SansVersion),
-            ("jsonrpc différent de 2.0", Defaut::VersionFausse),
+async fn step_jsonrpc_id_or_version_false() {
+    bound(async {
+        let steps = step_rpc("connexion", "principale", "login", &login_params(), "", "");
+        let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        require_success(&bench.play(&steps).await, "réponse conforme");
+        for (case, default_value) in [
+            ("id différent de celui de la requête", DefaultValue::FakeId),
+            ("champ jsonrpc absent", DefaultValue::WithoutVersion),
+            ("jsonrpc différent de 2.0", DefaultValue::FalseVersion),
         ] {
-            let banc = banc_jsonrpc("", defaut).await;
-            exiger_echec(&banc.jouer(&etapes).await, "connexion", cas);
+            let bench = bench_jsonrpc("", default_value).await;
+            require_failure(&bench.play(&steps).await, "connexion", case);
         }
-        let banc = banc_jsonrpc("", Defaut::IdFaux).await;
-        assert!(echec_de(&banc.jouer(&etapes).await).is_some());
+        let bench = bench_jsonrpc("", DefaultValue::FakeId).await;
+        assert!(failure_of(&bench.play(&steps).await).is_some());
     })
     .await;
 }
 
 // exigence: BRIEF-SEC-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_jsonrpc_cookie_securise() {
-    borne(async {
-        let etapes = etape_rpc(
+async fn step_jsonrpc_cookie_secured() {
+    bound(async {
+        let steps = step_rpc(
             "connexion",
             "principale",
             "login",
@@ -2066,67 +2061,67 @@ async fn etape_jsonrpc_cookie_securise() {
             r#"{"cookie_pose": true, "cookie_securise": true}"#,
             "",
         );
-        let securise = banc_jsonrpc("; Secure; HttpOnly", Defaut::Aucun).await;
-        exiger_reussite(&securise.jouer(&etapes).await, "cookie Secure et HttpOnly");
+        let secured = bench_jsonrpc("; Secure; HttpOnly", DefaultValue::NoneValue).await;
+        require_success(&secured.play(&steps).await, "cookie Secure et HttpOnly");
 
-        let nu = banc_jsonrpc("", Defaut::Aucun).await;
-        let texte = exiger_echec(
-            &nu.jouer(&etapes).await,
+        let bare = bench_jsonrpc("", DefaultValue::NoneValue).await;
+        let text = require_failure(
+            &bare.play(&steps).await,
             "connexion",
             "cookie sans Secure ni HttpOnly",
         );
-        let bas = texte.to_lowercase();
+        let low = text.to_lowercase();
         assert!(
-            bas.contains("secure") || bas.contains("httponly"),
-            "le message doit dire ce qui manque au cookie : {texte}"
+            low.contains("secure") || low.contains("httponly"),
+            "le message doit dire ce qui manque au cookie : {text}"
         );
     })
     .await;
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `cli_ssh`
+// Step `cli_ssh`
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_lignes_et_invite() {
-    borne(async {
-        let banc = BancSsh::normal().await;
-        let action = r#"{"lignes": ["configure", "ex top name R2", "commit"], "delai_s": 3}"#;
-        let attendu = |contient: &str, invite: &str| {
-            format!("{{\"sortie_contient\": {contient}, \"invite_finale\": \"{invite}\"}}")
+async fn step_cli_ssh_lines_and_prompt() {
+    bound(async {
+        let bench = SshBench::normal().await;
+        let action = r#"{"lignes": ["configure", "ex top name R2", "commit"], "timeout_s": 3}"#;
+        let expected = |contains: &str, prompt: &str| {
+            format!("{{\"sortie_contient\": {contains}, \"invite_finale\": \"{prompt}\"}}")
         };
 
-        let bon = etape_cli(
+        let good = step_cli(
             "configurer",
             "principale",
             action,
-            &attendu(
+            &expected(
                 r#"["Entering configuration mode", "Commit complete"]"#,
                 "(config)#",
             ),
             "",
         );
-        exiger_reussite(&banc.jouer(&bon).await, "lignes, sortie et invite");
+        require_success(&bench.play(&good).await, "lignes, sortie et invite");
         assert_eq!(
-            banc.serveur.lignes(),
+            bench.server.lines(),
             vec!["configure", "ex top name R2", "commit"]
         );
         assert!(
-            banc.serveur.etat.pty.load(Ordering::SeqCst),
+            bench.server.state.pty.load(Ordering::SeqCst),
             "pty-req attendu"
         );
         assert!(
-            banc.serveur.etat.shell.load(Ordering::SeqCst),
+            bench.server.state.shell.load(Ordering::SeqCst),
             "shell attendu"
         );
         assert!(
-            !banc.serveur.etat.exec.load(Ordering::SeqCst),
+            !bench.server.state.exec.load(Ordering::SeqCst),
             "jamais de commande exec"
         );
 
-        for (cas, contient, invite) in [
+        for (case, contains, prompt) in [
             (
                 "sortie dans le mauvais ordre",
                 r#"["Commit complete", "Entering configuration mode"]"#,
@@ -2139,14 +2134,14 @@ async fn etape_cli_ssh_lignes_et_invite() {
             ),
             ("autre invite finale", r#"["Commit complete"]"#, "(oper)#"),
         ] {
-            let etape = etape_cli(
+            let step = step_cli(
                 "configurer",
                 "principale",
                 action,
-                &attendu(contient, invite),
+                &expected(contains, prompt),
                 "",
             );
-            exiger_echec(&banc.jouer(&etape).await, "configurer", cas);
+            require_failure(&bench.play(&step).await, "configurer", case);
         }
     })
     .await;
@@ -2154,51 +2149,52 @@ async fn etape_cli_ssh_lignes_et_invite() {
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_sequences_ansi_retirees() {
-    borne(async {
-        let banc = BancSsh::nouveau(ReglagesCli {
-            colore: true,
-            echo_mot_de_passe: false,
+async fn step_cli_ssh_ansi_sequences_removed() {
+    bound(async {
+        let bench = SshBench::new(CliSettings {
+            colored: true,
+            echo_password: false,
         })
         .await;
-        let etape = etape_cli(
+        let step = step_cli(
             "afficher",
             "principale",
-            r#"{"lignes": ["configure", "show version"], "delai_s": 3}"#,
+            r#"{"lignes": ["configure", "show version"], "timeout_s": 3}"#,
             r#"{"sortie_contient": ["version 1.2.3"], "invite_finale": "(config)#"}"#,
             "",
         );
-        exiger_reussite(
-            &banc.jouer(&etape).await,
+        require_success(
+            &bench.play(&step).await,
             "séquences ANSI (couleurs, titre, effacement) retirées avant comparaison",
         );
-        assert!(echec_de(&banc.jouer(&etape).await).is_none());
+        assert!(failure_of(&bench.play(&step).await).is_none());
     })
     .await;
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_invite_non_recue() {
-    borne(async {
-        let banc = BancSsh::normal().await;
-        let etape = etape_cli(
+async fn step_cli_ssh_prompt_not_received() {
+    bound(async {
+        let bench = SshBench::normal().await;
+        let step = step_cli(
             "bloquer",
             "principale",
-            r#"{"lignes": ["bloque"], "delai_s": 2}"#,
+            r#"{"lignes": ["bloque"], "timeout_s": 2}"#,
             r#"{"invite_finale": "(config)#"}"#,
             "",
         );
-        let debut = Instant::now();
-        let resultat = banc.jouer(&etape).await;
-        let ecoule = debut.elapsed();
-        exiger_echec(&resultat, "bloquer", "invite jamais reçue");
+        let start = Instant::now();
+        let outcome = bench.play(&step).await;
+        let elapsed = start.elapsed();
+        require_failure(&outcome, "bloquer", "invite jamais reçue");
         assert!(
-            ecoule < Duration::from_secs(20),
-            "échec après delai_s, sans blocage : {ecoule:?}"
+            elapsed < Duration::from_secs(20),
+            "échec après delai_s, sans blocage : {elapsed:?}"
         );
-        attendre_jusque("session SSH fermée après l'échec", || {
-            banc.serveur.fermees() >= banc.serveur.connexions() && banc.serveur.connexions() >= 1
+        wait_until("session SSH fermée après l'échec", || {
+            bench.server.closed_ones() >= bench.server.connections()
+                && bench.server.connections() >= 1
         })
         .await;
     })
@@ -2207,41 +2203,44 @@ async fn etape_cli_ssh_invite_non_recue() {
 
 // exigence: BRIEF-SEC-1
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_empreinte_de_la_cle_d_hote() {
-    borne(async {
-        let banc = BancSsh::normal().await;
-        let etape = etape_cli(
+async fn step_cli_ssh_host_key_fingerprint() {
+    bound(async {
+        let bench = SshBench::normal().await;
+        let step = step_cli(
             "afficher",
             "principale",
-            r#"{"lignes": ["show version"], "delai_s": 3}"#,
+            r#"{"lignes": ["show version"], "timeout_s": 3}"#,
             r#"{"sortie_contient": ["version 1.2.3"]}"#,
             "",
         );
-        exiger_reussite(
-            &banc.jouer(&etape).await,
+        require_success(
+            &bench.play(&step).await,
             "empreinte exacte de la clé d'hôte",
         );
-        let bonne = banc.serveur.empreinte.clone();
+        let correct = bench.server.fingerprint.clone();
         assert!(
-            bonne.starts_with("SHA256:"),
-            "format de l'empreinte : {bonne}"
+            correct.starts_with("SHA256:"),
+            "format de l'empreinte : {correct}"
         );
-        verrou(&banc.serveur.etat.mdp_recus).clear();
+        lock(&bench.server.state.received_passwords).clear();
 
-        let autre = empreinte_cle(&cle_ed25519());
-        for (cas, fausse) in [
-            ("clé d'hôte différente", autre),
+        let other = fingerprint_key(&ed25519_key());
+        for (case, spurious) in [
+            ("clé d'hôte différente", other),
             (
                 "préfixe de la bonne empreinte",
-                bonne[..bonne.len() - 8].to_string(),
+                correct[..correct.len() - 8].to_string(),
             ),
-            ("bonne empreinte suivie d'un caractère", format!("{bonne}A")),
+            (
+                "bonne empreinte suivie d'un caractère",
+                format!("{correct}A"),
+            ),
         ] {
-            let resultat = banc.jouer_avec(&fausse, &etape).await;
-            exiger_echec(&resultat, "afficher", cas);
+            let outcome = bench.play_with(&spurious, &step).await;
+            require_failure(&outcome, "afficher", case);
             assert!(
-                verrou(&banc.serveur.etat.mdp_recus).is_empty(),
-                "{cas} : le mot de passe ne doit jamais être envoyé à un hôte non vérifié"
+                lock(&bench.server.state.received_passwords).is_empty(),
+                "{case} : le mot de passe ne doit jamais être envoyé à un hôte non vérifié"
             );
         }
     })
@@ -2250,131 +2249,132 @@ async fn etape_cli_ssh_empreinte_de_la_cle_d_hote() {
 
 // exigence: BRIEF-SEC-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_mot_de_passe_jamais_ecrit() {
-    borne(async {
-        // une CLI défectueuse renvoie en écho le mot de passe saisi : le moteur le masque
-        let banc = BancSsh::nouveau(ReglagesCli {
-            colore: false,
-            echo_mot_de_passe: true,
+async fn step_cli_ssh_password_never_written() {
+    bound(async {
+        // a faulty CLI echoes the typed password back: the engine masks it
+        let bench = SshBench::new(CliSettings {
+            colored: false,
+            echo_password: true,
         })
         .await;
-        let lignes =
-            format!(r#"{{"lignes": ["enable", "${{{VAR_MDP}}}", "show version"], "delai_s": 3}}"#);
-        let etape = etape_cli(
+        let lines = format!(
+            r#"{{"lignes": ["enable", "${{{VAR_PASSWD}}}", "show version"], "timeout_s": 3}}"#
+        );
+        let step = step_cli(
             "privilege",
             "principale",
-            &lignes,
+            &lines,
             r#"{"sortie_contient": ["Privileged mode"]}"#,
             "    capturer_sous: cli/sortie.txt\n",
         );
-        let resultat = banc.jouer(&etape).await;
-        exiger_reussite(&resultat, "mot de passe demandé par la CLI");
+        let outcome = bench.play(&step).await;
+        require_success(&outcome, "mot de passe demandé par la CLI");
         assert_eq!(
-            banc.serveur.lignes(),
+            bench.server.lines(),
             vec![
                 "enable".to_string(),
-                banc.mdp.clone(),
+                bench.password.clone(),
                 "show version".to_string()
             ],
             "la CLI reçoit le vrai mot de passe"
         );
         assert_eq!(
-            *verrou(&banc.serveur.etat.mdp_recus),
-            vec![banc.mdp.clone()],
+            *lock(&bench.server.state.received_passwords),
+            vec![bench.password.clone()],
             "l'authentification SSH utilise le mot de passe de la cible"
         );
-        sans_secret(&tout_texte(&resultat), &[&banc.mdp], "rapport");
+        without_secret(&all_text(&outcome), &[&bench.password], "rapport");
         let capture = ok(
-            std::fs::read_to_string(banc.captures.join("cli").join("sortie.txt")),
+            std::fs::read_to_string(bench.captures.join("cli").join("sortie.txt")),
             "sortie capturée",
         );
         assert!(
             capture.contains("Privileged mode"),
             "la sortie est capturée : {capture}"
         );
-        sans_secret(&capture, &[&banc.mdp], "sortie capturée");
+        without_secret(&capture, &[&bench.password], "sortie capturée");
 
-        // un échec ne montre pas non plus le mot de passe
-        let echec = etape_cli(
+        // a failure does not show the password either
+        let failure = step_cli(
             "privilege",
             "principale",
-            &lignes,
+            &lines,
             r#"{"sortie_contient": ["texte-introuvable"]}"#,
             "",
         );
-        let refus = banc.jouer(&echec).await;
-        exiger_echec(&refus, "privilege", "texte absent de la sortie");
-        sans_secret(&tout_texte(&refus), &[&banc.mdp], "message d'échec");
+        let denial = bench.play(&failure).await;
+        require_failure(&denial, "privilege", "texte absent de la sortie");
+        without_secret(&all_text(&denial), &[&bench.password], "message d'échec");
     })
     .await;
 }
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_cli_ssh_session_gardee_entre_etapes() {
-    borne(async {
-        let banc = BancSsh::normal().await;
-        let configurer = etape_cli(
+async fn step_cli_ssh_session_kept_between_steps() {
+    bound(async {
+        let bench = SshBench::normal().await;
+        let configure = step_cli(
             "configurer",
             "principale",
-            r#"{"lignes": ["configure"], "delai_s": 3}"#,
+            r#"{"lignes": ["configure"], "timeout_s": 3}"#,
             "",
             "",
         );
-        let valider = etape_cli(
+        let validate = step_cli(
             "valider",
             "principale",
-            r#"{"lignes": ["ex top name R2", "commit"], "delai_s": 3}"#,
+            r#"{"lignes": ["ex top name R2", "commit"], "timeout_s": 3}"#,
             r#"{"sortie_contient": ["Commit complete"], "invite_finale": "(config)#"}"#,
             "",
         );
 
-        // deux étapes, une session : le mode `configure` survit entre les deux
-        exiger_reussite(
-            &banc
-                .jouer(&[configurer.clone(), valider.clone()].concat())
+        // two steps, one session: the `configure` mode survives between the two
+        require_success(
+            &bench
+                .play(&[configure.clone(), validate.clone()].concat())
                 .await,
             "session gardée",
         );
         assert_eq!(
-            banc.serveur.connexions(),
+            bench.server.connections(),
             1,
             "une seule connexion SSH pour la session principale"
         );
-        attendre_jusque("session fermée à la fin du scénario", || {
-            banc.serveur.fermees() == 1
+        wait_until("session fermée à la fin du scénario", || {
+            bench.server.closed_ones() == 1
         })
         .await;
 
-        // échec de la première étape : la session est fermée quand même
-        let echec = etape_cli(
+        // failure of the first step: the session is closed anyway
+        let failure = step_cli(
             "configurer",
             "principale",
-            r#"{"lignes": ["configure"], "delai_s": 3}"#,
+            r#"{"lignes": ["configure"], "timeout_s": 3}"#,
             r#"{"sortie_contient": ["texte-introuvable"]}"#,
             "",
         );
-        let resultat = banc.jouer(&[echec, valider.clone()].concat()).await;
-        exiger_echec(&resultat, "configurer", "échec en cours de scénario");
-        attendre_jusque("session fermée malgré l'échec", || {
-            banc.serveur.connexions() == 2 && banc.serveur.fermees() == 2
+        let outcome = bench.play(&[failure, validate.clone()].concat()).await;
+        require_failure(&outcome, "configurer", "échec en cours de scénario");
+        wait_until("session fermée malgré l'échec", || {
+            bench.server.connections() == 2 && bench.server.closed_ones() == 2
         })
         .await;
 
-        // deux sessions nommées : deux connexions, chacune garde son état
-        let a_cote = etape_cli(
+        // two named sessions: two connections, each keeps its own state
+        let has_side = step_cli(
             "a_cote",
             "autre",
-            r#"{"lignes": ["show version"], "delai_s": 3}"#,
+            r#"{"lignes": ["show version"], "timeout_s": 3}"#,
             "",
             "",
         );
-        exiger_reussite(
-            &banc.jouer(&[configurer, a_cote, valider].concat()).await,
+        require_success(
+            &bench.play(&[configure, has_side, validate].concat()).await,
             "session principale gardée pendant l'étape d'une autre session",
         );
-        attendre_jusque("deux nouvelles connexions, toutes fermées", || {
-            banc.serveur.connexions() == 4 && banc.serveur.fermees() == 4
+        wait_until("deux nouvelles connexions, toutes fermées", || {
+            bench.server.connections() == 4 && bench.server.closed_ones() == 4
         })
         .await;
     })
@@ -2382,57 +2382,57 @@ async fn etape_cli_ssh_session_gardee_entre_etapes() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Étape `parallele`
+// Step `parallel`
 // ---------------------------------------------------------------------------------------
 
-/// Une branche de l'étape `parallele` sur la cible `nos`.
-fn branche(action: &str, attendu: &str) -> String {
-    format!("        - {{\"cible\": \"nos\", \"restconf\": {action}, \"attendu\": {attendu}}}\n")
+/// A branch of step `parallel` on the target `nos`.
+fn branch(action: &str, expected: &str) -> String {
+    format!("        - {{\"target\": \"nos\", \"restconf\": {action}, \"expected\": {expected}}}\n")
 }
 
-fn parallele(repetitions: u32, branches: &[String], extra: &str) -> String {
+fn parallel(repetitions: u32, branches: &[String], extra: &str) -> String {
     format!(
-        "  - nom: concurrence\n    parallele:\n      repetitions: {repetitions}\n      branches:\n{}{extra}",
+        "  - name: concurrence\n    parallele:\n      repetitions: {repetitions}\n      branches:\n{}{extra}",
         branches.concat()
     )
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_parallele_branches_simultanees() {
-    borne(async {
-        let reglages = Reglages {
-            attente: Duration::from_millis(100),
-            muet: false,
+async fn parallel_step_concurrent_branches() {
+    bound(async {
+        let settings = Settings {
+            waiting: Duration::from_millis(100),
+            silent: false,
         };
-        let banc = Banc::nouveau(reglages, true, |_| Arc::new(|_: &Req| Rep::vide(200))).await;
-        let etapes = parallele(
+        let bench = Bench::new(settings, true, |_| Arc::new(|_: &Req| Rep::empty(200))).await;
+        let steps = parallel(
             20,
             &[
-                branche(&get("/restconf/data/ex:a"), r#"{"statut": 200}"#),
-                branche(&get("/restconf/data/ex:b"), r#"{"statut": 200}"#),
+                branch(&get("/restconf/data/ex:a"), r#"{"status": 200}"#),
+                branch(&get("/restconf/data/ex:b"), r#"{"status": 200}"#),
             ],
             "",
         );
-        let resultat = banc.jouer(&etapes).await;
-        exiger_reussite(&resultat, "deux branches, vingt répétitions");
+        let outcome = bench.play(&steps).await;
+        require_success(&outcome, "deux branches, vingt répétitions");
         assert!(
-            banc.serveur.max_simultanees() >= 2,
+            bench.server.max_concurrent() >= 2,
             "les branches doivent s'exécuter en même temps (maximum observé : {})",
-            banc.serveur.max_simultanees()
+            bench.server.max_concurrent()
         );
         assert_eq!(
-            banc.serveur.compte("/restconf/data/ex:a"),
+            bench.server.count("/restconf/data/ex:a"),
             20,
             "une requête par répétition (branche a)"
         );
         assert_eq!(
-            banc.serveur.compte("/restconf/data/ex:b"),
+            bench.server.count("/restconf/data/ex:b"),
             20,
             "une requête par répétition (branche b)"
         );
         assert_eq!(
-            banc.serveur.terminees(),
+            bench.server.terminated_items(),
             40,
             "l'étape finit quand toutes les branches ont fini"
         );
@@ -2442,48 +2442,48 @@ async fn etape_parallele_branches_simultanees() {
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_parallele_attendu_par_branche() {
-    borne(async {
-        let compteur = Arc::new(AtomicUsize::new(0));
-        let pour_serveur = Arc::clone(&compteur);
-        let banc = Banc::nouveau(Reglages::NORMAL, true, move |_| {
-            Arc::new(move |r: &Req| match r.chemin() {
+async fn parallel_step_expected_by_branch() {
+    bound(async {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let target_server = Arc::clone(&counter);
+        let bench = Bench::new(Settings::NORMAL, true, move |_| {
+            Arc::new(move |r: &Req| match r.path() {
                 "/restconf/data/ex:a" => {
-                    if pour_serveur
+                    if target_server
                         .fetch_add(1, Ordering::SeqCst)
                         .is_multiple_of(2)
                     {
-                        Rep::vide(204)
+                        Rep::empty(204)
                     } else {
-                        Rep::vide(409)
+                        Rep::empty(409)
                     }
                 }
-                _ => Rep::vide(200),
+                _ => Rep::empty(200),
             })
         })
         .await;
-        let etapes = parallele(
+        let steps = parallel(
             6,
             &[
-                branche(
-                    r#"{"methode": "DELETE", "chemin": "/restconf/data/ex:a"}"#,
+                branch(
+                    r#"{"methode": "DELETE", "path": "/restconf/data/ex:a"}"#,
                     r#"{"statut_parmi": [204, 409]}"#,
                 ),
-                branche(&get("/restconf/data/ex:b"), r#"{"statut": 200}"#),
+                branch(&get("/restconf/data/ex:b"), r#"{"status": 200}"#),
             ],
             "",
         );
-        exiger_reussite(
-            &banc.jouer(&etapes).await,
+        require_success(
+            &bench.play(&steps).await,
             "chaque branche a son propre attendu",
         );
         assert_eq!(
-            compteur.load(Ordering::SeqCst),
+            counter.load(Ordering::SeqCst),
             6,
             "six requêtes pour la branche a"
         );
         assert_eq!(
-            banc.serveur.compte("/restconf/data/ex:b"),
+            bench.server.count("/restconf/data/ex:b"),
             6,
             "six requêtes pour la branche b"
         );
@@ -2491,69 +2491,69 @@ async fn etape_parallele_attendu_par_branche() {
     .await;
 }
 
-/// Un chiffre de `candidats` figure-t-il juste après un mot qui contient `mot` ?
-fn chiffre_apres(texte: &str, mot: &str, candidats: &[char]) -> bool {
-    let bas = texte.to_lowercase();
-    bas.match_indices(mot).any(|(debut, trouve)| {
-        bas[debut + trouve.len()..]
+/// Is a digit of `candidates` placed right after a word that contains `word`?
+fn digit_after(text: &str, word: &str, candidates: &[char]) -> bool {
+    let low = text.to_lowercase();
+    low.match_indices(word).any(|(start, found)| {
+        low[start + found.len()..]
             .chars()
             .take(8)
-            .any(|c| candidats.contains(&c))
+            .any(|c| candidates.contains(&c))
     })
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn etape_parallele_echec_nomme_la_branche() {
-    borne(async {
-        let compteur = Arc::new(AtomicUsize::new(0));
-        let pour_serveur = Arc::clone(&compteur);
-        let banc = Banc::nouveau(Reglages::NORMAL, true, move |_| {
+async fn parallel_step_failure_named_branch() {
+    bound(async {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let target_server = Arc::clone(&counter);
+        let bench = Bench::new(Settings::NORMAL, true, move |_| {
             Arc::new(move |r: &Req| {
-                // la branche 4 (chemin ex:d) échoue à sa 7e répétition
-                if r.chemin() == "/restconf/data/ex:d"
-                    && pour_serveur.fetch_add(1, Ordering::SeqCst) + 1 == 7
+                // branch 4 (path ex:d) fails at its 7th repetition
+                if r.path() == "/restconf/data/ex:d"
+                    && target_server.fetch_add(1, Ordering::SeqCst) + 1 == 7
                 {
-                    Rep::vide(500)
+                    Rep::empty(500)
                 } else {
-                    Rep::vide(200)
+                    Rep::empty(200)
                 }
             })
         })
         .await;
-        let ok200 = r#"{"statut": 200}"#;
-        let etapes = parallele(
+        let ok200 = r#"{"status": 200}"#;
+        let steps = parallel(
             8,
             &[
-                branche(&get("/restconf/data/ex:a"), ok200),
-                branche(&get("/restconf/data/ex:b"), ok200),
-                branche(&get("/restconf/data/ex:c"), ok200),
-                branche(&get("/restconf/data/ex:d"), ok200),
+                branch(&get("/restconf/data/ex:a"), ok200),
+                branch(&get("/restconf/data/ex:b"), ok200),
+                branch(&get("/restconf/data/ex:c"), ok200),
+                branch(&get("/restconf/data/ex:d"), ok200),
             ],
             "",
         );
-        let resultat = banc.jouer(&etapes).await;
-        let texte = exiger_echec(&resultat, "concurrence", "une branche hors de son attendu");
-        let bas = texte.to_lowercase();
+        let outcome = bench.play(&steps).await;
+        let text = require_failure(&outcome, "concurrence", "une branche hors de son attendu");
+        let low = text.to_lowercase();
         assert!(
-            bas.contains("branche"),
-            "le message doit nommer la branche : {texte}"
+            low.contains("branche"),
+            "le message doit nommer la branche : {text}"
         );
         assert!(
-            chiffre_apres(&texte, "branche", &['4', '3']),
-            "numéro de la branche fautive (4e, ou 3 si l'on compte depuis 0) : {texte}"
+            digit_after(&text, "branche", &['4', '3']),
+            "numéro de la branche fautive (4e, ou 3 si l'on compte depuis 0) : {text}"
         );
         assert!(
-            bas.contains("etition"),
-            "le message doit nommer la répétition : {texte}"
+            low.contains("etition"),
+            "le message doit nommer la répétition : {text}"
         );
         assert!(
-            chiffre_apres(&texte, "etition", &['7', '6']),
-            "numéro de la répétition fautive (7e, ou 6 si l'on compte depuis 0) : {texte}"
+            digit_after(&text, "etition", &['7', '6']),
+            "numéro de la répétition fautive (7e, ou 6 si l'on compte depuis 0) : {text}"
         );
         assert!(
-            texte.contains("200") && texte.contains("500"),
-            "attendu et obtenu : {texte}"
+            text.contains("200") && text.contains("500"),
+            "attendu et obtenu : {text}"
         );
     })
     .await;
@@ -2561,123 +2561,121 @@ async fn etape_parallele_echec_nomme_la_branche() {
 
 // exigence: BRIEF-TEST-7
 #[test]
-fn etape_parallele_limites_refusees_par_verifier() {
-    let dossier = fixtures();
-    let charger = |sous: &str, fichier: &str| -> Vec<Probleme> {
-        let chemin = dossier.join(sous).join(fichier);
-        match Scenario::charger(&chemin) {
-            Ok(scenario) => scenario.verifier(),
-            Err(ErreurScenario::Invalide { problemes, .. }) => problemes,
-            Err(autre) => panic!("{fichier} : erreur inattendue : {autre}"),
+fn parallel_step_limits_refused_by_verify() {
+    let folder = fixtures();
+    let do_load = |sub: &str, file: &str| -> Vec<Problem> {
+        let path = folder.join(sub).join(file);
+        match Scenario::do_load(&path) {
+            Ok(scenario) => scenario.verify(),
+            Err(ScenarioError::Invalid { problems, .. }) => problems,
+            Err(other) => panic!("{file} : erreur inattendue : {other}"),
         }
     };
-    let limites = charger("valides", "parallele_limites.yaml");
+    let limits = do_load("valides", "parallele_limites.yaml");
     assert!(
-        limites.is_empty(),
+        limits.is_empty(),
         "1 000 répétitions et 16 branches sont permis : {:?}",
-        limites
-            .iter()
-            .map(|p| p.message.clone())
-            .collect::<Vec<_>>()
+        limits.iter().map(|p| p.message.clone()).collect::<Vec<_>>()
     );
 
-    let trop = charger("invalides", "parallele_trop_de_repetitions.yaml");
+    let too_much = do_load("invalides", "parallele_trop_de_repetitions.yaml");
     assert!(
-        trop.iter()
-            .any(|p| p.etape.as_deref() == Some("concurrence"))
-            && cite(&trop, "repetitions"),
-        "1 001 répétitions : refus attendu avec l'étape et le champ : {trop:?}"
+        too_much
+            .iter()
+            .any(|p| p.step.as_deref() == Some("concurrence"))
+            && cite(&too_much, "repetitions"),
+        "1 001 répétitions : refus attendu avec l'étape et le champ : {too_much:?}"
     );
-    let branches = charger("invalides", "parallele_trop_de_branches.yaml");
+    let branches = do_load("invalides", "parallele_trop_de_branches.yaml");
     assert!(
         branches
             .iter()
-            .any(|p| p.etape.as_deref() == Some("concurrence"))
+            .any(|p| p.step.as_deref() == Some("concurrence"))
             && cite(&branches, "branches"),
         "17 branches : refus attendu avec l'étape et le champ : {branches:?}"
     );
 
-    // le binaire refuse aussi, avec le code 2
-    let sortie = ok(
+    // the binary also refuses, with code 2
+    let output = ok(
         Command::new(env!("CARGO_BIN_EXE_nos-scenario"))
-            .arg("--verifier")
+            .arg("--verify")
             .arg(
-                dossier
+                folder
                     .join("invalides")
                     .join("parallele_trop_de_repetitions.yaml"),
             )
             .output(),
         "lancement de nos-scenario",
     );
-    assert_eq!(sortie.status.code(), Some(2), "--verifier : code 2 attendu");
+    assert_eq!(output.status.code(), Some(2), "--verify : code 2 attendu");
 }
 
 // ---------------------------------------------------------------------------------------
-// `--verifier`
+// `--verify`
 // ---------------------------------------------------------------------------------------
 
-/// Lance `nos-scenario --verifier <chemin>` ; rend le code et les sorties.
-fn verifier_binaire(chemin: &Path) -> (i32, String) {
-    let sortie = ok(
+/// Runs `nos-scenario --verify <path>`; returns the code and the outputs.
+fn verify_binary(path: &Path) -> (i32, String) {
+    let output = ok(
         Command::new(env!("CARGO_BIN_EXE_nos-scenario"))
-            .arg("--verifier")
-            .arg(chemin)
+            .arg("--verify")
+            .arg(path)
             .output(),
         "lancement de nos-scenario",
     );
-    let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
-    texte.push_str(&String::from_utf8_lossy(&sortie.stderr));
-    (some(sortie.status.code(), "code de sortie"), texte)
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    (some(output.status.code(), "code de sortie"), text)
 }
 
-fn problemes_fichier(sous: &str, fichier: &str) -> Vec<Probleme> {
-    match Scenario::charger(&fixtures().join(sous).join(fichier)) {
-        Ok(scenario) => scenario.verifier(),
-        Err(ErreurScenario::Invalide { problemes, .. }) => problemes,
-        Err(autre) => panic!("{fichier} : erreur inattendue (YAML ou lecture) : {autre}"),
+fn problems_file(sub: &str, file: &str) -> Vec<Problem> {
+    match Scenario::do_load(&fixtures().join(sub).join(file)) {
+        Ok(scenario) => scenario.verify(),
+        Err(ScenarioError::Invalid { problems, .. }) => problems,
+        Err(other) => panic!("{file} : erreur inattendue (YAML ou lecture) : {other}"),
     }
 }
 
-fn messages(problemes: &[Probleme]) -> Vec<String> {
-    problemes
+fn messages(problems: &[Problem]) -> Vec<String> {
+    problems
         .iter()
-        .map(|p| format!("{:?} : {}", p.etape, p.message))
+        .map(|p| format!("{:?} : {}", p.step, p.message))
         .collect()
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn verifier_scenario_valide_accepte() {
-    let valides = fixtures().join("valides");
-    for fichier in [
+fn verify_valid_scenario_accepted() {
+    let valid_items = fixtures().join("valides");
+    for file in [
         "portes_valides.yaml",
         "portes_retenir_et_sessions.yaml",
         "parallele_limites.yaml",
     ] {
-        let problemes = problemes_fichier("valides", fichier);
+        let problems = problems_file("valides", file);
         assert!(
-            problemes.is_empty(),
-            "{fichier} : problèmes inattendus {:?}",
-            messages(&problemes)
+            problems.is_empty(),
+            "{file} : problèmes inattendus {:?}",
+            messages(&problems)
         );
-        let (code, texte) = verifier_binaire(&valides.join(fichier));
-        assert_eq!(code, 0, "{fichier} : --verifier doit répondre 0 : {texte}");
+        let (code, text) = verify_binary(&valid_items.join(file));
+        assert_eq!(code, 0, "{file} : --verify doit répondre 0 : {text}");
     }
     let scenario = ok(
-        Scenario::charger(&valides.join("portes_valides.yaml")),
+        Scenario::do_load(&valid_items.join("portes_valides.yaml")),
         "chargement",
     );
-    assert_eq!(scenario.cibles.len(), 2, "une cible http et une cible ssh");
-    assert_eq!(scenario.etapes.len(), 9, "les neuf étapes sont lues");
-    let (code, texte) = verifier_binaire(&valides);
-    assert_eq!(code, 0, "dossier des scénarios valides : {texte}");
+    assert_eq!(scenario.targets.len(), 2, "une cible http et une cible ssh");
+    assert_eq!(scenario.steps.len(), 9, "les neuf étapes sont lues");
+    let (code, text) = verify_binary(&valid_items);
+    assert_eq!(code, 0, "dossier des scénarios valides : {text}");
 }
 
-/// (fichier, étape fautive si le défaut est dans une étape, fragments dont l'un doit figurer).
-const INVALIDES: &[(&str, Option<&str>, &[&str])] = &[
+/// (file, faulty step if the defect is in a step, fragments of which one must appear).
+const INVALID_ONES: &[(&str, Option<&str>, &[&str])] = &[
     ("etape_type_inconnu.yaml", Some("appeler"), &["ftp"]),
     ("restconf_sans_methode.yaml", Some("lire"), &["methode"]),
-    ("restconf_sans_chemin.yaml", Some("lire"), &["chemin"]),
+    ("restconf_sans_chemin.yaml", Some("lire"), &["path"]),
     ("cli_ssh_sans_lignes.yaml", Some("configurer"), &["lignes"]),
     ("mot_de_passe_litteral_http.yaml", None, &["mot_de_passe"]),
     ("mot_de_passe_litteral_ssh.yaml", None, &["mot_de_passe"]),
@@ -2692,148 +2690,145 @@ const INVALIDES: &[(&str, Option<&str>, &[&str])] = &[
 
 // exigence: BRIEF-SEC-5
 #[test]
-fn verifier_refuse_les_scenarios_invalides() {
-    let invalides = fixtures().join("invalides");
-    for (fichier, etape, fragments) in INVALIDES {
-        let problemes = problemes_fichier("invalides", fichier);
-        assert!(!problemes.is_empty(), "{fichier} : aucun problème signalé");
-        let cite_un = |p: &Probleme| {
-            let bas = p.message.to_lowercase();
-            fragments.iter().any(|f| bas.contains(&f.to_lowercase()))
+fn verify_invalid_scenarios_denied() {
+    let invalid_items = fixtures().join("invalides");
+    for (file, step, fragments) in INVALID_ONES {
+        let problems = problems_file("invalides", file);
+        assert!(!problems.is_empty(), "{file} : aucun problème signalé");
+        let quote_one = |p: &Problem| {
+            let low = p.message.to_lowercase();
+            fragments.iter().any(|f| low.contains(&f.to_lowercase()))
         };
-        let bon = match etape {
-            Some(nom) => problemes
+        let good = match step {
+            Some(name) => problems
                 .iter()
-                .any(|p| p.etape.as_deref() == Some(nom) && cite_un(p)),
-            None => problemes.iter().any(cite_un),
+                .any(|p| p.step.as_deref() == Some(name) && quote_one(p)),
+            None => problems.iter().any(quote_one),
         };
         assert!(
-            bon,
-            "{fichier} : le problème doit viser {etape:?} et citer l'un de {fragments:?} : {:?}",
-            messages(&problemes)
+            good,
+            "{file} : le problème doit viser {step:?} et citer l'un de {fragments:?} : {:?}",
+            messages(&problems)
         );
 
-        // le binaire refuse (code 2) et imprime une ligne qui cite le fichier et la faute
-        let (code, texte) = verifier_binaire(&invalides.join(fichier));
-        assert_eq!(code, 2, "{fichier} : code 2 attendu : {texte}");
-        let repere = etape.unwrap_or(fragments[0]).to_lowercase();
+        // the binary refuses (code 2) and prints a line that cites the file and the fault
+        let (code, text) = verify_binary(&invalid_items.join(file));
+        assert_eq!(code, 2, "{file} : code 2 attendu : {text}");
+        let marker = step.unwrap_or(fragments[0]).to_lowercase();
         assert!(
-            texte
-                .lines()
-                .any(|l| l.contains(fichier) && l.to_lowercase().contains(&repere)),
-            "{fichier} : une ligne doit citer le fichier et « {repere} » : {texte}"
+            text.lines()
+                .any(|l| l.contains(file) && l.to_lowercase().contains(&marker)),
+            "{file} : une ligne doit citer le fichier et « {marker} » : {text}"
         );
-        sans_secret(&texte, &["motdepasse-litteral"], "sortie de --verifier");
+        without_secret(&text, &["motdepasse-litteral"], "sortie de --verify");
     }
 }
 
 // exigence: BRIEF-TEST-4
 #[test]
-fn verifier_refuse_etape_sur_mauvaise_cible() {
-    // le même scénario avec les étapes sur les bonnes cibles est valide
-    assert!(problemes_fichier("valides", "portes_valides.yaml").is_empty());
-    let invalides = fixtures().join("invalides");
-    for (fichier, etape, cible) in [
+fn verify_step_denied_on_bad_target() {
+    // the same scenario with the steps on the right targets is valid
+    assert!(problems_file("valides", "portes_valides.yaml").is_empty());
+    let invalid_items = fixtures().join("invalides");
+    for (file, step, target) in [
         ("restconf_sur_cible_ssh.yaml", "lire", "routeur_cli"),
         ("cli_ssh_sur_cible_http.yaml", "configurer", "nos"),
     ] {
-        let problemes = problemes_fichier("invalides", fichier);
+        let problems = problems_file("invalides", file);
         assert!(
-            problemes
+            problems
                 .iter()
-                .any(|p| p.etape.as_deref() == Some(etape) && cite(std::slice::from_ref(p), cible)),
-            "{fichier} : le problème doit viser l'étape « {etape} » et citer la cible « {cible} » : {:?}",
-            messages(&problemes)
+                .any(|p| p.step.as_deref() == Some(step) && cite(std::slice::from_ref(p), target)),
+            "{file} : le problème doit viser l'étape « {step} » et citer la cible « {target} » : {:?}",
+            messages(&problems)
         );
-        let (code, texte) = verifier_binaire(&invalides.join(fichier));
-        assert_eq!(code, 2, "{fichier} : {texte}");
+        let (code, text) = verify_binary(&invalid_items.join(file));
+        assert_eq!(code, 2, "{file} : {text}");
         assert!(
-            texte
-                .lines()
-                .any(|l| l.contains(fichier) && l.contains(etape)),
-            "{fichier} : une ligne doit citer le fichier et l'étape : {texte}"
+            text.lines().any(|l| l.contains(file) && l.contains(step)),
+            "{file} : une ligne doit citer le fichier et l'étape : {text}"
         );
     }
 }
 
 // exigence: BRIEF-TRACE-1
 #[test]
-fn verifier_refuse_exigences_en_groupe() {
-    // témoin : avec des identifiants précis, le même contenu est valide
-    assert!(problemes_fichier("valides", "portes_valides.yaml").is_empty());
-    let invalides = fixtures().join("invalides");
-    for (fichier, fragment) in [
+fn verify_requirements_denied_as_group() {
+    // control: with precise identifiers, the same content is valid
+    assert!(problems_file("valides", "portes_valides.yaml").is_empty());
+    let invalid_items = fixtures().join("invalides");
+    for (file, fragment) in [
         ("exigences_vide_portes.yaml", "exigences"),
         ("exigences_groupe_portes.yaml", "RFC8040"),
     ] {
-        let problemes = problemes_fichier("invalides", fichier);
+        let problems = problems_file("invalides", file);
         assert!(
-            cite(&problemes, fragment) || cite(&problemes, "exigences"),
-            "{fichier} : refus attendu, avec le champ ou l'identifiant : {:?}",
-            messages(&problemes)
+            cite(&problems, fragment) || cite(&problems, "exigences"),
+            "{file} : refus attendu, avec le champ ou l'identifiant : {:?}",
+            messages(&problems)
         );
-        let (code, texte) = verifier_binaire(&invalides.join(fichier));
-        assert_eq!(code, 2, "{fichier} : {texte}");
+        let (code, text) = verify_binary(&invalid_items.join(file));
+        assert_eq!(code, 2, "{file} : {text}");
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Secrets et solidité
+// Secrets and robustness
 // ---------------------------------------------------------------------------------------
 
 // exigence: BRIEF-SEC-5
 #[test]
-fn debug_des_cibles_masque() {
-    let reference = format!("\"${{{VAR_MDP}}}\"");
-    let litteral = aleatoire("mdp-litteral-");
-    let texte = |mot_de_passe: &str| {
+fn debug_targets_masked() {
+    let reference = format!("\"${{{VAR_PASSWD}}}\"");
+    let literal = random("mdp-litteral-");
+    let text = |password: &str| {
         format!(
-            "version: 1\nnom: cibles\ndescription: d\nexigences: [BRIEF-SEC-5]\ncibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: 8888\n    utilisateur: admin\n    mot_de_passe: {mot_de_passe}\n    empreinte: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: 2024\n    utilisateur: admin\n    mot_de_passe: {mot_de_passe}\n    empreinte: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\netapes:\n  - nom: lire\n    cible: nos\n    restconf: {{\"methode\": \"GET\", \"chemin\": \"/restconf/data/ex:top\"}}\n"
+            "version: 1\nname: cibles\ndescription: d\nexigences: [BRIEF-SEC-5]\ncibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: 8888\n    user: admin\n    mot_de_passe: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: 2024\n    user: admin\n    mot_de_passe: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\nsteps:\n  - name: lire\n    target: nos\n    restconf: {{\"methode\": \"GET\", \"path\": \"/restconf/data/ex:top\"}}\n"
         )
     };
-    let dossier = Path::new(".");
-    let avec_reference = ok(
-        Scenario::analyser(&texte(&reference), dossier),
+    let folder = Path::new(".");
+    let with_reference = ok(
+        Scenario::parse(&text(&reference), folder),
         "analyse (référence)",
     );
-    let avec_litteral = ok(
-        Scenario::analyser(&texte(&format!("\"{litteral}\"")), dossier),
+    let with_literal = ok(
+        Scenario::parse(&text(&format!("\"{literal}\"")), folder),
         "analyse (littéral)",
     );
 
-    for (cas, scenario) in [("référence", &avec_reference), ("littéral", &avec_litteral)] {
-        for nom in ["nos", "cli"] {
-            let cible = some(scenario.cibles.get(nom), "cible");
-            let sortie = format!("{cible:?}");
+    for (case, scenario) in [("référence", &with_reference), ("littéral", &with_literal)] {
+        for name in ["nos", "cli"] {
+            let target = some(scenario.targets.get(name), "cible");
+            let output = format!("{target:?}");
             assert!(
-                sortie.contains("***"),
-                "{cas}/{nom} : le mot de passe est remplacé par *** : {sortie}"
+                output.contains("***"),
+                "{case}/{name} : le mot de passe est remplacé par *** : {output}"
             );
-            sans_secret(
-                &sortie,
-                &[&litteral, VAR_MDP],
-                &format!("Debug de la cible {nom} ({cas})"),
+            without_secret(
+                &output,
+                &[&literal, VAR_PASSWD],
+                &format!("Debug de la cible {name} ({case})"),
             );
         }
-        let tout = format!("{scenario:?}");
-        sans_secret(
-            &tout,
-            &[&litteral, VAR_MDP],
-            &format!("Debug du scénario ({cas})"),
+        let everything = format!("{scenario:?}");
+        without_secret(
+            &everything,
+            &[&literal, VAR_PASSWD],
+            &format!("Debug du scénario ({case})"),
         );
     }
 
-    // comparaison sans Debug : `assert!(a == b)`
-    let encore = ok(
-        Scenario::analyser(&texte(&reference), dossier),
+    // comparison without Debug: `assert!(a == b)`
+    let still = ok(
+        Scenario::parse(&text(&reference), folder),
         "analyse (référence, bis)",
     );
     assert!(
-        avec_reference.cibles == encore.cibles,
+        with_reference.targets == still.targets,
         "deux lectures du même texte sont égales"
     );
     assert!(
-        avec_reference.cibles != avec_litteral.cibles,
+        with_reference.targets != with_literal.targets,
         "un mot de passe différent donne une cible différente"
     );
 }
@@ -2844,36 +2839,36 @@ proptest! {
     // exigence: BRIEF-TEST-7
     #[test]
     fn analyse_yaml_quelconque_sans_panique(
-        brut in "[ -~\n]{0,400}",
-        cle in "[a-z_]{1,12}",
-        valeur in "[ -~]{0,200}",
-        methode in prop::sample::select(vec!["GET", "PUT", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
-        mot in "[a-z][a-z0-9]{0,29}",
+        raw in "[ -~\n]{0,400}",
+        key in "[a-z_]{1,12}",
+        value in "[ -~]{0,200}",
+        method in prop::sample::select(vec!["GET", "PUT", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
+        word in "[a-z][a-z0-9]{0,29}",
         repetitions in 1u32..=1000,
-        longueur in 0usize..2000,
+        length in 0usize..2000,
     ) {
-        let typee = |r: &Result<Scenario, ErreurScenario>| {
-            matches!(r, Ok(_) | Err(ErreurScenario::Yaml { .. }) | Err(ErreurScenario::Invalide { .. }))
+        let typee = |r: &Result<Scenario, ScenarioError>| {
+            matches!(r, Ok(_) | Err(ScenarioError::Yaml { .. }) | Err(ScenarioError::Invalid { .. }))
         };
-        let dossier = Path::new(".");
+        let folder = Path::new(".");
 
-        // texte quelconque
-        let resultat = Scenario::analyser(&brut, dossier);
-        prop_assert!(typee(&resultat), "erreur non typée : {resultat:?}");
+        // any text
+        let outcome = Scenario::parse(&raw, folder);
+        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
-        // clés inconnues, types croisés, noms très longs
-        let long = "a".repeat(longueur);
+        // unknown keys, mixed types, very long names
+        let long = "a".repeat(length);
         let croise = format!(
-            "version: 1\nnom: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: [1], utilisateur: admin, mot_de_passe: \"${{V}}\", empreinte: 5}}\n  {long}: {{type: ssh, hote: {valeur:?}, port: \"x\"}}\netapes:\n  - nom: {long}b\n    cible: nos\n    restconf: {{methode: [GET], chemin: {{a: 1}}, {cle}: {valeur:?}}}\n    attendu: {{statut: \"x\", {cle}: {valeur:?}}}\n  - nom: c\n    cible: nos\n    parallele: {{repetitions: -1, branches: {valeur:?}}}\n"
+            "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: [1], user: admin, mot_de_passe: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, hote: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{methode: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallele: {{repetitions: -1, branches: {value:?}}}\n"
         );
-        let resultat = Scenario::analyser(&croise, dossier);
-        prop_assert!(typee(&resultat), "erreur non typée : {resultat:?}");
+        let outcome = Scenario::parse(&croise, folder);
+        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
-        // un scénario bien formé avec les nouveaux types d'étapes est accepté
-        let valide = format!(
-            "version: 1\nnom: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: 8888, utilisateur: admin, mot_de_passe: \"${{V}}\", empreinte: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, hote: 127.0.0.1, port: 2024, utilisateur: admin, mot_de_passe: \"${{V}}\", empreinte: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\netapes:\n  - nom: a\n    cible: nos\n    restconf: {{methode: {methode}, chemin: /restconf/data/{mot}}}\n    attendu: {{statut_parmi: [200, 204]}}\n  - nom: b\n    parallele: {{repetitions: {repetitions}, branches: [{{cible: nos, restconf: {{methode: GET, chemin: /restconf/data/{mot}}}}}]}}\n  - nom: c\n    cible: cli\n    cli_ssh: {{lignes: [{mot}], delai_s: 5}}\n"
+        // a well-formed scenario with the new step types is accepted
+        let valid = format!(
+            "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: 8888, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, hote: 127.0.0.1, port: 2024, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\nsteps:\n  - name: a\n    target: nos\n    restconf: {{methode: {method}, path: /restconf/data/{word}}}\n    expected: {{statut_parmi: [200, 204]}}\n  - name: b\n    parallele: {{repetitions: {repetitions}, branches: [{{target: nos, restconf: {{methode: GET, path: /restconf/data/{word}}}}}]}}\n  - name: c\n    target: cli\n    cli_ssh: {{lignes: [{word}], timeout_s: 5}}\n"
         );
-        let resultat = Scenario::analyser(&valide, dossier);
-        prop_assert!(resultat.is_ok(), "scénario bien formé refusé : {resultat:?}");
+        let outcome = Scenario::parse(&valid, folder);
+        prop_assert!(outcome.is_ok(), "scénario bien formé refusé : {outcome:?}");
     }
 }

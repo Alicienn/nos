@@ -1,1 +1,1 @@
-"""Talons gRPC du pont (generes ou ecrits par le projet, jamais par NSO). Aucun import de grpc ici."""
+"""gRPC stubs of the bridge (generated or written by the project, never by NSO). No import of grpc here."""

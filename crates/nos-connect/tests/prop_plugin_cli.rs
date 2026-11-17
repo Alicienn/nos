@@ -1,60 +1,59 @@
-//! Propriétés (`proptest`) de la session CLI supervisée (WP516T, contrat WP501 §2.5).
+//! Properties (`proptest`) of the supervised CLI session (WP516T, WP501 contract §2.5).
 //!
-//! Le faux équipement est inventé ici : il rend des octets quelconques puis se tait. Aucun fichier
-//! `proptest-regressions/` : un cas de régression trouvé devient un test ordinaire.
+//! The fake device is invented here: it returns arbitrary bytes, then goes silent. No `proptest-regressions/`
+//! file: a regression case found becomes an ordinary test.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use nos_connect::erreurs::ErreurConnexion;
+use nos_connect::errors::ConnectionError;
 use nos_connect::plugin_cli::{
-    ReglesSessionCli, SessionCli, SessionCliSupervisee, TransportCli, masquer_ligne,
-    nettoyer_sortie,
+    CliSessionRules, SessionCli, SupervisedCliSession, TransportCli, clean_output, mask_line,
 };
 use proptest::prelude::*;
 
-struct Fixe {
-    sortie: VecDeque<Vec<u8>>,
-    ecrit: Arc<Mutex<Vec<Vec<u8>>>>,
+struct Fixed {
+    output: VecDeque<Vec<u8>>,
+    written: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
-impl TransportCli for Fixe {
-    fn ecrire(&mut self, octets: &[u8]) -> Result<(), ErreurConnexion> {
-        self.ecrit
+impl TransportCli for Fixed {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ConnectionError> {
+        self.written
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(octets.to_vec());
+            .push(bytes.to_vec());
         Ok(())
     }
 
-    fn lire(&mut self, delai: Duration) -> Result<Vec<u8>, ErreurConnexion> {
-        match self.sortie.pop_front() {
+    fn read(&mut self, timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
+        match self.output.pop_front() {
             Some(o) => Ok(o),
-            None => Err(ErreurConnexion::DelaiDepasse {
+            None => Err(ConnectionError::TimeoutExceeded {
                 operation: "cli".to_owned(),
-                duree: delai,
+                duration: timeout,
             }),
         }
     }
 }
 
-fn session(sortie: Vec<Vec<u8>>) -> (SessionCliSupervisee, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let ecrit = Arc::new(Mutex::new(Vec::new()));
-    let t = Fixe {
-        sortie: sortie.into(),
-        ecrit: Arc::clone(&ecrit),
+fn session(output: Vec<Vec<u8>>) -> (SupervisedCliSession, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let t = Fixed {
+        output: output.into(),
+        written: Arc::clone(&written),
     };
-    let mut regles = ReglesSessionCli::par_defaut("routeur#");
-    regles.delai_commande = Duration::from_millis(50);
-    (SessionCliSupervisee::nouvelle(Box::new(t), regles), ecrit)
+    let mut rules = CliSessionRules::by_default("routeur#");
+    rules.command_timeout = Duration::from_millis(50);
+    (SupervisedCliSession::new_value(Box::new(t), rules), written)
 }
 
-fn propre(s: &str) -> bool {
+fn own(s: &str) -> bool {
     s.chars().all(|c| !c.is_control() || c == '\n' || c == '\t')
 }
 
-fn controle() -> impl Strategy<Value = char> {
+fn control() -> impl Strategy<Value = char> {
     prop_oneof![
         (0u8..32)
             .prop_filter("pas la tabulation", |b| *b != 9)
@@ -69,29 +68,29 @@ proptest! {
     // exigence: BRIEF-TEST-7
     #[test]
     fn s04_robustesse_caracteres_speciaux(
-        octets in proptest::collection::vec(any::<u8>(), 0..512),
+        bytes in proptest::collection::vec(any::<u8>(), 0..512),
         echappements in proptest::collection::vec(0u8..4, 0..8),
     ) {
-        // Octets quelconques, plus des séquences ANSI et des contrôles injectés.
-        let mut flux = octets.clone();
+        // Arbitrary bytes, plus ANSI sequences and injected control characters.
+        let mut flow = bytes.clone();
         for e in echappements {
             match e {
-                0 => flux.extend_from_slice(b"\x1b[31m"),
-                1 => flux.extend_from_slice(b"\x1b]0;titre\x07"),
-                2 => flux.extend_from_slice(b"\x1b"),
-                _ => flux.extend_from_slice(b"\xff\xfe\x00\r"),
+                0 => flow.extend_from_slice(b"\x1b[31m"),
+                1 => flow.extend_from_slice(b"\x1b]0;titre\x07"),
+                2 => flow.extend_from_slice(b"\x1b"),
+                _ => flow.extend_from_slice(b"\xff\xfe\x00\r"),
             }
         }
-        let s = nettoyer_sortie(&flux);
-        prop_assert!(propre(&s), "sortie non nettoyée : {:?}", s);
+        let s = clean_output(&flow);
+        prop_assert!(own(&s), "sortie non nettoyée : {:?}", s);
         prop_assert!(!s.contains('\x1b'));
 
-        // Même flux lu par la session : jamais de panique, et une sortie rendue est propre.
-        let mut avec_invite = flux.clone();
+        // Same stream read by the session: never a panic, and a rendered output is clean.
+        let mut avec_invite = flow.clone();
         avec_invite.extend_from_slice(b"\r\nrouteur#");
         let (mut sess, _) = session(vec![avec_invite]);
-        match sess.envoyer_ligne("afficher configuration") {
-            Ok(sortie) => prop_assert!(propre(&sortie), "sortie de session non nettoyée : {:?}", sortie),
+        match sess.send_line("afficher configuration") {
+            Ok(output) => prop_assert!(own(&output), "sortie de session non nettoyée : {:?}", output),
             Err(e) => prop_assert!(!e.to_string().is_empty()),
         }
     }
@@ -99,32 +98,32 @@ proptest! {
     // exigence: BRIEF-TEST-7, BRIEF-SEC-1
     #[test]
     fn s04b_ligne_avec_controle_jamais_envoyee(
-        avant in "[a-z ]{0,20}",
-        c in controle(),
-        apres in "[a-z ]{0,20}",
+        prior in "[a-z ]{0,20}",
+        c in control(),
+        after in "[a-z ]{0,20}",
     ) {
-        let ligne = format!("definir {avant}{c}{apres}");
-        let (mut sess, ecrit) = session(Vec::new());
-        let r = sess.envoyer_ligne(&ligne);
-        prop_assert!(matches!(r, Err(ErreurConnexion::OperationRefusee { .. })), "{:?}", r);
-        prop_assert!(ecrit.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
-        prop_assert!(sess.journal().is_empty());
+        let line = format!("definir {prior}{c}{after}");
+        let (mut sess, written) = session(Vec::new());
+        let r = sess.send_line(&line);
+        prop_assert!(matches!(r, Err(ConnectionError::DeniedOperation { .. })), "{:?}", r);
+        prop_assert!(written.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
+        prop_assert!(sess.log().is_empty());
     }
 
     // exigence: BRIEF-SEC-1
     #[test]
     fn s04c_masquer_ligne_ne_laisse_pas_le_secret(
-        prefixe in "[a-z ]{0,12}",
-        mot in prop::sample::select(vec!["password", "PASSWORD", "Secret", "key", "community", "Token"]),
+        path_prefix in "[a-z ]{0,12}",
+        word in prop::sample::select(vec!["password", "PASSWORD", "Secret", "key", "community", "Token"]),
         secret in "Zq9[A-Za-z0-9]{6,16}",
         quelconque in any::<String>(),
     ) {
-        let ligne = format!("{prefixe} {mot} {secret}");
-        let masquee = masquer_ligne(&ligne, &[]);
+        let line = format!("{path_prefix} {word} {secret}");
+        let masquee = mask_line(&line, &[]);
         prop_assert!(!masquee.contains(&secret), "{:?}", masquee);
         prop_assert!(masquee.contains("***"));
-        // Une ligne quelconque ne fait jamais paniquer le masquage.
-        let m = masquer_ligne(&quelconque, &["enable".to_owned()]);
+        // An arbitrary line never makes the masking panic.
+        let m = mask_line(&quelconque, &["enable".to_owned()]);
         prop_assert!(m.chars().count() <= quelconque.chars().count() + 3 || m.contains("***"));
     }
 }

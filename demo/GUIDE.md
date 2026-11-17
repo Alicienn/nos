@@ -15,7 +15,7 @@ CARGO_BUILD_JOBS=3 demo/demarrer.sh
 
 Le script compile les deux binaires, démarre les routeurs, enregistre les trois
 équipements, lance `sync-from`, puis démarre le serveur. Il affiche les ports,
-les identifiants de démo et le chemin des journaux. Pour ouvrir la CLI :
+les identifiants de démo et le path des journaux. Pour ouvrir la CLI :
 
 ```sh
 ssh -o PubkeyAuthentication=no -p 12024 demo@127.0.0.1

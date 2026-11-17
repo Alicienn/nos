@@ -1,19 +1,19 @@
 version: 1
-nom: etapes_doublees
+name: etapes_doublees
 description: Deux étapes portent le même nom (défaut sémantique)
 exigences: [BRIEF-TEST-4]
 cibles:
   sim:
     type: simulateur
-etapes:
-  - nom: ouvrir
-    cible: sim
+steps:
+  - name: ouvrir
+    target: sim
     connecter: {}
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running
-  - nom: lire
-    cible: sim
+  - name: lire
+    target: sim
     get-config:
       source: running

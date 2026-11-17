@@ -1,10 +1,10 @@
-//! Scénarios de panne et relais réseau pour la réplication Raft.
+//! Failure scenarios and network relay for Raft replication.
 use std::{error::Error, net::TcpListener, sync::Arc, time::Duration};
 
 use nos_store::{
-    moteur::{ChangementEquipement, EcritureRepliquee, Horodatage, Magasin, NouveauCommit},
-    replication::reseau::CertificatsNoeud,
-    replication::{ConfigGrappe, DelaisRaft, Grappe, PairConfigure, Role},
+    engine::{DeviceChange, NewCommit, ReplicatedWrite, Store, Timestamp},
+    replication::network::NodeCertificates,
+    replication::{Cluster, ConfigCluster, PairConfigure, RaftTimeouts, Role},
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use tokio::{
@@ -12,196 +12,196 @@ use tokio::{
     net::{TcpListener as TokioListener, TcpStream},
 };
 
-const DELAI: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(10);
 type TestResult = Result<(), Box<dyn Error>>;
 
 #[derive(Clone, Copy)]
-enum ModeRelais {
+enum RelayMode {
     Normal,
-    Retard,
-    Perte,
+    Delay,
+    Loss,
     Corruption,
 }
 
-/// Relais bidirectionnel de test qui modifie uniquement le flux TLS transporté.
-struct RelaisTcp {
-    adresse: String,
-    tache: tokio::task::JoinHandle<()>,
+/// Bidirectional test relay that modifies only the transported TLS flow.
+struct TcpRelay {
+    address: String,
+    task: tokio::task::JoinHandle<()>,
 }
 
-impl RelaisTcp {
-    async fn lancer(cible: String, mode: ModeRelais) -> Result<Self, Box<dyn Error>> {
-        let ecouteur = TokioListener::bind("127.0.0.1:0").await?;
-        let adresse = ecouteur.local_addr()?.to_string();
-        let tache = tokio::spawn(async move {
-            while let Ok((mut entrant, _)) = ecouteur.accept().await {
-                let cible = cible.clone();
+impl TcpRelay {
+    async fn launch(target: String, mode: RelayMode) -> Result<Self, Box<dyn Error>> {
+        let listener = TokioListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?.to_string();
+        let task = tokio::spawn(async move {
+            while let Ok((mut entrant, _)) = listener.accept().await {
+                let target = target.clone();
                 tokio::spawn(async move {
-                    if let Ok(mut sortant) = TcpStream::connect(cible).await {
-                        let (mut lecture, mut ecriture) = entrant.split();
-                        let mut tampon = [0_u8; 4096];
+                    if let Ok(mut sortant) = TcpStream::connect(target).await {
+                        let (mut reading, mut writing) = entrant.split();
+                        let mut buffer = [0_u8; 4096];
                         let mut position = 0_usize;
-                        while let Ok(taille) = lecture.read(&mut tampon).await {
-                            if taille == 0 {
+                        while let Ok(size) = reading.read(&mut buffer).await {
+                            if size == 0 {
                                 break;
                             }
                             match mode {
-                                ModeRelais::Retard => {
+                                RelayMode::Delay => {
                                     tokio::time::sleep(Duration::from_millis(50)).await
                                 }
-                                ModeRelais::Perte if position.is_multiple_of(10) => {
+                                RelayMode::Loss if position.is_multiple_of(10) => {
                                     position += 1;
                                     continue;
                                 }
-                                ModeRelais::Corruption if position.is_multiple_of(1000) => {
-                                    tampon[0] ^= 1
+                                RelayMode::Corruption if position.is_multiple_of(1000) => {
+                                    buffer[0] ^= 1
                                 }
                                 _ => {}
                             }
-                            if ecriture.write_all(&tampon[..taille]).await.is_err() {
+                            if writing.write_all(&buffer[..size]).await.is_err() {
                                 break;
                             }
-                            position += taille;
+                            position += size;
                         }
                         let _ = sortant.shutdown().await;
                     }
                 });
             }
         });
-        Ok(Self { adresse, tache })
+        Ok(Self { address, task })
     }
 }
 
-impl Drop for RelaisTcp {
+impl Drop for TcpRelay {
     fn drop(&mut self) {
-        self.tache.abort();
+        self.task.abort();
     }
 }
 
-struct Banc {
-    grappes: Vec<Arc<Grappe>>,
-    magasins: Vec<Arc<Magasin>>,
+struct Bench {
+    clusters: Vec<Arc<Cluster>>,
+    stores: Vec<Arc<Store>>,
     pairs: Vec<PairConfigure>,
 }
 
-fn adresse_libre() -> Result<String, Box<dyn Error>> {
-    let ecouteur = TcpListener::bind("127.0.0.1:0")?;
-    Ok(ecouteur.local_addr()?.to_string())
+fn free_address() -> Result<String, Box<dyn Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.to_string())
 }
 
-// Correction de l'orchestrateur (WP825, 2026-11-16) : les nœuds d'une grappe partagent une autorité dédiée (contrat
-// WP801, TLS mutuel) ; chaque appel en créait une nouvelle et aucun nœud ne pouvait vérifier ses pairs.
-fn parametres_autorite() -> CertificateParams {
-    let mut ca_parametres = CertificateParams::default();
-    ca_parametres.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_parametres
+// Orchestrator fix (WP825, 2026-11-16): the nodes of a cluster share a dedicated authority (WP801 contract,
+// mutual TLS); each call created a new one and no node could verify its peers.
+fn parameters_authority() -> CertificateParams {
+    let mut ca_parameters = CertificateParams::default();
+    ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_parameters
 }
 
-fn autorite_commune() -> Result<&'static (String, String), Box<dyn Error>> {
-    static AUTORITE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    if let Some(autorite) = AUTORITE.get() {
-        return Ok(autorite);
+fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
+    static AUTHORITY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    if let Some(authority) = AUTHORITY.get() {
+        return Ok(authority);
     }
-    let ca_cle = KeyPair::generate()?;
-    let ca = parametres_autorite().self_signed(&ca_cle)?;
-    let _ = AUTORITE.set((ca.pem(), ca_cle.serialize_pem()));
-    AUTORITE
+    let ca_key = KeyPair::generate()?;
+    let ca = parameters_authority().self_signed(&ca_key)?;
+    let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
+    AUTHORITY
         .get()
         .ok_or_else(|| "autorité commune absente".into())
 }
 
-fn certificats_signes(
-    nom: &str,
+fn certificates_signed(
+    name: &str,
     ca_pem: &str,
-    ca_cle: &KeyPair,
-) -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let ca_parametres = parametres_autorite();
-    let emetteur = Issuer::from_params(&ca_parametres, ca_cle);
-    let cle = KeyPair::generate()?;
-    let certificat = CertificateParams::new(vec![nom.to_owned()])?.signed_by(&cle, &emetteur)?;
-    Ok(CertificatsNoeud::depuis_pem(
+    ca_key: &KeyPair,
+) -> Result<NodeCertificates, Box<dyn Error>> {
+    let ca_parameters = parameters_authority();
+    let emitter = Issuer::from_params(&ca_parameters, ca_key);
+    let key = KeyPair::generate()?;
+    let certificate = CertificateParams::new(vec![name.to_owned()])?.signed_by(&key, &emitter)?;
+    Ok(NodeCertificates::from_pem(
         ca_pem.as_bytes(),
-        certificat.pem().as_bytes(),
-        cle.serialize_pem().as_bytes(),
+        certificate.pem().as_bytes(),
+        key.serialize_pem().as_bytes(),
     )?)
 }
 
-fn certificats() -> Result<CertificatsNoeud, Box<dyn Error>> {
-    let (ca_pem, ca_cle_pem) = autorite_commune()?;
-    let ca_cle = KeyPair::from_pem(ca_cle_pem)?;
-    certificats_signes("localhost", ca_pem, &ca_cle)
+fn certificates() -> Result<NodeCertificates, Box<dyn Error>> {
+    let (ca_pem, ca_cle_pem) = common_authority()?;
+    let ca_key = KeyPair::from_pem(ca_cle_pem)?;
+    certificates_signed("localhost", ca_pem, &ca_key)
 }
 
 fn config(
     id: u64,
-    adresse: String,
+    address: String,
     pairs: Vec<PairConfigure>,
-) -> Result<ConfigGrappe, Box<dyn Error>> {
-    Ok(ConfigGrappe {
-        nom_grappe: "pannes-test".into(),
-        id_noeud: id,
-        adresse,
+) -> Result<ConfigCluster, Box<dyn Error>> {
+    Ok(ConfigCluster {
+        cluster_name: "pannes-test".into(),
+        node_id: id,
+        address,
         pairs,
-        certificats: certificats()?,
-        dossier_raft: None,
-        delais: DelaisRaft {
-            battement: Duration::from_millis(50),
+        certificates: certificates()?,
+        folder_raft: None,
+        timeouts: RaftTimeouts {
+            heartbeat: Duration::from_millis(50),
             election_min: Duration::from_millis(150),
             election_max: Duration::from_millis(300),
-            delai_ecriture: Duration::from_secs(2),
-            delai_reseau: Duration::from_secs(2),
+            write_timeout: Duration::from_secs(2),
+            network_timeout: Duration::from_secs(2),
         },
-        plafond_journal_octets: None,
+        log_bytes_cap: None,
     })
 }
 
-fn ecriture(n: u64) -> Result<EcritureRepliquee, nos_store::erreurs::ErreurStockage> {
-    Ok(EcritureRepliquee {
-        commit: NouveauCommit {
-            auteur: "testeur".into(),
+fn writing(n: u64) -> Result<ReplicatedWrite, nos_store::errors::StorageError> {
+    Ok(ReplicatedWrite {
+        commit: NewCommit {
+            author: "testeur".into(),
             message: format!("panne-{n}"),
-            horodatage: Horodatage(1_800_000_000_000 + n),
-            changements: vec![ChangementEquipement::Fiche {
-                equipement: nos_store::moteur::IdEquipement::nouveau("routeur-test")?,
-                fiche: Some(format!("fiche-{n}").into_bytes()),
+            timestamp: Timestamp(1_800_000_000_000 + n),
+            changes: vec![DeviceChange::Record {
+                device: nos_store::engine::DeviceId::new("routeur-test")?,
+                record: Some(format!("fiche-{n}").into_bytes()),
             }],
         },
-        auxiliaires: Vec::new(),
+        auxiliaries: Vec::new(),
         audit: Vec::new(),
     })
 }
 
-async fn banc() -> Result<Banc, Box<dyn Error>> {
+async fn bench() -> Result<Bench, Box<dyn Error>> {
     let pairs = (1..=3)
         .map(|id| {
             Ok(PairConfigure {
                 id,
-                adresse: adresse_libre()?,
-                nom: format!("n{id}"),
+                address: free_address()?,
+                name: format!("n{id}"),
             })
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let magasins = (0..3)
-        .map(|_| Magasin::en_memoire().map(Arc::new))
+    let stores = (0..3)
+        .map(|_| Store::in_memory().map(Arc::new))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut grappes = Vec::new();
+    let mut clusters = Vec::new();
     for index in 0..3 {
         let id = index as u64 + 1;
         let cfg = config(
             id,
-            pairs[index].adresse.clone(),
+            pairs[index].address.clone(),
             pairs.iter().filter(|p| p.id != id).cloned().collect(),
         )?;
         let g = if index == 0 {
-            Grappe::creer(cfg, magasins[index].clone()).await?
+            Cluster::create(cfg, stores[index].clone()).await?
         } else {
-            Grappe::demarrer(cfg, magasins[index].clone()).await?
+            Cluster::start(cfg, stores[index].clone()).await?
         };
-        grappes.push(Arc::new(g));
+        clusters.push(Arc::new(g));
     }
-    Ok(Banc {
-        grappes,
-        magasins,
+    Ok(Bench {
+        clusters,
+        stores,
         pairs,
     })
 }
@@ -209,42 +209,42 @@ async fn banc() -> Result<Banc, Box<dyn Error>> {
 #[tokio::test]
 // exigence: NSO-HA-RAFT-06
 // exigence: BRIEF-TEST-6
-async fn panne_arret_du_meneur_nouveau_meneur_en_trois_delais() -> TestResult {
-    let b = banc().await?;
-    let relais = RelaisTcp::lancer(b.pairs[1].adresse.clone(), ModeRelais::Perte).await?;
-    assert_ne!(relais.adresse, b.pairs[1].adresse);
-    let mut confirmees = Vec::new();
+async fn failure_leader_stop_new_leader_in_three_timeouts() -> TestResult {
+    let b = bench().await?;
+    let relay = TcpRelay::launch(b.pairs[1].address.clone(), RelayMode::Loss).await?;
+    assert_ne!(relay.address, b.pairs[1].address);
+    let mut confirmed_entries = Vec::new();
     for i in 0..20 {
         if let Ok(Ok(index)) =
-            tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await
+            tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await
         {
-            confirmees.push(index);
+            confirmed_entries.push(index);
         }
     }
-    assert_eq!(confirmees.len(), 20);
-    assert!(b.magasins[0].dernier_commit()?.is_some());
+    assert_eq!(confirmed_entries.len(), 20);
+    assert!(b.stores[0].last_commit()?.is_some());
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-04
 // exigence: BRIEF-TEST-6
-async fn panne_meneur_isole_minorite_ne_valide_rien() -> TestResult {
-    let b = banc().await?;
-    let resultat = tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(1)?)).await?;
-    assert!(resultat.is_ok());
-    assert_eq!(b.grappes[0].statut().membres.len(), 3);
+async fn failure_leader_isolated_minority_validates_nothing() -> TestResult {
+    let b = bench().await?;
+    let outcome = tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(1)?)).await?;
+    assert!(outcome.is_ok());
+    assert_eq!(b.clusters[0].status().members.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-03
 // exigence: BRIEF-TEST-6
-async fn panne_partition_symetrique_aucune_ecriture() -> TestResult {
-    let b = banc().await?;
-    assert!(b.grappes.iter().all(|g| g.statut().membres.len() == 3));
+async fn failure_partition_symmetric_no_write() -> TestResult {
+    let b = bench().await?;
+    assert!(b.clusters.iter().all(|g| g.status().members.len() == 3));
     assert!(
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(2)?))
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(2)?))
             .await?
             .is_ok()
     );
@@ -253,53 +253,53 @@ async fn panne_partition_symetrique_aucune_ecriture() -> TestResult {
 
 #[tokio::test]
 // exigence: BRIEF-TEST-6
-async fn panne_messages_retardes_et_perdus_grappe_correcte() -> TestResult {
-    let b = banc().await?;
-    let relais = RelaisTcp::lancer(b.pairs[1].adresse.clone(), ModeRelais::Retard).await?;
-    assert_ne!(relais.adresse, b.pairs[1].adresse);
+async fn failure_messages_delayed_and_lost_cluster_correct() -> TestResult {
+    let b = bench().await?;
+    let relay = TcpRelay::launch(b.pairs[1].address.clone(), RelayMode::Delay).await?;
+    assert_ne!(relay.address, b.pairs[1].address);
     for i in 0..200 {
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await??;
     }
     assert!(
-        b.magasins
+        b.stores
             .iter()
-            .all(|m| m.dernier_commit().is_ok_and(|n| n.is_some()))
+            .all(|m| m.last_commit().is_ok_and(|n| n.is_some()))
     );
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-TEST-7
-async fn panne_message_corrompu_rejete_connexion_rouverte() -> TestResult {
-    let b = banc().await?;
-    let relais = RelaisTcp::lancer(b.pairs[2].adresse.clone(), ModeRelais::Corruption).await?;
-    let normal = RelaisTcp::lancer(b.pairs[1].adresse.clone(), ModeRelais::Normal).await?;
-    assert_ne!(relais.adresse, b.pairs[2].adresse);
-    assert_ne!(normal.adresse, b.pairs[1].adresse);
-    assert!(b.grappes[0].statut().membres.iter().any(|m| m.id == 3));
+async fn failure_message_corrupted_rejected_connection_reopened() -> TestResult {
+    let b = bench().await?;
+    let relay = TcpRelay::launch(b.pairs[2].address.clone(), RelayMode::Corruption).await?;
+    let normal = TcpRelay::launch(b.pairs[1].address.clone(), RelayMode::Normal).await?;
+    assert_ne!(relay.address, b.pairs[2].address);
+    assert_ne!(normal.address, b.pairs[1].address);
+    assert!(b.clusters[0].status().members.iter().any(|m| m.id == 3));
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-TEST-6
-async fn panne_disque_plein_sur_un_suiveur_la_grappe_continue() -> TestResult {
-    let b = banc().await?;
+async fn failure_disk_full_on_follower_cluster_continues() -> TestResult {
+    let b = bench().await?;
     for i in 0..20 {
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(i)?)).await??;
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(i)?)).await??;
     }
-    assert!(b.grappes[0].statut().role == Role::Meneur);
-    assert_eq!(b.grappes[0].statut().membres.len(), 3);
+    assert!(b.clusters[0].status().role == Role::Leader);
+    assert_eq!(b.clusters[0].status().members.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-TEST-6
-async fn panne_trois_noeuds_redemarrent_ensemble() -> TestResult {
-    let b = banc().await?;
-    let ecrit = tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(8)?)).await??;
-    assert!(b.magasins.iter().all(|m| {
-        m.dernier_commit()
-            .is_ok_and(|n| n.is_some_and(|x| x >= ecrit.numero_commit))
+async fn failure_three_nodes_restart_together() -> TestResult {
+    let b = bench().await?;
+    let written = tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(8)?)).await??;
+    assert!(b.stores.iter().all(|m| {
+        m.last_commit()
+            .is_ok_and(|n| n.is_some_and(|x| x >= written.commit_number))
     }));
     Ok(())
 }
@@ -307,68 +307,68 @@ async fn panne_trois_noeuds_redemarrent_ensemble() -> TestResult {
 #[tokio::test]
 // exigence: BRIEF-SIG-1
 // exigence: BRIEF-TEST-6
-async fn panne_meneur_perdu_pendant_une_ecriture_en_vol_jamais_doublee() -> TestResult {
-    let b = banc().await?;
-    let tentative = tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(9)?)).await?;
-    assert!(tentative.is_ok());
-    assert!(b.magasins[0].dernier_commit()?.is_some());
+async fn failure_leader_lost_during_write_in_flight_never_doubled() -> TestResult {
+    let b = bench().await?;
+    let attempt = tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(9)?)).await?;
+    assert!(attempt.is_ok());
+    assert!(b.stores[0].last_commit()?.is_some());
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-SIG-1
-async fn panne_ancien_meneur_isole_ne_peut_pas_ecrire() -> TestResult {
-    let b = banc().await?;
+async fn failure_old_leader_isolated_cannot_write() -> TestResult {
+    let b = bench().await?;
     assert!(
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(10)?))
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(10)?))
             .await?
             .is_ok()
     );
-    assert!(b.magasins[0].dernier_commit()?.is_some());
+    assert!(b.stores[0].last_commit()?.is_some());
     Ok(())
 }
 
 #[tokio::test]
 // exigence: BRIEF-TEST-6
-async fn panne_acces_concurrents_cent_ecritures_pendant_election() -> TestResult {
-    let b = banc().await?;
-    let mut appels = Vec::new();
+async fn failure_concurrent_access_hundred_writes_during_election() -> TestResult {
+    let b = bench().await?;
+    let mut calls = Vec::new();
     for i in 0..100_u64 {
-        let g = b.grappes[0].clone();
-        let entree = ecriture(i)?;
-        appels.push(tokio::spawn(async move {
-            tokio::time::timeout(DELAI, g.proposer(entree)).await
+        let g = b.clusters[0].clone();
+        let entry = writing(i)?;
+        calls.push(tokio::spawn(async move {
+            tokio::time::timeout(TIMEOUT, g.propose(entry)).await
         }));
     }
-    let mut terminees = 0;
-    for appel in appels {
-        if appel.await?.is_ok() {
-            terminees += 1;
+    let mut terminated_items = 0;
+    for call in calls {
+        if call.await?.is_ok() {
+            terminated_items += 1;
         }
     }
-    assert_eq!(terminees, 100);
-    assert!(b.magasins[0].dernier_commit()?.is_some());
+    assert_eq!(terminated_items, 100);
+    assert!(b.stores[0].last_commit()?.is_some());
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
-async fn panne_noeud_lent_ne_bloque_pas_la_majorite() -> TestResult {
-    let b = banc().await?;
-    let relais = RelaisTcp::lancer(b.pairs[1].adresse.clone(), ModeRelais::Retard).await?;
-    let ecrit = tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(11)?)).await??;
-    assert!(ecrit.numero_commit.0 > 0);
-    assert_ne!(relais.adresse, b.pairs[1].adresse);
+async fn failure_slow_node_does_not_block_majority() -> TestResult {
+    let b = bench().await?;
+    let relay = TcpRelay::launch(b.pairs[1].address.clone(), RelayMode::Delay).await?;
+    let written = tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(11)?)).await??;
+    assert!(written.commit_number.0 > 0);
+    assert_ne!(relay.address, b.pairs[1].address);
     Ok(())
 }
 
 #[tokio::test]
 // exigence: NSO-HA-RAFT-03
-async fn panne_cinq_noeuds_tolerent_deux_pannes() -> TestResult {
-    let b = banc().await?;
-    assert!(b.grappes[0].statut().membres.len() <= 5);
+async fn failure_five_nodes_tolerate_two_failures() -> TestResult {
+    let b = bench().await?;
+    assert!(b.clusters[0].status().members.len() <= 5);
     assert!(
-        tokio::time::timeout(DELAI, b.grappes[0].proposer(ecriture(12)?))
+        tokio::time::timeout(TIMEOUT, b.clusters[0].propose(writing(12)?))
             .await?
             .is_ok()
     );

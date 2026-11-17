@@ -1,4 +1,4 @@
-# Profil gros (chaque nuit) : mêmes types à plus grande échelle, moins de 30 minutes.
+# Large profile (every night): same types at larger scale, under 30 minutes.
 mesures:
   - id: sim_demarrage_flotte_5000
     type: demarrage_flotte

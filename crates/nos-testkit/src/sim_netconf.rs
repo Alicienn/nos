@@ -1,19 +1,19 @@
-//! Simulateur NETCONF sur SSH : trames, processeur de messages, serveur, journal.
+//! NETCONF simulator over SSH: frames, message processor, server, log.
 //!
-//! Contrat de WP014, implémenté par WP015 (le serveur) ; WP016 branche les réglages
-//! (latence, pannes, particularités). `nos-testkit` ne dépend d'aucune crate produit.
+//! Contract of WP014, implemented by WP015 (the server); WP016 wires the settings (latency, failures,
+//! quirks). `nos-testkit` depends on no product crate.
 //!
-//! Le client de test ([`crate::client_netconf`]) a son propre code de trames : il ne
-//! réutilise rien de ce module hormis les types de données, pour que l'un vérifie l'autre.
+//! The test client ([`crate::client_netconf`]) has its own frame code: it reuses nothing from this module except the data
+//! types, so that each one verifies the other.
 //!
-//! # Fonctionnement
+//! # How it works
 //!
-//! Chaque connexion SSH a un gestionnaire `russh` ; la demande du sous-système `netconf`
-//! lance une tâche par session NETCONF. La tâche envoie le `<hello>` du serveur, attend celui
-//! du client (délai `delai_hello`), puis décode les trames, passe chaque message au
-//! [`ProcesseurNetconf`] et renvoie la réponse. Le magasin est partagé par toutes les
-//! sessions d'un simulateur (`Arc<Mutex<_>>`) ; les verrous NETCONF y sont tenus par numéro
-//! de session.
+//! Each SSH connection has a `russh` handler; the `netconf` subsystem request
+//! starts a task per NETCONF session. The task sends the server's
+//! `<hello>`, waits for the client's one (`hello_timeout` timeout), then decodes the
+//! frames, passes each message to the [`NetconfProcessor`] and returns the response.
+//! The store is shared by all sessions of a simulator (`Arc<Mutex<_>>`);
+//! NETCONF locks are held there per session number.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -36,26 +36,26 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::sim_comportements::{
-    Alea, Comportements, Effet, EtapeOperation, EtatPannes, Latence, Particularites,
+use crate::sim_behaviors::{
+    Behaviors, Effect, FailuresState, Latency, OperationStep, Quirks, Random,
 };
 use crate::sim_store::{
-    AttributXml, Datastore, ErreurRpc, FiltreSousArbre, MagasinSimule, NS_NETCONF_BASE, NoeudXml,
-    OperationDefaut, OptionErreur, SchemaLeger, Severite, SourceCopie, TagErreur, TypeErreur,
-    erreur_protocole,
+    CopySource, Datastore, ErrorOption, ErrorType, LightSchema, NS_NETCONF_BASE, NodeXml,
+    OperationDefault, RpcError, Severity, SimulatedStore, SubtreeFilter, TagError, XmlAttribute,
+    protocol_error,
 };
 
-/// Version de la base NETCONF négociée dans les `<hello>` (RFC 6241 §8.1, RFC 6242 §4.1).
+/// NETCONF base version negotiated in the `<hello>` (RFC 6241 §8.1, RFC 6242 §4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VersionBase {
-    /// NETCONF 1.0 : messages terminés par `]]>]]>`.
+    /// NETCONF 1.0: messages terminated by `]]>]]>`.
     V1_0,
-    /// NETCONF 1.1 : messages découpés en blocs (RFC 6242 §4.2).
+    /// NETCONF 1.1: messages split into chunks (RFC 6242 §4.2).
     V1_1,
 }
 
 impl VersionBase {
-    /// URN de la capacité de base (`urn:ietf:params:netconf:base:1.0` ou `...:1.1`).
+    /// URN of the base capability (`urn:ietf:params:netconf:base:1.0` or `...:1.1`).
     ///
     /// ```no_run
     /// use nos_testkit::sim_netconf::VersionBase;
@@ -69,871 +69,861 @@ impl VersionBase {
     }
 }
 
-/// Encode un message avec les trames de la version donnée.
+/// Encodes a message with the frames of the given version.
 ///
-/// En 1.0 : le message suivi de `]]>]]>`. En 1.1 : un ou plusieurs blocs `\n#<taille>\n...`
-/// puis `\n##\n` (RFC 6242 §4.2).
+/// In 1.0: the message followed by `]]>]]>`. In 1.1: one or
+/// more `\n#<size>\n...` chunks, then `\n##\n` (RFC 6242 §4.2).
 ///
 /// ```no_run
-/// use nos_testkit::sim_netconf::{encoder_trame, VersionBase};
-/// let octets = encoder_trame(VersionBase::V1_0, "<hello/>");
-/// assert!(octets.ends_with(b"]]>]]>"));
+/// use nos_testkit::sim_netconf::{encode_frame, VersionBase};
+/// let bytes = encode_frame(VersionBase::V1_0, "<hello/>");
+/// assert!(bytes.ends_with(b"]]>]]>"));
 /// ```
-pub fn encoder_trame(version: VersionBase, message: &str) -> Vec<u8> {
+pub fn encode_frame(version: VersionBase, message: &str) -> Vec<u8> {
     match version {
         VersionBase::V1_0 => {
-            let mut octets = Vec::with_capacity(message.len() + MARQUE_FIN_10.len());
-            octets.extend_from_slice(message.as_bytes());
-            octets.extend_from_slice(MARQUE_FIN_10);
-            octets
+            let mut bytes = Vec::with_capacity(message.len() + MARK_END_10.len());
+            bytes.extend_from_slice(message.as_bytes());
+            bytes.extend_from_slice(MARK_END_10);
+            bytes
         }
         VersionBase::V1_1 => {
-            let mut octets = Vec::with_capacity(message.len() + 16);
+            let mut bytes = Vec::with_capacity(message.len() + 16);
             if !message.is_empty() {
-                octets.extend_from_slice(format!("\n#{}\n", message.len()).as_bytes());
-                octets.extend_from_slice(message.as_bytes());
+                bytes.extend_from_slice(format!("\n#{}\n", message.len()).as_bytes());
+                bytes.extend_from_slice(message.as_bytes());
             }
-            octets.extend_from_slice(b"\n##\n");
-            octets
+            bytes.extend_from_slice(b"\n##\n");
+            bytes
         }
     }
 }
 
-/// Marque de fin de message en base 1.0 (RFC 6242 §4.3).
-const MARQUE_FIN_10: &[u8] = b"]]>]]>";
+/// End-of-message marker in base 1.0 (RFC 6242 §4.3).
+const MARK_END_10: &[u8] = b"]]>]]>";
 
-/// Plus grande taille de bloc permise en base 1.1 (RFC 6242 §4.2).
-const BLOC_MAX: u64 = 4_294_967_295;
+/// Largest chunk size allowed in base 1.1 (RFC 6242 §4.2).
+const BLOCK_MAX: u64 = 4_294_967_295;
 
-/// Découpe un flux d'octets en messages NETCONF complets.
+/// Splits a byte stream into complete NETCONF messages.
 #[derive(Debug)]
-pub struct DecodeurTrames {
+pub struct FrameDecoder {
     version: VersionBase,
-    taille_max: usize,
-    /// Octets reçus et pas encore consommés.
-    tampon: Vec<u8>,
-    /// Base 1.0 : longueur du tampon déjà examinée sans trouver la marque de fin.
-    balayage: usize,
-    /// Base 1.1 : contenu des blocs déjà lus du message en cours.
+    max_size: usize,
+    /// Bytes received and not yet consumed.
+    buffer: Vec<u8>,
+    /// Base 1.0: length of the buffer already examined without finding the end marker.
+    sweep: usize,
+    /// Base 1.1: content of the chunks already read of the current message.
     message: Vec<u8>,
-    /// Base 1.1 : octets (en-têtes compris) des blocs déjà lus du message en cours.
-    brut: Vec<u8>,
+    /// Base 1.1: bytes (headers included) of the chunks already read of the current message.
+    raw: Vec<u8>,
 }
 
-impl DecodeurTrames {
-    /// Crée un décodeur pour une version et une taille maximale de message.
+impl FrameDecoder {
+    /// Creates a decoder for a version and a maximum message size.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{DecodeurTrames, VersionBase};
-    /// let _d = DecodeurTrames::nouveau(VersionBase::V1_0, 64 * 1024 * 1024);
+    /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
+    /// let _x = FrameDecoder::new(VersionBase::V1_0, 64 * 1024 * 1024);
     /// ```
-    pub fn nouveau(version: VersionBase, taille_max: usize) -> DecodeurTrames {
-        DecodeurTrames {
+    pub fn new(version: VersionBase, max_size: usize) -> FrameDecoder {
+        FrameDecoder {
             version,
-            taille_max,
-            tampon: Vec::new(),
-            balayage: 0,
+            max_size,
+            buffer: Vec::new(),
+            sweep: 0,
             message: Vec::new(),
-            brut: Vec::new(),
+            raw: Vec::new(),
         }
     }
 
-    /// Change de version de trames (après l'échange des `<hello>`, RFC 6242 §4.1).
+    /// Changes the frame version (after the exchange of `<hello>`, RFC 6242 §4.1).
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{DecodeurTrames, VersionBase};
-    /// let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 1024);
-    /// d.passer_en(VersionBase::V1_1);
+    /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
+    /// let mut d = FrameDecoder::new(VersionBase::V1_0, 1024);
+    /// d.switch_to(VersionBase::V1_1);
     /// ```
-    pub fn passer_en(&mut self, version: VersionBase) {
+    pub fn switch_to(&mut self, version: VersionBase) {
         self.version = version;
-        self.balayage = 0;
+        self.sweep = 0;
     }
 
-    /// Ajoute des octets reçus et renvoie les messages devenus complets (le reste est gardé).
+    /// Adds received bytes and returns the messages that became complete (the rest is kept).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurTrame`] si l'en-tête ou la taille d'un bloc est invalide, si un message
-    /// dépasse la taille maximale ou si le texte n'est pas de l'UTF-8.
+    /// [`FrameError`] if the header or the size of a chunk is invalid, if a message exceeds the maximum size, or if
+    /// the text is not UTF-8.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{DecodeurTrames, VersionBase};
-    /// let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 1024);
-    /// let messages = d.pousser(b"<hello/>]]>]]>");
+    /// use nos_testkit::sim_netconf::{FrameDecoder, VersionBase};
+    /// let mut d = FrameDecoder::new(VersionBase::V1_0, 1024);
+    /// let messages = d.push(b"<hello/>]]>]]>");
     /// assert_eq!(messages.map(|m| m.len()).ok(), Some(1));
     /// ```
-    pub fn pousser(&mut self, octets: &[u8]) -> Result<Vec<String>, ErreurTrame> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, FrameError> {
         Ok(self
-            .pousser_brut(octets, usize::MAX)?
+            .push_raw(bytes, usize::MAX)?
             .into_iter()
             .map(|(message, _)| message)
             .collect())
     }
 
-    /// Comme [`DecodeurTrames::pousser`], mais rend aussi les octets exacts de chaque message
-    /// (trames comprises) et s'arrête après `limite` messages ; le reste attend dans le
-    /// tampon (utile pour changer de version après le `<hello>`).
-    pub(crate) fn pousser_brut(
+    /// Like [`FrameDecoder::push`], but also returns the exact bytes of each message
+    /// (framing included) and stops after `limit` messages; the rest waits
+    /// in the buffer (useful to change version after the `<hello>`).
+    pub(crate) fn push_raw(
         &mut self,
-        octets: &[u8],
-        limite: usize,
-    ) -> Result<Vec<(String, Vec<u8>)>, ErreurTrame> {
-        self.tampon.extend_from_slice(octets);
-        let mut sortie = Vec::new();
-        while sortie.len() < limite {
-            let suivant = match self.version {
-                VersionBase::V1_0 => self.extraire_10()?,
-                VersionBase::V1_1 => self.extraire_11()?,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(String, Vec<u8>)>, FrameError> {
+        self.buffer.extend_from_slice(bytes);
+        let mut output = Vec::new();
+        while output.len() < limit {
+            let next = match self.version {
+                VersionBase::V1_0 => self.extract_10()?,
+                VersionBase::V1_1 => self.extract_11()?,
             };
-            match suivant {
-                Some(message) => sortie.push(message),
+            match next {
+                Some(message) => output.push(message),
                 None => break,
             }
         }
-        Ok(sortie)
+        Ok(output)
     }
 
-    fn trop_grand(&self) -> ErreurTrame {
-        ErreurTrame::MessageTropGrand {
-            limite: self.taille_max,
+    fn too_big(&self) -> FrameError {
+        FrameError::MessageTooBig {
+            limit: self.max_size,
         }
     }
 
-    /// Base 1.0 : un message se termine par `]]>]]>`.
-    fn extraire_10(&mut self) -> Result<Option<(String, Vec<u8>)>, ErreurTrame> {
-        let marque = MARQUE_FIN_10.len();
-        let depart = self.balayage.saturating_sub(marque - 1);
-        let trouve = self
-            .tampon
-            .get(depart..)
-            .and_then(|reste| reste.windows(marque).position(|w| w == MARQUE_FIN_10))
-            .map(|p| p + depart);
-        let Some(position) = trouve else {
-            if self.tampon.len() > self.taille_max.saturating_add(marque) {
-                return Err(self.trop_grand());
+    /// Base 1.0: a message ends with `]]>]]>`.
+    fn extract_10(&mut self) -> Result<Option<(String, Vec<u8>)>, FrameError> {
+        let brand = MARK_END_10.len();
+        let departure = self.sweep.saturating_sub(brand - 1);
+        let found = self
+            .buffer
+            .get(departure..)
+            .and_then(|remains| remains.windows(brand).position(|w| w == MARK_END_10))
+            .map(|p| p + departure);
+        let Some(position) = found else {
+            if self.buffer.len() > self.max_size.saturating_add(brand) {
+                return Err(self.too_big());
             }
-            self.balayage = self.tampon.len();
+            self.sweep = self.buffer.len();
             return Ok(None);
         };
-        self.balayage = 0;
-        let brut: Vec<u8> = self.tampon.drain(..position + marque).collect();
-        if position > self.taille_max {
-            return Err(self.trop_grand());
+        self.sweep = 0;
+        let raw: Vec<u8> = self.buffer.drain(..position + brand).collect();
+        if position > self.max_size {
+            return Err(self.too_big());
         }
-        let charge = brut.get(..position).unwrap_or_default().to_vec();
-        let texte = String::from_utf8(charge).map_err(|_| ErreurTrame::Utf8Invalide)?;
-        Ok(Some((texte, brut)))
+        let load = raw.get(..position).unwrap_or_default().to_vec();
+        let text = String::from_utf8(load).map_err(|_| FrameError::Utf8Invalid)?;
+        Ok(Some((text, raw)))
     }
 
-    /// Base 1.1 : blocs `\n#<taille>\n<données>` puis `\n##\n` (RFC 6242 §4.2).
-    fn extraire_11(&mut self) -> Result<Option<(String, Vec<u8>)>, ErreurTrame> {
+    /// Base 1.1: chunks `\n#<size>\n<données>`, then `\n##\n` (RFC 6242 §4.2).
+    fn extract_11(&mut self) -> Result<Option<(String, Vec<u8>)>, FrameError> {
         loop {
-            let Some(etape) = self.lire_entete_11()? else {
+            let Some(step) = self.read_header_11()? else {
                 return Ok(None);
             };
-            match etape {
-                EtapeBloc::Fin => {
-                    self.brut.extend(self.tampon.drain(..4));
+            match step {
+                BlockStep::End => {
+                    self.raw.extend(self.buffer.drain(..4));
                     let message = std::mem::take(&mut self.message);
-                    let brut = std::mem::take(&mut self.brut);
-                    let texte =
-                        String::from_utf8(message).map_err(|_| ErreurTrame::Utf8Invalide)?;
-                    return Ok(Some((texte, brut)));
+                    let raw = std::mem::take(&mut self.raw);
+                    let text = String::from_utf8(message).map_err(|_| FrameError::Utf8Invalid)?;
+                    return Ok(Some((text, raw)));
                 }
-                EtapeBloc::Bloc { debut, taille } => {
-                    let bloc: Vec<u8> = self.tampon.drain(..debut + taille).collect();
+                BlockStep::Block { start, size } => {
+                    let block: Vec<u8> = self.buffer.drain(..start + size).collect();
                     self.message
-                        .extend_from_slice(bloc.get(debut..).unwrap_or_default());
-                    self.brut.extend_from_slice(&bloc);
+                        .extend_from_slice(block.get(start..).unwrap_or_default());
+                    self.raw.extend_from_slice(&block);
                 }
             }
         }
     }
 
-    /// Examine le début du tampon : `None` s'il est incomplet, une erreur s'il est invalide.
-    /// Le bloc n'est pas consommé ici.
-    fn lire_entete_11(&self) -> Result<Option<EtapeBloc>, ErreurTrame> {
-        let tampon = &self.tampon;
-        match tampon.first() {
+    /// Examines the start of the buffer: `None` if incomplete,
+    /// an error if invalid. The chunk is not consumed here.
+    fn read_header_11(&self) -> Result<Option<BlockStep>, FrameError> {
+        let buffer = &self.buffer;
+        match buffer.first() {
             None => return Ok(None),
             Some(b'\n') => {}
-            Some(_) => return Err(ErreurTrame::EnTeteInvalide),
+            Some(_) => return Err(FrameError::InvalidHeader),
         }
-        match tampon.get(1) {
+        match buffer.get(1) {
             None => return Ok(None),
             Some(b'#') => {}
-            Some(_) => return Err(ErreurTrame::EnTeteInvalide),
+            Some(_) => return Err(FrameError::InvalidHeader),
         }
-        match tampon.get(2) {
+        match buffer.get(2) {
             None => return Ok(None),
             Some(b'#') => {
-                return match tampon.get(3) {
+                return match buffer.get(3) {
                     None => Ok(None),
-                    Some(b'\n') => Ok(Some(EtapeBloc::Fin)),
-                    Some(_) => Err(ErreurTrame::EnTeteInvalide),
+                    Some(b'\n') => Ok(Some(BlockStep::End)),
+                    Some(_) => Err(FrameError::InvalidHeader),
                 };
             }
             Some(_) => {}
         }
-        let apres = tampon.get(2..).unwrap_or_default();
-        let chiffres = match apres.iter().position(|b| *b == b'\n') {
-            Some(fin) => apres.get(..fin).unwrap_or_default(),
+        let after = buffer.get(2..).unwrap_or_default();
+        let digits = match after.iter().position(|b| *b == b'\n') {
+            Some(end) => after.get(..end).unwrap_or_default(),
             None => {
-                // En-tête incomplet : refuser tout de suite ce qui ne peut plus devenir valide.
-                if apres.len() > 10 || !apres.iter().all(u8::is_ascii_digit) {
-                    return Err(ErreurTrame::TailleBlocInvalide);
+                // Incomplete header: reject immediately what can no longer become valid.
+                if after.len() > 10 || !after.iter().all(u8::is_ascii_digit) {
+                    return Err(FrameError::InvalidBlockSize);
                 }
                 return Ok(None);
             }
         };
-        if chiffres.is_empty() || !chiffres.iter().all(u8::is_ascii_digit) {
-            return Err(ErreurTrame::TailleBlocInvalide);
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return Err(FrameError::InvalidBlockSize);
         }
-        let taille: u64 = std::str::from_utf8(chiffres)
+        let size: u64 = std::str::from_utf8(digits)
             .ok()
             .and_then(|t| t.parse().ok())
-            .ok_or(ErreurTrame::TailleBlocInvalide)?;
-        if taille == 0 || taille > BLOC_MAX {
-            return Err(ErreurTrame::TailleBlocInvalide);
+            .ok_or(FrameError::InvalidBlockSize)?;
+        if size == 0 || size > BLOCK_MAX {
+            return Err(FrameError::InvalidBlockSize);
         }
-        let taille = usize::try_from(taille).map_err(|_| ErreurTrame::TailleBlocInvalide)?;
-        if self.message.len().saturating_add(taille) > self.taille_max {
-            return Err(self.trop_grand());
+        let size = usize::try_from(size).map_err(|_| FrameError::InvalidBlockSize)?;
+        if self.message.len().saturating_add(size) > self.max_size {
+            return Err(self.too_big());
         }
-        let debut = 3 + chiffres.len();
-        if tampon.len() < debut + taille {
+        let start = 3 + digits.len();
+        if buffer.len() < start + size {
             return Ok(None);
         }
-        Ok(Some(EtapeBloc::Bloc { debut, taille }))
+        Ok(Some(BlockStep::Block { start, size }))
     }
 }
 
-/// Ce que le début du tampon contient en base 1.1.
-enum EtapeBloc {
-    /// `\n##\n` : fin du message.
-    Fin,
-    /// Un bloc complet : longueur de l'en-tête et du contenu.
-    Bloc { debut: usize, taille: usize },
+/// What the start of the buffer contains in base 1.1.
+enum BlockStep {
+    /// `\n##\n`: end of message.
+    End,
+    /// A complete chunk: length of the header and of the content.
+    Block { start: usize, size: usize },
 }
 
-/// Erreur de décodage des trames (RFC 6242 §4).
+/// Frame decoding error (RFC 6242 §4).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurTrame {
-    /// L'en-tête d'un bloc (`\n#`) est invalide.
+pub enum FrameError {
+    /// The header of a chunk (`\n#`) is invalid.
     #[error("en-tête de bloc invalide")]
-    EnTeteInvalide,
-    /// La taille d'un bloc est invalide (zéro, non numérique, hors limites).
+    InvalidHeader,
+    /// The size of a chunk is invalid (zero, non-numeric, out of bounds).
     #[error("taille de bloc invalide")]
-    TailleBlocInvalide,
-    /// Le message dépasse la taille maximale.
-    #[error("message trop grand (limite : {limite} octets)")]
-    MessageTropGrand {
-        /// La limite configurée, en octets.
-        limite: usize,
+    InvalidBlockSize,
+    /// The message exceeds the maximum size.
+    #[error("message trop grand (limite : {limit} octets)")]
+    MessageTooBig {
+        /// The configured limit, in bytes.
+        limit: usize,
     },
-    /// Le message n'est pas de l'UTF-8 valide.
+    /// The message is not valid UTF-8.
     #[error("message non UTF-8")]
-    Utf8Invalide,
+    Utf8Invalid,
 }
 
-/// Identifiants acceptés par le simulateur.
+/// Credentials accepted by the simulator.
 ///
-/// `Debug` masque les secrets (`"***"`).
+/// `Debug` masks secrets (`"***"`).
 #[derive(Clone, PartialEq, Eq)]
-pub enum Authentification {
-    /// Authentification par mot de passe.
-    MotDePasse {
-        /// Nom d'utilisateur.
-        utilisateur: String,
-        /// Mot de passe (jamais affiché).
-        mot_de_passe: String,
+pub enum Authentication {
+    /// Password authentication.
+    Password {
+        /// User name.
+        user: String,
+        /// Password (never displayed).
+        password: String,
     },
-    /// Authentification par clé publique.
-    ClesPubliques {
-        /// Nom d'utilisateur.
-        utilisateur: String,
-        /// Clés autorisées, au format `authorized_keys` d'OpenSSH.
-        cles_openssh: Vec<String>,
+    /// Public key authentication.
+    PublicKeys {
+        /// User name.
+        user: String,
+        /// Authorized keys, in `authorized_keys` OpenSSH format.
+        openssh_keys: Vec<String>,
     },
 }
 
-impl fmt::Debug for Authentification {
+impl fmt::Debug for Authentication {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Authentification::MotDePasse { utilisateur, .. } => f
+            Authentication::Password { user, .. } => f
                 .debug_struct("MotDePasse")
-                .field("utilisateur", utilisateur)
+                .field("utilisateur", user)
                 .field("mot_de_passe", &"***")
                 .finish(),
-            Authentification::ClesPubliques {
-                utilisateur,
-                cles_openssh,
-            } => f
+            Authentication::PublicKeys { user, openssh_keys } => f
                 .debug_struct("ClesPubliques")
-                .field("utilisateur", utilisateur)
+                .field("utilisateur", user)
                 .field(
                     "cles_openssh",
-                    &format_args!("*** ({})", cles_openssh.len()),
+                    &format_args!("*** ({})", openssh_keys.len()),
                 )
                 .finish(),
         }
     }
 }
 
-/// Module YANG servi par `<get-schema>` (RFC 6022 §3.1) et listé dans la YANG library.
+/// YANG module served by `<get-schema>` (RFC 6022 §3.1) and listed in the YANG library.
 ///
-/// Dans les listes calculées (`/netconf-state/schemas`, `/yang-library`, `/modules-state`),
-/// chaque module a `conformance-type` = `implement` ; ses `feature` et ses `deviation`
-/// sont **vides**. Le format de schéma servi est `yang` seulement.
+/// In the computed lists (`/netconf-state/schemas`, `/yang-library`, `/modules-state`), each module
+/// has `conformance-type` = `implement`; its `feature` and its `deviation` are **empty**.
+/// The schema format served is `yang` only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleYang {
-    /// Nom du module.
-    pub nom: String,
-    /// Révision (`AAAA-MM-JJ`).
+    /// Module name.
+    pub name: String,
+    /// Revision (`AAAA-MM-JJ`).
     pub revision: String,
-    /// Espace de noms (URI).
-    pub espace_noms: String,
-    /// Texte YANG du module.
-    pub texte: String,
+    /// Namespace (URI).
+    pub namespace_names: String,
+    /// YANG text of the module.
+    pub text: String,
 }
 
-/// Clé d'hôte SSH partageable entre plusieurs simulateurs (une flotte n'en génère qu'une).
+/// SSH host key that can be shared between several simulators (a fleet generates only one).
 ///
-/// `Debug` n'affiche que l'empreinte, jamais la clé privée.
-pub struct CleHotePartagee {
-    cle: PrivateKey,
+/// `Debug` displays only the fingerprint, never the private key.
+pub struct SharedHostKey {
+    key: PrivateKey,
 }
 
-impl fmt::Debug for CleHotePartagee {
+impl fmt::Debug for SharedHostKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CleHotePartagee")
-            .field("empreinte", &self.empreinte())
+            .field("empreinte", &self.fingerprint())
             .finish()
     }
 }
 
-impl CleHotePartagee {
-    /// Génère une nouvelle clé d'hôte (Ed25519).
+impl SharedHostKey {
+    /// Generates a new host key (Ed25519).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurSimulateur::CleHote`] si la génération échoue.
+    /// [`SimulatorError::HostKey`] if generation fails.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::CleHotePartagee;
-    /// assert!(CleHotePartagee::generer().is_ok());
+    /// use nos_testkit::sim_netconf::SharedHostKey;
+    /// assert!(SharedHostKey::generate().is_ok());
     /// ```
-    pub fn generer() -> Result<CleHotePartagee, ErreurSimulateur> {
-        let paire = Ed25519Keypair::from_seed(&graine_aleatoire());
-        let cle = PrivateKey::new(KeypairData::Ed25519(paire), "nos-sim").map_err(|e| {
-            ErreurSimulateur::CleHote {
-                chemin: None,
-                raison: e.to_string(),
+    pub fn generate() -> Result<SharedHostKey, SimulatorError> {
+        let pair = Ed25519Keypair::from_seed(&random_seed());
+        let key = PrivateKey::new(KeypairData::Ed25519(pair), "nos-sim").map_err(|e| {
+            SimulatorError::HostKey {
+                path: None,
+                reason: e.to_string(),
             }
         })?;
-        Ok(CleHotePartagee { cle })
+        Ok(SharedHostKey { key })
     }
 
-    /// Lit une clé d'hôte au format OpenSSH.
+    /// Reads a host key in OpenSSH format.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurSimulateur::CleHote`] si le fichier est illisible ou invalide.
+    /// [`SimulatorError::HostKey`] if the file is unreadable or invalid.
     ///
     /// ```no_run
     /// use std::path::Path;
-    /// use nos_testkit::sim_netconf::CleHotePartagee;
-    /// assert!(CleHotePartagee::charger(Path::new("cle_hote")).is_ok());
+    /// use nos_testkit::sim_netconf::SharedHostKey;
+    /// assert!(SharedHostKey::do_load(Path::new("cle_hote")).is_ok());
     /// ```
-    pub fn charger(chemin: &Path) -> Result<CleHotePartagee, ErreurSimulateur> {
-        let erreur = |raison: String| ErreurSimulateur::CleHote {
-            chemin: Some(chemin.to_path_buf()),
-            raison,
+    pub fn do_load(path: &Path) -> Result<SharedHostKey, SimulatorError> {
+        let error = |reason: String| SimulatorError::HostKey {
+            path: Some(path.to_path_buf()),
+            reason,
         };
-        let texte = std::fs::read_to_string(chemin).map_err(|e| erreur(e.to_string()))?;
-        let cle = PrivateKey::from_openssh(texte.as_bytes()).map_err(|e| erreur(e.to_string()))?;
-        if cle.is_encrypted() {
-            return Err(erreur("clé chiffrée non prise en charge".to_string()));
+        let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+        let key = PrivateKey::from_openssh(text.as_bytes()).map_err(|e| error(e.to_string()))?;
+        if key.is_encrypted() {
+            return Err(error("clé chiffrée non prise en charge".to_string()));
         }
-        Ok(CleHotePartagee { cle })
+        Ok(SharedHostKey { key })
     }
 
-    /// Empreinte de la clé, au format OpenSSH : `SHA256:<base64 sans =>`.
+    /// Fingerprint of the key, in OpenSSH format: `SHA256:<base64 without =>`.
     ///
     /// ```no_run
-    /// # fn f(cle: &nos_testkit::sim_netconf::CleHotePartagee) {
-    /// assert!(cle.empreinte().starts_with("SHA256:"));
+    /// # fn f(key: &nos_testkit::sim_netconf::SharedHostKey) {
+    /// assert!(key.fingerprint().starts_with("SHA256:"));
     /// # }
     /// ```
-    pub fn empreinte(&self) -> String {
-        self.cle.fingerprint(HashAlg::Sha256).to_string()
+    pub fn fingerprint(&self) -> String {
+        self.key.fingerprint(HashAlg::Sha256).to_string()
     }
 }
 
-/// 32 octets imprévisibles pour la clé d'hôte générée : l'état aléatoire de la bibliothèque
-/// standard (initialisé par le système), mélangé à l'heure, au processus et à un compteur.
-/// Suffisant pour la clé d'un simulateur de test ; pas pour un secret de production.
-fn graine_aleatoire() -> [u8; 32] {
+/// 32 unpredictable bytes for the generated host key: the random state of the standard library (seeded
+/// by the system), mixed with the time, the process and a counter. Sufficient for the key of a test
+/// simulator; not for a production secret.
+fn random_seed() -> [u8; 32] {
     use std::hash::{BuildHasher, Hasher};
-    let etat = std::collections::hash_map::RandomState::new();
-    let heure = std::time::SystemTime::now()
+    let state = std::collections::hash_map::RandomState::new();
+    let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let mut graine = [0_u8; 32];
-    for (i, morceau) in graine.chunks_mut(8).enumerate() {
-        let mut hachage = etat.build_hasher();
-        hachage.write_usize(i);
-        hachage.write_u128(heure);
-        hachage.write_u32(std::process::id());
-        morceau.copy_from_slice(&hachage.finish().to_le_bytes());
+    let mut seed = [0_u8; 32];
+    for (i, chunk) in seed.chunks_mut(8).enumerate() {
+        let mut hash = state.build_hasher();
+        hash.write_usize(i);
+        hash.write_u128(time);
+        hash.write_u32(std::process::id());
+        chunk.copy_from_slice(&hash.finish().to_le_bytes());
     }
-    graine
+    seed
 }
 
-/// Origine de la clé d'hôte d'un simulateur.
+/// Origin of a simulator's host key.
 #[derive(Debug, Clone)]
-pub enum CleHote {
-    /// Clé lue dans un fichier au format OpenSSH.
-    Fichier(PathBuf),
-    /// Clé générée au démarrage, propre à ce simulateur.
-    Generee,
-    /// Clé déjà chargée, partagée (une flotte n'en génère qu'une pour tous ses équipements).
-    Partagee(Arc<CleHotePartagee>),
+pub enum HostKey {
+    /// Key read from a file in OpenSSH format.
+    File(PathBuf),
+    /// Key generated at start-up, specific to this simulator.
+    Generated,
+    /// Key already loaded and shared (a fleet generates only one for all its devices).
+    Shared(Arc<SharedHostKey>),
 }
 
-/// Version du commit confirmé annoncée et gérée par le simulateur (J2, WP203).
+/// Confirmed-commit version announced and handled by the simulator (J2, WP203).
 ///
-/// | Valeur | Capacité annoncée | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
+/// | Value | Announced capability | `<confirmed/>`, `<confirm-timeout>` | `<persist>`, `<persist-id>`, `<cancel-commit>` |
 /// |---|---|---|---|
-/// | `Aucune` | aucune (J0) | refusés (`operation-not-supported`) | refusés |
-/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | acceptés (confirmation sur la **même** session, retour à la fin de session) | **refusés** (`operation-not-supported`) |
-/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | acceptés | acceptés |
+/// | `NoneEntry` | none (J0) | refused (`operation-not-supported`) | refused |
+/// | `V1_0` | `urn:ietf:params:netconf:capability:confirmed-commit:1.0` | accepted (confirmation on the **same** session, rollback at session end) | **refused** (`operation-not-supported`) |
+/// | `V1_1` | `urn:ietf:params:netconf:capability:confirmed-commit:1.1` | accepted | accepted |
 ///
-/// Sert à tester le repli `1.0` de M4 (`ModeProtection::CandidateConfirme { avec_persist: false }`).
+/// Used to test the `1.0` fallback of M4 (`ModeProtection::ConfirmedCandidate { with_persist: false }`).
 ///
 /// ```
-/// use nos_testkit::sim_netconf::VersionCommitConfirme;
+/// use nos_testkit::sim_netconf::ConfirmedCommitVersion;
 ///
-/// assert_ne!(VersionCommitConfirme::V1_0, VersionCommitConfirme::V1_1);
+/// assert_ne!(ConfirmedCommitVersion::V1_0, ConfirmedCommitVersion::V1_1);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum VersionCommitConfirme {
-    /// Pas de commit confirmé (comportement de J0, défaut de `ConfigSimulateur::nouvelle`).
+pub enum ConfirmedCommitVersion {
+    /// No confirmed commit (J0 behaviour, default of `ConfigSimulator::new_value`).
     #[default]
-    Aucune,
-    /// `:confirmed-commit:1.0` seul.
+    NoneEntry,
+    /// `:confirmed-commit:1.0` only.
     V1_0,
-    /// `:confirmed-commit:1.1` (défaut de `ConfigSimulateur::nouvelle_j2`).
+    /// `:confirmed-commit:1.1` (default of `ConfigSimulator::new_j2`).
     V1_1,
 }
 
-/// Configuration d'un simulateur NETCONF.
+/// Configuration of a NETCONF simulator.
 ///
-/// Pas de `PartialEq` : la clé d'hôte partagée est opaque.
+/// No `PartialEq`: the shared host key is opaque.
 #[derive(Debug, Clone)]
-pub struct ConfigSimulateur {
-    /// Nom du simulateur (utilisé dans les journaux et les flottes).
-    pub nom: String,
-    /// Adresse d'écoute (port 0 : choisi par le système).
-    pub ecoute: SocketAddr,
-    /// Identifiants acceptés.
-    pub authentification: Authentification,
-    /// Origine de la clé d'hôte.
-    pub cle_hote: CleHote,
-    /// Versions de base annoncées dans le `<hello>`.
+pub struct ConfigSimulator {
+    /// Name of the simulator (used in logs and fleets).
+    pub name: String,
+    /// Listen address (port 0: chosen by the system).
+    pub listen: SocketAddr,
+    /// Accepted credentials.
+    pub authentication: Authentication,
+    /// Origin of the host key.
+    pub host_key: HostKey,
+    /// Base versions announced in the `<hello>`.
     pub versions_base: Vec<VersionBase>,
-    /// Annonce et gère `:candidate`.
-    pub avec_candidate: bool,
-    /// Annonce `:writable-running` (`running` modifiable).
+    /// Announces and handles `:candidate`.
+    pub with_candidate: bool,
+    /// Announces `:writable-running` (`running` can be changed).
     pub running_modifiable: bool,
-    /// Capacités annoncées en plus des capacités de base.
-    pub capacites_supplementaires: Vec<String>,
-    /// Schéma léger du magasin.
-    pub schema: SchemaLeger,
-    /// Configuration initiale : élément `<data>`, partagée par `Arc` (copiée à la première
-    /// modification d'un datastore seulement).
-    pub config_initiale: Option<Arc<NoeudXml>>,
-    /// Réglages de latence, de pannes et de particularités.
-    pub comportements: Comportements,
-    /// Garde un journal des messages.
-    pub journaliser: bool,
-    /// Délai maximal pour recevoir le `<hello>` du client.
-    pub delai_hello: Duration,
-    /// Taille maximale d'un message, en octets.
-    pub taille_max_message: usize,
-    /// Modules YANG servis par `<get-schema>` et la YANG library.
+    /// Capabilities announced in addition to the base capabilities.
+    pub capabilities_additional: Vec<String>,
+    /// Light schema of the store.
+    pub schema: LightSchema,
+    /// Initial configuration: element `<data>`, shared by `Arc` (copied
+    /// only at the first modification of a datastore).
+    pub config_initial: Option<Arc<NodeXml>>,
+    /// Settings for latency, failures and quirks.
+    pub behaviors: Behaviors,
+    /// Keeps a log of messages.
+    pub write_log: bool,
+    /// Maximum delay to receive the client's `<hello>`.
+    pub hello_timeout: Duration,
+    /// Maximum size of a message, in bytes.
+    pub max_message_size: usize,
+    /// YANG modules served by `<get-schema>` and the YANG library.
     pub modules: Vec<ModuleYang>,
-    /// **J2 (WP203)** : annonce et gère `:confirmed-commit:1.1` (`<confirmed/>`, `<confirm-timeout>`,
-    /// `<persist>`, `<persist-id>`, `<cancel-commit>`). Défaut `false` (J0/J1 inchangés) ;
-    /// `ConfigSimulateur::nouvelle_j2` le met à `true`.
-    pub avec_confirmed_commit: bool,
-    /// **J2 (WP203)** : version du commit confirmé (`avec_commit_confirme`). Reste cohérente avec
-    /// `avec_confirmed_commit` : `Aucune` ⇔ `false`. Défaut `Aucune` ; `nouvelle_j2` : `V1_1`.
-    pub version_commit_confirme: VersionCommitConfirme,
-    /// **J2 (WP203)** : annonce et gère `:validate:1.1`. Défaut `false`.
-    pub avec_validate: bool,
-    /// **J2 (WP203)** : horloge **manuelle** : les minuteurs de commit confirmé ne bougent que par
-    /// `PoigneeSimulateur::avancer`. Défaut `false` (temps réel).
-    pub horloge_manuelle: bool,
-    /// **J2 (WP203)** : le minuteur d'un commit confirmé ne revient jamais (équipement qui ne se
-    /// remet pas en arrière seul). Défaut `false`.
-    pub ignorer_minuteur: bool,
+    /// **J2 (WP203)**: announces and handles `:confirmed-commit:1.1`
+    /// (`<confirmed/>`, `<confirm-timeout>`, `<persist>`, `<persist-id>`, `<cancel-commit>`). Default `false`
+    /// (J0/J1 unchanged); `ConfigSimulator::new_j2` sets it to `true`.
+    pub with_confirmed_commit: bool,
+    /// **J2 (WP203)**: confirmed-commit version (`with_confirmed_commit`). Remains consistent with `with_confirmed_commit`: `NoneEntry` ⇔ `false`. Default `NoneEntry`;
+    /// `new_j2`: `V1_1`.
+    pub confirmed_commit_version: ConfirmedCommitVersion,
+    /// **J2 (WP203)**: announces and handles `:validate:1.1`. Default `false`.
+    pub with_validate: bool,
+    /// **J2 (WP203)**: **manual** clock: the confirmed-commit
+    /// timers only move through `SimulatorHandle::advance`. Default `false` (real time).
+    pub manual_clock: bool,
+    /// **J2 (WP203)**: the timer of a confirmed commit never comes back
+    /// (a device that does not roll back on its own). Default `false`.
+    pub ignore_timer: bool,
 }
 
-impl ConfigSimulateur {
-    /// Crée une configuration avec les valeurs par défaut.
+impl ConfigSimulator {
+    /// Creates a configuration with the default values.
     ///
-    /// Valeurs : écoute `127.0.0.1:0`, clé d'hôte `Generee`, les deux versions de base,
-    /// `candidate` et `running` modifiables, journal actif, `delai_hello` de 30 s, 64 Mio,
-    /// aucun module, aucune capacité supplémentaire, comportements neutres.
+    /// Values: listen `127.0.0.1:0`, host key `Generated`, both base versions,
+    /// `candidate` and `running` modifiable, active log, `hello_timeout` timeout of 30 s, 64 MiB,
+    /// no module, no extra capability, neutral behaviours.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur};
-    /// let utilisateur = std::env::var("NOS_SIM_UTILISATEUR").unwrap_or_default();
-    /// let mot_de_passe = std::env::var("NOS_SIM_MOT_DE_PASSE").unwrap_or_default();
-    /// let config = ConfigSimulateur::nouvelle(
+    /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator};
+    /// let user = std::env::var("NOS_SIM_UTILISATEUR").unwrap_or_default();
+    /// let password = std::env::var("NOS_SIM_MOT_DE_PASSE").unwrap_or_default();
+    /// let config = ConfigSimulator::new_value(
     ///     "sim-00001",
-    ///     Authentification::MotDePasse { utilisateur, mot_de_passe },
+    ///     Authentication::Password { user, password },
     /// );
-    /// assert!(config.journaliser);
+    /// assert!(config.write_log);
     /// ```
-    pub fn nouvelle(nom: &str, authentification: Authentification) -> ConfigSimulateur {
-        ConfigSimulateur {
-            nom: nom.to_string(),
-            ecoute: SocketAddr::from(([127, 0, 0, 1], 0)),
-            authentification,
-            cle_hote: CleHote::Generee,
+    pub fn new_value(name: &str, authentication: Authentication) -> ConfigSimulator {
+        ConfigSimulator {
+            name: name.to_string(),
+            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            authentication,
+            host_key: HostKey::Generated,
             versions_base: vec![VersionBase::V1_0, VersionBase::V1_1],
-            avec_candidate: true,
+            with_candidate: true,
             running_modifiable: true,
-            capacites_supplementaires: Vec::new(),
-            schema: SchemaLeger::vide(),
-            config_initiale: None,
-            comportements: Comportements::default(),
-            journaliser: true,
-            delai_hello: Duration::from_secs(30),
-            taille_max_message: 64 * 1024 * 1024,
+            capabilities_additional: Vec::new(),
+            schema: LightSchema::empty(),
+            config_initial: None,
+            behaviors: Behaviors::default(),
+            write_log: true,
+            hello_timeout: Duration::from_secs(30),
+            max_message_size: 64 * 1024 * 1024,
             modules: Vec::new(),
-            avec_confirmed_commit: false,
-            version_commit_confirme: VersionCommitConfirme::Aucune,
-            avec_validate: false,
-            horloge_manuelle: false,
-            ignorer_minuteur: false,
+            with_confirmed_commit: false,
+            confirmed_commit_version: ConfirmedCommitVersion::NoneEntry,
+            with_validate: false,
+            manual_clock: false,
+            ignore_timer: false,
         }
     }
 
-    /// Configuration **J2** : comme [`ConfigSimulateur::nouvelle`] avec `:confirmed-commit:1.1` et
-    /// `:validate:1.1` annoncés et gérés (`candidate_annoncee` de WP223T). Le `<hello>` contient alors
-    /// `urn:ietf:params:netconf:capability:confirmed-commit:1.1` et
-    /// `urn:ietf:params:netconf:capability:validate:1.1`.
+    /// Configuration **J2**: like [`ConfigSimulator::new_value`]
+    /// with `:confirmed-commit:1.1` and `:validate:1.1` announced and
+    /// managed (`candidate_announced` of WP223T). The
+    /// `<hello>` then contains `urn:ietf:params:netconf:capability:confirmed-commit:1.1` and `urn:ietf:params:netconf:capability:validate:1.1`.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur};
-    /// let c = ConfigSimulateur::nouvelle_j2(
+    /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator};
+    /// let c = ConfigSimulator::new_j2(
     ///     "sim-00001",
-    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    ///     Authentication::PublicKeys { user: "u".into(), openssh_keys: vec![] },
     /// );
-    /// assert!(c.avec_confirmed_commit && c.avec_validate);
+    /// assert!(c.with_confirmed_commit && c.with_validate);
     /// ```
-    pub fn nouvelle_j2(nom: &str, authentification: Authentification) -> ConfigSimulateur {
-        let mut config = ConfigSimulateur::nouvelle(nom, authentification);
-        config.avec_confirmed_commit = true;
-        config.version_commit_confirme = VersionCommitConfirme::V1_1;
-        config.avec_validate = true;
+    pub fn new_j2(name: &str, authentication: Authentication) -> ConfigSimulator {
+        let mut config = ConfigSimulator::new_value(name, authentication);
+        config.with_confirmed_commit = true;
+        config.confirmed_commit_version = ConfirmedCommitVersion::V1_1;
+        config.with_validate = true;
         config
     }
 
-    /// **J2 (WP203)** : règle la version du commit confirmé (voir [`VersionCommitConfirme`]) ; met aussi
-    /// `avec_confirmed_commit` (`version != Aucune`). `V1_0` : le `<hello>` annonce
-    /// `:confirmed-commit:1.0` **seulement**, et `<persist>`, `<persist-id>` et `<cancel-commit>` sont
-    /// refusés. Ne change ni `nouvelle` ni `nouvelle_j2`.
+    /// **J2 (WP203)**: sets the version of the confirmed commit (see [`ConfirmedCommitVersion`]); also sets
+    /// `with_confirmed_commit` (`version != NoneEntry`). `V1_0`: the `<hello>` announces
+    /// `:confirmed-commit:1.0` **only**, and `<persist>`, `<persist-id>` and `<cancel-commit>` are
+    /// rejected. Changes neither `new_value` nor `new_j2`.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, VersionCommitConfirme};
-    /// let c = ConfigSimulateur::nouvelle_j2(
+    /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, ConfirmedCommitVersion};
+    /// let c = ConfigSimulator::new_j2(
     ///     "sim-00001",
-    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    ///     Authentication::PublicKeys { user: "u".into(), openssh_keys: vec![] },
     /// )
-    /// .avec_commit_confirme(VersionCommitConfirme::V1_0);
-    /// assert_eq!(c.version_commit_confirme, VersionCommitConfirme::V1_0);
+    /// .with_confirmed_commit(ConfirmedCommitVersion::V1_0);
+    /// assert_eq!(c.confirmed_commit_version, ConfirmedCommitVersion::V1_0);
     /// ```
-    pub fn avec_commit_confirme(mut self, version: VersionCommitConfirme) -> ConfigSimulateur {
-        self.version_commit_confirme = version;
-        self.avec_confirmed_commit = version != VersionCommitConfirme::Aucune;
+    pub fn with_confirmed_commit(mut self, version: ConfirmedCommitVersion) -> ConfigSimulator {
+        self.confirmed_commit_version = version;
+        self.with_confirmed_commit = version != ConfirmedCommitVersion::NoneEntry;
         self
     }
 }
 
-/// Erreur de lecture d'un `<hello>` du client.
+/// Read error on a `<hello>` from the client.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurHello {
-    /// Le message n'est pas un `<hello>` bien formé.
+pub enum HelloError {
+    /// The message is not a well-formed `<hello>`.
     #[error("<hello> invalide")]
-    XmlInvalide,
-    /// Aucune version de base en commun avec le serveur.
+    XmlInvalid,
+    /// No base version in common with the server.
     #[error("aucune version de base commune")]
-    SansVersionCommune,
-    /// Le client a envoyé un `<session-id>` (réservé au serveur, RFC 6241 §8.1).
+    WithoutCommonVersion,
+    /// The client sent a `<session-id>` (reserved for the server, RFC 6241 §8.1).
     #[error("<session-id> interdit dans le <hello> du client")]
     SessionIdPresent,
 }
 
-/// Réponse du processeur à un message.
+/// Processor response to a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReponseProcesseur {
-    /// Message à renvoyer (`None` : aucune réponse).
+pub struct ProcessorResponse {
+    /// Message to send back (`None`: no reply).
     pub xml: Option<String>,
-    /// Fermer la session après l'envoi (`<close-session>`).
-    pub fermer: bool,
-    /// Session à fermer de force (`<kill-session>`), s'il y en a une.
-    pub tuer_session: Option<u32>,
+    /// Close the session after sending (`<close-session>`).
+    pub close: bool,
+    /// Session to force-close (`<kill-session>`), if there is one.
+    pub kill_session: Option<u32>,
 }
 
-/// Processeur de messages NETCONF : transforme un `<rpc>` en `<rpc-reply>`, sans réseau.
+/// NETCONF message processor: turns a `<rpc>` into a `<rpc-reply>`, without network.
 ///
-/// Il sert au simulateur SSH et aux mesures de traitement (`bench`).
+/// It serves the SSH simulator and the processing measurements (`bench`).
 #[derive(Debug)]
-pub struct ProcesseurNetconf {
-    magasin: Arc<Mutex<MagasinSimule>>,
+pub struct NetconfProcessor {
+    store: Arc<Mutex<SimulatedStore>>,
     versions_base: Vec<VersionBase>,
-    capacites_supplementaires: Vec<String>,
+    capabilities_additional: Vec<String>,
     running_modifiable: bool,
     modules: Vec<ModuleYang>,
-    prefixe_reponse: Option<String>,
-    attributs_reponse: Vec<(String, String)>,
-    version_commit_confirme: VersionCommitConfirme,
-    avec_validate: bool,
-    ignorer_minuteur: bool,
-    horloge_manuelle: bool,
-    horloge: Mutex<Duration>,
-    debut: Instant,
-    /// Version de base négociée de chaque session (RFC 6242 §4.1) : elle décide de la
-    /// réponse à un message illisible (RFC 6241 annexe A, `malformed-message`).
+    prefix_response: Option<String>,
+    attributes_response: Vec<(String, String)>,
+    confirmed_commit_version: ConfirmedCommitVersion,
+    with_validate: bool,
+    ignore_timer: bool,
+    manual_clock: bool,
+    clock: Mutex<Duration>,
+    start: Instant,
+    /// Base version negotiated for each session (RFC 6242 §4.1): it decides the
+    /// response to an unreadable message (RFC 6241 annex A, `malformed-message`).
     versions_sessions: Mutex<HashMap<u32, VersionBase>>,
 }
 
-impl ProcesseurNetconf {
-    /// Crée un processeur au-dessus d'un magasin partagé et d'une configuration.
+impl NetconfProcessor {
+    /// Creates a processor on top of a shared store and a configuration.
     ///
-    /// Le processeur lit dans `config` : `versions_base`, `capacites_supplementaires`,
-    /// `running_modifiable`, `modules` et, dans `comportements.particularites`,
-    /// `prefixe_reponse` et `attributs_reponse`. Il **n'applique pas** lui-même
-    /// `Particularites::appliquer` : `Simulateur::demarrer` l'a déjà fait, et un test qui
-    /// construit le processeur seul passe une configuration déjà ajustée. `nom`, `ecoute`,
-    /// `authentification` et `cle_hote` sont ignorés.
+    /// The processor reads from `config`: `versions_base`, `capabilities_additional`,
+    /// `running_modifiable`, `modules` and, in `behaviors.quirks`,
+    /// `prefix_response` and `attributes_response`. It **does not apply** itself
+    /// `Quirks::apply`: `Simulator::start` has already done so, and a test that
+    /// builds the processor alone passes an already adjusted configuration. `name`, `listen`,
+    /// `authentication` and `host_key` are ignored.
     ///
-    /// Capacités annoncées dans `hello_serveur` :
-    /// - une capacité de base par version de `versions_base` ;
-    /// - `urn:ietf:params:netconf:capability:candidate:1.0` si le magasin possède
-    ///   `candidate` (`MagasinSimule::possede_candidate`), et `...:validate`/`confirmed-commit`
-    ///   jamais ;
-    /// - `urn:ietf:params:netconf:capability:writable-running:1.0` si `running_modifiable` ;
-    /// - la capacité `ietf-netconf-monitoring` (RFC 6022 §2) **dès que `modules` est non
-    ///   vide** ;
-    /// - puis `capacites_supplementaires`, dans l'ordre.
+    /// Capabilities announced in `hello_server`:
+    /// - one base capability per version of `versions_base`;
+    /// - `urn:ietf:params:netconf:capability:candidate:1.0` if the store has
+    ///   `candidate` (`SimulatedStore::owns_candidate`), and `...:validate`/`confirmed-commit`
+    ///   never;
+    /// - `urn:ietf:params:netconf:capability:writable-running:1.0` if `running_modifiable`;
+    /// - the `ietf-netconf-monitoring` capability (RFC 6022 §2) **as soon as `modules` is not
+    ///   empty**;
+    /// - then `capabilities_additional`, in order.
     ///
     /// ```no_run
     /// use std::sync::{Arc, Mutex};
-    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, ProcesseurNetconf};
-    /// use nos_testkit::sim_store::{MagasinSimule, SchemaLeger};
-    /// let config = ConfigSimulateur::nouvelle(
+    /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, NetconfProcessor};
+    /// use nos_testkit::sim_store::{SimulatedStore, LightSchema};
+    /// let config = ConfigSimulator::new_value(
     ///     "sim-00001",
-    ///     Authentification::ClesPubliques { utilisateur: "u".into(), cles_openssh: vec![] },
+    ///     Authentication::PublicKeys { user: "u".into(), openssh_keys: vec![] },
     /// );
-    /// let Ok(m) = MagasinSimule::nouveau(SchemaLeger::vide(), None, true) else { return };
-    /// let magasin = Arc::new(Mutex::new(m));
-    /// let _p = ProcesseurNetconf::nouveau(magasin, &config);
+    /// let Ok(m) = SimulatedStore::new(LightSchema::empty(), None, true) else { return };
+    /// let store = Arc::new(Mutex::new(m));
+    /// let _p = NetconfProcessor::new(store, &config);
     /// ```
-    pub fn nouveau(
-        magasin: Arc<Mutex<MagasinSimule>>,
-        config: &ConfigSimulateur,
-    ) -> ProcesseurNetconf {
-        let particularites = &config.comportements.particularites;
-        ProcesseurNetconf {
-            magasin,
+    pub fn new(store: Arc<Mutex<SimulatedStore>>, config: &ConfigSimulator) -> NetconfProcessor {
+        let quirks = &config.behaviors.quirks;
+        NetconfProcessor {
+            store,
             versions_base: config.versions_base.clone(),
-            capacites_supplementaires: config.capacites_supplementaires.clone(),
+            capabilities_additional: config.capabilities_additional.clone(),
             running_modifiable: config.running_modifiable,
             modules: config.modules.clone(),
-            prefixe_reponse: particularites
-                .prefixe_reponse
-                .clone()
-                .filter(|p| !p.is_empty()),
-            attributs_reponse: particularites.attributs_reponse.clone(),
-            version_commit_confirme: config.version_commit_confirme,
-            avec_validate: config.avec_validate,
-            ignorer_minuteur: config.ignorer_minuteur,
-            horloge_manuelle: config.horloge_manuelle,
-            horloge: Mutex::new(Duration::ZERO),
-            debut: Instant::now(),
+            prefix_response: quirks.prefix_response.clone().filter(|p| !p.is_empty()),
+            attributes_response: quirks.attributes_response.clone(),
+            confirmed_commit_version: config.confirmed_commit_version,
+            with_validate: config.with_validate,
+            ignore_timer: config.ignore_timer,
+            manual_clock: config.manual_clock,
+            clock: Mutex::new(Duration::ZERO),
+            start: Instant::now(),
             versions_sessions: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Texte du `<hello>` du serveur pour une session (RFC 6241 §8.1).
+    /// Server `<hello>` text for a session (RFC 6241 §8.1).
     ///
     /// ```no_run
-    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
-    /// assert!(p.hello_serveur(1).contains("session-id"));
+    /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
+    /// assert!(p.hello_server(1).contains("session-id"));
     /// # }
     /// ```
-    pub fn hello_serveur(&self, session_id: u32) -> String {
-        let mut capacites = NoeudXml::element(Some(NS_NETCONF_BASE), "capabilities");
-        for capacite in self.capacites_annoncees() {
-            capacites = capacites.avec_enfant(
-                NoeudXml::element(Some(NS_NETCONF_BASE), "capability").avec_texte(&capacite),
+    pub fn hello_server(&self, session_id: u32) -> String {
+        let mut capabilities = NodeXml::element(Some(NS_NETCONF_BASE), "capabilities");
+        for capability in self.capabilities_announced() {
+            capabilities = capabilities.with_child(
+                NodeXml::element(Some(NS_NETCONF_BASE), "capability").with_text(&capability),
             );
         }
-        NoeudXml::element(Some(NS_NETCONF_BASE), "hello")
-            .avec_enfant(capacites)
-            .avec_enfant(
-                NoeudXml::element(Some(NS_NETCONF_BASE), "session-id")
-                    .avec_texte(&session_id.to_string()),
+        NodeXml::element(Some(NS_NETCONF_BASE), "hello")
+            .with_child(capabilities)
+            .with_child(
+                NodeXml::element(Some(NS_NETCONF_BASE), "session-id")
+                    .with_text(&session_id.to_string()),
             )
-            .serialiser()
+            .serialize()
     }
 
-    /// Lit le `<hello>` du client et renvoie la version de base à utiliser.
+    /// Reads the client's `<hello>` and returns the base version to use.
     ///
-    /// La version est la plus haute annoncée par les deux côtés (RFC 6242 §4.1) ; les
-    /// versions du serveur sont celles de `versions_base`.
+    /// The version is the highest announced by both sides (RFC 6242 §4.1); the
+    /// server versions are those of `versions_base`.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurHello`] : XML invalide, aucune version commune, `<session-id>` présent.
+    /// [`HelloError`]: invalid XML, no common version, `<session-id>` present.
     ///
     /// ```no_run
-    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
-    /// assert!(p.traiter_hello_client("<hello/>").is_err());
+    /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
+    /// assert!(p.process_hello_client("<hello/>").is_err());
     /// # }
     /// ```
-    pub fn traiter_hello_client(&self, xml: &str) -> Result<VersionBase, ErreurHello> {
-        let hello = NoeudXml::analyser(xml).map_err(|_| ErreurHello::XmlInvalide)?;
-        if hello.nom != "hello" || hello.espace_noms.as_deref() != Some(NS_NETCONF_BASE) {
-            return Err(ErreurHello::XmlInvalide);
+    pub fn process_hello_client(&self, xml: &str) -> Result<VersionBase, HelloError> {
+        let hello = NodeXml::parse(xml).map_err(|_| HelloError::XmlInvalid)?;
+        if hello.name != "hello" || hello.namespace_names.as_deref() != Some(NS_NETCONF_BASE) {
+            return Err(HelloError::XmlInvalid);
         }
-        let capacites = enfant_nomme(&hello, "capabilities").ok_or(ErreurHello::XmlInvalide)?;
-        if enfant_nomme(&hello, "session-id").is_some() {
-            return Err(ErreurHello::SessionIdPresent);
+        let capabilities = named_child(&hello, "capabilities").ok_or(HelloError::XmlInvalid)?;
+        if named_child(&hello, "session-id").is_some() {
+            return Err(HelloError::SessionIdPresent);
         }
-        let annoncees: Vec<&str> = capacites
-            .enfants
+        let announced_items: Vec<&str> = capabilities
+            .children
             .iter()
-            .filter(|c| c.nom == "capability")
-            .filter_map(|c| c.texte.as_deref().map(str::trim))
+            .filter(|c| c.name == "capability")
+            .filter_map(|c| c.text.as_deref().map(str::trim))
             .collect();
         [VersionBase::V1_1, VersionBase::V1_0]
             .into_iter()
-            .find(|v| self.versions_base.contains(v) && annoncees.contains(&v.urn()))
-            .ok_or(ErreurHello::SansVersionCommune)
+            .find(|v| self.versions_base.contains(v) && announced_items.contains(&v.urn()))
+            .ok_or(HelloError::WithoutCommonVersion)
     }
 
-    /// Traite un message d'une session établie.
+    /// Processes a message from an established session.
     ///
-    /// Gère les opérations de RFC 6241 §7.1 à §7.9 (`get-config`, `edit-config`,
+    /// Handles the operations of RFC 6241 §7.1 to §7.9 (`get-config`, `edit-config`,
     /// `copy-config`, `delete-config`, `lock`, `unlock`, `get`, `close-session`,
-    /// `kill-session`) et `commit`, `discard-changes` (§8.3).
+    /// `kill-session`) and `commit`, `discard-changes` (§8.3).
     ///
-    /// Les attributs du `<rpc>` sont renvoyés dans le `<rpc-reply>` (§4.2) ; un `message-id`
-    /// absent donne `missing-attribute` (§4.1), un message illisible `malformed-message`.
-    /// `prefixe_reponse` et `attributs_reponse` des particularités s'appliquent à chaque
+    /// The attributes of the `<rpc>` are returned in the `<rpc-reply>` (§4.2); a missing `message-id`
+    /// gives `missing-attribute` (§4.1), an unreadable message `malformed-message`.
+    /// `prefix_response` and `attributes_response` particularities apply to each
     /// `<rpc-reply>`.
     ///
-    /// Supervision et schémas (seulement si `modules` est non vide ; sinon ces opérations
-    /// et ces données sont absentes et donnent `operation-not-supported` / un `<data/>`
-    /// sans ces sous-arbres) :
-    /// - `<get-schema>` (RFC 6022 §3.1, format `yang`) renvoie le texte du module ; module
-    ///   inconnu ou format autre que `yang` → `invalid-value` ; `version` omise alors que
-    ///   le module existe en plusieurs révisions → `operation-failed` avec
-    ///   `error-app-tag` = `data-not-unique` ;
-    /// - `<get>` renvoie en plus `/netconf-state/schemas` (RFC 6022 §2), `/yang-library`
-    ///   (RFC 8525 §3) et `/modules-state` (RFC 7895 §2), calculés depuis `modules`.
+    /// Monitoring and schemas (only if `modules` is not empty; otherwise these operations
+    /// and this data are absent and give `operation-not-supported` / a `<data/>`
+    /// without these subtrees):
+    /// - `<get-schema>` (RFC 6022 §3.1, format `yang`) returns the module text; unknown module
+    ///   or a format other than `yang` → `invalid-value`; `version` omitted although
+    ///   the module exists in several revisions → `operation-failed` with
+    ///   `error-app-tag` = `data-not-unique`;
+    /// - `<get>` additionally returns `/netconf-state/schemas` (RFC 6022 §2), `/yang-library`
+    ///   (RFC 8525 §3) and `/modules-state` (RFC 7895 §2), computed from `modules`.
     ///
     /// ```no_run
-    /// # fn f(p: &nos_testkit::sim_netconf::ProcesseurNetconf) {
-    /// let r = p.traiter(1, "<rpc message-id=\"1\"><get/></rpc>");
+    /// # fn f(p: &nos_testkit::sim_netconf::NetconfProcessor) {
+    /// let r = p.process(1, "<rpc message-id=\"1\"><get/></rpc>");
     /// assert!(r.xml.is_some());
     /// # }
     /// ```
-    pub fn traiter(&self, session_id: u32, message: &str) -> ReponseProcesseur {
-        if !self.horloge_manuelle {
-            verrou(&self.magasin).verifier_expiration(self.maintenant(), self.ignorer_minuteur);
+    pub fn process(&self, session_id: u32, message: &str) -> ProcessorResponse {
+        if !self.manual_clock {
+            lock(&self.store).verify_expiration(self.now(), self.ignore_timer);
         }
-        let racine = match NoeudXml::analyser(message) {
-            Ok(racine) if est_rpc(&racine) => racine,
-            _ => return self.message_illisible(session_id),
+        let root = match NodeXml::parse(message) {
+            Ok(root) if is_rpc(&root) => root,
+            _ => return self.unreadable_message(session_id),
         };
-        let attributs = racine.attributs.clone();
-        if !racine
-            .attributs
+        let attributes = root.attributes.clone();
+        if !root
+            .attributes
             .iter()
-            .any(|a| a.espace_noms.is_none() && a.nom == "message-id")
+            .any(|a| a.namespace_names.is_none() && a.name == "message-id")
         {
-            return self.repondre(&attributs, Sortie::erreur(attribut_manquant()));
+            return self.respond(&attributes, Output::error(attribute_missing()));
         }
-        let Some(operation) = racine.enfants.first() else {
-            return self.repondre(&attributs, Sortie::erreur(element_manquant("operation")));
+        let Some(operation) = root.children.first() else {
+            return self.respond(&attributes, Output::error(element_missing("operation")));
         };
-        let sortie = self.executer(session_id, operation);
-        self.repondre(&attributs, sortie)
+        let output = self.execute(session_id, operation);
+        self.respond(&attributes, output)
     }
 
-    /// Réponse `<rpc-error>` imposée à un message (injection d'erreur de WP016), avec les
-    /// attributs du `<rpc>` reçu quand il est lisible.
-    pub(crate) fn reponse_erreur(&self, message: &str, erreur: ErreurRpc) -> ReponseProcesseur {
-        let attributs = NoeudXml::analyser(message)
+    /// Forced `<rpc-error>` reply to a message (error injection of WP016), with the
+    /// attributes of the received `<rpc>` when readable.
+    pub(crate) fn error_response(&self, message: &str, error: RpcError) -> ProcessorResponse {
+        let attributes = NodeXml::parse(message)
             .ok()
-            .filter(est_rpc)
-            .map(|r| r.attributs)
+            .filter(is_rpc)
+            .map(|r| r.attributes)
             .unwrap_or_default();
-        self.repondre(&attributs, Sortie::erreur(erreur))
+        self.respond(&attributes, Output::error(error))
     }
 
-    /// Note la version de base négociée d'une session (appelé après le `<hello>`).
-    pub(crate) fn enregistrer_session(&self, session_id: u32, version: VersionBase) {
-        verrou(&self.versions_sessions).insert(session_id, version);
+    /// Notes the negotiated base version of a session (called after the `<hello>`).
+    pub(crate) fn record_session(&self, session_id: u32, version: VersionBase) {
+        lock(&self.versions_sessions).insert(session_id, version);
     }
 
-    /// Oublie une session terminée.
-    pub(crate) fn oublier_session(&self, session_id: u32) {
-        verrou(&self.versions_sessions).remove(&session_id);
-        verrou(&self.magasin).terminer_session(session_id);
+    /// Forgets a finished session.
+    pub(crate) fn forget_session(&self, session_id: u32) {
+        lock(&self.versions_sessions).remove(&session_id);
+        lock(&self.store).terminate_session(session_id);
     }
 
-    /// Capacités annoncées dans le `<hello>` du serveur, dans l'ordre du contrat.
-    pub(crate) fn capacites_annoncees(&self) -> Vec<String> {
-        let mut capacites: Vec<String> = self
+    /// Capabilities announced in the server's `<hello>`, in contract order.
+    pub(crate) fn capabilities_announced(&self) -> Vec<String> {
+        let mut capabilities: Vec<String> = self
             .versions_base
             .iter()
             .map(|v| v.urn().to_string())
             .collect();
-        if verrou(&self.magasin).possede_candidate() {
-            capacites.push(CAP_CANDIDATE.to_string());
+        if lock(&self.store).owns_candidate() {
+            capabilities.push(CAP_CANDIDATE.to_string());
         }
-        match self.version_commit_confirme {
-            VersionCommitConfirme::Aucune => {}
-            VersionCommitConfirme::V1_0 => capacites.push(CAP_CONFIRMED_10.to_string()),
-            VersionCommitConfirme::V1_1 => capacites.push(CAP_CONFIRMED_11.to_string()),
+        match self.confirmed_commit_version {
+            ConfirmedCommitVersion::NoneEntry => {}
+            ConfirmedCommitVersion::V1_0 => capabilities.push(CAP_CONFIRMED_10.to_string()),
+            ConfirmedCommitVersion::V1_1 => capabilities.push(CAP_CONFIRMED_11.to_string()),
         }
-        if self.avec_validate {
-            capacites.push(CAP_VALIDATE_11.to_string());
+        if self.with_validate {
+            capabilities.push(CAP_VALIDATE_11.to_string());
         }
         if self.running_modifiable {
-            capacites.push(CAP_WRITABLE_RUNNING.to_string());
+            capabilities.push(CAP_WRITABLE_RUNNING.to_string());
         }
         if !self.modules.is_empty() {
-            capacites.push(format!(
+            capabilities.push(format!(
                 "{NS_MONITORING}?module=ietf-netconf-monitoring&revision=2010-10-04"
             ));
         }
-        capacites.extend(self.capacites_supplementaires.iter().cloned());
-        capacites
+        capabilities.extend(self.capabilities_additional.iter().cloned());
+        capabilities
     }
 
-    /// Version de base de la session ; à défaut, celle que le serveur imposerait seul.
+    /// Session base version; failing that, the one the server would impose alone.
     fn version_session(&self, session_id: u32) -> VersionBase {
-        verrou(&self.versions_sessions)
+        lock(&self.versions_sessions)
             .get(&session_id)
             .copied()
             .unwrap_or(if self.versions_base.contains(&VersionBase::V1_1) {
@@ -943,66 +933,66 @@ impl ProcesseurNetconf {
             })
     }
 
-    /// Message illisible : `malformed-message` (base 1.1) ou fermeture (base 1.0, RFC 6241
-    /// annexe A : ce code n'existe que pour un pair en base 1.1).
-    fn message_illisible(&self, session_id: u32) -> ReponseProcesseur {
+    /// Unreadable message: `malformed-message` (base 1.1) or close (base 1.0, RFC 6241
+    /// annex A: this code exists only for a base 1.1 peer).
+    fn unreadable_message(&self, session_id: u32) -> ProcessorResponse {
         if self.version_session(session_id) == VersionBase::V1_0 {
-            return ReponseProcesseur {
+            return ProcessorResponse {
                 xml: None,
-                fermer: true,
-                tuer_session: None,
+                close: true,
+                kill_session: None,
             };
         }
-        let mut erreur = erreur_protocole(TagErreur::MalformedMessage, "message illisible");
-        erreur.type_erreur = TypeErreur::Rpc;
-        self.repondre(&[], Sortie::erreur(erreur))
+        let mut error = protocol_error(TagError::MalformedMessage, "message illisible");
+        error.error_type = ErrorType::Rpc;
+        self.respond(&[], Output::error(error))
     }
 
-    fn repondre(&self, attributs: &[AttributXml], sortie: Sortie) -> ReponseProcesseur {
-        let mut reponse = NoeudXml::element(Some(NS_NETCONF_BASE), "rpc-reply");
-        reponse.attributs = attributs.to_vec();
-        for (nom, valeur) in &self.attributs_reponse {
-            reponse.attributs.push(AttributXml {
-                espace_noms: None,
-                nom: nom.clone(),
-                valeur: valeur.clone(),
+    fn respond(&self, attributes: &[XmlAttribute], output: Output) -> ProcessorResponse {
+        let mut response = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-reply");
+        response.attributes = attributes.to_vec();
+        for (name, value) in &self.attributes_response {
+            response.attributes.push(XmlAttribute {
+                namespace_names: None,
+                name: name.clone(),
+                value: value.clone(),
             });
         }
-        reponse.enfants = sortie.corps;
-        let xml = match &self.prefixe_reponse {
-            Some(prefixe) => reponse.serialiser_avec_prefixe(prefixe, NS_NETCONF_BASE),
-            None => reponse.serialiser(),
+        response.children = output.body;
+        let xml = match &self.prefix_response {
+            Some(path_prefix) => response.serialize_with_prefix(path_prefix, NS_NETCONF_BASE),
+            None => response.serialize(),
         };
-        ReponseProcesseur {
+        ProcessorResponse {
             xml: Some(xml),
-            fermer: sortie.fermer,
-            tuer_session: sortie.tuer,
+            close: output.close,
+            kill_session: output.kill,
         }
     }
 
-    fn executer(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        match operation.nom.as_str() {
+    fn execute(&self, session: u32, operation: &NodeXml) -> Output {
+        match operation.name.as_str() {
             "get-config" => self.get_config(operation),
             "get" => self.get(operation),
             "edit-config" => self.edit_config(session, operation),
             "copy-config" => self.copy_config(session, operation),
-            "delete-config" => match datastore_de(operation, "target") {
-                Ok(ds) => Sortie::depuis(verrou(&self.magasin).supprimer(session, ds)),
-                Err(e) => Sortie::erreur(e),
+            "delete-config" => match datastore_of(operation, "target") {
+                Ok(ds) => Output::since(lock(&self.store).delete(session, ds)),
+                Err(e) => Output::error(e),
             },
-            "lock" => match datastore_de(operation, "target") {
-                Ok(ds) => Sortie::depuis(verrou(&self.magasin).verrouiller(ds, session)),
-                Err(e) => Sortie::erreur(e),
+            "lock" => match datastore_of(operation, "target") {
+                Ok(ds) => Output::since(lock(&self.store).acquire_lock(ds, session)),
+                Err(e) => Output::error(e),
             },
-            "unlock" => match datastore_de(operation, "target") {
-                Ok(ds) => Sortie::depuis(verrou(&self.magasin).deverrouiller(ds, session)),
-                Err(e) => Sortie::erreur(e),
+            "unlock" => match datastore_of(operation, "target") {
+                Ok(ds) => Output::since(lock(&self.store).unlock(ds, session)),
+                Err(e) => Output::error(e),
             },
             "close-session" => {
-                verrou(&self.magasin).terminer_session(session);
-                Sortie {
-                    fermer: true,
-                    ..Sortie::ok()
+                lock(&self.store).terminate_session(session);
+                Output {
+                    close: true,
+                    ..Output::ok()
                 }
             }
             "kill-session" => self.kill_session(session, operation),
@@ -1011,390 +1001,380 @@ impl ProcesseurNetconf {
             "validate" => self.validate(operation),
             "discard-changes" => self.discard_changes(session),
             "get-schema" => self.get_schema(operation),
-            autre => Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
-                &format!("opération non prise en charge : {autre}"),
+            other => Output::error(protocol_error(
+                TagError::OperationNotSupported,
+                &format!("opération non prise en charge : {other}"),
             )),
         }
     }
 
-    fn get_config(&self, operation: &NoeudXml) -> Sortie {
-        let ds = match datastore_de(operation, "source") {
+    fn get_config(&self, operation: &NodeXml) -> Output {
+        let ds = match datastore_of(operation, "source") {
             Ok(ds) => ds,
-            Err(e) => return Sortie::erreur(e),
+            Err(e) => return Output::error(e),
         };
-        let filtre = match filtre_de(operation) {
+        let filter = match filter_of(operation) {
             Ok(f) => f,
-            Err(e) => return Sortie::erreur(e),
+            Err(e) => return Output::error(e),
         };
-        match verrou(&self.magasin).lire(ds, filtre.as_ref()) {
-            Ok(donnees) => Sortie::contenu(donnees),
-            Err(e) => Sortie::erreur(e),
+        match lock(&self.store).read(ds, filter.as_ref()) {
+            Ok(data) => Output::content(data),
+            Err(e) => Output::error(e),
         }
     }
 
-    fn get(&self, operation: &NoeudXml) -> Sortie {
-        let filtre = match filtre_de(operation) {
+    fn get(&self, operation: &NodeXml) -> Output {
+        let filter = match filter_of(operation) {
             Ok(f) => f,
-            Err(e) => return Sortie::erreur(e),
+            Err(e) => return Output::error(e),
         };
-        let mut donnees = verrou(&self.magasin).instantane(Datastore::Running);
+        let mut data = lock(&self.store).snapshot(Datastore::Running);
         if !self.modules.is_empty() {
-            donnees.enfants.push(self.etat_supervision());
-            donnees.enfants.push(self.bibliotheque_yang());
-            donnees.enfants.push(self.modules_etat());
+            data.children.push(self.monitoring_state());
+            data.children.push(self.yang_library());
+            data.children.push(self.state_modules());
         }
-        Sortie::contenu(match filtre {
-            Some(f) => f.appliquer(&donnees),
-            None => donnees,
+        Output::content(match filter {
+            Some(f) => f.apply(&data),
+            None => data,
         })
     }
 
-    fn edit_config(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        let ds = match datastore_de(operation, "target") {
+    fn edit_config(&self, session: u32, operation: &NodeXml) -> Output {
+        let ds = match datastore_of(operation, "target") {
             Ok(ds) => ds,
-            Err(e) => return Sortie::erreur(e),
+            Err(e) => return Output::error(e),
         };
-        if let Err(e) = self.ecriture_permise(ds) {
-            return Sortie::erreur(e);
+        if let Err(e) = self.permitted_writing(ds) {
+            return Output::error(e);
         }
-        let Some(config) = enfant_nomme(operation, "config") else {
-            return Sortie::erreur(element_manquant("config"));
+        let Some(config) = named_child(operation, "config") else {
+            return Output::error(element_missing("config"));
         };
-        let defaut = match texte_enfant(operation, "default-operation") {
-            None | Some("merge") => OperationDefaut::Merge,
-            Some("replace") => OperationDefaut::Replace,
-            Some("none") => OperationDefaut::Aucune,
-            Some(autre) => return Sortie::erreur(valeur_invalide("default-operation", autre)),
+        let default_value = match child_text(operation, "default-operation") {
+            None | Some("merge") => OperationDefault::Merge,
+            Some("replace") => OperationDefault::Replace,
+            Some("none") => OperationDefault::NoneEntry,
+            Some(other) => return Output::error(value_invalid("default-operation", other)),
         };
-        let option = match texte_enfant(operation, "error-option") {
-            None | Some("stop-on-error") => OptionErreur::StopOnError,
-            Some("continue-on-error") => OptionErreur::ContinueOnError,
+        let option = match child_text(operation, "error-option") {
+            None | Some("stop-on-error") => ErrorOption::StopOnError,
+            Some("continue-on-error") => ErrorOption::ContinueOnError,
             Some("rollback-on-error") => {
-                // RFC 6241 §8.5 : l'option n'existe que si la capacité est annoncée.
+                // RFC 6241 §8.5: the option exists only if the capability is announced.
                 if !self
-                    .capacites_supplementaires
+                    .capabilities_additional
                     .iter()
                     .any(|c| c == CAP_ROLLBACK_ON_ERROR)
                 {
-                    return Sortie::erreur(erreur_protocole(
-                        TagErreur::OperationNotSupported,
+                    return Output::error(protocol_error(
+                        TagError::OperationNotSupported,
                         "rollback-on-error n'est pas annoncé",
                     ));
                 }
-                OptionErreur::RollbackOnError
+                ErrorOption::RollbackOnError
             }
-            Some(autre) => return Sortie::erreur(valeur_invalide("error-option", autre)),
+            Some(other) => return Output::error(value_invalid("error-option", other)),
         };
-        match verrou(&self.magasin).editer(session, ds, config, defaut, option) {
-            Ok(()) => Sortie::ok(),
-            Err(erreurs) => Sortie::erreurs(erreurs),
+        match lock(&self.store).edit(session, ds, config, default_value, option) {
+            Ok(()) => Output::ok(),
+            Err(errors) => Output::errors(errors),
         }
     }
 
-    fn copy_config(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        let cible = match datastore_de(operation, "target") {
+    fn copy_config(&self, session: u32, operation: &NodeXml) -> Output {
+        let target = match datastore_of(operation, "target") {
             Ok(ds) => ds,
-            Err(e) => return Sortie::erreur(e),
+            Err(e) => return Output::error(e),
         };
-        if let Err(e) = self.ecriture_permise(cible) {
-            return Sortie::erreur(e);
+        if let Err(e) = self.permitted_writing(target) {
+            return Output::error(e);
         }
-        let Some(source) = enfant_nomme(operation, "source") else {
-            return Sortie::erreur(element_manquant("source"));
+        let Some(source) = named_child(operation, "source") else {
+            return Output::error(element_missing("source"));
         };
-        let Some(contenu) = source.enfants.first() else {
-            return Sortie::erreur(element_manquant("source"));
+        let Some(content) = source.children.first() else {
+            return Output::error(element_missing("source"));
         };
-        let source = match contenu.nom.as_str() {
-            "running" => SourceCopie::Datastore(Datastore::Running),
-            "candidate" => SourceCopie::Datastore(Datastore::Candidate),
-            "config" => SourceCopie::Config(contenu.clone()),
-            autre => {
-                return Sortie::erreur(erreur_protocole(
-                    TagErreur::OperationNotSupported,
-                    &format!("source non prise en charge : {autre}"),
+        let source = match content.name.as_str() {
+            "running" => CopySource::Datastore(Datastore::Running),
+            "candidate" => CopySource::Datastore(Datastore::Candidate),
+            "config" => CopySource::Config(content.clone()),
+            other => {
+                return Output::error(protocol_error(
+                    TagError::OperationNotSupported,
+                    &format!("source non prise en charge : {other}"),
                 ));
             }
         };
-        Sortie::depuis(verrou(&self.magasin).copier(session, cible, source))
+        Output::since(lock(&self.store).do_copy(session, target, source))
     }
 
-    /// `running` n'est modifiable que si `:writable-running` est annoncé (RFC 6241 §8.2).
-    fn ecriture_permise(&self, ds: Datastore) -> Result<(), ErreurRpc> {
+    /// `running` is modifiable only if `:writable-running` is announced (RFC 6241 §8.2).
+    fn permitted_writing(&self, ds: Datastore) -> Result<(), RpcError> {
         if ds == Datastore::Running && !self.running_modifiable {
-            return Err(erreur_protocole(
-                TagErreur::OperationNotSupported,
+            return Err(protocol_error(
+                TagError::OperationNotSupported,
                 ":writable-running n'est pas annoncé",
             ));
         }
         Ok(())
     }
 
-    fn kill_session(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        let Some(texte) = texte_enfant(operation, "session-id") else {
-            return Sortie::erreur(element_manquant("session-id"));
+    fn kill_session(&self, session: u32, operation: &NodeXml) -> Output {
+        let Some(text) = child_text(operation, "session-id") else {
+            return Output::error(element_missing("session-id"));
         };
-        let Ok(cible) = texte.parse::<u32>() else {
-            return Sortie::erreur(valeur_invalide("session-id", texte));
+        let Ok(target) = text.parse::<u32>() else {
+            return Output::error(value_invalid("session-id", text));
         };
-        if cible == session {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::InvalidValue,
+        if target == session {
+            return Output::error(protocol_error(
+                TagError::InvalidValue,
                 "une session ne se tue pas elle-même (utiliser <close-session>)",
             ));
         }
-        verrou(&self.magasin).terminer_session(cible);
-        Sortie {
-            tuer: Some(cible),
-            ..Sortie::ok()
+        lock(&self.store).terminate_session(target);
+        Output {
+            kill: Some(target),
+            ..Output::ok()
         }
     }
 
-    fn commit(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        let confirmed = enfant_nomme(operation, "confirmed").is_some();
-        let persist = texte_enfant(operation, "persist");
-        let persist_id = texte_enfant(operation, "persist-id");
-        let timeout = match texte_enfant(operation, "confirm-timeout") {
+    fn commit(&self, session: u32, operation: &NodeXml) -> Output {
+        let confirmed = named_child(operation, "confirmed").is_some();
+        let persist = child_text(operation, "persist");
+        let persist_id = child_text(operation, "persist-id");
+        let timeout = match child_text(operation, "confirm-timeout") {
             None => Duration::from_secs(600),
             Some(v) => match v.parse::<u64>() {
                 Ok(n) if n > 0 => Duration::from_secs(n),
-                _ => return Sortie::erreur(valeur_invalide("confirm-timeout", v)),
+                _ => return Output::error(value_invalid("confirm-timeout", v)),
             },
         };
         let extended = confirmed
             || persist.is_some()
             || persist_id.is_some()
-            || enfant_nomme(operation, "confirm-timeout").is_some();
-        if extended && self.version_commit_confirme == VersionCommitConfirme::Aucune {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+            || named_child(operation, "confirm-timeout").is_some();
+        if extended && self.confirmed_commit_version == ConfirmedCommitVersion::NoneEntry {
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 ":confirmed-commit n'est pas annoncé",
             ));
         }
-        if !confirmed && (persist.is_some() || enfant_nomme(operation, "confirm-timeout").is_some())
+        if !confirmed && (persist.is_some() || named_child(operation, "confirm-timeout").is_some())
         {
-            return Sortie::erreur(valeur_invalide(
+            return Output::error(value_invalid(
                 "commit",
                 "persist et confirm-timeout exigent <confirmed/>",
             ));
         }
-        if self.version_commit_confirme != VersionCommitConfirme::V1_1
+        if self.confirmed_commit_version != ConfirmedCommitVersion::V1_1
             && (persist.is_some() || persist_id.is_some())
         {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 "persist nécessite :confirmed-commit:1.1",
             ));
         }
-        let mut magasin = verrou(&self.magasin);
+        let mut store = lock(&self.store);
         if confirmed {
-            Sortie::depuis(magasin.commit_confirme(
-                session,
-                timeout,
-                persist,
-                persist_id,
-                self.maintenant(),
-            ))
+            Output::since(store.confirmed_commit(session, timeout, persist, persist_id, self.now()))
         } else {
-            Sortie::depuis(magasin.confirmer(session, persist_id, self.maintenant()))
+            Output::since(store.confirm(session, persist_id, self.now()))
         }
     }
 
-    fn cancel_commit(&self, session: u32, operation: &NoeudXml) -> Sortie {
-        if self.version_commit_confirme != VersionCommitConfirme::V1_1 {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+    fn cancel_commit(&self, session: u32, operation: &NodeXml) -> Output {
+        if self.confirmed_commit_version != ConfirmedCommitVersion::V1_1 {
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 "<cancel-commit> exige :confirmed-commit:1.1",
             ));
         }
-        Sortie::depuis(
-            verrou(&self.magasin).annuler_commit(session, texte_enfant(operation, "persist-id")),
-        )
+        Output::since(lock(&self.store).cancel_commit(session, child_text(operation, "persist-id")))
     }
 
-    fn validate(&self, operation: &NoeudXml) -> Sortie {
-        if !self.avec_validate {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+    fn validate(&self, operation: &NodeXml) -> Output {
+        if !self.with_validate {
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 ":validate n'est pas annoncé",
             ));
         }
-        if enfant_nomme(operation, "source")
-            .and_then(|s| s.enfants.first())
-            .is_none_or(|d| d.nom != "candidate")
+        if named_child(operation, "source")
+            .and_then(|s| s.children.first())
+            .is_none_or(|d| d.name != "candidate")
         {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::BadElement,
+            return Output::error(protocol_error(
+                TagError::BadElement,
                 "<validate> exige <source><candidate/></source>",
             ));
         }
-        Sortie::depuis(verrou(&self.magasin).valider_contenu_candidate())
+        Output::since(lock(&self.store).validate_candidate_content())
     }
 
-    fn maintenant(&self) -> Duration {
-        if self.horloge_manuelle {
-            *verrou(&self.horloge)
+    fn now(&self) -> Duration {
+        if self.manual_clock {
+            *lock(&self.clock)
         } else {
-            self.debut.elapsed()
+            self.start.elapsed()
         }
     }
 
-    fn avancer(&self, duree: Duration) {
-        if self.horloge_manuelle {
-            let mut horloge = verrou(&self.horloge);
-            *horloge = horloge.saturating_add(duree);
-            verrou(&self.magasin).verifier_expiration(*horloge, self.ignorer_minuteur);
+    fn advance(&self, duration: Duration) {
+        if self.manual_clock {
+            let mut clock = lock(&self.clock);
+            *clock = clock.saturating_add(duration);
+            lock(&self.store).verify_expiration(*clock, self.ignore_timer);
         }
     }
 
-    fn redemarrer(&self) {
-        verrou(&self.magasin).redemarrer();
-        verrou(&self.versions_sessions).clear();
+    fn restart_server(&self) {
+        lock(&self.store).restart_server();
+        lock(&self.versions_sessions).clear();
     }
 
-    fn verifier_minuteur(&self) {
-        if !self.horloge_manuelle {
-            verrou(&self.magasin).verifier_expiration(self.maintenant(), self.ignorer_minuteur);
+    fn verify_timer(&self) {
+        if !self.manual_clock {
+            lock(&self.store).verify_expiration(self.now(), self.ignore_timer);
         }
     }
 
-    fn discard_changes(&self, session: u32) -> Sortie {
-        let mut magasin = verrou(&self.magasin);
-        if !magasin.possede_candidate() {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+    fn discard_changes(&self, session: u32) -> Output {
+        let mut store = lock(&self.store);
+        if !store.owns_candidate() {
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 ":candidate n'est pas annoncé",
             ));
         }
-        if let Some(detenteur) = magasin.detenteur_verrou(Datastore::Candidate)
-            && detenteur != session
+        if let Some(holder) = store.lock_holder(Datastore::Candidate)
+            && holder != session
         {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::InUse,
-                &format!("candidate est verrouillée par la session {detenteur}"),
+            return Output::error(protocol_error(
+                TagError::InUse,
+                &format!("candidate est verrouillée par la session {holder}"),
             ));
         }
-        magasin.abandonner_candidate(session);
-        Sortie::ok()
+        store.abandon_candidate(session);
+        Output::ok()
     }
 
-    fn get_schema(&self, operation: &NoeudXml) -> Sortie {
+    fn get_schema(&self, operation: &NodeXml) -> Output {
         if self.modules.is_empty() {
-            return Sortie::erreur(erreur_protocole(
-                TagErreur::OperationNotSupported,
+            return Output::error(protocol_error(
+                TagError::OperationNotSupported,
                 "<get-schema> n'est pas disponible sans module",
             ));
         }
-        let Some(identifiant) = texte_enfant(operation, "identifier") else {
-            return Sortie::erreur(element_manquant("identifier"));
+        let Some(identifier) = child_text(operation, "identifier") else {
+            return Output::error(element_missing("identifier"));
         };
-        if let Some(format) = texte_enfant(operation, "format")
+        if let Some(format) = child_text(operation, "format")
             && format != "yang"
         {
-            return Sortie::erreur(valeur_invalide("format", format));
+            return Output::error(value_invalid("format", format));
         }
-        let candidats: Vec<&ModuleYang> = self
+        let candidates: Vec<&ModuleYang> = self
             .modules
             .iter()
-            .filter(|m| m.nom == identifiant)
+            .filter(|m| m.name == identifier)
             .collect();
-        let version = texte_enfant(operation, "version").filter(|v| !v.is_empty());
-        let module = match (version, candidats.as_slice()) {
-            (_, []) => return Sortie::erreur(valeur_invalide("identifier", identifiant)),
-            (Some(v), liste) => liste.iter().find(|m| m.revision == v).copied(),
-            (None, [seul]) => Some(*seul),
+        let version = child_text(operation, "version").filter(|v| !v.is_empty());
+        let module = match (version, candidates.as_slice()) {
+            (_, []) => return Output::error(value_invalid("identifier", identifier)),
+            (Some(v), list) => list.iter().find(|m| m.revision == v).copied(),
+            (None, [only]) => Some(*only),
             (None, _) => {
-                let mut erreur = erreur_protocole(
-                    TagErreur::OperationFailed,
+                let mut error = protocol_error(
+                    TagError::OperationFailed,
                     "plusieurs révisions de ce module : préciser <version>",
                 );
-                erreur.app_tag = Some("data-not-unique".to_string());
-                return Sortie::erreur(erreur);
+                error.app_tag = Some("data-not-unique".to_string());
+                return Output::error(error);
             }
         };
         match module {
             Some(m) => {
-                Sortie::contenu(NoeudXml::element(Some(NS_MONITORING), "data").avec_texte(&m.texte))
+                Output::content(NodeXml::element(Some(NS_MONITORING), "data").with_text(&m.text))
             }
-            None => Sortie::erreur(valeur_invalide("version", version.unwrap_or_default())),
+            None => Output::error(value_invalid("version", version.unwrap_or_default())),
         }
     }
 
     /// `/netconf-state/schemas` (RFC 6022 §2).
-    fn etat_supervision(&self) -> NoeudXml {
-        let champ =
-            |nom: &str, texte: &str| NoeudXml::element(Some(NS_MONITORING), nom).avec_texte(texte);
-        let mut schemas = NoeudXml::element(Some(NS_MONITORING), "schemas");
+    fn monitoring_state(&self) -> NodeXml {
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_MONITORING), name).with_text(text);
+        let mut schemas = NodeXml::element(Some(NS_MONITORING), "schemas");
         for module in &self.modules {
-            schemas = schemas.avec_enfant(
-                NoeudXml::element(Some(NS_MONITORING), "schema")
-                    .avec_enfant(champ("identifier", &module.nom))
-                    .avec_enfant(champ("version", &module.revision))
-                    .avec_enfant(champ("format", "yang"))
-                    .avec_enfant(champ("namespace", &module.espace_noms))
-                    .avec_enfant(champ("location", "NETCONF")),
+            schemas = schemas.with_child(
+                NodeXml::element(Some(NS_MONITORING), "schema")
+                    .with_child(field("identifier", &module.name))
+                    .with_child(field("version", &module.revision))
+                    .with_child(field("format", "yang"))
+                    .with_child(field("namespace", &module.namespace_names))
+                    .with_child(field("location", "NETCONF")),
             );
         }
-        NoeudXml::element(Some(NS_MONITORING), "netconf-state").avec_enfant(schemas)
+        NodeXml::element(Some(NS_MONITORING), "netconf-state").with_child(schemas)
     }
 
-    /// `/yang-library` (RFC 8525 §3) : un seul jeu de modules, `complete`.
-    fn bibliotheque_yang(&self) -> NoeudXml {
-        let champ = |nom: &str, texte: &str| {
-            NoeudXml::element(Some(NS_YANG_LIBRARY), nom).avec_texte(texte)
-        };
-        let mut jeu = NoeudXml::element(Some(NS_YANG_LIBRARY), "module-set")
-            .avec_enfant(champ("name", "complete"));
+    /// `/yang-library` (RFC 8525 §3): a single module set, `complete`.
+    fn yang_library(&self) -> NodeXml {
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text);
+        let mut set = NodeXml::element(Some(NS_YANG_LIBRARY), "module-set")
+            .with_child(field("name", "complete"));
         for module in &self.modules {
-            jeu = jeu.avec_enfant(
-                NoeudXml::element(Some(NS_YANG_LIBRARY), "module")
-                    .avec_enfant(champ("name", &module.nom))
-                    .avec_enfant(champ("revision", &module.revision))
-                    .avec_enfant(champ("namespace", &module.espace_noms)),
+            set = set.with_child(
+                NodeXml::element(Some(NS_YANG_LIBRARY), "module")
+                    .with_child(field("name", &module.name))
+                    .with_child(field("revision", &module.revision))
+                    .with_child(field("namespace", &module.namespace_names)),
             );
         }
-        NoeudXml::element(Some(NS_YANG_LIBRARY), "yang-library")
-            .avec_enfant(jeu)
-            .avec_enfant(
-                NoeudXml::element(Some(NS_YANG_LIBRARY), "schema")
-                    .avec_enfant(champ("name", "complete"))
-                    .avec_enfant(champ("module-set", "complete")),
+        NodeXml::element(Some(NS_YANG_LIBRARY), "yang-library")
+            .with_child(set)
+            .with_child(
+                NodeXml::element(Some(NS_YANG_LIBRARY), "schema")
+                    .with_child(field("name", "complete"))
+                    .with_child(field("module-set", "complete")),
             )
-            .avec_enfant(champ("content-id", &self.empreinte_modules()))
+            .with_child(field("content-id", &self.fingerprint_modules()))
     }
 
     /// `/modules-state` (RFC 7895 §2).
-    fn modules_etat(&self) -> NoeudXml {
-        let champ = |nom: &str, texte: &str| {
-            NoeudXml::element(Some(NS_YANG_LIBRARY), nom).avec_texte(texte)
-        };
-        let mut etat = NoeudXml::element(Some(NS_YANG_LIBRARY), "modules-state")
-            .avec_enfant(champ("module-set-id", &self.empreinte_modules()));
+    fn state_modules(&self) -> NodeXml {
+        let field =
+            |name: &str, text: &str| NodeXml::element(Some(NS_YANG_LIBRARY), name).with_text(text);
+        let mut state = NodeXml::element(Some(NS_YANG_LIBRARY), "modules-state")
+            .with_child(field("module-set-id", &self.fingerprint_modules()));
         for module in &self.modules {
-            etat = etat.avec_enfant(
-                NoeudXml::element(Some(NS_YANG_LIBRARY), "module")
-                    .avec_enfant(champ("name", &module.nom))
-                    .avec_enfant(champ("revision", &module.revision))
-                    .avec_enfant(champ("namespace", &module.espace_noms))
-                    .avec_enfant(champ("conformance-type", "implement")),
+            state = state.with_child(
+                NodeXml::element(Some(NS_YANG_LIBRARY), "module")
+                    .with_child(field("name", &module.name))
+                    .with_child(field("revision", &module.revision))
+                    .with_child(field("namespace", &module.namespace_names))
+                    .with_child(field("conformance-type", "implement")),
             );
         }
-        etat
+        state
     }
 
-    /// Identifiant du jeu de modules : empreinte FNV-1a des noms et révisions.
-    fn empreinte_modules(&self) -> String {
+    /// Module set identifier: FNV-1a fingerprint of names and revisions.
+    fn fingerprint_modules(&self) -> String {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for module in &self.modules {
-            for octet in module
-                .nom
+            for byte in module
+                .name
                 .bytes()
                 .chain(std::iter::once(b'@'))
                 .chain(module.revision.bytes())
                 .chain(std::iter::once(b';'))
             {
-                h ^= u64::from(octet);
+                h ^= u64::from(byte);
                 h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         }
@@ -1411,786 +1391,782 @@ const CAP_VALIDATE_11: &str = "urn:ietf:params:netconf:capability:validate:1.1";
 const CAP_WRITABLE_RUNNING: &str = "urn:ietf:params:netconf:capability:writable-running:1.0";
 const CAP_ROLLBACK_ON_ERROR: &str = "urn:ietf:params:netconf:capability:rollback-on-error:1.0";
 
-/// Verrou d'un `Mutex` ; un verrou empoisonné (panique dans un autre fil) reste utilisable.
-fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Lock of a `Mutex`; a poisoned lock (panic in another thread) remains usable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Contenu d'un `<rpc-reply>` et suites à donner à la session.
-struct Sortie {
-    corps: Vec<NoeudXml>,
-    fermer: bool,
-    tuer: Option<u32>,
+/// Content of a `<rpc-reply>` and follow-ups to give the session.
+struct Output {
+    body: Vec<NodeXml>,
+    close: bool,
+    kill: Option<u32>,
 }
 
-impl Sortie {
-    fn ok() -> Sortie {
-        Sortie::contenu(NoeudXml::element(Some(NS_NETCONF_BASE), "ok"))
+impl Output {
+    fn ok() -> Output {
+        Output::content(NodeXml::element(Some(NS_NETCONF_BASE), "ok"))
     }
 
-    fn contenu(noeud: NoeudXml) -> Sortie {
-        Sortie {
-            corps: vec![noeud],
-            fermer: false,
-            tuer: None,
+    fn content(node: NodeXml) -> Output {
+        Output {
+            body: vec![node],
+            close: false,
+            kill: None,
         }
     }
 
-    fn erreurs(erreurs: Vec<ErreurRpc>) -> Sortie {
-        Sortie {
-            corps: erreurs.iter().map(ErreurRpc::vers_xml).collect(),
-            fermer: false,
-            tuer: None,
+    fn errors(errors: Vec<RpcError>) -> Output {
+        Output {
+            body: errors.iter().map(RpcError::to_xml).collect(),
+            close: false,
+            kill: None,
         }
     }
 
-    fn erreur(erreur: ErreurRpc) -> Sortie {
-        Sortie::erreurs(vec![erreur])
+    fn error(error: RpcError) -> Output {
+        Output::errors(vec![error])
     }
 
-    fn depuis(resultat: Result<(), ErreurRpc>) -> Sortie {
-        match resultat {
-            Ok(()) => Sortie::ok(),
-            Err(e) => Sortie::erreur(e),
+    fn since(outcome: Result<(), RpcError>) -> Output {
+        match outcome {
+            Ok(()) => Output::ok(),
+            Err(e) => Output::error(e),
         }
     }
 }
 
-fn est_rpc(racine: &NoeudXml) -> bool {
-    racine.nom == "rpc" && matches!(racine.espace_noms.as_deref(), None | Some(NS_NETCONF_BASE))
+fn is_rpc(root: &NodeXml) -> bool {
+    root.name == "rpc"
+        && matches!(
+            root.namespace_names.as_deref(),
+            None | Some(NS_NETCONF_BASE)
+        )
 }
 
-fn enfant_nomme<'a>(noeud: &'a NoeudXml, nom: &str) -> Option<&'a NoeudXml> {
-    noeud.enfants.iter().find(|e| e.nom == nom)
+fn named_child<'a>(node: &'a NodeXml, name: &str) -> Option<&'a NodeXml> {
+    node.children.iter().find(|e| e.name == name)
 }
 
-fn texte_enfant<'a>(noeud: &'a NoeudXml, nom: &str) -> Option<&'a str> {
-    enfant_nomme(noeud, nom)
-        .and_then(|e| e.texte.as_deref())
+fn child_text<'a>(node: &'a NodeXml, name: &str) -> Option<&'a str> {
+    named_child(node, name)
+        .and_then(|e| e.text.as_deref())
         .map(str::trim)
 }
 
-fn info_base(nom: &str, texte: &str) -> NoeudXml {
-    NoeudXml::element(Some(NS_NETCONF_BASE), nom).avec_texte(texte)
+fn info_base(name: &str, text: &str) -> NodeXml {
+    NodeXml::element(Some(NS_NETCONF_BASE), name).with_text(text)
 }
 
-fn element_manquant(nom: &str) -> ErreurRpc {
-    let mut erreur = erreur_protocole(
-        TagErreur::MissingElement,
-        &format!("élément <{nom}> manquant"),
+fn element_missing(name: &str) -> RpcError {
+    let mut error = protocol_error(
+        TagError::MissingElement,
+        &format!("élément <{name}> manquant"),
     );
-    erreur.info.push(info_base("bad-element", nom));
-    erreur
+    error.info.push(info_base("bad-element", name));
+    error
 }
 
-fn attribut_manquant() -> ErreurRpc {
-    let mut erreur = erreur_protocole(TagErreur::MissingAttribute, "attribut message-id manquant");
-    erreur.type_erreur = TypeErreur::Rpc;
-    erreur.severite = Severite::Error;
-    erreur.info.push(info_base("bad-attribute", "message-id"));
-    erreur.info.push(info_base("bad-element", "rpc"));
-    erreur
+fn attribute_missing() -> RpcError {
+    let mut error = protocol_error(TagError::MissingAttribute, "attribut message-id manquant");
+    error.error_type = ErrorType::Rpc;
+    error.severity = Severity::Error;
+    error.info.push(info_base("bad-attribute", "message-id"));
+    error.info.push(info_base("bad-element", "rpc"));
+    error
 }
 
-fn valeur_invalide(element: &str, valeur: &str) -> ErreurRpc {
-    let mut erreur = erreur_protocole(
-        TagErreur::InvalidValue,
-        &format!("valeur « {valeur} » invalide pour <{element}>"),
+fn value_invalid(element: &str, value: &str) -> RpcError {
+    let mut error = protocol_error(
+        TagError::InvalidValue,
+        &format!("valeur « {value} » invalide pour <{element}>"),
     );
-    erreur.info.push(info_base("bad-element", element));
-    erreur
+    error.info.push(info_base("bad-element", element));
+    error
 }
 
-/// Datastore désigné par `<parent><running/></parent>` (`source` ou `target`).
-fn datastore_de(operation: &NoeudXml, parent: &str) -> Result<Datastore, ErreurRpc> {
-    let Some(parent_xml) = enfant_nomme(operation, parent) else {
-        return Err(element_manquant(parent));
+/// Datastore designated by `<parent><running/></parent>` (`source` or `target`).
+fn datastore_of(operation: &NodeXml, parent: &str) -> Result<Datastore, RpcError> {
+    let Some(parent_xml) = named_child(operation, parent) else {
+        return Err(element_missing(parent));
     };
-    match parent_xml.enfants.first().map(|e| e.nom.as_str()) {
+    match parent_xml.children.first().map(|e| e.name.as_str()) {
         Some("running") => Ok(Datastore::Running),
         Some("candidate") => Ok(Datastore::Candidate),
-        Some(autre) => Err(erreur_protocole(
-            TagErreur::OperationNotSupported,
-            &format!("datastore non pris en charge : {autre}"),
+        Some(other) => Err(protocol_error(
+            TagError::OperationNotSupported,
+            &format!("datastore non pris en charge : {other}"),
         )),
-        None => Err(element_manquant(parent)),
+        None => Err(element_missing(parent)),
     }
 }
 
-/// Filtre de sous-arbre de l'opération, s'il y en a un.
-fn filtre_de(operation: &NoeudXml) -> Result<Option<FiltreSousArbre>, ErreurRpc> {
-    enfant_nomme(operation, "filter")
-        .map(FiltreSousArbre::analyser)
+/// Subtree filter of the operation, if there is one.
+fn filter_of(operation: &NodeXml) -> Result<Option<SubtreeFilter>, RpcError> {
+    named_child(operation, "filter")
+        .map(SubtreeFilter::parse)
         .transpose()
 }
 
-/// Point d'entrée du serveur SSH + NETCONF.
+/// Entry point of the SSH + NETCONF server.
 #[derive(Debug)]
-pub struct Simulateur;
+pub struct Simulator;
 
-impl Simulateur {
-    /// Démarre un simulateur : serveur SSH (`russh`) avec le sous-système `netconf`.
+impl Simulator {
+    /// Starts a simulator: SSH server (`russh`) with the `netconf` subsystem.
     ///
-    /// Applique d'abord `config.comportements.particularites` à la configuration
-    /// (`Particularites::appliquer`). Sortie : la poignée qui permet de l'interroger et de
-    /// l'arrêter.
+    /// First applies `config.behaviors.quirks` to the configuration
+    /// (`Quirks::apply`). Output: the handle used to query it and
+    /// stop it.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurSimulateur`] : écoute impossible, clé d'hôte illisible, configuration
-    /// incohérente (par exemple `config_initiale` dont la racine n'est pas `<data>`),
-    /// erreur interne.
+    /// [`SimulatorError`]: cannot listen, unreadable host key,
+    /// inconsistent configuration (for example `config_initial`
+    /// whose root is not `<data>`), internal error.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_netconf::{Authentification, ConfigSimulateur, Simulateur};
+    /// use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, Simulator};
     /// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
-    /// let utilisateur = std::env::var("NOS_SIM_UTILISATEUR")?;
-    /// let mot_de_passe = std::env::var("NOS_SIM_MOT_DE_PASSE")?;
-    /// let config = ConfigSimulateur::nouvelle(
+    /// let user = std::env::var("NOS_SIM_UTILISATEUR")?;
+    /// let password = std::env::var("NOS_SIM_MOT_DE_PASSE")?;
+    /// let config = ConfigSimulator::new_value(
     ///     "sim-00001",
-    ///     Authentification::MotDePasse { utilisateur, mot_de_passe },
+    ///     Authentication::Password { user, password },
     /// );
-    /// let sim = Simulateur::demarrer(config).await?;
-    /// println!("écoute sur {}", sim.adresse());
-    /// sim.arreter().await;
+    /// let sim = Simulator::start(config).await?;
+    /// println!("écoute sur {}", sim.address());
+    /// sim.stop().await;
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn demarrer(config: ConfigSimulateur) -> Result<PoigneeSimulateur, ErreurSimulateur> {
+    pub async fn start(config: ConfigSimulator) -> Result<SimulatorHandle, SimulatorError> {
         let mut config = config;
-        if config.comportements.particularites != Particularites::default() {
-            let particularites = config.comportements.particularites.clone();
-            particularites.appliquer(&mut config);
+        if config.behaviors.quirks != Quirks::default() {
+            let quirks = config.behaviors.quirks.clone();
+            quirks.apply(&mut config);
         }
-        let cle = match &config.cle_hote {
-            CleHote::Fichier(chemin) => Arc::new(CleHotePartagee::charger(chemin)?),
-            CleHote::Generee => Arc::new(CleHotePartagee::generer()?),
-            CleHote::Partagee(cle) => Arc::clone(cle),
+        let key = match &config.host_key {
+            HostKey::File(path) => Arc::new(SharedHostKey::do_load(path)?),
+            HostKey::Generated => Arc::new(SharedHostKey::generate()?),
+            HostKey::Shared(key) => Arc::clone(key),
         };
-        let magasin = MagasinSimule::nouveau(
+        let store = SimulatedStore::new(
             config.schema.clone(),
-            config.config_initiale.clone(),
-            config.avec_candidate,
+            config.config_initial.clone(),
+            config.with_candidate,
         )
-        .map_err(|e| ErreurSimulateur::Configuration {
-            raison: e.to_string(),
+        .map_err(|e| SimulatorError::Configuration {
+            reason: e.to_string(),
         })?;
-        let magasin = Arc::new(Mutex::new(magasin));
-        let (utilisateur, mot_de_passe, cles_autorisees) = identifiants(&config.authentification)?;
-        let ecoute = config.ecoute;
-        let ecouteur =
-            TcpListener::bind(ecoute)
+        let store = Arc::new(Mutex::new(store));
+        let (user, password, authorized_keys) = identifiers(&config.authentication)?;
+        let listen = config.listen;
+        let listener =
+            TcpListener::bind(listen)
                 .await
-                .map_err(|source| ErreurSimulateur::Ecoute {
-                    adresse: ecoute,
+                .map_err(|source| SimulatorError::Listen {
+                    address: listen,
                     source,
                 })?;
-        let adresse = ecouteur
+        let address = listener
             .local_addr()
-            .map_err(|source| ErreurSimulateur::Ecoute {
-                adresse: ecoute,
+            .map_err(|source| SimulatorError::Listen {
+                address: listen,
                 source,
             })?;
-        let comportements = &config.comportements;
-        let latence =
-            (comportements.latence != Latence::default()).then_some(comportements.latence);
-        let notifications_actives = config.capacites_supplementaires.iter().any(|c| {
+        let behaviors = &config.behaviors;
+        let latency = (behaviors.latency != Latency::default()).then_some(behaviors.latency);
+        let active_notifications = config.capabilities_additional.iter().any(|c| {
             c == crate::sim_notifications::CAP_NOTIFICATION
                 || c == crate::sim_notifications::CAP_INTERLEAVE
                 || c.contains("ietf-subscribed-notifications")
                 || c.contains("ietf-yang-push")
         });
-        let ctx = Arc::new(Contexte {
-            nom: config.nom.clone(),
-            processeur: ProcesseurNetconf::nouveau(Arc::clone(&magasin), &config),
-            notifications: crate::sim_notifications::SimNotifications::nouveau(
-                crate::sim_notifications::ConfigNotificationsSimulees::par_defaut(),
+        let ctx = Arc::new(Context {
+            name: config.name.clone(),
+            processor: NetconfProcessor::new(Arc::clone(&store), &config),
+            notifications: crate::sim_notifications::SimNotifications::new(
+                crate::sim_notifications::ConfigSimulatedNotifications::by_default(),
             )
-            .map_err(|e| ErreurSimulateur::Configuration {
-                raison: e.to_string(),
+            .map_err(|e| SimulatorError::Configuration {
+                reason: e.to_string(),
             })?,
-            notifications_actives,
-            delai_hello: config.delai_hello,
-            taille_max: config.taille_max_message,
-            journaliser: config.journaliser,
-            journal: Mutex::new(Vec::new()),
-            debut: Instant::now(),
+            active_notifications,
+            hello_timeout: config.hello_timeout,
+            max_size: config.max_message_size,
+            write_log: config.write_log,
+            log: Mutex::new(Vec::new()),
+            start: Instant::now(),
             sessions: Mutex::new(HashMap::new()),
-            prochain_id: AtomicU32::new(1),
-            utilisateur,
-            mot_de_passe,
-            cles_autorisees,
-            latence,
-            alea: latence.map(|_| Mutex::new(Alea::nouveau(comportements.graine))),
-            pannes: (!comportements.pannes.is_empty())
-                .then(|| Mutex::new(EtatPannes::nouveau(&comportements.pannes))),
+            next_id: AtomicU32::new(1),
+            user,
+            password,
+            authorized_keys,
+            latency,
+            random: latency.map(|_| Mutex::new(Random::new(behaviors.seed))),
+            outages: (!behaviors.outages.is_empty())
+                .then(|| Mutex::new(FailuresState::new(&behaviors.outages))),
             #[cfg(test)]
-            effet_test: Mutex::new(None),
+            effect_test: Mutex::new(None),
         });
         let config_ssh = Arc::new(ConfigSsh {
-            keys: vec![cle.cle.clone()],
+            keys: vec![key.key.clone()],
             auth_rejection_time: Duration::from_millis(5),
             auth_rejection_time_initial: Some(Duration::ZERO),
             inactivity_timeout: None,
             ..ConfigSsh::default()
         });
-        let (arret, observateur) = watch::channel(false);
-        let tache = tokio::spawn(boucle_acceptation(
+        let (stopping, observer) = watch::channel(false);
+        let task = tokio::spawn(loop_acceptance(
             Arc::clone(&ctx),
-            ecouteur,
+            listener,
             config_ssh,
-            observateur,
+            observer,
         ));
-        Ok(PoigneeSimulateur {
+        Ok(SimulatorHandle {
             ctx,
-            adresse,
-            empreinte: cle.empreinte(),
-            arret,
-            tache,
+            address,
+            fingerprint: key.fingerprint(),
+            stopping,
+            task,
         })
     }
 }
 
-/// Poignée d'un simulateur démarré.
-pub struct PoigneeSimulateur {
-    ctx: Arc<Contexte>,
-    adresse: SocketAddr,
-    empreinte: String,
-    arret: watch::Sender<bool>,
-    tache: JoinHandle<()>,
+/// Handle of a started simulator.
+pub struct SimulatorHandle {
+    ctx: Arc<Context>,
+    address: SocketAddr,
+    fingerprint: String,
+    stopping: watch::Sender<bool>,
+    task: JoinHandle<()>,
 }
 
-impl fmt::Debug for PoigneeSimulateur {
+impl fmt::Debug for SimulatorHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PoigneeSimulateur")
-            .field("nom", &self.ctx.nom)
-            .field("adresse", &self.adresse)
+            .field("nom", &self.ctx.name)
+            .field("adresse", &self.address)
             .finish()
     }
 }
 
-impl PoigneeSimulateur {
-    /// Retourne le moteur partagé des notifications et des abonnements simulés.
+impl SimulatorHandle {
+    /// Returns the shared engine for simulated notifications and subscriptions.
     pub fn notifications(&self) -> crate::sim_notifications::SimNotifications {
         self.ctx.notifications.clone()
     }
-    /// Nom du simulateur.
+    /// Name of the simulator.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// let _nom = sim.nom();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// let _name = sim.name();
     /// # }
     /// ```
-    pub fn nom(&self) -> &str {
-        &self.ctx.nom
+    pub fn name(&self) -> &str {
+        &self.ctx.name
     }
 
-    /// Adresse réelle d'écoute (le port choisi si la configuration demandait le port 0).
+    /// Actual listen address (the chosen port if the configuration requested port 0).
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// let _adresse = sim.adresse();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// let _address = sim.address();
     /// # }
     /// ```
-    pub fn adresse(&self) -> SocketAddr {
-        self.adresse
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 
-    /// Empreinte de la clé d'hôte, au format OpenSSH : `SHA256:<base64 sans =>`.
+    /// Host key fingerprint, OpenSSH format: `SHA256:<base64 without =>`.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// assert!(sim.empreinte_cle_hote().starts_with("SHA256:"));
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// assert!(sim.fingerprint_host_key().starts_with("SHA256:"));
     /// # }
     /// ```
-    pub fn empreinte_cle_hote(&self) -> String {
-        self.empreinte.clone()
+    pub fn fingerprint_host_key(&self) -> String {
+        self.fingerprint.clone()
     }
 
-    /// Capacités annoncées dans le `<hello>` du serveur.
+    /// Capabilities announced in the server's `<hello>`.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// let _capacites = sim.capacites();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// let _capacites = sim.capabilities();
     /// # }
     /// ```
-    pub fn capacites(&self) -> Vec<String> {
-        self.ctx.processeur.capacites_annoncees()
+    pub fn capabilities(&self) -> Vec<String> {
+        self.ctx.processor.capabilities_announced()
     }
 
-    /// Copie du contenu d'un datastore : élément `<data>`. Si le datastore est absent
-    /// (`candidate` sans `avec_candidate`), un `<data/>` vide.
+    /// Copy of a datastore's content: element `<data>`. If the datastore is absent
+    /// (`candidate` without `with_candidate`), an empty `<data/>`.
     ///
     /// ```no_run
     /// use nos_testkit::sim_store::Datastore;
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
     /// let _donnees = sim.config(Datastore::Running);
     /// # }
     /// ```
-    pub fn config(&self, ds: Datastore) -> NoeudXml {
-        verrou(&self.ctx.processeur.magasin).instantane(ds)
+    pub fn config(&self, ds: Datastore) -> NodeXml {
+        lock(&self.ctx.processor.store).snapshot(ds)
     }
 
-    /// Remplace le contenu d'un datastore sans passer par une session ; `config` est un
-    /// élément `<data>`. Sans effet si le datastore est absent ou si la racine n'est pas
+    /// Replaces a datastore's content without going through a session; `config` is an
+    /// `<data>` element. No effect if the datastore is absent or if the root is not
     /// `<data>`.
     ///
     /// ```no_run
-    /// use nos_testkit::sim_store::{Datastore, NoeudXml};
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// sim.remplacer_config(Datastore::Running, NoeudXml::element(None, "data"));
+    /// use nos_testkit::sim_store::{Datastore, NodeXml};
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// sim.replace_config(Datastore::Running, NodeXml::element(None, "data"));
     /// # }
     /// ```
-    pub fn remplacer_config(&self, ds: Datastore, config: NoeudXml) {
-        verrou(&self.ctx.processeur.magasin).remplacer_donnees(ds, config);
+    pub fn replace_config(&self, ds: Datastore, config: NodeXml) {
+        lock(&self.ctx.processor.store).replace_data(ds, config);
     }
 
-    /// Messages journalisés depuis le démarrage (ou le dernier `vider_journal`).
+    /// Messages logged since startup (or since the last `clear_log`).
     ///
-    /// **Sens du point de vue de l'équipement** : `Sens::Recu` = reçu par le simulateur.
+    /// **Direction from the device's point of view**: `Direction::Received` = received by the simulator.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// let _messages = sim.journal();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// let _messages = sim.log();
     /// # }
     /// ```
-    pub fn journal(&self) -> Vec<MessageJournal> {
-        verrou(&self.ctx.journal).clone()
+    pub fn log(&self) -> Vec<LogMessage> {
+        lock(&self.ctx.log).clone()
     }
 
-    /// **J2 (WP203)** : fait avancer l'horloge **manuelle** (`horloge_manuelle`) de `duree` : les commits
-    /// confirmés dont l'échéance est atteinte reviennent à l'état d'avant. Ne fait avancer rien d'autre
-    /// (ni latences, ni délais des pannes). Sans effet en temps réel.
+    /// **J2 (WP203)**: advances the **manual** clock (`manual_clock`) by `duration`: confirmed
+    /// commits whose deadline is reached revert to the previous state. Advances
+    /// nothing else (no latencies, no failure delays). No effect in real time.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// sim.avancer(std::time::Duration::from_secs(601));
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// sim.advance(std::time::Duration::from_secs(601));
     /// # }
     /// ```
-    pub fn avancer(&self, duree: Duration) {
-        self.ctx.processeur.avancer(duree);
+    pub fn advance(&self, duration: Duration) {
+        self.ctx.processor.advance(duration);
     }
 
-    /// **J2 (WP203)** : redémarre l'équipement simulé (`MagasinSimule::redemarrer`) : oublie verrous et
-    /// commit en attente, restaure l'état d'avant un commit confirmé (`RFC6241-8.4.1-MUST-5`) et ferme les
-    /// sessions ouvertes.
+    /// **J2 (WP203)**: restarts the simulated device (`SimulatedStore::restart_server`): forgets
+    /// locks and the pending commit, restores the state before a
+    /// confirmed commit (`RFC6241-8.4.1-MUST-5`) and closes open sessions.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// sim.redemarrer();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// sim.restart_server();
     /// # }
     /// ```
-    pub fn redemarrer(&self) {
-        self.ctx.processeur.redemarrer();
-        let sessions = verrou(&self.ctx.sessions);
+    pub fn restart_server(&self) {
+        self.ctx.processor.restart_server();
+        let sessions = lock(&self.ctx.sessions);
         for signal in sessions.values() {
             signal.notify_one();
         }
     }
 
-    /// **J2 (WP203)** : le commit confirmé en attente, s'il y en a un.
+    /// **J2 (WP203)**: the pending confirmed commit, if there is one.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// assert!(sim.confirmation_en_attente().is_none());
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// assert!(sim.confirmation_pending().is_none());
     /// # }
     /// ```
-    pub fn confirmation_en_attente(&self) -> Option<crate::sim_store::ConfirmationSimulee> {
-        verrou(&self.ctx.processeur.magasin)
-            .confirmation_en_attente()
+    pub fn confirmation_pending(&self) -> Option<crate::sim_store::SimulatedConfirmation> {
+        lock(&self.ctx.processor.store)
+            .confirmation_pending()
             .cloned()
     }
 
-    /// Efface le journal.
+    /// Clears the log.
     ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// sim.vider_journal();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// sim.clear_log();
     /// # }
     /// ```
-    pub fn vider_journal(&self) {
-        verrou(&self.ctx.journal).clear();
+    pub fn clear_log(&self) {
+        lock(&self.ctx.log).clear();
     }
 
-    /// Nombre de sessions NETCONF ouvertes en ce moment.
-    ///
     /// ```no_run
-    /// # fn f(sim: &nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// let _n = sim.sessions_ouvertes();
+    /// # fn f(sim: &nos_testkit::sim_netconf::SimulatorHandle) {
+    /// let _n = sim.sessions_open();
     /// # }
     /// ```
-    pub fn sessions_ouvertes(&self) -> usize {
-        verrou(&self.ctx.sessions).len()
+    /// Number of NETCONF sessions currently open.
+    pub fn sessions_open(&self) -> usize {
+        lock(&self.ctx.sessions).len()
     }
 
-    /// Arrête le simulateur : ferme l'écoute et les sessions.
+    /// Stops the simulator: closes the listener and the sessions.
     ///
     /// ```no_run
-    /// # async fn f(sim: nos_testkit::sim_netconf::PoigneeSimulateur) {
-    /// sim.arreter().await;
+    /// # async fn f(sim: nos_testkit::sim_netconf::SimulatorHandle) {
+    /// sim.stop().await;
     /// # }
     /// ```
-    pub async fn arreter(self) {
-        let _ = self.arret.send(true);
-        let _ = self.tache.await;
+    pub async fn stop(self) {
+        let _ = self.stopping.send(true);
+        let _ = self.task.await;
     }
 }
 
-/// Sens d'un message journalisé, **du point de vue de l'équipement** (le simulateur ou
-/// l'cible externe capturé).
+/// Direction of a logged message, **from the device's point
+/// of view** (the simulator or a captured protocol endpoint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Sens {
-    /// Message **reçu par l'équipement**.
-    Recu,
-    /// Message **envoyé par l'équipement**.
-    Envoye,
+pub enum Direction {
+    /// Message **received by the device**.
+    Received,
+    /// Message **sent by the device**.
+    Sent,
 }
 
-/// Message du journal d'échanges.
+/// Message of the exchange log.
 ///
-/// **Le sens est celui de l'équipement** : `Sens::Recu` = reçu par l'équipement. Le journal
-/// du simulateur (`PoigneeSimulateur::journal`) et celui produit par l'action de scénario
-/// `capturer: journal` ont cette même vue, même quand le journal vient du client de test
-/// (le moteur inverse alors les sens).
+/// **The direction is the device's**: `Direction::Received` = received by the device.
+/// The simulator's log (`SimulatorHandle::log`) and the one produced by the scenario
+/// action `capture: log` have this same view, even when the log comes from the
+/// test client (the engine then reverses the directions).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageJournal {
-    /// Session NETCONF concernée.
+pub struct LogMessage {
+    /// NETCONF session concerned.
     pub session_id: u32,
-    /// Sens du message, du point de vue de l'équipement.
-    pub sens: Sens,
-    /// Instant, en millisecondes depuis le démarrage du journal.
+    /// Direction of the message, from the device's point of view.
+    pub direction: Direction,
+    /// Instant, in milliseconds since the log started.
     pub instant_ms: u64,
-    /// Texte du message, sans les trames.
+    /// Text of the message, without frames.
     pub xml: String,
-    /// Octets reçus ou envoyés tels quels, trames comprises : le journal des octets reçus
-    /// sert à comparer exactement ce que l'outil envoie.
-    pub octets: Vec<u8>,
+    /// Bytes received or sent as-is, frames included: the log of
+    /// received bytes is used to compare exactly what the tool sends.
+    pub bytes: Vec<u8>,
 }
 
-/// Écrit un journal en YAML : liste de `{session_id, sens, instant_ms, xml, octets}`.
+/// Writes a log in YAML: list of `{session_id, direction, instant_ms, xml, bytes}`.
 ///
-/// **Le sens est celui de l'équipement** : `sens` vaut `recu` (reçu par l'équipement) ou
-/// `envoye`. `octets` est écrit en hexadécimal minuscule, sans séparateur (deux chiffres par
-/// octet ; chaîne vide pour aucun octet), de sorte que
-/// `journal_depuis_yaml(&journal_vers_yaml(j)) == Ok(j)` pour tout journal.
+/// **The direction is the device's**: `direction` is `received` (received
+/// by the device) or `sent`. `bytes` is written in lowercase
+/// hexadecimal, without separator (two digits per byte;
+/// empty string for no byte), so that `log_from_yaml(&log_to_yaml(j)) == Ok(j)` for any log.
 ///
 /// ```no_run
-/// use nos_testkit::sim_netconf::journal_vers_yaml;
-/// let yaml = journal_vers_yaml(&[]);
+/// use nos_testkit::sim_netconf::log_to_yaml;
+/// let yaml = log_to_yaml(&[]);
 /// assert!(!yaml.is_empty());
 /// ```
-pub fn journal_vers_yaml(journal: &[MessageJournal]) -> String {
-    let entrees: Vec<EntreeJournal> = journal
+pub fn log_to_yaml(log: &[LogMessage]) -> String {
+    let entries: Vec<LogEntry> = log
         .iter()
-        .map(|m| EntreeJournal {
+        .map(|m| LogEntry {
             session_id: m.session_id,
-            sens: match m.sens {
-                Sens::Recu => "recu".to_string(),
-                Sens::Envoye => "envoye".to_string(),
+            direction: match m.direction {
+                Direction::Received => "recu".to_string(),
+                Direction::Sent => "envoye".to_string(),
             },
             instant_ms: m.instant_ms,
             xml: m.xml.clone(),
-            octets: hex_depuis_octets(&m.octets),
+            bytes: hex_from_bytes(&m.bytes),
         })
         .collect();
-    yaml_serde::to_string(&entrees).unwrap_or_else(|_| "[]\n".to_string())
+    yaml_serde::to_string(&entries).unwrap_or_else(|_| "[]\n".to_string())
 }
 
-/// Une entrée du journal telle qu'elle est écrite en YAML.
+/// One log entry as written in YAML.
 #[derive(Serialize, Deserialize)]
-struct EntreeJournal {
+struct LogEntry {
     session_id: u32,
-    sens: String,
+    direction: String,
     instant_ms: u64,
     xml: String,
     #[serde(default)]
-    octets: String,
+    bytes: String,
 }
 
-fn hex_depuis_octets(octets: &[u8]) -> String {
-    octets.iter().map(|o| format!("{o:02x}")).collect()
+fn hex_from_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|o| format!("{o:02x}")).collect()
 }
 
-fn octets_depuis_hex(texte: &str) -> Option<Vec<u8>> {
-    if !texte.len().is_multiple_of(2) || !texte.bytes().all(|b| b.is_ascii_hexdigit()) {
+fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    (0..texte.len())
+    (0..text.len())
         .step_by(2)
         .map(|i| {
-            texte
-                .get(i..i + 2)
+            text.get(i..i + 2)
                 .and_then(|p| u8::from_str_radix(p, 16).ok())
         })
         .collect()
 }
 
-/// Lit un journal écrit par [`journal_vers_yaml`].
+/// Reads a log written by [`log_to_yaml`].
 ///
-/// La clé `octets` est facultative à la lecture (absente : vide), ce qui permet de lire des
-/// journaux écrits à la main ; si elle est présente, elle doit être de l'hexadécimal de
-/// longueur paire.
+/// The `bytes` key is optional when reading (absent:
+/// empty), which allows reading logs written by hand;
+/// if present, it must be even-length hexadecimal.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurJournal::Yaml`] si le YAML est invalide ou ne respecte pas le format (clé
-/// manquante, `sens` inconnu, hexadécimal invalide).
+/// [`LogError::Yaml`] if the YAML is invalid or does not respect the format
+/// (missing key, unknown `direction`, invalid hexadecimal).
 ///
 /// ```no_run
-/// use nos_testkit::sim_netconf::journal_depuis_yaml;
-/// assert!(journal_depuis_yaml("[]").is_ok());
+/// use nos_testkit::sim_netconf::log_from_yaml;
+/// assert!(log_from_yaml("[]").is_ok());
 /// ```
-pub fn journal_depuis_yaml(texte: &str) -> Result<Vec<MessageJournal>, ErreurJournal> {
-    let erreur = |message: String| ErreurJournal::Yaml { message };
-    let entrees: Vec<EntreeJournal> =
-        yaml_serde::from_str(texte).map_err(|e| erreur(e.to_string()))?;
-    entrees
+pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
+    let error = |message: String| LogError::Yaml { message };
+    let entries: Vec<LogEntry> = yaml_serde::from_str(text).map_err(|e| error(e.to_string()))?;
+    entries
         .into_iter()
         .map(|e| {
-            let sens = match e.sens.as_str() {
-                "recu" => Sens::Recu,
-                "envoye" => Sens::Envoye,
-                autre => return Err(erreur(format!("sens inconnu : {autre}"))),
+            let direction = match e.direction.as_str() {
+                "recu" => Direction::Received,
+                "envoye" => Direction::Sent,
+                other => return Err(error(format!("sens inconnu : {other}"))),
             };
-            let octets = octets_depuis_hex(&e.octets)
-                .ok_or_else(|| erreur(format!("octets : hexadécimal invalide « {} »", e.octets)))?;
-            Ok(MessageJournal {
+            let bytes = bytes_from_hex(&e.bytes)
+                .ok_or_else(|| error(format!("octets : hexadécimal invalide « {} »", e.bytes)))?;
+            Ok(LogMessage {
                 session_id: e.session_id,
-                sens,
+                direction,
                 instant_ms: e.instant_ms,
                 xml: e.xml,
-                octets,
+                bytes,
             })
         })
         .collect()
 }
 
-/// Erreur de lecture d'un journal.
+/// Error reading a log.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ErreurJournal {
-    /// Le YAML est invalide.
+pub enum LogError {
+    /// The YAML is invalid.
     #[error("journal : YAML invalide : {message}")]
     Yaml {
-        /// Message de l'analyseur YAML.
+        /// YAML parser message.
         message: String,
     },
 }
 
-/// Erreur de démarrage ou de fonctionnement du simulateur.
+/// Error starting or running the simulator.
 #[derive(Debug, Error)]
-pub enum ErreurSimulateur {
-    /// L'adresse d'écoute n'a pas pu être ouverte.
-    #[error("écoute impossible sur {adresse} : {source}")]
-    Ecoute {
-        /// L'adresse demandée.
-        adresse: SocketAddr,
-        /// L'erreur système.
+pub enum SimulatorError {
+    /// The listen address could not be opened.
+    #[error("écoute impossible sur {address} : {source}")]
+    Listen {
+        /// The requested address.
+        address: SocketAddr,
+        /// The system error.
         source: std::io::Error,
     },
-    /// La clé d'hôte n'a pas pu être lue ou générée.
-    #[error("clé d'hôte {chemin:?} : {raison}")]
-    CleHote {
-        /// Le fichier de la clé (`None` : clé générée).
-        chemin: Option<PathBuf>,
-        /// Pourquoi elle est refusée.
-        raison: String,
+    /// The host key could not be read or generated.
+    #[error("clé d'hôte {path:?} : {reason}")]
+    HostKey {
+        /// The key file (`None`: key generated).
+        path: Option<PathBuf>,
+        /// Why it is rejected.
+        reason: String,
     },
-    /// La configuration est incohérente.
-    #[error("configuration invalide : {raison}")]
+    /// The configuration is inconsistent.
+    #[error("configuration invalide : {reason}")]
     Configuration {
-        /// Ce qui est incohérent.
-        raison: String,
+        /// What is inconsistent.
+        reason: String,
     },
-    /// Erreur interne inattendue.
-    #[error("erreur interne : {raison}")]
-    Interne {
-        /// Description de l'erreur.
-        raison: String,
+    /// Unexpected internal error.
+    #[error("erreur interne : {reason}")]
+    Internal {
+        /// Error description.
+        reason: String,
     },
 }
 
 // ---------------------------------------------------------------------------
-// Serveur SSH : contexte partagé, acceptation, sessions
+// SSH server: shared context, acceptance, sessions
 // ---------------------------------------------------------------------------
 
-/// État partagé par toutes les connexions d'un simulateur.
-struct Contexte {
-    nom: String,
-    processeur: ProcesseurNetconf,
+/// Shared state for all connections of a simulator.
+struct Context {
+    name: String,
+    processor: NetconfProcessor,
     notifications: crate::sim_notifications::SimNotifications,
-    notifications_actives: bool,
-    delai_hello: Duration,
-    taille_max: usize,
-    journaliser: bool,
-    journal: Mutex<Vec<MessageJournal>>,
-    debut: Instant,
-    /// Sessions NETCONF ouvertes : numéro, signal de fermeture (`kill-session`).
+    active_notifications: bool,
+    hello_timeout: Duration,
+    max_size: usize,
+    write_log: bool,
+    log: Mutex<Vec<LogMessage>>,
+    start: Instant,
+    /// Open NETCONF sessions: number, close signal (`kill-session`).
     sessions: Mutex<HashMap<u32, Arc<Notify>>>,
-    prochain_id: AtomicU32,
-    utilisateur: String,
-    mot_de_passe: Option<String>,
-    cles_autorisees: Vec<PublicKey>,
-    /// `Some` seulement si la latence n'est pas neutre (sinon `sim_comportements` n'est pas appelé).
-    latence: Option<Latence>,
-    alea: Option<Mutex<Alea>>,
-    /// `Some` seulement s'il y a des pannes.
-    pannes: Option<Mutex<EtatPannes>>,
-    /// Effet imposé au prochain message (tests : évite de dépendre des réglages de pannes).
+    next_id: AtomicU32,
+    user: String,
+    password: Option<String>,
+    authorized_keys: Vec<PublicKey>,
+    /// `Some` only if latency is not neutral (otherwise `sim_behaviors` is not called).
+    latency: Option<Latency>,
+    random: Option<Mutex<Random>>,
+    /// `Some` only if there are failures.
+    outages: Option<Mutex<FailuresState>>,
+    /// Effect imposed on the next message (tests: avoids depending on failure settings).
     #[cfg(test)]
-    effet_test: Mutex<Option<Effet>>,
+    effect_test: Mutex<Option<Effect>>,
 }
 
-impl Contexte {
-    fn journaliser(&self, session_id: u32, sens: Sens, xml: &str, octets: Vec<u8>) {
-        if !self.journaliser {
+impl Context {
+    fn write_log(&self, session_id: u32, direction: Direction, xml: &str, bytes: Vec<u8>) {
+        if !self.write_log {
             return;
         }
-        let instant_ms = u64::try_from(self.debut.elapsed().as_millis()).unwrap_or(u64::MAX);
-        verrou(&self.journal).push(MessageJournal {
+        let instant_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        lock(&self.log).push(LogMessage {
             session_id,
-            sens,
+            direction,
             instant_ms,
             xml: xml.to_string(),
-            octets,
+            bytes,
         });
     }
 
-    /// Envoie un message encadré et le journalise ; faux si le canal est fermé.
-    async fn envoyer(
+    /// Sends a framed message and logs it; false if the channel is closed.
+    async fn send(
         &self,
-        canal: &mut Channel<Msg>,
+        channel: &mut Channel<Msg>,
         session_id: u32,
         version: VersionBase,
         xml: &str,
     ) -> bool {
-        let octets = encoder_trame(version, xml);
-        if self.journaliser {
-            self.journaliser(session_id, Sens::Envoye, xml, octets.clone());
+        let bytes = encode_frame(version, xml);
+        if self.write_log {
+            self.write_log(session_id, Direction::Sent, xml, bytes.clone());
         }
-        canal.data_bytes(octets).await.is_ok()
+        channel.data_bytes(bytes).await.is_ok()
     }
 
-    fn tuer(&self, session_id: u32) {
-        if let Some(signal) = verrou(&self.sessions).get(&session_id) {
+    fn kill(&self, session_id: u32) {
+        if let Some(signal) = lock(&self.sessions).get(&session_id) {
             signal.notify_one();
         }
     }
 
-    fn cle_autorisee(&self, utilisateur: &str, cle: &PublicKey) -> bool {
-        utilisateur == self.utilisateur
+    fn authorized_key(&self, user: &str, key: &PublicKey) -> bool {
+        user == self.user
             && self
-                .cles_autorisees
+                .authorized_keys
                 .iter()
-                .any(|k| k.key_data() == cle.key_data())
+                .any(|k| k.key_data() == key.key_data())
     }
 }
 
-/// Identifiants du simulateur : utilisateur, mot de passe éventuel, clés publiques autorisées.
-fn identifiants(
-    authentification: &Authentification,
-) -> Result<(String, Option<String>, Vec<PublicKey>), ErreurSimulateur> {
-    match authentification {
-        Authentification::MotDePasse {
-            utilisateur,
-            mot_de_passe,
-        } => Ok((utilisateur.clone(), Some(mot_de_passe.clone()), Vec::new())),
-        Authentification::ClesPubliques {
-            utilisateur,
-            cles_openssh,
-        } => {
-            let cles = cles_openssh
+/// Simulator credentials: user, optional password, authorized public keys.
+fn identifiers(
+    authentication: &Authentication,
+) -> Result<(String, Option<String>, Vec<PublicKey>), SimulatorError> {
+    match authentication {
+        Authentication::Password { user, password } => {
+            Ok((user.clone(), Some(password.clone()), Vec::new()))
+        }
+        Authentication::PublicKeys { user, openssh_keys } => {
+            let keys = openssh_keys
                 .iter()
-                .map(|ligne| {
-                    PublicKey::from_openssh(ligne.trim()).map_err(|e| {
-                        ErreurSimulateur::Configuration {
-                            raison: format!("clé publique autorisée invalide : {e}"),
+                .map(|line| {
+                    PublicKey::from_openssh(line.trim()).map_err(|e| {
+                        SimulatorError::Configuration {
+                            reason: format!("clé publique autorisée invalide : {e}"),
                         }
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((utilisateur.clone(), None, cles))
+            Ok((user.clone(), None, keys))
         }
     }
 }
 
-/// Accepte les connexions TCP jusqu'à l'arrêt, puis attend (au plus 2 s) leur fin.
-async fn boucle_acceptation(
-    ctx: Arc<Contexte>,
-    ecouteur: TcpListener,
+/// Accepts TCP connections until stop, then waits (at most 2 s) for their end.
+async fn loop_acceptance(
+    ctx: Arc<Context>,
+    listener: TcpListener,
     config: Arc<ConfigSsh>,
-    mut arret: watch::Receiver<bool>,
+    mut stopping: watch::Receiver<bool>,
 ) {
-    let mut connexions: JoinSet<()> = JoinSet::new();
-    let mut minuterie = tokio::time::interval(Duration::from_millis(10));
+    let mut connections: JoinSet<()> = JoinSet::new();
+    let mut timer = tokio::time::interval(Duration::from_millis(10));
     loop {
         tokio::select! {
-            _ = arret.changed() => break,
-            _ = minuterie.tick() => ctx.processeur.verifier_minuteur(),
-            accepte = ecouteur.accept() => {
-                let Ok((socket, _)) = accepte else {
+            _ = stopping.changed() => break,
+            _ = timer.tick() => ctx.processor.verify_timer(),
+            accepted = listener.accept() => {
+                let Ok((socket, _)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 };
-                if connexion_refusee(&ctx) {
+                if connection_refused(&ctx) {
                     drop(socket);
                     continue;
                 }
-                connexions.spawn(servir_connexion(
+                connections.spawn(serve_connection(
                     Arc::clone(&ctx),
                     Arc::clone(&config),
                     socket,
-                    arret.clone(),
+                    stopping.clone(),
                 ));
             }
-            Some(_) = connexions.join_next(), if !connexions.is_empty() => {}
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
-    drop(ecouteur);
-    let attente = async { while connexions.join_next().await.is_some() {} };
-    let _ = tokio::time::timeout(Duration::from_secs(2), attente).await;
-    connexions.abort_all();
+    drop(listener);
+    let waiting = async { while connections.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(Duration::from_secs(2), waiting).await;
+    connections.abort_all();
 }
 
-/// Applique les pannes de connexion (WP016) : vrai si la connexion doit être coupée.
-fn connexion_refusee(ctx: &Contexte) -> bool {
-    let Some(pannes) = &ctx.pannes else {
+/// Applies connection failures (WP016): true if the connection must be cut.
+fn connection_refused(ctx: &Context) -> bool {
+    let Some(outages) = &ctx.outages else {
         return false;
     };
     matches!(
-        verrou(pannes).sur_connexion(),
-        Some(Effet::RefuserConnexion | Effet::CouperConnexion)
+        lock(outages).on_connection(),
+        Some(Effect::RefuseConnection | Effect::CutConnection)
     )
 }
 
-/// Où en est une connexion SSH (pour fermer celles qui n'ouvrent jamais `netconf`).
+/// State of an SSH connection (to close those that never open `netconf`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EtatConnexion {
-    /// Connectée, pas encore authentifiée.
-    Ouverte,
-    /// Authentifiée, sous-système `netconf` pas encore ouvert.
-    Authentifiee,
-    /// Sous-système `netconf` ouvert.
+enum ConnectionState {
+    /// Connected, not yet authenticated.
+    Opened,
+    /// Authenticated, `netconf` subsystem not yet opened.
+    Authenticated,
+    /// `netconf` subsystem opened.
     Netconf,
 }
 
-/// Instant limite d'une connexion qui n'a pas progressé ; `None` si le délai déborde.
-fn echeance(delai: Duration) -> Option<tokio::time::Instant> {
-    tokio::time::Instant::now().checked_add(delai)
+/// Deadline of a connection that has not progressed; `None` if the timeout overflows.
+fn deadline(timeout: Duration) -> Option<tokio::time::Instant> {
+    tokio::time::Instant::now().checked_add(timeout)
 }
 
-/// Coupe la connexion TCP sans aucun message SSH (comme une panne réseau).
-fn couper_brut(socket: &std::net::TcpStream) {
+/// Cuts the TCP connection without any SSH message (like a network failure).
+fn cut_raw(socket: &std::net::TcpStream) {
     let _ = socket.shutdown(std::net::Shutdown::Both);
 }
 
-async fn servir_connexion(
-    ctx: Arc<Contexte>,
+async fn serve_connection(
+    ctx: Arc<Context>,
     config: Arc<ConfigSsh>,
     socket: TcpStream,
-    mut arret: watch::Receiver<bool>,
+    mut stopping: watch::Receiver<bool>,
 ) {
-    // `russh` garde le flux dans une tâche détachée : une copie du descripteur permet de
-    // couper la connexion de l'extérieur.
+    // `russh` keeps the stream in a detached task: a copy of the
+    // descriptor allows cutting the connection from outside.
     let Ok(socket) = socket.into_std() else {
         return;
     };
@@ -2200,76 +2176,71 @@ async fn servir_connexion(
     let Ok(socket) = TcpStream::from_std(socket) else {
         return;
     };
-    let (etat_tx, mut etat) = watch::channel(EtatConnexion::Ouverte);
-    let couper = Arc::new(Notify::new());
-    let delai = ctx.delai_hello;
-    let gestionnaire = Gestionnaire {
+    let (etat_tx, mut state) = watch::channel(ConnectionState::Opened);
+    let do_cut = Arc::new(Notify::new());
+    let timeout = ctx.hello_timeout;
+    let manager = Manager {
         ctx,
-        arret: arret.clone(),
-        canaux: HashMap::new(),
-        etat: etat_tx,
-        couper: Arc::clone(&couper),
+        stopping: stopping.clone(),
+        channels: HashMap::new(),
+        state: etat_tx,
+        do_cut: Arc::clone(&do_cut),
     };
-    let Ok(mut session) = run_stream(config, socket, gestionnaire).await else {
+    let Ok(mut session) = run_stream(config, socket, manager).await else {
         return;
     };
-    let poignee = session.handle();
-    let mut limite = echeance(delai);
+    let handle = session.handle();
+    let mut limit = deadline(timeout);
     loop {
         tokio::select! {
-            _ = arret.changed() => {
-                let _ = poignee
+            _ = stopping.changed() => {
+                let _ = handle
                     .disconnect(Disconnect::ByApplication, "arrêt du simulateur".to_string(), "fr".to_string())
                     .await;
                 break;
             }
             _ = &mut session => break,
-            () = couper.notified() => {
-                couper_brut(&coupeur);
+            () = do_cut.notified() => {
+                cut_raw(&coupeur);
                 break;
             }
             () = async {
-                match limite {
+                match limit {
                     Some(instant) => tokio::time::sleep_until(instant).await,
                     None => std::future::pending().await,
                 }
             } => {
-                couper_brut(&coupeur);
+                cut_raw(&coupeur);
                 break;
             }
-            Ok(()) = etat.changed() => {
-                limite = match *etat.borrow_and_update() {
-                    EtatConnexion::Ouverte => limite,
-                    EtatConnexion::Authentifiee => echeance(delai),
-                    EtatConnexion::Netconf => None,
+            Ok(()) = state.changed() => {
+                limit = match *state.borrow_and_update() {
+                    ConnectionState::Opened => limit,
+                    ConnectionState::Authenticated => deadline(timeout),
+                    ConnectionState::Netconf => None,
                 };
             }
         }
     }
 }
 
-/// Gestionnaire `russh` d'une connexion : authentification et sous-système `netconf`.
-struct Gestionnaire {
-    ctx: Arc<Contexte>,
-    arret: watch::Receiver<bool>,
-    canaux: HashMap<ChannelId, Channel<Msg>>,
-    etat: watch::Sender<EtatConnexion>,
-    /// Signal de coupure brute de la connexion (effet `CouperConnexion`).
-    couper: Arc<Notify>,
+/// `russh` handler of a connection: authentication and `netconf` subsystem.
+struct Manager {
+    ctx: Arc<Context>,
+    stopping: watch::Receiver<bool>,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    state: watch::Sender<ConnectionState>,
+    /// Raw cut signal for the connection (effect `CutConnection`).
+    do_cut: Arc<Notify>,
 }
 
-impl Handler for Gestionnaire {
+impl Handler for Manager {
     type Error = russh::Error;
 
-    async fn auth_password(
-        &mut self,
-        utilisateur: &str,
-        mot_de_passe: &str,
-    ) -> Result<Auth, Self::Error> {
-        let accepte = utilisateur == self.ctx.utilisateur
-            && self.ctx.mot_de_passe.as_deref() == Some(mot_de_passe);
-        Ok(if accepte {
-            let _ = self.etat.send(EtatConnexion::Authentifiee);
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let accepted = user == self.ctx.user && self.ctx.password.as_deref() == Some(password);
+        Ok(if accepted {
+            let _ = self.state.send(ConnectionState::Authenticated);
             Auth::Accept
         } else {
             Auth::reject()
@@ -2278,10 +2249,10 @@ impl Handler for Gestionnaire {
 
     async fn auth_publickey_offered(
         &mut self,
-        utilisateur: &str,
-        offre: PublicKeyOffer<'_>,
+        user: &str,
+        offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(if self.ctx.cle_autorisee(utilisateur, offre.public_key) {
+        Ok(if self.ctx.authorized_key(user, offer.public_key) {
             Auth::Accept
         } else {
             Auth::reject()
@@ -2290,11 +2261,11 @@ impl Handler for Gestionnaire {
 
     async fn auth_publickey(
         &mut self,
-        utilisateur: &str,
-        cle: VerifiedPublicKey<'_>,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(if self.ctx.cle_autorisee(utilisateur, cle.public_key) {
-            let _ = self.etat.send(EtatConnexion::Authentifiee);
+        Ok(if self.ctx.authorized_key(user, key.public_key) {
+            let _ = self.state.send(ConnectionState::Authenticated);
             Auth::Accept
         } else {
             Auth::reject()
@@ -2303,368 +2274,368 @@ impl Handler for Gestionnaire {
 
     async fn channel_open_session(
         &mut self,
-        canal: Channel<Msg>,
-        reponse: ChannelOpenHandle,
+        channel: Channel<Msg>,
+        response: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.canaux.insert(canal.id(), canal);
-        reponse.accept().await;
+        self.channels.insert(channel.id(), channel);
+        response.accept().await;
         Ok(())
     }
 
     async fn subsystem_request(
         &mut self,
-        canal: ChannelId,
-        nom: &str,
+        channel: ChannelId,
+        name: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        match self.canaux.remove(&canal) {
-            Some(ouvert) if nom == "netconf" => {
-                session.channel_success(canal)?;
-                let _ = self.etat.send(EtatConnexion::Netconf);
-                tokio::spawn(servir_session(
+        match self.channels.remove(&channel) {
+            Some(is_open) if name == "netconf" => {
+                session.channel_success(channel)?;
+                let _ = self.state.send(ConnectionState::Netconf);
+                tokio::spawn(serve_session(
                     Arc::clone(&self.ctx),
-                    ouvert,
-                    self.arret.clone(),
-                    Arc::clone(&self.couper),
+                    is_open,
+                    self.stopping.clone(),
+                    Arc::clone(&self.do_cut),
                 ));
             }
-            _ => session.channel_failure(canal)?,
+            _ => session.channel_failure(channel)?,
         }
         Ok(())
     }
 }
 
-/// Retire la session des tables du simulateur à la fin de sa tâche, quelle que soit la cause.
-struct GardeSession {
-    ctx: Arc<Contexte>,
+/// Removes the session from the simulator's tables at the end of its task, whatever the cause.
+struct SessionGuard {
+    ctx: Arc<Context>,
     id: u32,
 }
 
-impl Drop for GardeSession {
+impl Drop for SessionGuard {
     fn drop(&mut self) {
-        self.ctx.processeur.oublier_session(self.id);
-        self.ctx.notifications.fermer_session(self.id);
-        verrou(&self.ctx.sessions).remove(&self.id);
+        self.ctx.processor.forget_session(self.id);
+        self.ctx.notifications.close_session(self.id);
+        lock(&self.ctx.sessions).remove(&self.id);
     }
 }
 
-/// Événement de lecture d'un canal.
-enum Evenement {
-    Octets(Vec<u8>),
-    Fin,
+/// Channel read event.
+enum Event {
+    Bytes(Vec<u8>),
+    End,
 }
 
-/// Ce qu'une tâche de session tient pour lire le canal et en sortir (fermeture, `kill-session`, arrêt).
-struct Liaison<'a> {
-    canal: &'a mut Channel<Msg>,
-    tuer: &'a Notify,
-    arret: &'a mut watch::Receiver<bool>,
-    /// Octets reçus pendant une attente (délai injecté), à décoder ensuite.
-    recus: Vec<u8>,
+/// What a session task holds to read the channel and exit it (close, `kill-session`, stop).
+struct Link<'a> {
+    channel: &'a mut Channel<Msg>,
+    kill: &'a Notify,
+    stopping: &'a mut watch::Receiver<bool>,
+    /// Bytes received during a wait (injected delay), to be decoded afterwards.
+    received_list: Vec<u8>,
 }
 
-impl Liaison<'_> {
-    /// Attend des octets du client, ou la fin de la session (fermeture, `kill-session`, arrêt).
-    async fn prochain(&mut self) -> Evenement {
+impl Link<'_> {
+    /// Waits for bytes from the client, or for the end of the session (close, `kill-session`, stop).
+    async fn next(&mut self) -> Event {
         loop {
             tokio::select! {
-                message = self.canal.wait() => match message {
-                    Some(ChannelMsg::Data { data }) => return Evenement::Octets(data.to_vec()),
-                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Evenement::Fin,
+                message = self.channel.wait() => match message {
+                    Some(ChannelMsg::Data { data }) => return Event::Bytes(data.to_vec()),
+                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Event::End,
                     Some(_) => {}
                 },
-                () = self.tuer.notified() => return Evenement::Fin,
-                _ = self.arret.changed() => return Evenement::Fin,
+                () = self.kill.notified() => return Event::End,
+                _ = self.stopping.changed() => return Event::End,
             }
         }
     }
 
-    /// Attend `duree`. Faux si la session se termine avant (fermeture du canal,
-    /// `kill-session`, arrêt du simulateur) : il ne faut alors rien répondre. Les octets
-    /// reçus entre-temps sont gardés dans `recus`.
-    async fn attendre(&mut self, duree: Duration) -> bool {
-        let fin = tokio::time::sleep(duree);
-        tokio::pin!(fin);
+    /// Waits `duration`. False if the session ends before (channel
+    /// closed, `kill-session`, simulator stop): then nothing must be
+    /// replied. Bytes received in the meantime are kept in `received_list`.
+    async fn wait(&mut self, duration: Duration) -> bool {
+        let end = tokio::time::sleep(duration);
+        tokio::pin!(end);
         loop {
             tokio::select! {
-                () = &mut fin => return true,
-                message = self.canal.wait() => match message {
-                    Some(ChannelMsg::Data { data }) => self.recus.extend_from_slice(&data),
+                () = &mut end => return true,
+                message = self.channel.wait() => match message {
+                    Some(ChannelMsg::Data { data }) => self.received_list.extend_from_slice(&data),
                     Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return false,
                     Some(_) => {}
                 },
-                () = self.tuer.notified() => return false,
-                _ = self.arret.changed() => return false,
+                () = self.kill.notified() => return false,
+                _ = self.stopping.changed() => return false,
             }
         }
     }
 }
 
-/// Tâche d'une session NETCONF.
-async fn servir_session(
-    ctx: Arc<Contexte>,
-    mut canal: Channel<Msg>,
-    mut arret: watch::Receiver<bool>,
-    couper: Arc<Notify>,
+/// Task of a NETCONF session.
+async fn serve_session(
+    ctx: Arc<Context>,
+    mut channel: Channel<Msg>,
+    mut stopping: watch::Receiver<bool>,
+    do_cut: Arc<Notify>,
 ) {
-    let id = ctx.prochain_id.fetch_add(1, Ordering::Relaxed);
-    let tuer = Arc::new(Notify::new());
-    verrou(&ctx.sessions).insert(id, Arc::clone(&tuer));
-    let _garde = GardeSession {
+    let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
+    let kill = Arc::new(Notify::new());
+    lock(&ctx.sessions).insert(id, Arc::clone(&kill));
+    let _guard = SessionGuard {
         ctx: Arc::clone(&ctx),
         id,
     };
-    let fin = dialoguer(&ctx, &mut canal, id, &tuer, &mut arret).await;
-    if fin == Some(Fin::Coupee) {
-        // Coupure brute : aucun message SSH (ni fin de canal) ne doit partir avant.
-        couper.notify_one();
+    let end = dialoguer(&ctx, &mut channel, id, &kill, &mut stopping).await;
+    if end == Some(End::Severed) {
+        // Raw cut: no SSH message (nor channel end) must be sent before.
+        do_cut.notify_one();
         return;
     }
-    let _ = canal.eof().await;
-    let _ = canal.close().await;
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
 }
 
-/// Suite à donner après un message.
+/// Follow-up to give after a message.
 #[derive(PartialEq, Eq)]
-enum Suite {
-    Continuer,
-    Terminer,
-    /// Couper la connexion TCP sans message.
-    Couper,
+enum Sequence {
+    Continue,
+    Terminate,
+    /// Cut the TCP connection without a message.
+    Cut,
 }
 
-/// Comment une session se termine.
+/// How a session ends.
 #[derive(PartialEq, Eq)]
-enum Fin {
-    Normale,
-    Coupee,
+enum End {
+    Normal,
+    Severed,
 }
 
-/// Échange des `<hello>` puis boucle des `<rpc>`. `None` : la session s'arrête avant d'avoir
-/// commencé (délai, `<hello>` invalide, trame invalide, canal fermé) ; `Some(_)` : elle s'est
-/// terminée après l'échange.
+/// Exchange of `<hello>` then loop of `<rpc>`. `None`: the session stops
+/// before having started (timeout, `<hello>` invalid, invalid frame,
+/// channel closed); `Some(_)`: it ended after the exchange.
 async fn dialoguer(
-    ctx: &Contexte,
-    canal: &mut Channel<Msg>,
+    ctx: &Context,
+    channel: &mut Channel<Msg>,
     id: u32,
-    tuer: &Notify,
-    arret: &mut watch::Receiver<bool>,
-) -> Option<Fin> {
-    let mut notifications = ctx.notifications.ouvrir_session(id);
-    let mut decodeur = DecodeurTrames::nouveau(VersionBase::V1_0, ctx.taille_max);
-    let hello = ctx.processeur.hello_serveur(id);
-    if !ctx.envoyer(canal, id, VersionBase::V1_0, &hello).await {
+    kill: &Notify,
+    stopping: &mut watch::Receiver<bool>,
+) -> Option<End> {
+    let mut notifications = ctx.notifications.open_session(id);
+    let mut decoder = FrameDecoder::new(VersionBase::V1_0, ctx.max_size);
+    let hello = ctx.processor.hello_server(id);
+    if !ctx.send(channel, id, VersionBase::V1_0, &hello).await {
         return None;
     }
-    let mut liaison = Liaison {
-        canal,
-        tuer,
-        arret,
-        recus: Vec::new(),
+    let mut binding = Link {
+        channel,
+        kill,
+        stopping,
+        received_list: Vec::new(),
     };
-    let attente_hello = async {
+    let waiting_hello = async {
         loop {
-            match liaison.prochain().await {
-                Evenement::Fin => return None,
-                Evenement::Octets(octets) => {
-                    let mut messages = decodeur.pousser_brut(&octets, 1).ok()?;
-                    if let Some((xml, brut)) = messages.pop() {
-                        ctx.journaliser(id, Sens::Recu, &xml, brut);
-                        return ctx.processeur.traiter_hello_client(&xml).ok();
+            match binding.next().await {
+                Event::End => return None,
+                Event::Bytes(bytes) => {
+                    let mut messages = decoder.push_raw(&bytes, 1).ok()?;
+                    if let Some((xml, raw)) = messages.pop() {
+                        ctx.write_log(id, Direction::Received, &xml, raw);
+                        return ctx.processor.process_hello_client(&xml).ok();
                     }
                 }
             }
         }
     };
-    let version = tokio::time::timeout(ctx.delai_hello, attente_hello)
+    let version = tokio::time::timeout(ctx.hello_timeout, waiting_hello)
         .await
         .ok()??;
-    decodeur.passer_en(version);
-    ctx.processeur.enregistrer_session(id, version);
-    let mut en_attente = decodeur.pousser_brut(&[], usize::MAX).ok()?;
+    decoder.switch_to(version);
+    ctx.processor.record_session(id, version);
+    let mut waiting = decoder.push_raw(&[], usize::MAX).ok()?;
     loop {
-        for (xml, brut) in std::mem::take(&mut en_attente) {
-            match traiter_rpc(ctx, &mut liaison, id, version, xml, brut).await {
-                Suite::Continuer => {}
-                Suite::Terminer => return Some(Fin::Normale),
-                Suite::Couper => return Some(Fin::Coupee),
+        for (xml, raw) in std::mem::take(&mut waiting) {
+            match process_rpc(ctx, &mut binding, id, version, xml, raw).await {
+                Sequence::Continue => {}
+                Sequence::Terminate => return Some(End::Normal),
+                Sequence::Cut => return Some(End::Severed),
             }
         }
-        if !liaison.recus.is_empty() {
-            let octets = std::mem::take(&mut liaison.recus);
-            match decodeur.pousser_brut(&octets, usize::MAX) {
+        if !binding.received_list.is_empty() {
+            let bytes = std::mem::take(&mut binding.received_list);
+            match decoder.push_raw(&bytes, usize::MAX) {
                 Ok(messages) => {
-                    en_attente = messages;
+                    waiting = messages;
                     continue;
                 }
-                Err(_) => return Some(Fin::Normale),
+                Err(_) => return Some(End::Normal),
             }
         }
         tokio::select! {
-            evenement = liaison.prochain() => match evenement {
-                Evenement::Fin => return Some(Fin::Normale),
-                Evenement::Octets(octets) => match decodeur.pousser_brut(&octets, usize::MAX) {
-                    Ok(messages) => en_attente = messages,
-                    Err(_) => return Some(Fin::Normale),
+            event = binding.next() => match event {
+                Event::End => return Some(End::Normal),
+                Event::Bytes(bytes) => match decoder.push_raw(&bytes, usize::MAX) {
+                    Ok(messages) => waiting = messages,
+                    Err(_) => return Some(End::Normal),
                 },
             },
             message = notifications.recv() => if let Some(message) = message
-                && !ctx.envoyer(liaison.canal, id, version, &message).await { return Some(Fin::Normale); }
+                && !ctx.send(binding.channel, id, version, &message).await { return Some(End::Normal); }
         }
     }
 }
 
-/// Nom local de l'opération d'un `<rpc>` (pour les pannes par opération).
-fn nom_operation(xml: &str) -> String {
-    NoeudXml::analyser(xml)
+/// Local name of a `<rpc>` operation (for per-operation failures).
+fn operation_name(xml: &str) -> String {
+    NodeXml::parse(xml)
         .ok()
-        .and_then(|r| r.enfants.first().map(|e| e.nom.clone()))
+        .and_then(|r| r.children.first().map(|e| e.name.clone()))
         .unwrap_or_default()
 }
 
-/// Effet de panne à appliquer au message reçu, s'il y en a un.
-fn effet_du_message(ctx: &Contexte, xml: &str) -> Option<Effet> {
+/// Failure effect to apply to the received message, if there is one.
+fn effect_of_message(ctx: &Context, xml: &str) -> Option<Effect> {
     #[cfg(test)]
-    if let Some(effet) = verrou(&ctx.effet_test).take() {
-        return Some(effet);
+    if let Some(effect) = lock(&ctx.effect_test).take() {
+        return Some(effect);
     }
-    let pannes = ctx.pannes.as_ref()?;
-    verrou(pannes).sur_message(&nom_operation(xml))
+    let outages = ctx.outages.as_ref()?;
+    lock(outages).on_message(&operation_name(xml))
 }
 
-/// Traite un `<rpc>` : pannes, traitement, latence, réponse.
-async fn traiter_rpc(
-    ctx: &Contexte,
-    liaison: &mut Liaison<'_>,
+/// Processes a `<rpc>`: failures, processing, latency, reply.
+async fn process_rpc(
+    ctx: &Context,
+    binding: &mut Link<'_>,
     id: u32,
     version: VersionBase,
     xml: String,
-    brut: Vec<u8>,
-) -> Suite {
-    ctx.journaliser(id, Sens::Recu, &xml, brut);
-    let mut fermer_apres = false;
-    let mut imposee = None;
-    match effet_du_message(ctx, &xml) {
-        Some(Effet::Muet) => return Suite::Continuer,
-        Some(Effet::CouperConnexion) => return Suite::Couper,
-        Some(Effet::Delai(duree)) => {
-            if !liaison.attendre(duree).await {
-                return Suite::Terminer;
+    raw: Vec<u8>,
+) -> Sequence {
+    ctx.write_log(id, Direction::Received, &xml, raw);
+    let mut close_after = false;
+    let mut imposed = None;
+    match effect_of_message(ctx, &xml) {
+        Some(Effect::Silent) => return Sequence::Continue,
+        Some(Effect::CutConnection) => return Sequence::Cut,
+        Some(Effect::Timeout(duration)) => {
+            if !binding.wait(duration).await {
+                return Sequence::Terminate;
             }
         }
-        Some(Effet::FermerApresReponse) => fermer_apres = true,
-        Some(Effet::ErreurRpc { tag, message }) => {
-            imposee = Some(erreur_protocole(tag, &message));
+        Some(Effect::CloseAfterResponse) => close_after = true,
+        Some(Effect::RpcError { tag, message }) => {
+            imposed = Some(protocol_error(tag, &message));
         }
-        Some(Effet::RefuserConnexion) | None => {}
+        Some(Effect::RefuseConnection) | None => {}
     }
-    let operation = nom_operation(&xml);
-    let effet_recu = ctx
-        .pannes
+    let operation = operation_name(&xml);
+    let effect_received = ctx
+        .outages
         .as_ref()
-        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::Recu));
-    match effet_recu {
-        Some(Effet::Muet) => return Suite::Continuer,
-        Some(Effet::CouperConnexion) => return Suite::Couper,
-        Some(Effet::Delai(duree)) => {
-            if !liaison.attendre(duree).await {
-                return Suite::Terminer;
+        .and_then(|p| lock(p).on_step(&operation, OperationStep::Received));
+    match effect_received {
+        Some(Effect::Silent) => return Sequence::Continue,
+        Some(Effect::CutConnection) => return Sequence::Cut,
+        Some(Effect::Timeout(duration)) => {
+            if !binding.wait(duration).await {
+                return Sequence::Terminate;
             }
         }
-        Some(Effet::ErreurRpc { tag, message }) => imposee = Some(erreur_protocole(tag, &message)),
-        Some(Effet::FermerApresReponse) => fermer_apres = true,
-        Some(Effet::RefuserConnexion) | None => {}
+        Some(Effect::RpcError { tag, message }) => imposed = Some(protocol_error(tag, &message)),
+        Some(Effect::CloseAfterResponse) => close_after = true,
+        Some(Effect::RefuseConnection) | None => {}
     }
-    let mut reponse = match imposee {
-        Some(erreur) => ctx.processeur.reponse_erreur(&xml, erreur),
-        None => traiter_rpc_notifications(ctx, id, &xml)
-            .unwrap_or_else(|| ctx.processeur.traiter(id, &xml)),
+    let mut response = match imposed {
+        Some(error) => ctx.processor.error_response(&xml, error),
+        None => process_rpc_notifications(ctx, id, &xml)
+            .unwrap_or_else(|| ctx.processor.process(id, &xml)),
     };
-    let etape = ctx
-        .pannes
+    let step = ctx
+        .outages
         .as_ref()
-        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::Applique));
-    match etape {
-        Some(Effet::Muet) => return Suite::Continuer,
-        Some(Effet::CouperConnexion) => return Suite::Couper,
-        Some(Effet::Delai(duree)) => {
-            if !liaison.attendre(duree).await {
-                return Suite::Terminer;
+        .and_then(|p| lock(p).on_step(&operation, OperationStep::Applied));
+    match step {
+        Some(Effect::Silent) => return Sequence::Continue,
+        Some(Effect::CutConnection) => return Sequence::Cut,
+        Some(Effect::Timeout(duration)) => {
+            if !binding.wait(duration).await {
+                return Sequence::Terminate;
             }
         }
-        Some(Effet::ErreurRpc { tag, message }) => {
-            reponse = ctx
-                .processeur
-                .reponse_erreur(&xml, erreur_protocole(tag, &message))
+        Some(Effect::RpcError { tag, message }) => {
+            response = ctx
+                .processor
+                .error_response(&xml, protocol_error(tag, &message))
         }
-        Some(Effet::FermerApresReponse) => fermer_apres = true,
-        Some(Effet::RefuserConnexion) | None => {}
+        Some(Effect::CloseAfterResponse) => close_after = true,
+        Some(Effect::RefuseConnection) | None => {}
     }
-    if let (Some(latence), Some(alea)) = (&ctx.latence, &ctx.alea) {
-        let taille = reponse.xml.as_ref().map_or(0, String::len);
-        let duree = latence.calculer(taille, &mut verrou(alea));
-        if !duree.is_zero() && !liaison.attendre(duree).await {
-            return Suite::Terminer;
+    if let (Some(latency), Some(random)) = (&ctx.latency, &ctx.random) {
+        let size = response.xml.as_ref().map_or(0, String::len);
+        let duration = latency.compute(size, &mut lock(random));
+        if !duration.is_zero() && !binding.wait(duration).await {
+            return Sequence::Terminate;
         }
     }
-    let etape = ctx
-        .pannes
+    let step = ctx
+        .outages
         .as_ref()
-        .and_then(|p| verrou(p).sur_etape(&operation, EtapeOperation::AvantReponse));
-    match etape {
-        Some(Effet::Muet) => return Suite::Continuer,
-        Some(Effet::CouperConnexion) => return Suite::Couper,
-        Some(Effet::Delai(duree)) => {
-            if !liaison.attendre(duree).await {
-                return Suite::Terminer;
+        .and_then(|p| lock(p).on_step(&operation, OperationStep::BeforeResponse));
+    match step {
+        Some(Effect::Silent) => return Sequence::Continue,
+        Some(Effect::CutConnection) => return Sequence::Cut,
+        Some(Effect::Timeout(duration)) => {
+            if !binding.wait(duration).await {
+                return Sequence::Terminate;
             }
         }
-        Some(Effet::ErreurRpc { tag, message }) => {
-            reponse = ctx
-                .processeur
-                .reponse_erreur(&xml, erreur_protocole(tag, &message))
+        Some(Effect::RpcError { tag, message }) => {
+            response = ctx
+                .processor
+                .error_response(&xml, protocol_error(tag, &message))
         }
-        Some(Effet::FermerApresReponse) => fermer_apres = true,
-        Some(Effet::RefuserConnexion) | None => {}
+        Some(Effect::CloseAfterResponse) => close_after = true,
+        Some(Effect::RefuseConnection) | None => {}
     }
-    if let Some(texte) = &reponse.xml
-        && !ctx.envoyer(liaison.canal, id, version, texte).await
+    if let Some(text) = &response.xml
+        && !ctx.send(binding.channel, id, version, text).await
     {
-        return Suite::Terminer;
+        return Sequence::Terminate;
     }
-    if let Some(cible) = reponse.tuer_session {
-        ctx.tuer(cible);
+    if let Some(target) = response.kill_session {
+        ctx.kill(target);
     }
-    if reponse.fermer || fermer_apres {
-        Suite::Terminer
+    if response.close || close_after {
+        Sequence::Terminate
     } else {
-        Suite::Continuer
+        Sequence::Continue
     }
 }
 
-fn traiter_rpc_notifications(ctx: &Contexte, id: u32, xml: &str) -> Option<ReponseProcesseur> {
-    if !ctx.notifications_actives {
+fn process_rpc_notifications(ctx: &Context, id: u32, xml: &str) -> Option<ProcessorResponse> {
+    if !ctx.active_notifications {
         return None;
     }
-    let rpc = NoeudXml::analyser(xml).ok()?;
-    let capacites = ctx.processeur.capacites_annoncees();
-    let interleave = capacites
+    let rpc = NodeXml::parse(xml).ok()?;
+    let capabilities = ctx.processor.capabilities_announced();
+    let interleave = capabilities
         .iter()
         .any(|c| c == crate::sim_notifications::CAP_INTERLEAVE);
-    let contenu = ctx
+    let content = ctx
         .notifications
-        .traiter_rpc(id, &rpc, interleave, ctx.debut.elapsed())?;
-    let mut racine = NoeudXml::element(Some(NS_NETCONF_BASE), "rpc-reply");
-    racine.attributs = rpc.attributs;
-    match contenu {
-        Ok(corps) => racine.enfants.push(corps),
-        Err(erreur) => racine.enfants.push(erreur.vers_xml()),
+        .process_rpc(id, &rpc, interleave, ctx.start.elapsed())?;
+    let mut root = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-reply");
+    root.attributes = rpc.attributes;
+    match content {
+        Ok(body) => root.children.push(body),
+        Err(error) => root.children.push(error.to_xml()),
     }
-    Some(ReponseProcesseur {
-        xml: Some(racine.serialiser()),
-        fermer: false,
-        tuer_session: None,
+    Some(ProcessorResponse {
+        xml: Some(root.serialize()),
+        close: false,
+        kill_session: None,
     })
 }
 
@@ -2678,248 +2649,239 @@ mod tests {
     const CAP_11: &str = "urn:ietf:params:netconf:base:1.1";
     const NS: &str = "urn:test:u";
 
-    fn config() -> ConfigSimulateur {
-        ConfigSimulateur::nouvelle(
+    fn config() -> ConfigSimulator {
+        ConfigSimulator::new_value(
             "t",
-            Authentification::MotDePasse {
-                utilisateur: "u".to_string(),
-                mot_de_passe: "secret-xyz".to_string(),
+            Authentication::Password {
+                user: "u".to_string(),
+                password: "secret-xyz".to_string(),
             },
         )
     }
 
-    fn processeur(config: &ConfigSimulateur) -> ProcesseurNetconf {
-        let magasin = MagasinSimule::nouveau(
+    fn processor(config: &ConfigSimulator) -> NetconfProcessor {
+        let store = SimulatedStore::new(
             config.schema.clone(),
-            config.config_initiale.clone(),
-            config.avec_candidate,
+            config.config_initial.clone(),
+            config.with_candidate,
         )
         .unwrap();
-        ProcesseurNetconf::nouveau(Arc::new(Mutex::new(magasin)), config)
+        NetconfProcessor::new(Arc::new(Mutex::new(store)), config)
     }
 
-    fn module(nom: &str, revision: &str) -> ModuleYang {
+    fn module(name: &str, revision: &str) -> ModuleYang {
         ModuleYang {
-            nom: nom.to_string(),
+            name: name.to_string(),
             revision: revision.to_string(),
-            espace_noms: format!("urn:test:{nom}"),
-            texte: format!("module {nom} {{}}"),
+            namespace_names: format!("urn:test:{name}"),
+            text: format!("module {name} {{}}"),
         }
     }
 
-    fn rpc(p: &ProcesseurNetconf, session: u32, corps: &str) -> NoeudXml {
-        let r = p.traiter(
+    fn rpc(p: &NetconfProcessor, session: u32, body: &str) -> NodeXml {
+        let r = p.process(
             session,
-            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\">{corps}</rpc>"),
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\">{body}</rpc>"),
         );
-        NoeudXml::analyser(&r.xml.unwrap()).unwrap()
+        NodeXml::parse(&r.xml.unwrap()).unwrap()
     }
 
-    fn tags(reponse: &NoeudXml) -> Vec<TagErreur> {
-        reponse
-            .enfants_nommes(Some(BASE), "rpc-error")
+    fn tags(response: &NodeXml) -> Vec<TagError> {
+        response
+            .named_children(Some(BASE), "rpc-error")
             .iter()
-            .map(|e| ErreurRpc::depuis_xml(e).unwrap().tag)
+            .map(|e| RpcError::from_xml(e).unwrap().tag)
             .collect()
     }
 
-    fn est_ok(reponse: &NoeudXml) -> bool {
-        tags(reponse).is_empty() && reponse.enfant(Some(BASE), "ok").is_some()
+    fn is_ok(response: &NodeXml) -> bool {
+        tags(response).is_empty() && response.child(Some(BASE), "ok").is_some()
     }
 
     // exigence: RFC6242-4.2-MUST-2
     #[test]
-    fn decodeur_bloc_de_taille_maximale_exacte() {
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+    fn decoder_block_exact_maximum_size() {
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
+        assert_eq!(d.push(b"\n#10\n0123456789\n##\n").unwrap(), ["0123456789"]);
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
         assert_eq!(
-            d.pousser(b"\n#10\n0123456789\n##\n").unwrap(),
-            ["0123456789"]
-        );
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
-        assert_eq!(
-            d.pousser(b"\n#6\nabcdef\n#4\nghij\n##\n").unwrap(),
+            d.push(b"\n#6\nabcdef\n#4\nghij\n##\n").unwrap(),
             ["abcdefghij"]
         );
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
         assert_eq!(
-            d.pousser(b"\n#6\nabcdef\n#5\nghijk\n##\n"),
-            Err(ErreurTrame::MessageTropGrand { limite: 10 })
+            d.push(b"\n#6\nabcdef\n#5\nghijk\n##\n"),
+            Err(FrameError::MessageTooBig { limit: 10 })
         );
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 10);
-        assert_eq!(d.pousser(b"\n##\n").unwrap(), [""]);
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 10);
+        assert_eq!(d.push(b"\n##\n").unwrap(), [""]);
     }
 
     // exigence: RFC6242-4.3-MUST-1
     #[test]
-    fn decodeur_marque_de_fin_coupee_et_limite_en_attente() {
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 100);
-        assert!(d.pousser(b"<a/>]").unwrap().is_empty());
-        assert!(d.pousser(b"]>]").unwrap().is_empty());
-        assert_eq!(d.pousser(b"]>").unwrap(), ["<a/>"]);
-        // Au plus taille_max + 6 octets en attente sans marque.
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 10);
-        assert!(d.pousser(&[b'a'; 16]).unwrap().is_empty());
-        assert_eq!(
-            d.pousser(b"a"),
-            Err(ErreurTrame::MessageTropGrand { limite: 10 })
-        );
-        // Un message vide est un message.
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 10);
-        assert_eq!(d.pousser(b"]]>]]>").unwrap(), [""]);
+    fn decoder_end_mark_cut_and_pending_limit() {
+        let mut d = FrameDecoder::new(VersionBase::V1_0, 100);
+        assert!(d.push(b"<a/>]").unwrap().is_empty());
+        assert!(d.push(b"]>]").unwrap().is_empty());
+        assert_eq!(d.push(b"]>").unwrap(), ["<a/>"]);
+        // At most taille_max + 6 bytes pending without a marker.
+        let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
+        assert!(d.push(&[b'a'; 16]).unwrap().is_empty());
+        assert_eq!(d.push(b"a"), Err(FrameError::MessageTooBig { limit: 10 }));
+        // An empty message is a message.
+        let mut d = FrameDecoder::new(VersionBase::V1_0, 10);
+        assert_eq!(d.push(b"]]>]]>").unwrap(), [""]);
     }
 
     // exigence: RFC6242-4.2-MUST-1
     #[test]
-    fn decodeur_octets_exacts_et_limite() {
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 100);
-        let premier: &[u8] = b"\n#3\n<a>\n#4\n</a>\n##\n";
+    fn decoder_exact_bytes_and_limit() {
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 100);
+        let first: &[u8] = b"\n#3\n<a>\n#4\n</a>\n##\n";
         let second: &[u8] = b"\n#4\n<b/>\n##\n";
-        let mut tout = premier.to_vec();
-        tout.extend_from_slice(second);
-        let un = d.pousser_brut(&tout, 1).unwrap();
-        assert_eq!(un, vec![("<a></a>".to_string(), premier.to_vec())]);
-        let deux = d.pousser_brut(&[], usize::MAX).unwrap();
-        assert_eq!(deux, vec![("<b/>".to_string(), second.to_vec())]);
-        assert!(d.pousser_brut(&[], usize::MAX).unwrap().is_empty());
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_0, 100);
-        let brut = d.pousser_brut(b"<a/>]]>]]><b/>", 10).unwrap();
-        assert_eq!(brut, vec![("<a/>".to_string(), b"<a/>]]>]]>".to_vec())]);
+        let mut everything = first.to_vec();
+        everything.extend_from_slice(second);
+        let one = d.push_raw(&everything, 1).unwrap();
+        assert_eq!(one, vec![("<a></a>".to_string(), first.to_vec())]);
+        let two = d.push_raw(&[], usize::MAX).unwrap();
+        assert_eq!(two, vec![("<b/>".to_string(), second.to_vec())]);
+        assert!(d.push_raw(&[], usize::MAX).unwrap().is_empty());
+        let mut d = FrameDecoder::new(VersionBase::V1_0, 100);
+        let raw = d.push_raw(b"<a/>]]>]]><b/>", 10).unwrap();
+        assert_eq!(raw, vec![("<a/>".to_string(), b"<a/>]]>]]>".to_vec())]);
     }
 
     // exigence: RFC6242-4.2-MUST-1
     #[test]
-    fn decodeur_entetes_invalides() {
-        let cas: [(&[u8], ErreurTrame); 6] = [
-            (b"\n#\n", ErreurTrame::TailleBlocInvalide),
-            (b"\nx", ErreurTrame::EnTeteInvalide),
-            (b"\n##x", ErreurTrame::EnTeteInvalide),
-            (b"\n#12345678901", ErreurTrame::TailleBlocInvalide),
-            (b"\n#1a", ErreurTrame::TailleBlocInvalide),
+    fn decoder_invalid_headers() {
+        let case: [(&[u8], FrameError); 6] = [
+            (b"\n#\n", FrameError::InvalidBlockSize),
+            (b"\nx", FrameError::InvalidHeader),
+            (b"\n##x", FrameError::InvalidHeader),
+            (b"\n#12345678901", FrameError::InvalidBlockSize),
+            (b"\n#1a", FrameError::InvalidBlockSize),
             (
                 b"\n#99999999999999999999999\n",
-                ErreurTrame::TailleBlocInvalide,
+                FrameError::InvalidBlockSize,
             ),
         ];
-        for (octets, attendu) in cas {
-            let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
-            assert_eq!(d.pousser(octets), Err(attendu), "{octets:?}");
+        for (bytes, expected) in case {
+            let mut d = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
+            assert_eq!(d.push(bytes), Err(expected), "{bytes:?}");
         }
-        let mut d = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
-        let mut dix = DecodeurTrames::nouveau(VersionBase::V1_1, 1 << 20);
-        assert!(dix.pousser(b"\n#1234567890").unwrap().is_empty());
-        assert!(d.pousser(b"\n#1234").unwrap().is_empty());
-        assert!(d.pousser(b"\n").unwrap().is_empty());
+        let mut d = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
+        let mut ten = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
+        assert!(ten.push(b"\n#1234567890").unwrap().is_empty());
+        assert!(d.push(b"\n#1234").unwrap().is_empty());
+        assert!(d.push(b"\n").unwrap().is_empty());
     }
 
     // exigence: RFC6242-4.2-MUST-1
     #[test]
-    fn encodage_des_trames() {
-        assert_eq!(encoder_trame(VersionBase::V1_1, ""), b"\n##\n");
-        assert_eq!(encoder_trame(VersionBase::V1_0, ""), b"]]>]]>");
+    fn encoding_frames() {
+        assert_eq!(encode_frame(VersionBase::V1_1, ""), b"\n##\n");
+        assert_eq!(encode_frame(VersionBase::V1_0, ""), b"]]>]]>");
         let long = "x".repeat(123);
-        let octets = encoder_trame(VersionBase::V1_1, &long);
-        assert!(octets.starts_with(b"\n#123\n"));
-        assert!(octets.ends_with(b"\n##\n"));
-        assert_eq!(octets.len(), 6 + 123 + 4);
+        let bytes = encode_frame(VersionBase::V1_1, &long);
+        assert!(bytes.starts_with(b"\n#123\n"));
+        assert!(bytes.ends_with(b"\n##\n"));
+        assert_eq!(bytes.len(), 6 + 123 + 4);
     }
 
     // exigence: BRIEF-BANC-2
     #[test]
-    fn les_secrets_ne_sont_pas_affiches() {
+    fn secrets_not_displayed() {
         let c = config();
-        let texte = format!("{c:?}");
-        assert!(!texte.contains("secret-xyz"), "{texte}");
-        assert!(texte.contains("***"));
-        let a = Authentification::MotDePasse {
-            utilisateur: "alice".to_string(),
-            mot_de_passe: "pw-12345".to_string(),
+        let text = format!("{c:?}");
+        assert!(!text.contains("secret-xyz"), "{text}");
+        assert!(text.contains("***"));
+        let a = Authentication::Password {
+            user: "alice".to_string(),
+            password: "pw-12345".to_string(),
         };
-        let texte = format!("{a:?}");
-        assert!(texte.contains("alice") && texte.contains("***") && !texte.contains("pw-12345"));
-        let cles = Authentification::ClesPubliques {
-            utilisateur: "bob".to_string(),
-            cles_openssh: vec!["ssh-ed25519 AAAAC3Nza-cle-publique".to_string()],
+        let text = format!("{a:?}");
+        assert!(text.contains("alice") && text.contains("***") && !text.contains("pw-12345"));
+        let keys = Authentication::PublicKeys {
+            user: "bob".to_string(),
+            openssh_keys: vec!["ssh-ed25519 AAAAC3Nza-cle-publique".to_string()],
         };
-        let texte = format!("{cles:?}");
+        let text = format!("{keys:?}");
         assert!(
-            texte.contains("bob") && !texte.contains("AAAAC3Nza"),
-            "{texte}"
+            text.contains("bob") && !text.contains("AAAAC3Nza"),
+            "{text}"
         );
-        let cle = CleHotePartagee::generer().unwrap();
-        let texte = format!("{cle:?}");
+        let key = SharedHostKey::generate().unwrap();
+        let text = format!("{key:?}");
         assert!(
-            texte.contains("SHA256:") && !texte.contains("PRIVATE"),
-            "{texte}"
+            text.contains("SHA256:") && !text.contains("PRIVATE"),
+            "{text}"
         );
-        assert!(format!("{:?}", CleHote::Partagee(Arc::new(cle))).contains("SHA256:"));
+        assert!(format!("{:?}", HostKey::Shared(Arc::new(key))).contains("SHA256:"));
     }
 
     // exigence: BRIEF-BANC-2
     #[test]
-    fn cle_d_hote_generee_chargee_et_refusee() {
-        let a = CleHotePartagee::generer().unwrap();
-        let b = CleHotePartagee::generer().unwrap();
-        assert_ne!(a.empreinte(), b.empreinte());
-        assert!(a.empreinte().starts_with("SHA256:") && !a.empreinte().ends_with('='));
-        let dossier = std::env::temp_dir().join(format!("nos-sim-cle-{}", std::process::id()));
-        std::fs::create_dir_all(&dossier).unwrap();
-        let fichier = dossier.join("cle");
+    fn host_key_generated_loaded_and_denied() {
+        let a = SharedHostKey::generate().unwrap();
+        let b = SharedHostKey::generate().unwrap();
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        assert!(a.fingerprint().starts_with("SHA256:") && !a.fingerprint().ends_with('='));
+        let folder = std::env::temp_dir().join(format!("nos-sim-cle-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("cle");
         let pem = a
-            .cle
+            .key
             .to_openssh(russh::keys::ssh_key::LineEnding::LF)
             .unwrap();
-        std::fs::write(&fichier, pem.as_bytes()).unwrap();
+        std::fs::write(&file, pem.as_bytes()).unwrap();
         assert_eq!(
-            CleHotePartagee::charger(&fichier).unwrap().empreinte(),
-            a.empreinte()
+            SharedHostKey::do_load(&file).unwrap().fingerprint(),
+            a.fingerprint()
         );
-        let mauvais = dossier.join("mauvais");
-        std::fs::write(&mauvais, "pas une clé").unwrap();
+        let bad = folder.join("mauvais");
+        std::fs::write(&bad, "pas une clé").unwrap();
         assert!(matches!(
-            CleHotePartagee::charger(&mauvais),
-            Err(ErreurSimulateur::CleHote { chemin: Some(c), .. }) if c == mauvais
+            SharedHostKey::do_load(&bad),
+            Err(SimulatorError::HostKey { path: Some(c), .. }) if c == bad
         ));
-        std::fs::remove_dir_all(&dossier).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     // exigence: BRIEF-BANC-2
     #[test]
-    fn identifiants_et_cles_autorisees() {
-        let (u, mdp, cles) = identifiants(&Authentification::MotDePasse {
-            utilisateur: "u".to_string(),
-            mot_de_passe: "p".to_string(),
+    fn credentials_and_keys_authorized() {
+        let (u, password, keys) = identifiers(&Authentication::Password {
+            user: "u".to_string(),
+            password: "p".to_string(),
         })
         .unwrap();
         assert_eq!(
-            (u.as_str(), mdp.as_deref(), cles.len()),
+            (u.as_str(), password.as_deref(), keys.len()),
             ("u", Some("p"), 0)
         );
-        let cle = CleHotePartagee::generer().unwrap();
-        let ligne = format!("  {}  ", cle.cle.public_key().to_openssh().unwrap());
-        let (_, mdp, cles) = identifiants(&Authentification::ClesPubliques {
-            utilisateur: "u".to_string(),
-            cles_openssh: vec![ligne],
+        let key = SharedHostKey::generate().unwrap();
+        let line = format!("  {}  ", key.key.public_key().to_openssh().unwrap());
+        let (_, password, keys) = identifiers(&Authentication::PublicKeys {
+            user: "u".to_string(),
+            openssh_keys: vec![line],
         })
         .unwrap();
-        assert!(mdp.is_none());
-        assert_eq!(cles.len(), 1);
-        let erreur = identifiants(&Authentification::ClesPubliques {
-            utilisateur: "u".to_string(),
-            cles_openssh: vec!["pas une clé".to_string()],
+        assert!(password.is_none());
+        assert_eq!(keys.len(), 1);
+        let error = identifiers(&Authentication::PublicKeys {
+            user: "u".to_string(),
+            openssh_keys: vec!["pas une clé".to_string()],
         });
-        assert!(matches!(
-            erreur,
-            Err(ErreurSimulateur::Configuration { .. })
-        ));
+        assert!(matches!(error, Err(SimulatorError::Configuration { .. })));
     }
 
     // exigence: RFC6241-8.1-MUST-2
     #[test]
-    fn capacites_dans_l_ordre_du_contrat() {
+    fn capabilities_in_contract_order() {
         let mut c = config();
         c.modules = vec![module("m", "2024-01-01")];
-        c.capacites_supplementaires = vec!["urn:x".to_string()];
-        let caps = processeur(&c).capacites_annoncees();
+        c.capabilities_additional = vec!["urn:x".to_string()];
+        let caps = processor(&c).capabilities_announced();
         assert_eq!(caps.len(), 6, "{caps:?}");
         assert_eq!((caps[0].as_str(), caps[1].as_str()), (CAP_10, CAP_11));
         assert_eq!(caps[2], "urn:ietf:params:netconf:capability:candidate:1.0");
@@ -2929,118 +2891,112 @@ mod tests {
         );
         assert!(caps[4].starts_with(NS_MONITORING), "{}", caps[4]);
         assert_eq!(caps[5], "urn:x");
-        c.avec_candidate = false;
+        c.with_candidate = false;
         c.running_modifiable = false;
         c.versions_base = vec![VersionBase::V1_1];
-        let caps = processeur(&c).capacites_annoncees();
+        let caps = processor(&c).capabilities_announced();
         assert_eq!(caps.len(), 3);
         assert_eq!(caps[0], CAP_11);
     }
 
     // exigence: RFC7895-2.1.2-MUST-1
     #[test]
-    fn identifiant_du_jeu_de_modules() {
-        let avec = |modules: Vec<ModuleYang>| {
+    fn identifier_of_module_set() {
+        let with = |modules: Vec<ModuleYang>| {
             let mut c = config();
             c.modules = modules;
-            processeur(&c).empreinte_modules()
+            processor(&c).fingerprint_modules()
         };
-        let a = avec(vec![module("m", "2024-01-01")]);
-        assert_eq!(a, avec(vec![module("m", "2024-01-01")]));
-        assert_ne!(a, avec(vec![module("m", "2024-01-02")]));
-        assert_ne!(a, avec(vec![module("n", "2024-01-01")]));
+        let a = with(vec![module("m", "2024-01-01")]);
+        assert_eq!(a, with(vec![module("m", "2024-01-01")]));
+        assert_ne!(a, with(vec![module("m", "2024-01-02")]));
+        assert_ne!(a, with(vec![module("n", "2024-01-01")]));
         assert_eq!(a.len(), 16);
     }
 
     // exigence: RFC6241-4.3-MUST-1
     #[test]
-    fn messages_hors_protocole() {
-        let p = processeur(&config());
+    fn out_of_protocol_messages() {
+        let p = processor(&config());
         for message in [
             format!("<hello xmlns=\"{BASE}\"/>"),
             "<rpc xmlns=\"urn:autre\" message-id=\"1\"/>".to_string(),
         ] {
-            let r = p.traiter(1, &message);
-            let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
-            assert_eq!(tags(&reponse), [TagErreur::MalformedMessage]);
+            let r = p.process(1, &message);
+            let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
+            assert_eq!(tags(&response), [TagError::MalformedMessage]);
         }
-        let sans_operation = rpc(&p, 1, "");
-        assert_eq!(tags(&sans_operation), [TagErreur::MissingElement]);
-        // Le `<rpc>` sans espace de noms est toléré.
-        let r = p.traiter(1, "<rpc message-id=\"3\"><get/></rpc>");
+        let without_operation = rpc(&p, 1, "");
+        assert_eq!(tags(&without_operation), [TagError::MissingElement]);
+        // The `<rpc>` without namespace is tolerated.
+        let r = p.process(1, "<rpc message-id=\"3\"><get/></rpc>");
         assert!(r.xml.unwrap().contains("message-id=\"3\""));
     }
 
     // exigence: RFC6241-8.1-MUST-3
     #[test]
-    fn hello_et_message_id_avec_espaces_de_noms() {
-        let p = processeur(&config());
+    fn hello_and_message_id_with_namespaces() {
+        let p = processor(&config());
         let hello = format!(
             "<hello xmlns=\"urn:x\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
         );
-        assert_eq!(
-            p.traiter_hello_client(&hello),
-            Err(ErreurHello::XmlInvalide)
-        );
-        let autre = format!("<autre xmlns=\"{BASE}\"><capabilities/></autre>");
-        assert_eq!(
-            p.traiter_hello_client(&autre),
-            Err(ErreurHello::XmlInvalide)
-        );
-        let r = p.traiter(
+        assert_eq!(p.process_hello_client(&hello), Err(HelloError::XmlInvalid));
+        let other = format!("<autre xmlns=\"{BASE}\"><capabilities/></autre>");
+        assert_eq!(p.process_hello_client(&other), Err(HelloError::XmlInvalid));
+        let r = p.process(
             1,
             &format!("<rpc xmlns=\"{BASE}\" xmlns:x=\"urn:z\" x:message-id=\"1\"><get/></rpc>"),
         );
-        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
-        assert_eq!(tags(&reponse), [TagErreur::MissingAttribute]);
-        let r = p.traiter(
+        let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
+        assert_eq!(tags(&response), [TagError::MissingAttribute]);
+        let r = p.process(
             1,
             &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\" autre=\"2\"><get/></rpc>"),
         );
-        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
-        assert!(reponse.enfant(Some(BASE), "data").is_some());
+        let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
+        assert!(response.child(Some(BASE), "data").is_some());
     }
 
     // exigence: RFC6241-3-SHOULD-1
     #[test]
-    fn version_de_session_et_message_illisible() {
-        let p = processeur(&config());
-        p.enregistrer_session(7, VersionBase::V1_0);
-        let r = p.traiter(7, "<bad");
-        assert!(r.xml.is_none() && r.fermer && r.tuer_session.is_none());
-        let r = p.traiter(8, "<bad");
-        assert!(r.xml.is_some() && !r.fermer);
-        p.enregistrer_session(9, VersionBase::V1_1);
-        assert!(p.traiter(9, "<bad").xml.is_some());
-        p.oublier_session(7);
-        assert!(p.traiter(7, "<bad").xml.is_some());
+    fn session_version_and_unreadable_message() {
+        let p = processor(&config());
+        p.record_session(7, VersionBase::V1_0);
+        let r = p.process(7, "<bad");
+        assert!(r.xml.is_none() && r.close && r.kill_session.is_none());
+        let r = p.process(8, "<bad");
+        assert!(r.xml.is_some() && !r.close);
+        p.record_session(9, VersionBase::V1_1);
+        assert!(p.process(9, "<bad").xml.is_some());
+        p.forget_session(7);
+        assert!(p.process(7, "<bad").xml.is_some());
         assert_eq!(p.version_session(9), VersionBase::V1_1);
         let mut c = config();
         c.versions_base = vec![VersionBase::V1_0];
-        assert_eq!(processeur(&c).version_session(1), VersionBase::V1_0);
+        assert_eq!(processor(&c).version_session(1), VersionBase::V1_0);
     }
 
     // exigence: RFC6241-4.2-MUST-1
     #[test]
-    fn particularites_de_reponse() {
+    fn quirks_response() {
         let mut c = config();
-        c.comportements.particularites.prefixe_reponse = Some("nc".to_string());
-        c.comportements.particularites.attributs_reponse = vec![("x".to_string(), "y".to_string())];
-        let p = processeur(&c);
-        let r = p.traiter(1, &format!("<rpc xmlns=\"{BASE}\" message-id=\"5\"><lock><target><running/></target></lock></rpc>"));
+        c.behaviors.quirks.prefix_response = Some("nc".to_string());
+        c.behaviors.quirks.attributes_response = vec![("x".to_string(), "y".to_string())];
+        let p = processor(&c);
+        let r = p.process(1, &format!("<rpc xmlns=\"{BASE}\" message-id=\"5\"><lock><target><running/></target></lock></rpc>"));
         let xml = r.xml.unwrap();
         assert!(
             xml.starts_with(&format!("<nc:rpc-reply xmlns:nc=\"{BASE}\"")),
             "{xml}"
         );
-        let arbre = NoeudXml::analyser(&xml).unwrap();
-        assert_eq!(arbre.nom, "rpc-reply");
-        assert_eq!(arbre.espace_noms.as_deref(), Some(BASE));
-        assert_eq!(arbre.attributs.len(), 2);
-        assert!(arbre.enfant(Some(BASE), "ok").is_some());
-        c.comportements.particularites.prefixe_reponse = Some(String::new());
-        c.comportements.particularites.attributs_reponse = Vec::new();
-        let r = processeur(&c).traiter(
+        let tree = NodeXml::parse(&xml).unwrap();
+        assert_eq!(tree.name, "rpc-reply");
+        assert_eq!(tree.namespace_names.as_deref(), Some(BASE));
+        assert_eq!(tree.attributes.len(), 2);
+        assert!(tree.child(Some(BASE), "ok").is_some());
+        c.behaviors.quirks.prefix_response = Some(String::new());
+        c.behaviors.quirks.attributes_response = Vec::new();
+        let r = processor(&c).process(
             1,
             &format!("<rpc xmlns=\"{BASE}\" message-id=\"5\"><get/></rpc>"),
         );
@@ -3049,73 +3005,73 @@ mod tests {
 
     // exigence: RFC6241-4.3-MUST-1
     #[test]
-    fn reponse_d_erreur_imposee() {
-        let p = processeur(&config());
-        let erreur = erreur_protocole(TagErreur::ResourceDenied, "refusé");
-        let r = p.reponse_erreur(
+    fn response_imposed_error() {
+        let p = processor(&config());
+        let error = protocol_error(TagError::ResourceDenied, "refusé");
+        let r = p.error_response(
             &format!("<rpc xmlns=\"{BASE}\" message-id=\"42\"><get/></rpc>"),
-            erreur.clone(),
+            error.clone(),
         );
-        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
-        assert_eq!(tags(&reponse), [TagErreur::ResourceDenied]);
-        assert_eq!(reponse.attributs.len(), 1);
-        let r = p.reponse_erreur("pas du xml", erreur);
-        let reponse = NoeudXml::analyser(&r.xml.unwrap()).unwrap();
-        assert!(reponse.attributs.is_empty());
+        let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
+        assert_eq!(tags(&response), [TagError::ResourceDenied]);
+        assert_eq!(response.attributes.len(), 1);
+        let r = p.error_response("pas du xml", error);
+        let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
+        assert!(response.attributes.is_empty());
         assert_eq!(
-            nom_operation(&format!("<rpc xmlns=\"{BASE}\"><commit/></rpc>")),
+            operation_name(&format!("<rpc xmlns=\"{BASE}\"><commit/></rpc>")),
             "commit"
         );
-        assert_eq!(nom_operation("<rpc/>"), "");
-        assert_eq!(nom_operation("pas du xml"), "");
+        assert_eq!(operation_name("<rpc/>"), "");
+        assert_eq!(operation_name("pas du xml"), "");
     }
 
     // exigence: BRIEF-TEST-3
     #[test]
-    fn parametres_de_get_config_et_get() {
-        let p = processeur(&config());
-        let t = |corps: &str| tags(&rpc(&p, 1, corps));
-        assert_eq!(t("<get-config/>"), [TagErreur::MissingElement]);
+    fn parameters_get_config_and_get() {
+        let p = processor(&config());
+        let t = |body: &str| tags(&rpc(&p, 1, body));
+        assert_eq!(t("<get-config/>"), [TagError::MissingElement]);
         assert_eq!(
             t("<get-config><source/></get-config>"),
-            [TagErreur::MissingElement]
+            [TagError::MissingElement]
         );
         assert_eq!(
             t("<get-config><source><startup/></source></get-config>"),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
         assert_eq!(
             t("<get><filter type=\"xpath\" select=\"/x\"/></get>"),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
         assert_eq!(
             t("<get-config><source><running/></source><filter type=\"xpath\"/></get-config>"),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
     }
 
     // exigence: RFC6241-7.2-MUST-1
     #[test]
-    fn parametres_de_edit_config() {
+    fn parameters_edit_config() {
         let mut c = config();
         c.running_modifiable = true;
-        let p = processeur(&c);
+        let p = processor(&c);
         let config_xml = format!("<config><top xmlns=\"{NS}\"/></config>");
         let edit = |extra: &str| {
             format!("<edit-config><target><running/></target>{extra}{config_xml}</edit-config>")
         };
-        assert!(est_ok(&rpc(&p, 1, &edit(""))));
+        assert!(is_ok(&rpc(&p, 1, &edit(""))));
         assert_eq!(
             tags(&rpc(
                 &p,
                 1,
                 &edit("<default-operation>autre</default-operation>")
             )),
-            [TagErreur::InvalidValue]
+            [TagError::InvalidValue]
         );
         assert_eq!(
             tags(&rpc(&p, 1, &edit("<error-option>autre</error-option>"))),
-            [TagErreur::InvalidValue]
+            [TagError::InvalidValue]
         );
         assert_eq!(
             tags(&rpc(
@@ -3123,9 +3079,9 @@ mod tests {
                 1,
                 &edit("<error-option>rollback-on-error</error-option>")
             )),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
-        assert!(est_ok(&rpc(
+        assert!(is_ok(&rpc(
             &p,
             1,
             &edit("<error-option>continue-on-error</error-option>")
@@ -3136,7 +3092,7 @@ mod tests {
                 1,
                 &format!("<edit-config>{config_xml}</edit-config>")
             )),
-            [TagErreur::MissingElement]
+            [TagError::MissingElement]
         );
         assert_eq!(
             tags(&rpc(
@@ -3144,98 +3100,98 @@ mod tests {
                 1,
                 &format!("<edit-config><target><startup/></target>{config_xml}</edit-config>")
             )),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
     }
 
-    fn edition_rollback(annoncee: bool) -> ProcesseurNetconf {
+    fn edition_rollback(announced: bool) -> NetconfProcessor {
         let mut c = config();
         c.running_modifiable = true;
-        if annoncee {
-            c.capacites_supplementaires = vec![CAP_ROLLBACK_ON_ERROR.to_string()];
+        if announced {
+            c.capabilities_additional = vec![CAP_ROLLBACK_ON_ERROR.to_string()];
         }
-        processeur(&c)
+        processor(&c)
     }
 
-    fn edit_rollback(corps: &str) -> String {
+    fn edit_rollback(body: &str) -> String {
         format!(
-            "<edit-config><target><running/></target>             <error-option>rollback-on-error</error-option>             <config><top xmlns=\"{NS}\">{corps}</top></config></edit-config>"
+            "<edit-config><target><running/></target>             <error-option>rollback-on-error</error-option>             <config><top xmlns=\"{NS}\">{body}</top></config></edit-config>"
         )
     }
 
     // exigence: RFC6241-7.2-MUST-1
     #[test]
-    fn rollback_on_error_annonce_edition_reussie() {
+    fn rollback_on_error_announces_edition_succeeded() {
         let p = edition_rollback(true);
         assert!(
-            p.capacites_annoncees()
+            p.capabilities_announced()
                 .iter()
                 .any(|c| c == CAP_ROLLBACK_ON_ERROR)
         );
-        assert!(est_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
-        let running = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        assert!(is_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
+        let running = p.store.lock().unwrap().snapshot(Datastore::Running);
         assert!(
-            running.enfant(Some(NS), "top").is_some(),
+            running.child(Some(NS), "top").is_some(),
             "édition appliquée"
         );
     }
 
     // exigence: RFC6241-7.2-MUST-1
     #[test]
-    fn rollback_on_error_annonce_echec_laisse_la_config_inchangee() {
+    fn rollback_on_error_announces_failure_leaves_config_unchanged() {
         let p = edition_rollback(true);
-        assert!(est_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
-        let avant = p.magasin.lock().unwrap().instantane(Datastore::Running);
-        // <a/> serait ajouté, puis <x/> en `create` échoue (data-exists) : rien ne doit rester.
-        let corps =
+        assert!(is_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
+        let prior = p.store.lock().unwrap().snapshot(Datastore::Running);
+        // <a/> would be added, then <x/> in `create` fails (data-exists): nothing must remain.
+        let body =
             "<a/><x xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" nc:operation=\"create\"/>";
-        let reponse = rpc(&p, 1, &edit_rollback(corps));
-        assert_eq!(tags(&reponse), [TagErreur::DataExists]);
-        let apres = p.magasin.lock().unwrap().instantane(Datastore::Running);
+        let response = rpc(&p, 1, &edit_rollback(body));
+        assert_eq!(tags(&response), [TagError::DataExists]);
+        let after = p.store.lock().unwrap().snapshot(Datastore::Running);
         assert_eq!(
-            apres, avant,
+            after, prior,
             "la cible revient à son état d'avant l'édition"
         );
     }
 
     // exigence: RFC6241-7.2-MUST-1
     #[test]
-    fn rollback_on_error_non_annonce_est_refuse() {
+    fn rollback_on_error_not_announced_is_refused() {
         let p = edition_rollback(false);
         assert_eq!(
             tags(&rpc(&p, 1, &edit_rollback("<x/>"))),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
-        let running = p.magasin.lock().unwrap().instantane(Datastore::Running);
-        assert!(running.enfant(Some(NS), "top").is_none(), "rien d'appliqué");
+        let running = p.store.lock().unwrap().snapshot(Datastore::Running);
+        assert!(running.child(Some(NS), "top").is_none(), "rien d'appliqué");
     }
 
     // exigence: RFC6241-7.3-MUST-1
     #[test]
-    fn parametres_de_copy_config_et_delete_config() {
+    fn parameters_copy_config_and_delete_config() {
         let mut c = config();
         c.running_modifiable = false;
-        let p = processeur(&c);
+        let p = processor(&c);
         let inline = format!("<config><top xmlns=\"{NS}\"><x/></top></config>");
-        let copie = |cible: &str, source: &str| {
+        let copy = |target: &str, source: &str| {
             format!(
-                "<copy-config><target><{cible}/></target><source>{source}</source></copy-config>"
+                "<copy-config><target><{target}/></target><source>{source}</source></copy-config>"
             )
         };
-        assert!(est_ok(&rpc(&p, 1, &copie("candidate", &inline))));
-        let candidate = p.magasin.lock().unwrap().instantane(Datastore::Candidate);
-        assert_eq!(candidate.enfants[0].nom, "top");
+        assert!(is_ok(&rpc(&p, 1, &copy("candidate", &inline))));
+        let candidate = p.store.lock().unwrap().snapshot(Datastore::Candidate);
+        assert_eq!(candidate.children[0].name, "top");
         assert_eq!(
-            tags(&rpc(&p, 1, &copie("running", "<candidate/>"))),
-            [TagErreur::OperationNotSupported]
+            tags(&rpc(&p, 1, &copy("running", "<candidate/>"))),
+            [TagError::OperationNotSupported]
         );
         assert_eq!(
-            tags(&rpc(&p, 1, &copie("candidate", "<url>x</url>"))),
-            [TagErreur::OperationNotSupported]
+            tags(&rpc(&p, 1, &copy("candidate", "<url>x</url>"))),
+            [TagError::OperationNotSupported]
         );
         assert_eq!(
-            tags(&rpc(&p, 1, &copie("candidate", ""))),
-            [TagErreur::MissingElement]
+            tags(&rpc(&p, 1, &copy("candidate", ""))),
+            [TagError::MissingElement]
         );
         assert_eq!(
             tags(&rpc(
@@ -3243,23 +3199,23 @@ mod tests {
                 1,
                 "<copy-config><target><candidate/></target></copy-config>"
             )),
-            [TagErreur::MissingElement]
+            [TagError::MissingElement]
         );
         assert_eq!(
             tags(&rpc(&p, 1, "<copy-config/>")),
-            [TagErreur::MissingElement]
+            [TagError::MissingElement]
         );
-        assert!(est_ok(&rpc(
+        assert!(is_ok(&rpc(
             &p,
             1,
             "<delete-config><target><candidate/></target></delete-config>"
         )));
         assert!(
-            p.magasin
+            p.store
                 .lock()
                 .unwrap()
-                .instantane(Datastore::Candidate)
-                .enfants
+                .snapshot(Datastore::Candidate)
+                .children
                 .is_empty()
         );
         assert_eq!(
@@ -3268,37 +3224,34 @@ mod tests {
                 1,
                 "<delete-config><target><startup/></target></delete-config>"
             )),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
-        assert_eq!(tags(&rpc(&p, 1, "<lock/>")), [TagErreur::MissingElement]);
+        assert_eq!(tags(&rpc(&p, 1, "<lock/>")), [TagError::MissingElement]);
         assert_eq!(
             tags(&rpc(&p, 1, "<lock><target><startup/></target></lock>")),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
     }
 
     // exigence: BRIEF-TEST-3
     #[test]
-    fn sessions_tuees_et_fermees_liberent_les_verrous() {
-        let p = processeur(&config());
-        let verrou_running = "<lock><target><running/></target></lock>";
-        assert!(est_ok(&rpc(&p, 5, verrou_running)));
-        let tuer = rpc(
+    fn sessions_killed_and_closed_release_locks() {
+        let p = processor(&config());
+        let lock_running = "<lock><target><running/></target></lock>";
+        assert!(is_ok(&rpc(&p, 5, lock_running)));
+        let kill = rpc(
             &p,
             2,
             "<kill-session><session-id>5</session-id></kill-session>",
         );
-        assert!(est_ok(&tuer));
+        assert!(is_ok(&kill));
         assert_eq!(
-            p.magasin
-                .lock()
-                .unwrap()
-                .detenteur_verrou(Datastore::Running),
+            p.store.lock().unwrap().lock_holder(Datastore::Running),
             None
         );
         assert_eq!(
             tags(&rpc(&p, 2, "<kill-session/>")),
-            [TagErreur::MissingElement]
+            [TagError::MissingElement]
         );
         assert_eq!(
             tags(&rpc(
@@ -3306,73 +3259,70 @@ mod tests {
                 2,
                 "<kill-session><session-id>abc</session-id></kill-session>"
             )),
-            [TagErreur::InvalidValue]
+            [TagError::InvalidValue]
         );
-        assert!(est_ok(&rpc(&p, 3, verrou_running)));
-        let r = p.traiter(
+        assert!(is_ok(&rpc(&p, 3, lock_running)));
+        let r = p.process(
             3,
             &format!("<rpc xmlns=\"{BASE}\" message-id=\"9\"><close-session/></rpc>"),
         );
-        assert!(r.fermer);
+        assert!(r.close);
         assert_eq!(
-            p.magasin
-                .lock()
-                .unwrap()
-                .detenteur_verrou(Datastore::Running),
+            p.store.lock().unwrap().lock_holder(Datastore::Running),
             None
         );
     }
 
     // exigence: RFC6241-8.3.4.1-MUST-3
     #[test]
-    fn commit_confirme_et_discard_verrouille() {
-        let p = processeur(&config());
+    fn commit_confirmed_and_discard_locked() {
+        let p = processor(&config());
         assert_eq!(
             tags(&rpc(&p, 1, "<commit><confirmed/></commit>")),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
         assert_eq!(
             tags(&rpc(&p, 1, "<commit><persist>x</persist></commit>")),
-            [TagErreur::OperationNotSupported]
+            [TagError::OperationNotSupported]
         );
-        assert!(est_ok(&rpc(
+        assert!(is_ok(&rpc(
             &p,
             2,
             "<lock><target><candidate/></target></lock>"
         )));
-        assert_eq!(tags(&rpc(&p, 1, "<discard-changes/>")), [TagErreur::InUse]);
-        assert!(est_ok(&rpc(&p, 2, "<discard-changes/>")));
+        assert_eq!(tags(&rpc(&p, 1, "<discard-changes/>")), [TagError::InUse]);
+        assert!(is_ok(&rpc(&p, 2, "<discard-changes/>")));
     }
 
     // exigence: RFC6022-5-MUST-2
     #[test]
-    fn parametres_de_get_schema() {
+    fn parameters_get_schema() {
         let mut c = config();
         c.modules = vec![
             module("m", "2023-01-01"),
             module("m", "2024-01-01"),
             module("n", "2022-02-02"),
         ];
-        let p = processeur(&c);
-        let gs = |interieur: &str| {
+        let p = processor(&c);
+        let gs = |inner: &str| {
             tags(&rpc(
                 &p,
                 1,
-                &format!("<get-schema xmlns=\"{NS_MONITORING}\">{interieur}</get-schema>"),
+                &format!("<get-schema xmlns=\"{NS_MONITORING}\">{inner}</get-schema>"),
             ))
         };
-        assert_eq!(gs(""), [TagErreur::MissingElement]);
+        assert_eq!(gs(""), [TagError::MissingElement]);
         assert_eq!(
             gs("<identifier>n</identifier><format>yin</format>"),
-            [TagErreur::InvalidValue]
+            [TagError::InvalidValue]
         );
         assert_eq!(
             gs("<identifier>n</identifier><version>2000-01-01</version>"),
-            [TagErreur::InvalidValue]
+            [TagError::InvalidValue]
         );
         assert_eq!(
             gs("<identifier>m</identifier>"),
-            [TagErreur::OperationFailed]
+            [TagError::OperationFailed]
         );
         assert!(gs("<identifier>n</identifier>").is_empty());
         assert!(gs("<identifier>n</identifier><version></version>").is_empty());
@@ -3384,79 +3334,76 @@ mod tests {
 
     // exigence: BRIEF-BANC-3
     #[test]
-    fn journal_yaml_cas_limites() {
-        assert_eq!(octets_depuis_hex("00ff"), Some(vec![0, 255]));
-        assert_eq!(octets_depuis_hex(""), Some(vec![]));
-        for mauvais in ["abc", "zz", "+1", "0g"] {
-            assert_eq!(octets_depuis_hex(mauvais), None, "{mauvais}");
+    fn log_yaml_edge_cases() {
+        assert_eq!(bytes_from_hex("00ff"), Some(vec![0, 255]));
+        assert_eq!(bytes_from_hex(""), Some(vec![]));
+        for bad in ["abc", "zz", "+1", "0g"] {
+            assert_eq!(bytes_from_hex(bad), None, "{bad}");
         }
-        assert_eq!(hex_depuis_octets(&[0, 15, 255]), "000fff");
+        assert_eq!(hex_from_bytes(&[0, 15, 255]), "000fff");
         let message =
-            journal_depuis_yaml("- {session_id: 1, sens: ailleurs, instant_ms: 5, xml: x}")
+            log_from_yaml("- {session_id: 1, direction: ailleurs, instant_ms: 5, xml: x}")
                 .unwrap_err()
                 .to_string();
         assert!(message.contains("sens inconnu"), "{message}");
         let message =
-            journal_depuis_yaml("- {session_id: 1, sens: recu, instant_ms: 5, xml: x, octets: zz}")
+            log_from_yaml("- {session_id: 1, direction: recu, instant_ms: 5, xml: x, bytes: zz}")
                 .unwrap_err()
                 .to_string();
         assert!(message.contains("hexadécimal"), "{message}");
-        let journal = vec![MessageJournal {
+        let log = vec![LogMessage {
             session_id: 4,
-            sens: Sens::Envoye,
+            direction: Direction::Sent,
             instant_ms: 9,
             xml: "<a>\n\"quoted\": &</a>".to_string(),
-            octets: vec![1, 2, 3],
+            bytes: vec![1, 2, 3],
         }];
-        assert_eq!(
-            journal_depuis_yaml(&journal_vers_yaml(&journal)),
-            Ok(journal)
-        );
+        assert_eq!(log_from_yaml(&log_to_yaml(&log)), Ok(log));
     }
 
-    struct AccepteTout;
+    struct AcceptAll;
 
-    impl client::Handler for AccepteTout {
+    impl client::Handler for AcceptAll {
         type Error = russh::Error;
 
         async fn check_server_key(
             &mut self,
-            _cle: &russh::keys::PublicKeyOrCertificate,
+            _key: &russh::keys::PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
     }
 
-    /// Lit des messages jusqu'à ce que `tampon` contienne la marque de fin `]]>]]>`.
-    async fn lire_message(canal: &mut Channel<client::Msg>, tampon: &mut Vec<u8>) -> String {
-        let marque = b"]]>]]>";
+    /// Reads messages until `buffer` contains the end marker `]]>]]>`.
+    async fn read_message(channel: &mut Channel<client::Msg>, buffer: &mut Vec<u8>) -> String {
+        let brand = b"]]>]]>";
         loop {
-            if let Some(position) = tampon.windows(marque.len()).position(|w| w == marque) {
-                let message: Vec<u8> = tampon.drain(..position + marque.len()).collect();
+            if let Some(position) = buffer.windows(brand.len()).position(|w| w == brand) {
+                let message: Vec<u8> = buffer.drain(..position + brand.len()).collect();
                 return String::from_utf8(message[..position].to_vec()).unwrap();
             }
-            let message = tokio::time::timeout(Duration::from_secs(5), canal.wait())
+            let message = tokio::time::timeout(Duration::from_secs(5), channel.wait())
                 .await
                 .expect("délai");
             if let Some(ChannelMsg::Data { data }) = message {
-                tampon.extend_from_slice(&data);
+                buffer.extend_from_slice(&data);
             }
         }
     }
 
     // exigence: RFC6241-2.1-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fermeture_brutale_de_la_connexion_libere_les_verrous() {
+    async fn closing_abrupt_connection_releases_locks() {
         let mut c = config();
-        c.authentification = Authentification::MotDePasse {
-            utilisateur: "u".to_string(),
-            mot_de_passe: "p-test-123".to_string(),
+        c.authentication = Authentication::Password {
+            user: "u".to_string(),
+            password: "p-test-123".to_string(),
         };
-        let sim = Simulateur::demarrer(c).await.unwrap();
+        let sim = Simulator::start(c).await.unwrap();
         let mut handle = client::connect(
             Arc::new(client::Config::default()),
-            sim.adresse(),
-            AccepteTout,
+            sim.address(),
+            AcceptAll,
         )
         .await
         .unwrap();
@@ -3467,85 +3414,82 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let mut canal = handle.channel_open_session().await.unwrap();
-        canal.request_subsystem(true, "netconf").await.unwrap();
-        let mut tampon = Vec::new();
-        let hello = lire_message(&mut canal, &mut tampon).await;
+        let mut channel = handle.channel_open_session().await.unwrap();
+        channel.request_subsystem(true, "netconf").await.unwrap();
+        let mut buffer = Vec::new();
+        let hello = read_message(&mut channel, &mut buffer).await;
         assert!(hello.contains("<session-id>"));
         let hello_client = format!(
             "<hello xmlns=\"{BASE}\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
         );
-        canal
-            .data(encoder_trame(VersionBase::V1_0, &hello_client).as_slice())
+        channel
+            .data(encode_frame(VersionBase::V1_0, &hello_client).as_slice())
             .await
             .unwrap();
-        let verrou = format!(
+        let lock = format!(
             "<rpc xmlns=\"{BASE}\" message-id=\"1\"><lock><target><running/></target></lock></rpc>"
         );
-        canal
-            .data(encoder_trame(VersionBase::V1_0, &verrou).as_slice())
+        channel
+            .data(encode_frame(VersionBase::V1_0, &lock).as_slice())
             .await
             .unwrap();
-        let reponse = lire_message(&mut canal, &mut tampon).await;
-        assert!(reponse.contains("<ok"), "{reponse}");
-        assert_eq!(sim.sessions_ouvertes(), 1);
+        let response = read_message(&mut channel, &mut buffer).await;
+        assert!(response.contains("<ok"), "{response}");
+        assert_eq!(sim.sessions_open(), 1);
         assert_eq!(
             sim.ctx
-                .processeur
-                .magasin
+                .processor
+                .store
                 .lock()
                 .unwrap()
-                .detenteur_verrou(Datastore::Running),
+                .lock_holder(Datastore::Running),
             Some(1)
         );
-        // Coupure sans `close-session` ni fermeture SSH propre.
-        drop(canal);
+        // Cut without `close-session` nor clean SSH close.
+        drop(channel);
         drop(handle);
-        let limite = tokio::time::Instant::now() + Duration::from_secs(5);
-        while sim.sessions_ouvertes() != 0
+        let limit = tokio::time::Instant::now() + Duration::from_secs(5);
+        while sim.sessions_open() != 0
             || sim
                 .ctx
-                .processeur
-                .magasin
+                .processor
+                .store
                 .lock()
                 .unwrap()
-                .detenteur_verrou(Datastore::Running)
+                .lock_holder(Datastore::Running)
                 .is_some()
         {
-            assert!(tokio::time::Instant::now() < limite, "verrou jamais libéré");
+            assert!(tokio::time::Instant::now() < limit, "verrou jamais libéré");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        sim.arreter().await;
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn demarrage_avec_cle_autorisee_invalide() {
+    async fn startup_with_invalid_authorized_key() {
         let mut c = config();
-        c.authentification = Authentification::ClesPubliques {
-            utilisateur: "u".to_string(),
-            cles_openssh: vec!["pas une clé".to_string()],
+        c.authentication = Authentication::PublicKeys {
+            user: "u".to_string(),
+            openssh_keys: vec!["pas une clé".to_string()],
         };
-        let resultat = Simulateur::demarrer(c).await;
-        assert!(matches!(
-            resultat,
-            Err(ErreurSimulateur::Configuration { .. })
-        ));
+        let outcome = Simulator::start(c).await;
+        assert!(matches!(outcome, Err(SimulatorError::Configuration { .. })));
     }
 
     // exigence: RFC6242-3-SHOULD-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sous_systeme_inconnu_refuse() {
+    async fn sub_system_unknown_rejected() {
         let mut c = config();
-        c.authentification = Authentification::MotDePasse {
-            utilisateur: "u".to_string(),
-            mot_de_passe: "p-test-123".to_string(),
+        c.authentication = Authentication::Password {
+            user: "u".to_string(),
+            password: "p-test-123".to_string(),
         };
-        let sim = Simulateur::demarrer(c).await.unwrap();
+        let sim = Simulator::start(c).await.unwrap();
         let mut handle = client::connect(
             Arc::new(client::Config::default()),
-            sim.adresse(),
-            AccepteTout,
+            sim.address(),
+            AcceptAll,
         )
         .await
         .unwrap();
@@ -3556,10 +3500,10 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let mut canal = handle.channel_open_session().await.unwrap();
-        canal.request_subsystem(true, "autre").await.unwrap();
+        let mut channel = handle.channel_open_session().await.unwrap();
+        channel.request_subsystem(true, "autre").await.unwrap();
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), canal.wait())
+            let message = tokio::time::timeout(Duration::from_secs(5), channel.wait())
                 .await
                 .expect("délai");
             match message {
@@ -3568,45 +3512,45 @@ mod tests {
                 Some(_) => {}
             }
         }
-        assert_eq!(sim.sessions_ouvertes(), 0);
-        sim.arreter().await;
+        assert_eq!(sim.sessions_open(), 0);
+        sim.stop().await;
     }
 
     // exigence: RFC6242-6-MUST-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rejet_d_authentification_rapide_et_debug() {
-        let sim = Simulateur::demarrer(config()).await.unwrap();
+    async fn auth_rejection_fast_and_debug() {
+        let sim = Simulator::start(config()).await.unwrap();
         assert!(format!("{sim:?}").contains("\"t\""));
         let mut handle = client::connect(
             Arc::new(client::Config::default()),
-            sim.adresse(),
-            AccepteTout,
+            sim.address(),
+            AcceptAll,
         )
         .await
         .unwrap();
-        let debut = Instant::now();
-        let resultat = handle.authenticate_password("u", "mauvais").await.unwrap();
-        assert!(!resultat.success());
-        assert!(debut.elapsed() < Duration::from_millis(600));
-        sim.arreter().await;
+        let start = Instant::now();
+        let outcome = handle.authenticate_password("u", "mauvais").await.unwrap();
+        assert!(!outcome.success());
+        assert!(start.elapsed() < Duration::from_millis(600));
+        sim.stop().await;
     }
 
-    /// Client de test qui note comment la connexion s'est terminée.
+    /// Test client that notes how the connection ended.
     #[derive(Clone, Default)]
-    struct Suivi {
-        ferme: Arc<std::sync::atomic::AtomicBool>,
-        disconnect_recu: Arc<std::sync::atomic::AtomicBool>,
+    struct Tracking {
+        closed: Arc<std::sync::atomic::AtomicBool>,
+        disconnect_received: Arc<std::sync::atomic::AtomicBool>,
     }
 
-    impl Suivi {
-        fn est_ferme(&self) -> bool {
-            self.ferme.load(Ordering::SeqCst)
+    impl Tracking {
+        fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::SeqCst)
         }
 
-        async fn attendre_ferme(&self, limite: Duration) -> bool {
-            let fin = tokio::time::Instant::now() + limite;
-            while !self.est_ferme() {
-                if tokio::time::Instant::now() >= fin {
+        async fn wait_closed(&self, limit: Duration) -> bool {
+            let end = tokio::time::Instant::now() + limit;
+            while !self.is_closed() {
+                if tokio::time::Instant::now() >= end {
                     return false;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3615,51 +3559,51 @@ mod tests {
         }
     }
 
-    impl client::Handler for Suivi {
+    impl client::Handler for Tracking {
         type Error = russh::Error;
 
         async fn check_server_key(
             &mut self,
-            _cle: &russh::keys::PublicKeyOrCertificate,
+            _key: &russh::keys::PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
 
         async fn disconnected(
             &mut self,
-            raison: client::DisconnectReason<Self::Error>,
+            reason: client::DisconnectReason<Self::Error>,
         ) -> Result<(), Self::Error> {
-            if matches!(raison, client::DisconnectReason::ReceivedDisconnect(_)) {
-                self.disconnect_recu.store(true, Ordering::SeqCst);
+            if matches!(reason, client::DisconnectReason::ReceivedDisconnect(_)) {
+                self.disconnect_received.store(true, Ordering::SeqCst);
             }
-            self.ferme.store(true, Ordering::SeqCst);
+            self.closed.store(true, Ordering::SeqCst);
             Ok(())
         }
     }
 
-    fn config_mdp(delai_hello: Duration) -> ConfigSimulateur {
+    fn config_password(hello_timeout: Duration) -> ConfigSimulator {
         let mut c = config();
-        c.authentification = Authentification::MotDePasse {
-            utilisateur: "u".to_string(),
-            mot_de_passe: "p-test-123".to_string(),
+        c.authentication = Authentication::Password {
+            user: "u".to_string(),
+            password: "p-test-123".to_string(),
         };
-        c.delai_hello = delai_hello;
+        c.hello_timeout = hello_timeout;
         c
     }
 
-    async fn connecter_ssh(sim: &PoigneeSimulateur) -> (client::Handle<Suivi>, Suivi) {
-        let suivi = Suivi::default();
+    async fn connect_ssh(sim: &SimulatorHandle) -> (client::Handle<Tracking>, Tracking) {
+        let tracked = Tracking::default();
         let handle = client::connect(
             Arc::new(client::Config::default()),
-            sim.adresse(),
-            suivi.clone(),
+            sim.address(),
+            tracked.clone(),
         )
         .await
         .unwrap();
-        (handle, suivi)
+        (handle, tracked)
     }
 
-    async fn authentifier(handle: &mut client::Handle<Suivi>) {
+    async fn authenticate(handle: &mut client::Handle<Tracking>) {
         assert!(
             handle
                 .authenticate_password("u", "p-test-123")
@@ -3669,39 +3613,44 @@ mod tests {
         );
     }
 
-    /// Connexion complète : authentifiée, sous-système ouvert, `<hello>` échangés.
+    /// Complete connection: authenticated, subsystem opened, `<hello>` exchanged.
     async fn session_netconf(
-        sim: &PoigneeSimulateur,
-    ) -> (client::Handle<Suivi>, Suivi, Channel<client::Msg>, Vec<u8>) {
-        let (mut handle, suivi) = connecter_ssh(sim).await;
-        authentifier(&mut handle).await;
-        let mut canal = handle.channel_open_session().await.unwrap();
-        canal.request_subsystem(true, "netconf").await.unwrap();
-        let mut tampon = Vec::new();
-        let hello = lire_message(&mut canal, &mut tampon).await;
+        sim: &SimulatorHandle,
+    ) -> (
+        client::Handle<Tracking>,
+        Tracking,
+        Channel<client::Msg>,
+        Vec<u8>,
+    ) {
+        let (mut handle, tracked) = connect_ssh(sim).await;
+        authenticate(&mut handle).await;
+        let mut channel = handle.channel_open_session().await.unwrap();
+        channel.request_subsystem(true, "netconf").await.unwrap();
+        let mut buffer = Vec::new();
+        let hello = read_message(&mut channel, &mut buffer).await;
         assert!(hello.contains("<session-id>"));
         let hello_client = format!(
             "<hello xmlns=\"{BASE}\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
         );
-        canal
-            .data(encoder_trame(VersionBase::V1_0, &hello_client).as_slice())
+        channel
+            .data(encode_frame(VersionBase::V1_0, &hello_client).as_slice())
             .await
             .unwrap();
-        (handle, suivi, canal, tampon)
+        (handle, tracked, channel, buffer)
     }
 
-    async fn envoyer_rpc(canal: &mut Channel<client::Msg>, id: u32, corps: &str) {
-        let rpc = format!("<rpc xmlns=\"{BASE}\" message-id=\"{id}\">{corps}</rpc>");
-        canal
-            .data(encoder_trame(VersionBase::V1_0, &rpc).as_slice())
+    async fn send_rpc(channel: &mut Channel<client::Msg>, id: u32, body: &str) {
+        let rpc = format!("<rpc xmlns=\"{BASE}\" message-id=\"{id}\">{body}</rpc>");
+        channel
+            .data(encode_frame(VersionBase::V1_0, &rpc).as_slice())
             .await
             .unwrap();
     }
 
-    async fn attendre_sessions(sim: &PoigneeSimulateur, attendu: usize, limite: Duration) -> bool {
-        let fin = tokio::time::Instant::now() + limite;
-        while sim.sessions_ouvertes() != attendu {
-            if tokio::time::Instant::now() >= fin {
+    async fn wait_sessions(sim: &SimulatorHandle, expected: usize, limit: Duration) -> bool {
+        let end = tokio::time::Instant::now() + limit;
+        while sim.sessions_open() != expected {
+            if tokio::time::Instant::now() >= end {
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3709,102 +3658,102 @@ mod tests {
         true
     }
 
-    fn imposer(sim: &PoigneeSimulateur, effet: Effet) {
-        *verrou(&sim.ctx.effet_test) = Some(effet);
+    fn impose(sim: &SimulatorHandle, effect: Effect) {
+        *lock(&sim.ctx.effect_test) = Some(effect);
     }
 
     const GET_CONFIG: &str = "<get-config><source><running/></source></get-config>";
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delai_interrompu_par_la_fermeture_du_canal() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn timeout_interrupted_by_channel_close() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
-        let (_handle, _suivi, mut canal, _tampon) = session_netconf(&sim).await;
-        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
-        assert!(attendre_sessions(&sim, 1, Duration::from_secs(5)).await);
+        let (_handle, _suivi, mut channel, _tampon) = session_netconf(&sim).await;
+        impose(&sim, Effect::Timeout(Duration::from_secs(120)));
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
+        assert!(wait_sessions(&sim, 1, Duration::from_secs(5)).await);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        canal.eof().await.unwrap();
-        canal.close().await.unwrap();
+        channel.eof().await.unwrap();
+        channel.close().await.unwrap();
         assert!(
-            attendre_sessions(&sim, 0, Duration::from_secs(5)).await,
+            wait_sessions(&sim, 0, Duration::from_secs(5)).await,
             "la session reste bloquée dans le délai"
         );
-        sim.arreter().await;
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delai_interrompu_par_kill_session() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn timeout_interrupted_by_kill_session() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
         let (_h1, _s1, mut canal1, _t1) = session_netconf(&sim).await;
-        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
-        envoyer_rpc(&mut canal1, 1, GET_CONFIG).await;
+        impose(&sim, Effect::Timeout(Duration::from_secs(120)));
+        send_rpc(&mut canal1, 1, GET_CONFIG).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let (_h2, _s2, mut canal2, mut tampon2) = session_netconf(&sim).await;
-        assert_eq!(sim.sessions_ouvertes(), 2);
-        envoyer_rpc(
+        assert_eq!(sim.sessions_open(), 2);
+        send_rpc(
             &mut canal2,
             2,
             "<kill-session><session-id>1</session-id></kill-session>",
         )
         .await;
-        let reponse = lire_message(&mut canal2, &mut tampon2).await;
-        assert!(reponse.contains("<ok"), "{reponse}");
+        let response = read_message(&mut canal2, &mut tampon2).await;
+        assert!(response.contains("<ok"), "{response}");
         assert!(
-            attendre_sessions(&sim, 1, Duration::from_secs(5)).await,
+            wait_sessions(&sim, 1, Duration::from_secs(5)).await,
             "la session tuée reste bloquée dans le délai"
         );
-        // Aucune réponse n'est envoyée à la session tuée.
-        let mut recu = false;
+        // No reply is sent to the killed session.
+        let mut received = false;
         while let Ok(Some(message)) =
             tokio::time::timeout(Duration::from_millis(300), canal1.wait()).await
         {
             if matches!(message, ChannelMsg::Data { .. }) {
-                recu = true;
+                received = true;
             }
         }
-        assert!(!recu, "réponse reçue après kill-session");
-        sim.arreter().await;
+        assert!(!received, "réponse reçue après kill-session");
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delai_interrompu_par_l_arret_sans_reponse() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn timeout_interrupted_by_stop_without_response() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
-        let (_handle, _suivi, mut canal, _tampon) = session_netconf(&sim).await;
-        imposer(&sim, Effet::Delai(Duration::from_secs(120)));
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        let (_handle, _suivi, mut channel, _tampon) = session_netconf(&sim).await;
+        impose(&sim, Effect::Timeout(Duration::from_secs(120)));
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         let sim_ctx = Arc::clone(&sim.ctx);
-        let debut = Instant::now();
-        sim.arreter().await;
-        assert!(debut.elapsed() < Duration::from_millis(1500));
+        let start = Instant::now();
+        sim.stop().await;
+        assert!(start.elapsed() < Duration::from_millis(1500));
         assert!(
-            attendre_sessions_ctx(&sim_ctx, Duration::from_secs(2)).await,
+            wait_sessions_ctx(&sim_ctx, Duration::from_secs(2)).await,
             "la tâche de session ne se termine pas à l'arrêt"
         );
-        let mut recu = false;
+        let mut received = false;
         while let Ok(Some(message)) =
-            tokio::time::timeout(Duration::from_millis(300), canal.wait()).await
+            tokio::time::timeout(Duration::from_millis(300), channel.wait()).await
         {
             if matches!(message, ChannelMsg::Data { .. }) {
-                recu = true;
+                received = true;
             }
         }
-        assert!(!recu, "réponse reçue après l'arrêt");
+        assert!(!received, "réponse reçue après l'arrêt");
     }
 
-    async fn attendre_sessions_ctx(ctx: &Contexte, limite: Duration) -> bool {
-        let fin = tokio::time::Instant::now() + limite;
-        while !verrou(&ctx.sessions).is_empty() {
-            if tokio::time::Instant::now() >= fin {
+    async fn wait_sessions_ctx(ctx: &Context, limit: Duration) -> bool {
+        let end = tokio::time::Instant::now() + limit;
+        while !lock(&ctx.sessions).is_empty() {
+            if tokio::time::Instant::now() >= end {
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3814,136 +3763,136 @@ mod tests {
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delai_garde_les_messages_recus_pendant_l_attente() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn timeout_guards_received_messages_during_wait() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
-        let (_handle, _suivi, mut canal, mut tampon) = session_netconf(&sim).await;
-        imposer(&sim, Effet::Delai(Duration::from_millis(400)));
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        let (_handle, _suivi, mut channel, mut buffer) = session_netconf(&sim).await;
+        impose(&sim, Effect::Timeout(Duration::from_millis(400)));
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        envoyer_rpc(&mut canal, 2, GET_CONFIG).await;
-        let premiere = lire_message(&mut canal, &mut tampon).await;
-        let seconde = lire_message(&mut canal, &mut tampon).await;
-        assert!(premiere.contains("message-id=\"1\""), "{premiere}");
-        assert!(seconde.contains("message-id=\"2\""), "{seconde}");
-        sim.arreter().await;
+        send_rpc(&mut channel, 2, GET_CONFIG).await;
+        let first_one = read_message(&mut channel, &mut buffer).await;
+        let second = read_message(&mut channel, &mut buffer).await;
+        assert!(first_one.contains("message-id=\"1\""), "{first_one}");
+        assert!(second.contains("message-id=\"2\""), "{second}");
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delai_court_termine_normalement() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn short_timeout_terminated_normally() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
-        let (_handle, _suivi, mut canal, mut tampon) = session_netconf(&sim).await;
-        imposer(&sim, Effet::Delai(Duration::from_millis(300)));
-        let debut = Instant::now();
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
-        let reponse = lire_message(&mut canal, &mut tampon).await;
-        assert!(reponse.contains("<data"), "{reponse}");
-        assert!(debut.elapsed() >= Duration::from_millis(250));
-        sim.arreter().await;
+        let (_handle, _suivi, mut channel, mut buffer) = session_netconf(&sim).await;
+        impose(&sim, Effect::Timeout(Duration::from_millis(300)));
+        let start = Instant::now();
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
+        let response = read_message(&mut channel, &mut buffer).await;
+        assert!(response.contains("<data"), "{response}");
+        assert!(start.elapsed() >= Duration::from_millis(250));
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn connexion_sans_authentification_fermee_apres_delai_hello() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(400)))
+    async fn connection_without_authentication_closed_after_hello_timeout() {
+        let sim = Simulator::start(config_password(Duration::from_millis(400)))
             .await
             .unwrap();
-        let (_handle, suivi) = connecter_ssh(&sim).await;
-        assert!(!suivi.est_ferme());
+        let (_handle, tracked) = connect_ssh(&sim).await;
+        assert!(!tracked.is_closed());
         assert!(
-            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            tracked.wait_closed(Duration::from_secs(5)).await,
             "connexion inactive jamais fermée"
         );
-        sim.arreter().await;
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn connexion_authentifiee_sans_netconf_fermee_apres_delai_hello() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(500)))
+    async fn connection_authenticated_without_netconf_closed_after_hello_timeout() {
+        let sim = Simulator::start(config_password(Duration::from_millis(500)))
             .await
             .unwrap();
-        let (mut handle, suivi) = connecter_ssh(&sim).await;
-        authentifier(&mut handle).await;
-        assert!(!suivi.est_ferme());
+        let (mut handle, tracked) = connect_ssh(&sim).await;
+        authenticate(&mut handle).await;
+        assert!(!tracked.is_closed());
         assert!(
-            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            tracked.wait_closed(Duration::from_secs(5)).await,
             "connexion authentifiée inactive jamais fermée"
         );
-        sim.arreter().await;
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn le_delai_compte_a_partir_de_l_authentification() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(1500)))
+    async fn timeout_counts_from_authentication() {
+        let sim = Simulator::start(config_password(Duration::from_millis(1500)))
             .await
             .unwrap();
-        let (mut handle, suivi) = connecter_ssh(&sim).await;
+        let (mut handle, tracked) = connect_ssh(&sim).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
-        authentifier(&mut handle).await;
-        // 2,0 s depuis la connexion mais 1,0 s seulement depuis l'authentification.
+        authenticate(&mut handle).await;
+        // 2.0 s since the connection but only 1.0 s since authentication.
         tokio::time::sleep(Duration::from_millis(1000)).await;
         assert!(
-            !suivi.est_ferme(),
+            !tracked.is_closed(),
             "fermée avant la fin du délai compté depuis l'authentification"
         );
-        assert!(suivi.attendre_ferme(Duration::from_secs(5)).await);
-        sim.arreter().await;
+        assert!(tracked.wait_closed(Duration::from_secs(5)).await);
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn connexion_avec_netconf_n_est_pas_fermee_par_le_delai() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_millis(400)))
+    async fn connection_with_netconf_is_not_closed_by_timeout() {
+        let sim = Simulator::start(config_password(Duration::from_millis(400)))
             .await
             .unwrap();
-        let (_handle, suivi, mut canal, mut tampon) = session_netconf(&sim).await;
+        let (_handle, tracked, mut channel, mut buffer) = session_netconf(&sim).await;
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        assert!(!suivi.est_ferme());
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
-        let reponse = lire_message(&mut canal, &mut tampon).await;
-        assert!(reponse.contains("<data"), "{reponse}");
-        sim.arreter().await;
+        assert!(!tracked.is_closed());
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
+        let response = read_message(&mut channel, &mut buffer).await;
+        assert!(response.contains("<data"), "{response}");
+        sim.stop().await;
     }
 
     // exigence: BRIEF-BANC-2
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn couper_connexion_ferme_la_socket_sans_message_ssh() {
-        let sim = Simulateur::demarrer(config_mdp(Duration::from_secs(30)))
+    async fn cut_connection_closes_socket_without_ssh_message() {
+        let sim = Simulator::start(config_password(Duration::from_secs(30)))
             .await
             .unwrap();
-        let (_handle, suivi, mut canal, _tampon) = session_netconf(&sim).await;
-        imposer(&sim, Effet::CouperConnexion);
-        envoyer_rpc(&mut canal, 1, GET_CONFIG).await;
+        let (_handle, tracked, mut channel, _tampon) = session_netconf(&sim).await;
+        impose(&sim, Effect::CutConnection);
+        send_rpc(&mut channel, 1, GET_CONFIG).await;
         assert!(
-            suivi.attendre_ferme(Duration::from_secs(5)).await,
+            tracked.wait_closed(Duration::from_secs(5)).await,
             "connexion non coupée"
         );
         assert!(
-            !suivi.disconnect_recu.load(Ordering::SeqCst),
+            !tracked.disconnect_received.load(Ordering::SeqCst),
             "un message SSH de déconnexion a été envoyé"
         );
-        assert!(attendre_sessions(&sim, 0, Duration::from_secs(5)).await);
-        sim.arreter().await;
+        assert!(wait_sessions(&sim, 0, Duration::from_secs(5)).await);
+        sim.stop().await;
     }
 
     // exigence: RFC6241-8.4.1-MUST-1
     #[test]
-    fn configuration_j2_annonce_confirmed_commit_11_et_validate() {
-        let c = ConfigSimulateur::nouvelle_j2(
+    fn configuration_j2_announces_confirmed_commit_11_and_validate() {
+        let c = ConfigSimulator::new_j2(
             "t",
-            Authentification::MotDePasse {
-                utilisateur: "u".into(),
-                mot_de_passe: "m".into(),
+            Authentication::Password {
+                user: "u".into(),
+                password: "m".into(),
             },
         );
-        let capacites = processeur(&c).capacites_annoncees();
-        assert!(capacites.contains(&CAP_CONFIRMED_11.to_string()));
-        assert!(capacites.contains(&CAP_VALIDATE_11.to_string()));
+        let capabilities = processor(&c).capabilities_announced();
+        assert!(capabilities.contains(&CAP_CONFIRMED_11.to_string()));
+        assert!(capabilities.contains(&CAP_VALIDATE_11.to_string()));
     }
 }

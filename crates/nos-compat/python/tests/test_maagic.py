@@ -1,27 +1,25 @@
-"""Tests verrouilles de `ncs.maagic` (WP614T).
+"""Locked tests of `ncs.maagic` (WP614T).
 
-Ils parlent au faux serveur de `conftest.py` (WP613T, non modifie) a travers une transaction
-`ncs.maapi` : on verifie les appels recus (chemins, valeurs, lots de lecture) et l'etat des donnees
-du faux serveur. Ils sont rouges tant que WP614 n'a pas ecrit les corps (`NotImplementedError`).
+They talk to the fake server of `conftest.py` (WP613T, unmodified) through a transaction
+`ncs.maapi`: the calls received are checked (paths, values, read batches) and the state of the data
+of the fake server. They are red as long as WP614 has not written the bodies (`NotImplementedError`).
 
-Modele d'essai : ecrit par le projet (deux modules inventes, `ex` et `ox`), donne au faux serveur
-par `charger_modele`. Conventions du modele (a suivre par `maagic.py`) :
-  - `Schema("/")` decrit la racine ; ses `enfants` sont qualifies (`ex:top`). Un enfant d'un autre
-    noeud est qualifie (`ox:value`) seulement quand il vient d'un autre module (ajout par augment) ;
-    l'ordre de `enfants` est l'ordre de chargement (le premier module l'emporte sur une collision).
-  - un choix est un noeud de genre `autre` et de `type_yang` `choice` dont les `enfants` sont ses
-    cas ; un cas est de genre `autre`, de `type_yang` `case`, avec ses feuilles en `enfants`. Les
-    feuilles d'un cas sont aussi listees dans les `enfants` du conteneur, et le modele repond au
-    chemin de donnees (`/ex:top/ip`) comme au chemin de schema (`/ex:top/mode/by-ip/ip`).
-  - `type_yang` : noms de types YANG de base (`uint16`, `string`, `boolean`, `decimal64`,
+Test model: written by the project (two invented modules, `ex` and `ox`), given to the fake server
+by `charger_modele`. Model conventions (to be followed by `maagic.py`):
+  - `Schema("/")` describes the root; its `enfants` are qualified (`ex:top`). A child of another
+    node is qualified (`ox:value`) only when it comes from another module (added by augment);
+    the order of `enfants` is the loading order (the first module wins over a collision).
+  - a choice is a node of kind `autre` and of `type_yang` `choice` whose `enfants` are its
+    cases; a case is of kind `autre`, of `type_yang` `case`, with its leaves in `enfants`. The
+    leaves of a case are also listed in the `enfants` of the container, and the model answers to the data path (`/ex:top/ip`)
+    as well as to the schema path (`/ex:top/mode/by-ip/ip`).
+  - `type_yang`: names of base YANG types (`uint16`, `string`, `boolean`, `decimal64`,
     `enumeration`, `bits`, `empty`, `identityref`, `leafref`).
-  - une valeur de leaf-list s'adresse comme une entree de liste (`/ex:top/tags{a}`) et la
-    leaf-list se lit par `ListerCles` ; le parent d'un `..` est toujours un conteneur dans ces tests.
-  - `ListerCles`, la suppression d'une liste entiere et l'exclusivite des cas sont ajoutes au faux
-    serveur par `_preparer` (methodes posees sur l'instance) : aucun second faux serveur.
-Les chemins que le client envoie peuvent porter le prefixe de module a chaque pas ou seulement quand
-il change : le faux serveur de ces tests les ramene a une forme canonique (`_canon`) avant usage.
-"""
+  - a leaf-list value is addressed like a list entry (`/ex:top/tags{a}`) and the
+    leaf-list is read by `ListerCles`; the parent of a `..` is always a container in these tests.
+  - `ListerCles`, the deletion of a whole list and the exclusivity of cases are added to the fake
+    server by `_preparer` (methods set on the instance): no second fake server.
+The paths the client sends may carry the module prefix at each step or only when it changes: the fake server of these tests brings them back to a canonical form (`_canon`) before use."""
 
 import collections
 import decimal
@@ -32,275 +30,275 @@ import pytest
 import ncs
 import ncs.maagic
 import ncs.maapi
-from ncs._proto import pont_python_pb2 as pb
+from ncs._proto import pont_python_pb2 as problem
 
-SUFFIXE = "non pris en charge par NOS"
+SUFFIX = "non pris en charge par NOS"
 
 # ---------------------------------------------------------------------------------------------
-# Outils : formes canoniques des chemins, modele d'essai, faux serveur complete
+# Tools: canonical path forms, test model, complete fake server
 # ---------------------------------------------------------------------------------------------
 
-_PAS = re.compile(r'/([^/{]*)(\{(?:"[^"]*"|[^}])*\})?')
-_CLES = re.compile(r'\{(?:"[^"]*"|[^}])*\}')
+_STEP = re.compile(r'/([^/{]*)(\{(?:"[^"]*"|[^}])*\})?')
+_KEYS = re.compile(r'\{(?:"[^"]*"|[^}])*\}')
 
 
-def _canon(chemin):
-    """Forme canonique : prefixe de module a CHAQUE pas (`/ex:top/ex:lst{k}/ex:port`)."""
-    if chemin in ("", "/"):
+def _canonical(path):
+    """Canonical form: module prefix at EACH step (`/ex:top/ex:lst{k}/ex:port`)."""
+    if path in ("", "/"):
         return "/"
     sortie = []
     module = None
-    for m in _PAS.finditer(chemin):
-        nom = m.group(1)
-        cles = m.group(2) or ""
-        if ":" in nom:
-            module, nom = nom.split(":", 1)
-        sortie.append("/%s:%s%s" % (module, nom, cles))
+    for m in _STEP.finditer(path):
+        name = m.group(1)
+        keys = m.group(2) or ""
+        if ":" in name:
+            module, name = name.split(":", 1)
+        sortie.append("/%s:%s%s" % (module, name, keys))
     return "".join(sortie)
 
 
-def _sans_cles(chemin):
-    return _CLES.sub("", chemin)
+def _without_keys(path):
+    return _KEYS.sub("", path)
 
 
-class _Donnees(dict):
-    """Donnees du faux serveur : toute cle est ramenee a la forme canonique."""
+class _Data(dict):
+    """Data of the fake server: every key is brought back to the canonical form."""
 
-    def __contains__(self, chemin):
-        return dict.__contains__(self, _canon(chemin))
+    def __contains__(self, path):
+        return dict.__contains__(self, _canonical(path))
 
-    def __getitem__(self, chemin):
-        return dict.__getitem__(self, _canon(chemin))
+    def __getitem__(self, path):
+        return dict.__getitem__(self, _canonical(path))
 
-    def __setitem__(self, chemin, valeur):
-        dict.__setitem__(self, _canon(chemin), valeur)
+    def __setitem__(self, path, value):
+        dict.__setitem__(self, _canonical(path), value)
 
-    def __delitem__(self, chemin):
-        dict.__delitem__(self, _canon(chemin))
+    def __delitem__(self, path):
+        dict.__delitem__(self, _canonical(path))
 
-    def get(self, chemin, defaut=None):
-        return dict.get(self, _canon(chemin), defaut)
+    def get(self, path, default_value=None):
+        return dict.get(self, _canonical(path), default_value)
 
-    def pop(self, chemin, *defaut):
-        return dict.pop(self, _canon(chemin), *defaut)
+    def pop(self, path, *default_value):
+        return dict.pop(self, _canonical(path), *default_value)
 
 
-class _Modele(dict):
-    """Schema du faux serveur : la recherche ramene le chemin demande a la forme canonique."""
+class _Model(dict):
+    """Schema of the fake server: the lookup returns the requested path in canonical form."""
 
-    def get(self, chemin, defaut=None):
-        return dict.get(self, _canon(chemin), defaut)
+    def get(self, path, default_value=None):
+        return dict.get(self, _canonical(path), default_value)
 
 
 _NS = {"ex": "urn:nos-test:ex", "ox": "urn:nos-test:ox"}
 
 
-def _modele():
+def _model():
     m = {}
 
-    def n(chemin, genre, type_yang="", enfants=(), cles=(), presence=False, config=True):
-        canon = _canon(chemin)
-        module, nom = canon.rsplit("/", 1)[-1].split(":", 1)
-        m[canon] = {"nom": nom, "espace_de_noms": _NS[module], "genre": genre, "type_yang": type_yang,
-                    "cles": list(cles), "enfants": list(enfants), "presence": presence, "config": config}
+    def n(path, kind, type_yang="", children=(), keys=(), presence=False, config=True):
+        canonical = _canonical(path)
+        module, name = canonical.rsplit("/", 1)[-1].split(":", 1)
+        m[canonical] = {"name": name, "namespace": _NS[module], "kind": kind, "type_yang": type_yang,
+                    "keys": list(keys), "children": list(children), "presence": presence, "config": config}
 
-    m["/"] = {"nom": "", "espace_de_noms": "", "genre": "autre", "type_yang": "", "cles": [],
-              "enfants": ["ex:top"], "presence": False, "config": True}
-    n("/ex:top", "conteneur", enfants=[
+    m["/"] = {"name": "", "namespace": "", "kind": "autre", "type_yang": "", "keys": [],
+              "children": ["ex:top"], "presence": False, "config": True}
+    n("/ex:top", "conteneur", children=[
         "name", "listen-ports", "keep_alive", "port", "enabled", "backup", "ratio", "desc", "mtu",
         "state", "perms", "flag", "kind", "peer", "value", "ox:value", "tags", "pres", "sub", "mode",
         "ip", "host", "uptime", "lst", "link", "big", "cache"])
-    for nom, type_yang in [("name", "string"), ("listen-ports", "uint16"), ("keep_alive", "string"),
+    for name, type_yang in [("name", "string"), ("listen-ports", "uint16"), ("keep_alive", "string"),
                            ("port", "uint16"), ("enabled", "boolean"), ("backup", "boolean"),
                            ("ratio", "decimal64"), ("desc", "string"), ("mtu", "uint32"),
                            ("state", "enumeration"), ("perms", "bits"), ("flag", "empty"),
                            ("kind", "identityref"), ("peer", "leafref"), ("value", "string"),
                            ("ip", "string"), ("host", "string")]:
-        n("/ex:top/" + nom, "feuille", type_yang)
+        n("/ex:top/" + name, "feuille", type_yang)
     n("/ex:top/ox:value", "feuille", "string")
     n("/ex:top/uptime", "feuille", "uint32", config=False)
     n("/ex:top/tags", "liste_de_feuilles", "string")
-    n("/ex:top/pres", "conteneur", enfants=["level"], presence=True)
+    n("/ex:top/pres", "conteneur", children=["level"], presence=True)
     n("/ex:top/pres/level", "feuille", "uint8")
-    n("/ex:top/mode", "autre", "choice", enfants=["by-ip", "by-name"])
-    n("/ex:top/mode/by-ip", "autre", "case", enfants=["ip"])
-    n("/ex:top/mode/by-name", "autre", "case", enfants=["host"])
+    n("/ex:top/mode", "autre", "choice", children=["by-ip", "by-name"])
+    n("/ex:top/mode/by-ip", "autre", "case", children=["ip"])
+    n("/ex:top/mode/by-name", "autre", "case", children=["host"])
     n("/ex:top/mode/by-ip/ip", "feuille", "string")
     n("/ex:top/mode/by-name/host", "feuille", "string")
-    n("/ex:top/sub", "conteneur", enfants=["x", "y", "e", "st", "max-conns", "items", "oper"])
-    for nom, type_yang, config in [("x", "string", True), ("y", "uint16", True), ("e", "empty", True),
+    n("/ex:top/sub", "conteneur", children=["x", "y", "e", "st", "max-conns", "items", "oper"])
+    for name, type_yang, config in [("x", "string", True), ("y", "uint16", True), ("e", "empty", True),
                                    ("st", "enumeration", True), ("max-conns", "uint16", True),
                                    ("oper", "uint32", False)]:
-        n("/ex:top/sub/" + nom, "feuille", type_yang, config=config)
-    n("/ex:top/sub/items", "liste", cles=["iid"], enfants=["iid", "v"])
+        n("/ex:top/sub/" + name, "feuille", type_yang, config=config)
+    n("/ex:top/sub/items", "liste", keys=["iid"], children=["iid", "v"])
     n("/ex:top/sub/items/iid", "feuille", "string")
     n("/ex:top/sub/items/v", "feuille", "string")
-    n("/ex:top/lst", "liste", cles=["name"], enfants=["name", "port"])
+    n("/ex:top/lst", "liste", keys=["name"], children=["name", "port"])
     n("/ex:top/lst/name", "feuille", "string")
     n("/ex:top/lst/port", "feuille", "uint16")
-    n("/ex:top/link", "liste", cles=["a", "b"], enfants=["a", "b", "cost"])
+    n("/ex:top/link", "liste", keys=["a", "b"], children=["a", "b", "cost"])
     n("/ex:top/link/a", "feuille", "string")
     n("/ex:top/link/b", "feuille", "string")
     n("/ex:top/link/cost", "feuille", "uint16")
-    n("/ex:top/big", "liste", cles=["idx"], enfants=["idx"])
+    n("/ex:top/big", "liste", keys=["idx"], children=["idx"])
     n("/ex:top/big/idx", "feuille", "string")
-    # Sous-arbre lu seulement par le test du cache de schema (aucun autre test ne le touche).
-    n("/ex:top/cache", "conteneur", enfants=["c1", "cl"])
+    # Subtree read only by the schema cache test (no other test touches it).
+    n("/ex:top/cache", "conteneur", children=["c1", "cl"])
     n("/ex:top/cache/c1", "feuille", "uint16")
-    n("/ex:top/cache/cl", "liste", cles=["id"], enfants=["id", "port"])
+    n("/ex:top/cache/cl", "liste", keys=["id"], children=["id", "port"])
     n("/ex:top/cache/cl/id", "feuille", "string")
     n("/ex:top/cache/cl/port", "feuille", "uint16")
     return m
 
 
-def _cles_de(faux, chemin):
-    """Cles des entrees de la liste `chemin`, dans l'ordre des donnees (listes de valeurs)."""
-    base = _canon(chemin) + "{"
+def _keys_of(faux, path):
+    """Keys of the entries of list `chemin`, in the order of the data (value lists)."""
+    base = _canonical(path) + "{"
     fin = re.compile(r'((?:"[^"]*"|[^}])*)\}')
-    vues = []
-    for k in list(faux.donnees):
+    views = []
+    for k in list(faux.data):
         if k.startswith(base):
             m = fin.match(k, len(base))
-            valeurs = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', m.group(1))]
-            if valeurs not in vues:
-                vues.append(valeurs)
-    return vues
+            values = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', m.group(1))]
+            if values not in views:
+                views.append(values)
+    return views
 
 
-def _preparer(faux, donnees=None):
-    """Charge le modele d'essai, complete le faux serveur (ListerCles, suppression de liste,
-    exclusivite des cas) et pose les donnees. Rien ici ne definit un second faux serveur."""
-    faux.charger_modele(_modele())
-    faux._modele = _Modele(faux._modele)
-    faux.donnees = _Donnees()
-    faux.lots = []
+def _prepare(faux, data=None):
+    """Loads the test model, completes the fake server (ListerCles, list deletion,
+    exclusivity of cases) and sets the data. Nothing here defines a second fake server."""
+    faux.load_model(_model())
+    faux._model = _Model(faux._model)
+    faux.data = _Data()
+    faux.batches = []
 
-    def existe(chemin):
-        c = _canon(chemin)
-        return c in faux.donnees or any(
-            k.startswith(c + "/") or k.startswith(c + "{") for k in faux.donnees)
+    def exists(path):
+        c = _canonical(path)
+        return c in faux.data or any(
+            k.startswith(c + "/") or k.startswith(c + "{") for k in faux.data)
 
-    faux._existe = existe
+    faux._exists = exists
 
-    def supprimer(requete, contexte):
-        reponse = pb.SupprimerReponse()
-        c = _canon(requete.chemin)
-        if not existe(c):
-            return faux._erreur(reponse, "DONNEES", "l'element n'existe pas")
-        for k in [k for k in list(faux.donnees)
+    def delete(request, context):
+        response = problem.SupprimerReponse()
+        c = _canonical(request.path)
+        if not exists(c):
+            return faux._error(response, "DONNEES", "l'element n'existe pas")
+        for k in [k for k in list(faux.data)
                   if k == c or k.startswith(c + "/") or k.startswith(c + "{")]:
-            del faux.donnees[k]
-        return reponse
+            del faux.data[k]
+        return response
 
-    faux._rpc_Supprimer = supprimer
+    faux._rpc_Delete = delete
 
-    def lister(requete, contexte):
-        toutes = _cles_de(faux, requete.chemin)
-        debut = 0
-        depuis = None
-        if requete.HasField("depuis"):
-            depuis = list(requete.depuis.valeurs)
-            debut = toutes.index(depuis) + 1 if depuis in toutes else len(toutes)
-        lot = min(requete.taille_lot or 1000, 1000)
-        morceau = toutes[debut:debut + lot]
-        faux.lots.append({"chemin": _canon(requete.chemin), "depuis": depuis,
-                          "taille_lot": requete.taille_lot, "rendues": len(morceau)})
-        reponse = pb.ListerClesReponse(suite=debut + lot < len(toutes))
-        for valeurs in morceau:
-            reponse.cles.add().valeurs.extend(valeurs)
-        if reponse.suite:
-            reponse.reprise.valeurs.extend(morceau[-1])
-        return reponse
+    def list_entries(request, context):
+        all_of_them = _keys_of(faux, request.path)
+        start = 0
+        since = None
+        if request.HasField("since"):
+            since = list(request.since.values)
+            start = all_of_them.index(since) + 1 if since in all_of_them else len(all_of_them)
+        lot = min(request.batch_size or 1000, 1000)
+        chunk = all_of_them[start:start + lot]
+        faux.batches.append({"path": _canonical(request.path), "since": since,
+                          "batch_size": request.batch_size, "rendues": len(chunk)})
+        response = problem.ListerClesReponse(sequence=start + lot < len(all_of_them))
+        for values in chunk:
+            response.keys.add().values.extend(values)
+        if response.sequence:
+            response.resumption.values.extend(chunk[-1])
+        return response
 
-    faux._rpc_ListerCles = lister
+    faux._rpc_ListKeys = list_entries
 
-    exclusifs = {_canon("/ex:top/ip"): _canon("/ex:top/host"), _canon("/ex:top/host"): _canon("/ex:top/ip")}
+    exclusifs = {_canonical("/ex:top/ip"): _canonical("/ex:top/host"), _canonical("/ex:top/host"): _canonical("/ex:top/ip")}
 
-    def avec_exclusion(nom):
-        original = getattr(faux, "_rpc_" + nom)
+    def with_exclusion(name):
+        original = getattr(faux, "_rpc_" + name)
 
-        def appel(requete, contexte):
-            autre = exclusifs.get(_canon(requete.chemin))
+        def appel(request, context):
+            autre = exclusifs.get(_canonical(request.path))
             if autre is not None:
-                faux.donnees.pop(autre, None)  # le serveur applique l'exclusivite des cas
-            return original(requete, contexte)
+                faux.data.pop(autre, None)  # le serveur applique l'exclusivite des cas
+            return original(request, context)
 
-        setattr(faux, "_rpc_" + nom, appel)
+        setattr(faux, "_rpc_" + name, appel)
 
-    avec_exclusion("Ecrire")
-    avec_exclusion("Creer")
-    for chemin, valeur in (donnees or {}).items():
-        faux.donnees[chemin] = valeur
+    with_exclusion("Write")
+    with_exclusion("Create")
+    for path, value in (data or {}).items():
+        faux.data[path] = value
 
 
 def _transaction():
     return ncs.maapi.single_write_trans("admin", "python")
 
 
-def _ecritures(faux, depuis=0):
-    return [(_canon(c["chemin"]), c["valeur"]) for c in faux.champs("Ecrire", depuis)]
+def _writes(faux, since=0):
+    return [(_canonical(c["path"]), c["value"]) for c in faux.fields("Write", since)]
 
 
-def _chemins(faux, rpc, depuis=0):
-    return [_canon(c["chemin"]) for c in faux.champs(rpc, depuis)]
+def _paths(faux, rpc, since=0):
+    return [_canonical(c["path"]) for c in faux.fields(rpc, since)]
 
 
-def _cle_texte(cle):
-    if isinstance(cle, str):
-        return cle
-    if isinstance(cle, (tuple, list)):
-        return " ".join(_cle_texte(x) for x in cle)
-    return str(cle).strip("{}")
+def _key_text(key):
+    if isinstance(key, str):
+        return key
+    if isinstance(key, (tuple, list)):
+        return " ".join(_key_text(x) for x in key)
+    return str(key).strip("{}")
 
 
-def _nom_du_cas(valeur):
-    if valeur is None:
+def _case_name(value):
+    if value is None:
         return None
-    if isinstance(valeur, ncs.maagic.Case):
-        return valeur._name
-    if hasattr(valeur, "get_value"):
-        return valeur.get_value()
-    return str(valeur)
+    if isinstance(value, ncs.maagic.Case):
+        return value._name
+    if hasattr(value, "get_value"):
+        return value.get_value()
+    return str(value)
 
 
 # ---------------------------------------------------------------------------------------------
-# Racine, navigation, noms
+# Root, navigation, names
 # ---------------------------------------------------------------------------------------------
 
 
 # exigence: NSO-PYAPI-MAAGIC-01
-def test_get_root_attache_a_la_transaction(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/name": "r1"})
+def test_get_root_attached_to_transaction(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/name": "r1"})
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
         assert isinstance(root, ncs.maagic.Root)
         assert ncs.maagic.get_trans(root) is t
         assert root.top.name == "r1"
-    assert faux_serveur.champs("Lire")[0]["contexte"]["transaction"] == faux_serveur.ids_transactions[0]
+    assert fake_server.fields("Read")[0]["context"]["transaction"] == fake_server.ids_transactions[0]
 
 
 # exigence: NSO-PYAPI-MAAGIC-01
-def test_get_root_shared_transmet_le_drapeau(faux_serveur, environnement_pont):
-    # Le contrat WP601 n'a aucun champ « partage » : les deux formes envoient le meme `Ecrire`
-    # (le serveur deduit le partage de la transaction). On exige donc que l'ecriture partagee
-    # arrive, identique, et que `shared` soit accepte par `get_root` comme par `get_node`.
-    _preparer(faux_serveur)
+def test_get_root_shared_passes_flag(fake_server, bridge_environment):
+    # The WP601 contract has no "shared" field: both forms send the same `Ecrire`
+    # (the server deduces sharing from the transaction). So we require that the shared write
+    # arrives, identical, and that `shared` is accepted by `get_root` as well as by `get_node`.
+    _prepare(fake_server)
     with _transaction() as t:
         ncs.maagic.get_root(t, shared=True).top.name = "r1"
-        partagee = faux_serveur.champs("Ecrire")
+        shared_flag = fake_server.fields("Write")
         ncs.maagic.get_root(t).top.name = "r2"
-        simple = faux_serveur.champs("Ecrire")[1:]
+        simple = fake_server.fields("Write")[1:]
         ncs.maagic.get_node(t, "/ex:top/sub", shared=True).x = "s"
-    assert len(partagee) == 1 and len(simple) == 1
-    assert (_canon(partagee[0]["chemin"]), partagee[0]["valeur"]) == ("/ex:top/ex:name", "r1")
-    assert (_canon(simple[0]["chemin"]), simple[0]["valeur"]) == ("/ex:top/ex:name", "r2")
-    assert partagee[0]["contexte"] == simple[0]["contexte"]
-    assert faux_serveur.donnees["/ex:top/sub/x"] == "s"
+    assert len(shared_flag) == 1 and len(simple) == 1
+    assert (_canonical(shared_flag[0]["path"]), shared_flag[0]["value"]) == ("/ex:top/ex:name", "r1")
+    assert (_canonical(simple[0]["path"]), simple[0]["value"]) == ("/ex:top/ex:name", "r2")
+    assert shared_flag[0]["context"] == simple[0]["context"]
+    assert fake_server.data["/ex:top/sub/x"] == "s"
 
 
 # exigence: NSO-PYAPI-MAAGIC-03
-def test_navigation_conteneur_liste_element_feuille(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "8080", "/ex:top/lst{k1}/name": "k1"})
+def test_navigation_container_list_element_leaf(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "8080", "/ex:top/lst{k1}/name": "k1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert isinstance(top, ncs.maagic.Container)
@@ -317,8 +315,8 @@ def test_navigation_conteneur_liste_element_feuille(faux_serveur, environnement_
 
 
 # exigence: NSO-PYAPI-MAAGIC-03
-def test_noms_avec_tirets_en_souligne(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/listen-ports": "8443", "/ex:top/keep_alive": "oui",
+def test_names_with_dashes_underscored(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/listen-ports": "8443", "/ex:top/keep_alive": "oui",
                              "/ex:top/sub/max-conns": "5"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
@@ -327,13 +325,13 @@ def test_noms_avec_tirets_en_souligne(faux_serveur, environnement_pont):
         assert top.keep_alive == "oui"  # un souligne YANG reste un souligne
         assert top.sub.max_conns == 5
         top.listen_ports = 9000
-    assert _ecritures(faux_serveur) == [("/ex:top/ex:listen-ports", "9000")]
-    assert faux_serveur.donnees["/ex:top/listen-ports"] == "9000"
+    assert _writes(fake_server) == [("/ex:top/ex:listen-ports", "9000")]
+    assert fake_server.data["/ex:top/listen-ports"] == "9000"
 
 
 # exigence: NSO-PYAPI-MAAGIC-03
-def test_prefixe_module_et_collision_de_noms(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/value": "vx", "/ex:top/ox:value": "vo", "/ex:top/port": "80"})
+def test_module_prefix_and_name_collision(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/value": "vx", "/ex:top/ox:value": "vo", "/ex:top/port": "80"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert top.value == "vx"  # sans prefixe : le module charge en premier
@@ -343,14 +341,14 @@ def test_prefixe_module_et_collision_de_noms(faux_serveur, environnement_pont):
         with pytest.raises(AttributeError):
             top.zz__value
         top.ox__value = "o2"
-    assert _ecritures(faux_serveur) == [("/ex:top/ox:value", "o2")]
-    assert faux_serveur.donnees["/ex:top/value"] == "vx"
-    assert faux_serveur.donnees["/ex:top/ox:value"] == "o2"
+    assert _writes(fake_server) == [("/ex:top/ox:value", "o2")]
+    assert fake_server.data["/ex:top/value"] == "vx"
+    assert fake_server.data["/ex:top/ox:value"] == "o2"
 
 
 # exigence: NSO-PYAPI-MAAGIC-03
-def test_nom_inconnu_attribute_error(faux_serveur, environnement_pont):
-    _preparer(faux_serveur)
+def test_unknown_name_attribute_error(fake_server, bridge_environment):
+    _prepare(fake_server)
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
         top = root.top
@@ -368,13 +366,13 @@ def test_nom_inconnu_attribute_error(faux_serveur, environnement_pont):
 
 
 # ---------------------------------------------------------------------------------------------
-# Lecture, ecriture, suppression des feuilles
+# Reading, writing, deleting leaves
 # ---------------------------------------------------------------------------------------------
 
 
 # exigence: NSO-PYAPI-MAAGIC-04
-def test_lecture_feuille_types_python(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/port": "8080", "/ex:top/name": "r1", "/ex:top/enabled": "true",
+def test_read_leaf_python_types(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/port": "8080", "/ex:top/name": "r1", "/ex:top/enabled": "true",
                              "/ex:top/backup": "false", "/ex:top/ratio": "12.5"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
@@ -389,8 +387,8 @@ def test_lecture_feuille_types_python(faux_serveur, environnement_pont):
 
 
 # exigence: NSO-PYAPI-MAAGIC-04
-def test_lecture_feuille_absente_donne_none(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/desc": "", "/ex:top/name": "r1"})
+def test_read_absent_leaf_gives_none(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/desc": "", "/ex:top/name": "r1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert top.mtu is None
@@ -400,56 +398,56 @@ def test_lecture_feuille_absente_donne_none(faux_serveur, environnement_pont):
 
 
 # exigence: NSO-PYAPI-MAAGIC-05
-def test_ecriture_par_affectation_et_erreur_de_type(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/port": "8080"})
+def test_write_by_assignment_and_type_error(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/port": "8080"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         top.port = 42
         top.ratio = 1.5
         top.name = "r2"
-        assert _ecritures(faux_serveur) == [
+        assert _writes(fake_server) == [
             ("/ex:top/ex:port", "42"), ("/ex:top/ex:ratio", "1.5"), ("/ex:top/ex:name", "r2")]
-        faux_serveur.injecter_erreur("Ecrire", "DONNEES", "/ex:top/port : valeur invalide")
+        fake_server.inject_error("Write", "DONNEES", "/ex:top/port : valeur invalide")
         with pytest.raises(ncs.maagic.Error) as info:
             top.port = "abc"
         assert isinstance(info.value, ncs.maagic.Error)
-    assert faux_serveur.donnees["/ex:top/port"] == "42"  # rien d'ecrit par l'echec
-    assert "abc" not in faux_serveur.donnees.values()
+    assert fake_server.data["/ex:top/port"] == "42"  # rien d'ecrit par l'echec
+    assert "abc" not in fake_server.data.values()
 
 
 # exigence: NSO-PYAPI-MAAGIC-06
-def test_suppression_par_del(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/port": "8080", "/ex:top/name": "r1", "/ex:top/lst{k1}/port": "1",
+def test_deletion_by_del(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/port": "8080", "/ex:top/name": "r1", "/ex:top/lst{k1}/port": "1",
                              "/ex:top/lst{k2}/port": "2", "/ex:top/pres/level": "3"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         local = top.port
         del local  # ne supprime que la variable Python
-        assert faux_serveur.compter("Supprimer") == 0
-        assert faux_serveur.donnees["/ex:top/port"] == "8080"
+        assert fake_server.count_items("Delete") == 0
+        assert fake_server.data["/ex:top/port"] == "8080"
         del top.port
         del top.lst["k1"]
         del top.pres
-    assert sorted(_chemins(faux_serveur, "Supprimer")) == sorted(
-        [_canon("/ex:top/port"), _canon("/ex:top/lst{k1}"), _canon("/ex:top/pres")])
-    assert "/ex:top/port" not in faux_serveur.donnees
-    assert "/ex:top/lst{k1}/port" not in faux_serveur.donnees
-    assert "/ex:top/pres/level" not in faux_serveur.donnees
-    assert faux_serveur.donnees["/ex:top/name"] == "r1"  # le voisin reste
-    assert faux_serveur.donnees["/ex:top/lst{k2}/port"] == "2"
+    assert sorted(_paths(fake_server, "Delete")) == sorted(
+        [_canonical("/ex:top/port"), _canonical("/ex:top/lst{k1}"), _canonical("/ex:top/pres")])
+    assert "/ex:top/port" not in fake_server.data
+    assert "/ex:top/lst{k1}/port" not in fake_server.data
+    assert "/ex:top/pres/level" not in fake_server.data
+    assert fake_server.data["/ex:top/name"] == "r1"  # le voisin reste
+    assert fake_server.data["/ex:top/lst{k2}/port"] == "2"
 
 
 # ---------------------------------------------------------------------------------------------
-# Listes
+# Lists
 # ---------------------------------------------------------------------------------------------
 
 
 # exigence: NSO-PYAPI-MAAGIC-09
-def test_liste_acces_et_iteration_paresseuse(faux_serveur, environnement_pont):
-    donnees = {"/ex:top/link{r1 eth0}/cost": "5"}
+def test_list_access_and_lazy_iteration(fake_server, bridge_environment):
+    data = {"/ex:top/link{r1 eth0}/cost": "5"}
     for i in range(250):
-        donnees["/ex:top/big{e%03d}" % i] = ""
-    _preparer(faux_serveur, donnees)
+        data["/ex:top/big{e%03d}" % i] = ""
+    _prepare(fake_server, data)
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         big = top.big
@@ -461,57 +459,57 @@ def test_liste_acces_et_iteration_paresseuse(faux_serveur, environnement_pont):
         assert top.link["r1", "eth0"].cost == 5
         assert len(big) == 250
 
-        # on s'arrete apres le premier element : un seul lot lu
-        faux_serveur.lots.clear()
-        debut = len(faux_serveur.appels)
+        # we stop after the first element: a single batch read
+        fake_server.batches.clear()
+        start = len(fake_server.appels)
         for premier in big:
             break
-        assert faux_serveur.noms(debut).count("ListerCles") == 1
-        assert [(lot["depuis"], lot["taille_lot"]) for lot in faux_serveur.lots] == [(None, 100)]
+        assert fake_server.names(start).count("ListKeys") == 1
+        assert [(lot["since"], lot["batch_size"]) for lot in fake_server.batches] == [(None, 100)]
         assert isinstance(premier, ncs.maagic.ListElement)
-        assert _canon(ncs.maagic.get_node_path(premier)) == _canon("/ex:top/big{e000}")
+        assert _canonical(ncs.maagic.get_node_path(premier)) == _canonical("/ex:top/big{e000}")
 
-        # iteration complete : trois lots (100, 100, 50), repris a la derniere cle du precedent
-        faux_serveur.lots.clear()
-        debut = len(faux_serveur.appels)
-        # (pas `list(big)` : `list()` appelle d'abord `len()`, qui lit toute la liste une fois de plus)
+        # full iteration: three batches (100, 100, 50), resumed from the last key of the previous one
+        fake_server.batches.clear()
+        start = len(fake_server.appels)
+        # (not `list(big)`: `list()` first calls `len()`, which reads the whole list once more)
         elements = [element for element in big]
-        assert faux_serveur.noms(debut).count("ListerCles") == 3
-        assert [lot["rendues"] for lot in faux_serveur.lots] == [100, 100, 50]
-        assert [lot["depuis"] for lot in faux_serveur.lots] == [None, ["e099"], ["e199"]]
-        assert all(lot["taille_lot"] == 100 for lot in faux_serveur.lots)
+        assert fake_server.names(start).count("ListKeys") == 3
+        assert [lot["rendues"] for lot in fake_server.batches] == [100, 100, 50]
+        assert [lot["since"] for lot in fake_server.batches] == [None, ["e099"], ["e199"]]
+        assert all(lot["batch_size"] == 100 for lot in fake_server.batches)
         assert len(elements) == 250
-        assert _canon(ncs.maagic.get_node_path(elements[249])) == _canon("/ex:top/big{e249}")
-    assert max(c["taille_lot"] for c in faux_serveur.champs("ListerCles")) == 100
+        assert _canonical(ncs.maagic.get_node_path(elements[249])) == _canonical("/ex:top/big{e249}")
+    assert max(c["batch_size"] for c in fake_server.fields("ListKeys")) == 100
 
 
 # exigence: NSO-PYAPI-MAAGIC-09, NSO-PYAPI-MAAGIC-06
-def test_liste_create_et_suppression(faux_serveur, environnement_pont):
-    _preparer(faux_serveur)
+def test_list_create_and_delete(fake_server, bridge_environment):
+    _prepare(fake_server)
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         element = top.lst.create("k9")
         assert isinstance(element, ncs.maagic.ListElement)
-        assert "/ex:top/lst{k9}" in faux_serveur.donnees
+        assert "/ex:top/lst{k9}" in fake_server.data
         assert isinstance(top.link.create(("a", "b")), ncs.maagic.ListElement)
         assert isinstance(top.link.create("c", "d"), ncs.maagic.ListElement)
         assert isinstance(top.link.create(ncs.maapi.Key(("g", "h"))), ncs.maagic.ListElement)
-        for cle in ("{a b}", "{c d}", "{g h}"):
-            assert "/ex:top/link" + cle in faux_serveur.donnees
-        assert _chemins(faux_serveur, "Creer") == [_canon(p) for p in (
+        for key in ("{a b}", "{c d}", "{g h}"):
+            assert "/ex:top/link" + key in fake_server.data
+        assert _paths(fake_server, "Create") == [_canonical(p) for p in (
             "/ex:top/lst{k9}", "/ex:top/link{a b}", "/ex:top/link{c d}", "/ex:top/link{g h}")]
         top.lst.create("k10")
         del top.lst["k9"]
-        assert "/ex:top/lst{k9}" not in faux_serveur.donnees
-        assert "/ex:top/lst{k10}" in faux_serveur.donnees
+        assert "/ex:top/lst{k9}" not in fake_server.data
+        assert "/ex:top/lst{k10}" in fake_server.data
         top.link.delete()
-    assert not [k for k in faux_serveur.donnees if "link" in k]
-    assert "/ex:top/lst{k10}" in faux_serveur.donnees
+    assert not [k for k in fake_server.data if "link" in k]
+    assert "/ex:top/lst{k10}" in fake_server.data
 
 
 # exigence: NSO-PYAPI-MAAGIC-09
-def test_liste_element_absent_keyerror(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "1", "/ex:top/link{a b}/cost": "1"})
+def test_list_absent_element_keyerror(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "1", "/ex:top/link{a b}/cost": "1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         with pytest.raises(KeyError):
@@ -520,47 +518,47 @@ def test_liste_element_absent_keyerror(faux_serveur, environnement_pont):
             top.link["a", "zz"]
         assert "zz" not in top.lst
         assert "k1" in top.lst
-    assert faux_serveur.compter("Creer") == 0  # lire une entree absente ne la cree pas
+    assert fake_server.count_items("Create") == 0  # lire une entree absente ne la cree pas
 
 
 # exigence: NSO-PYAPI-MAAGIC-10
-def test_list_keys_et_filter_xpath(faux_serveur, environnement_pont):
-    donnees = {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2", "/ex:top/link{r1 eth0}/cost": "5"}
+def test_list_keys_and_filter_xpath(fake_server, bridge_environment):
+    data = {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2", "/ex:top/link{r1 eth0}/cost": "5"}
     for i in range(250):
-        donnees["/ex:top/big{e%03d}" % i] = ""
-    _preparer(faux_serveur, donnees)
+        data["/ex:top/big{e%03d}" % i] = ""
+    _prepare(fake_server, data)
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
-        assert [_cle_texte(k) for k in top.lst.keys()] == ["k1", "k2"]
-        assert [_cle_texte(k) for k in top.link.keys()] == ["r1 eth0"]
+        assert [_key_text(k) for k in top.lst.keys()] == ["k1", "k2"]
+        assert [_key_text(k) for k in top.link.keys()] == ["r1 eth0"]
         assert top.lst.exists("k1") is True
         assert top.lst.exists("zz") is False
         assert top.link.exists(("r1", "eth0")) is True
 
-        # filter() sans expression : un iterateur paresseux (aucun appel avant le premier element)
-        debut = len(faux_serveur.appels)
+        # filter() with no expression: a lazy iterator (no call before the first element)
+        start = len(fake_server.appels)
         iterateur = top.big.filter()
         assert not isinstance(iterateur, (list, tuple))
-        assert faux_serveur.noms(debut).count("ListerCles") == 0
+        assert fake_server.names(start).count("ListKeys") == 0
         premier = next(iter(iterateur))
         assert isinstance(premier, ncs.maagic.ListElement)
-        assert faux_serveur.noms(debut).count("ListerCles") == 1
+        assert fake_server.names(start).count("ListKeys") == 1
 
-        # Le `.proto` n'a pas de champ XPath : une expression est refusee clairement, jamais
-        # ignoree en rendant des entrees non filtrees.
+        # The `.proto` has no XPath field: an expression is refused clearly, never
+        # ignored by returning unfiltered entries.
         with pytest.raises(NotImplementedError) as info:
             top.lst.keys("port > 1")
-        assert str(info.value).endswith(SUFFIXE)
+        assert str(info.value).endswith(SUFFIX)
         with pytest.raises(NotImplementedError) as info2:
             list(top.lst.filter("port > 1"))
-        assert str(info2.value).endswith(SUFFIXE)
+        assert str(info2.value).endswith(SUFFIX)
 
 
 # exigence: NSO-PYAPI-MAAGIC-11
-def test_list_move_liste_ordonnee(faux_serveur, environnement_pont):
-    # Le `.proto` n'a pas d'appel de deplacement : `move` est refuse clairement (jamais simule par
-    # suppression et recreation, qui perdrait des donnees) pour chacun des quatre sens.
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
+def test_list_move_ordered_list(fake_server, bridge_environment):
+    # The `.proto` has no move call: `move` is refused clearly (never simulated by
+    # deletion and recreation, which would lose data) for each of the four directions.
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
     assert (ncs.maagic.MOVE_FIRST, ncs.maagic.MOVE_BEFORE, ncs.maagic.MOVE_AFTER, ncs.maagic.MOVE_LAST) == (1, 2, 3, 4)
     with _transaction() as t:
         lst = ncs.maagic.get_root(t).top.lst
@@ -569,66 +567,66 @@ def test_list_move_liste_ordonnee(faux_serveur, environnement_pont):
         for args, kwargs in demandes:
             with pytest.raises(NotImplementedError) as info:
                 lst.move(*args, **kwargs)
-            assert str(info.value).endswith(SUFFIXE)
+            assert str(info.value).endswith(SUFFIX)
             assert "move" in str(info.value)
-    for rpc in ("Ecrire", "Creer", "Supprimer"):
-        assert faux_serveur.compter(rpc) == 0
-    assert faux_serveur.donnees["/ex:top/lst{k1}/port"] == "1"
-    assert faux_serveur.donnees["/ex:top/lst{k2}/port"] == "2"
+    for rpc in ("Write", "Create", "Delete"):
+        assert fake_server.count_items(rpc) == 0
+    assert fake_server.data["/ex:top/lst{k1}/port"] == "1"
+    assert fake_server.data["/ex:top/lst{k2}/port"] == "2"
 
 
 # ---------------------------------------------------------------------------------------------
-# Conteneurs, empty, enum, bits, leaf-list, choix
+# Containers, empty, enum, bits, leaf-list, choice
 # ---------------------------------------------------------------------------------------------
 
 
 # exigence: NSO-PYAPI-MAAGIC-07
-def test_conteneur_de_presence(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/sub/x": "one", "/ex:top/name": "r1"})
+def test_presence_container(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/sub/x": "one", "/ex:top/name": "r1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
-        pres = top.pres
-        assert isinstance(pres, ncs.maagic.PresenceContainer)
-        assert pres.exists() is False
-        assert bool(pres) is False
-        pres.create()
-        assert "/ex:top/pres" in faux_serveur.donnees
-        assert pres.exists() is True
-        assert bool(pres) is True
-        pres.delete()
-        assert "/ex:top/pres" not in faux_serveur.donnees
-        assert pres.exists() is False
+        present = top.pres
+        assert isinstance(present, ncs.maagic.PresenceContainer)
+        assert present.exists() is False
+        assert bool(present) is False
+        present.create()
+        assert "/ex:top/pres" in fake_server.data
+        assert present.exists() is True
+        assert bool(present) is True
+        present.delete()
+        assert "/ex:top/pres" not in fake_server.data
+        assert present.exists() is False
 
-        # conteneur sans presence : delete vide le contenu, le conteneur reste
+        # container without presence: delete empties the content, the container remains
         sub = top.sub
         assert isinstance(sub, ncs.maagic.Container)
         sub.delete()
-        assert "/ex:top/sub/x" not in faux_serveur.donnees
+        assert "/ex:top/sub/x" not in fake_server.data
         assert isinstance(top.sub, ncs.maagic.Container)
         assert top.sub.x is None
-    assert faux_serveur.donnees["/ex:top/name"] == "r1"
+    assert fake_server.data["/ex:top/name"] == "r1"
 
 
 # exigence: NSO-PYAPI-MAAGIC-07, NSO-PYAPI-MAAGIC-12
-def test_feuille_empty(faux_serveur, environnement_pont):
-    _preparer(faux_serveur)
+def test_leaf_empty(fake_server, bridge_environment):
+    _prepare(fake_server)
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert top.flag.exists() is False
         assert ncs.maagic.as_pyval(top.flag) is False
         top.flag.create()
-        assert "/ex:top/flag" in faux_serveur.donnees
+        assert "/ex:top/flag" in fake_server.data
         assert top.flag.exists() is True
         assert ncs.maagic.as_pyval(top.flag) is True
         top.flag.delete()
-        assert "/ex:top/flag" not in faux_serveur.donnees
+        assert "/ex:top/flag" not in fake_server.data
         assert ncs.maagic.as_pyval(top.flag) is False
-    assert _chemins(faux_serveur, "Supprimer") == [_canon("/ex:top/flag")]
+    assert _paths(fake_server, "Delete") == [_canonical("/ex:top/flag")]
 
 
 # exigence: NSO-PYAPI-MAAGIC-04, NSO-PYAPI-MAAGIC-05
-def test_enum_et_bits(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/state": "up", "/ex:top/perms": "read write"})
+def test_enum_and_bits(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/state": "up", "/ex:top/perms": "read write"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert top.state == "up"
@@ -638,18 +636,18 @@ def test_enum_et_bits(faux_serveur, environnement_pont):
         top.state = "down"
         top.perms = "read exec"
         top.state = ncs.maagic.Enum("up", 1)
-        assert _ecritures(faux_serveur) == [
+        assert _writes(fake_server) == [
             ("/ex:top/ex:state", "down"), ("/ex:top/ex:perms", "read exec"), ("/ex:top/ex:state", "up")]
-        faux_serveur.injecter_erreur("Ecrire", "DONNEES", "/ex:top/state : valeur hors enumeration")
+        fake_server.inject_error("Write", "DONNEES", "/ex:top/state : valeur hors enumeration")
         with pytest.raises(ncs.maagic.Error):
             top.state = "sideways"
-    assert faux_serveur.donnees["/ex:top/state"] == "up"
-    assert faux_serveur.donnees["/ex:top/perms"] == "read exec"
+    assert fake_server.data["/ex:top/state"] == "up"
+    assert fake_server.data["/ex:top/perms"] == "read exec"
 
 
 # exigence: NSO-PYAPI-MAAGIC-04, NSO-PYAPI-MAAGIC-06
-def test_leaf_list(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/tags{a}": "", "/ex:top/tags{b}": ""})
+def test_leaf_list(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/tags{a}": "", "/ex:top/tags{b}": ""})
     with _transaction() as t:
         tags = ncs.maagic.get_root(t).top.tags
         assert isinstance(tags, ncs.maagic.LeafList)
@@ -657,63 +655,63 @@ def test_leaf_list(faux_serveur, environnement_pont):
         assert "a" in tags
         assert "zz" not in tags
         tags.create("c")
-        assert "/ex:top/tags{c}" in faux_serveur.donnees
+        assert "/ex:top/tags{c}" in fake_server.data
         tags.remove("a")
-        assert "/ex:top/tags{a}" not in faux_serveur.donnees
+        assert "/ex:top/tags{a}" not in fake_server.data
         assert tags.as_list() == ["b", "c"]
-    assert faux_serveur.donnees["/ex:top/tags{b}"] == ""
+    assert fake_server.data["/ex:top/tags{b}"] == ""
 
 
 # exigence: NSO-PYAPI-MAAGIC-08
-def test_choice_case(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/ip": "192.0.2.1"})
+def test_choice_case(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/ip": "192.0.2.1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
-        assert _nom_du_cas(top.mode) == "by-ip"
+        assert _case_name(top.mode) == "by-ip"
         assert top.ip == "192.0.2.1"
         assert top.host is None
         top.host = "h1"  # ecrire dans l'autre cas change de cas
-        assert _ecritures(faux_serveur) == [("/ex:top/ex:host", "h1")]
-        assert _nom_du_cas(top.mode) == "by-name"
+        assert _writes(fake_server) == [("/ex:top/ex:host", "h1")]
+        assert _case_name(top.mode) == "by-name"
         assert top.ip is None
         assert top.host == "h1"
         del top.host
-        assert _nom_du_cas(top.mode) is None
-    assert "/ex:top/host" not in faux_serveur.donnees
+        assert _case_name(top.mode) is None
+    assert "/ex:top/host" not in fake_server.data
 
 
 # exigence: NSO-PYAPI-MAAGIC-04, NSO-PYAPI-MAAGIC-05
-def test_identityref_et_leafref(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/kind": "ex:ethernet", "/ex:top/peer": "k1", "/ex:top/lst{k1}/port": "1"})
+def test_identityref_and_leafref(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/kind": "ex:ethernet", "/ex:top/peer": "k1", "/ex:top/lst{k1}/port": "1"})
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert str(top.kind) == "ex:ethernet"
         assert str(top.peer) == "k1"
         top.kind = "ex:loopback"
         top.peer = "k2"
-    assert _ecritures(faux_serveur) == [("/ex:top/ex:kind", "ex:loopback"), ("/ex:top/ex:peer", "k2")]
-    assert faux_serveur.donnees["/ex:top/kind"] == "ex:loopback"
+    assert _writes(fake_server) == [("/ex:top/ex:kind", "ex:loopback"), ("/ex:top/ex:peer", "k2")]
+    assert fake_server.data["/ex:top/kind"] == "ex:loopback"
 
 
 # exigence: NSO-PYAPI-MAAGIC-05
-def test_donnees_operationnelles_en_ecriture(faux_serveur, environnement_pont):
-    # Choix provisoire (S17 de WP619T) : hors rappel de service, ecrire un noeud `config false`
-    # est refuse avec une erreur qui nomme le chemin ; la lecture est normale. Le refus peut venir
-    # du client (il voit `config` dans le schema) ou du serveur (il sait si un rappel est en cours,
-    # et dans un rappel l'ecriture est permise, voir WP615T) : le faux serveur refuse ici comme le
-    # ferait le vrai, et le test accepte les deux facons.
-    _preparer(faux_serveur, {"/ex:top/uptime": "5000"})
-    avant = dict(faux_serveur.donnees)
+def test_operational_data_write(fake_server, bridge_environment):
+    # Temporary choice (S17 of WP619T): outside a service callback, writing a `config false` node
+    # is refused with an error that names the path; reading is normal. The refusal can come
+    # from the client (it sees `config` in the schema) or from the server (it knows whether a callback is in progress,
+    # and within a callback writing is allowed, see WP615T): the fake server refuses here as the
+    # real one would, and the test accepts both ways.
+    _prepare(fake_server, {"/ex:top/uptime": "5000"})
+    avant = dict(fake_server.data)
     with _transaction() as t:
         top = ncs.maagic.get_root(t).top
         assert top.uptime == 5000
         assert type(top.uptime) is int
-        faux_serveur.injecter_erreur("Ecrire", "DONNEES", "/ex:top/uptime : donnee operationnelle")
+        fake_server.inject_error("Write", "DONNEES", "/ex:top/uptime : donnee operationnelle")
         with pytest.raises(ncs.maagic.Error) as info:
             top.uptime = 6000
         assert re.search(r"top.*uptime", str(info.value))
         assert top.uptime == 5000
-    assert dict(faux_serveur.donnees) == avant
+    assert dict(fake_server.data) == avant
 
 
 # ---------------------------------------------------------------------------------------------
@@ -722,22 +720,22 @@ def test_donnees_operationnelles_en_ecriture(faux_serveur, environnement_pont):
 
 
 # exigence: NSO-PYAPI-MAAGIC-02
-def test_get_node_et_cd(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "8080", "/ex:top/lst{k2}/port": "9090",
+def test_get_node_and_cd(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "8080", "/ex:top/lst{k2}/port": "9090",
                              "/ex:top/sub/x": "one"})
     with _transaction() as t:
         n = ncs.maagic.get_node(t, "/ex:top/lst{k1}")  # chemin absolu avec une transaction
         assert isinstance(n, ncs.maagic.ListElement)
-        assert _canon(ncs.maagic.get_node_path(n)) == _canon("/ex:top/lst{k1}")
+        assert _canonical(ncs.maagic.get_node_path(n)) == _canonical("/ex:top/lst{k1}")
         assert n.port == 8080
         sub = ncs.maagic.get_node(t, "/ex:top/sub")
         assert isinstance(sub, ncs.maagic.Container)
         assert sub.x == "one"
-        # `..` depuis un conteneur : son parent `top` (sans ambiguite)
-        voisin = ncs.maagic.cd(sub, "../lst{k2}")
-        assert isinstance(voisin, ncs.maagic.ListElement)
-        assert _canon(ncs.maagic.get_node_path(voisin)) == _canon("/ex:top/lst{k2}")
-        assert voisin.port == 9090
+        # `..` from a container: its parent `top` (unambiguously)
+        neighbor = ncs.maagic.cd(sub, "../lst{k2}")
+        assert isinstance(neighbor, ncs.maagic.ListElement)
+        assert _canonical(ncs.maagic.get_node_path(neighbor)) == _canonical("/ex:top/lst{k2}")
+        assert neighbor.port == 9090
         assert isinstance(ncs.maagic.cd(n, "/ex:top/sub"), ncs.maagic.Container)  # absolu depuis un noeud
         top = ncs.maagic.get_node(t, "/ex:top")
         assert ncs.maagic.cd(top, "lst{k1}").port == 8080  # relatif vers un enfant
@@ -747,39 +745,39 @@ def test_get_node_et_cd(faux_serveur, environnement_pont):
 
 
 # exigence: NSO-PYAPI-MAAGIC-13
-def test_get_node_path_et_comparaison_de_noeuds(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
+def test_get_node_path_and_node_comparison(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
         a = root.top.lst["k1"]
         b = ncs.maagic.get_node(t, "/ex:top/lst{k1}")
         autre = root.top.lst["k2"]
-        chemin = ncs.maagic.get_node_path(a)
-        assert isinstance(chemin, str)
-        assert chemin == ncs.maagic.get_node_path(b)  # on ne s'appuie pas sur `==` entre noeuds
-        assert _canon(chemin) == _canon("/ex:top/lst{k1}")
-        assert ncs.maagic.get_node_path(autre) != chemin
+        path = ncs.maagic.get_node_path(a)
+        assert isinstance(path, str)
+        assert path == ncs.maagic.get_node_path(b)  # on ne s'appuie pas sur `==` entre noeuds
+        assert _canonical(path) == _canonical("/ex:top/lst{k1}")
+        assert ncs.maagic.get_node_path(autre) != path
         assert ncs.maagic.get_node_path(root) in (None, "/")
 
 
 # exigence: NSO-PYAPI-MAAGIC-13
-def test_get_node_path_comme_cle_de_dictionnaire(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
+def test_get_node_path_as_dict_key(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "1", "/ex:top/lst{k2}/port": "2"})
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
-        vus = {}
-        for noeud in (root.top.lst["k1"], root.top.lst["k2"], root.top.lst["k1"],
+        seen_items = {}
+        for node in (root.top.lst["k1"], root.top.lst["k2"], root.top.lst["k1"],
                       ncs.maagic.get_node(t, "/ex:top/lst{k2}")):
-            chemin = ncs.maagic.get_node_path(noeud)
-            vus[chemin] = vus.get(chemin, 0) + 1
-        assert len(vus) == 2
-        assert sorted(vus.values()) == [2, 2]
-        assert vus[ncs.maagic.get_node_path(root.top.lst["k1"])] == 2
+            path = ncs.maagic.get_node_path(node)
+            seen_items[path] = seen_items.get(path, 0) + 1
+        assert len(seen_items) == 2
+        assert sorted(seen_items.values()) == [2, 2]
+        assert seen_items[ncs.maagic.get_node_path(root.top.lst["k1"])] == 2
 
 
 # exigence: NSO-PYAPI-MAAGIC-16
-def test_get_trans_get_maapi(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {"/ex:top/lst{k1}/port": "1"})
+def test_get_trans_get_maapi(fake_server, bridge_environment):
+    _prepare(fake_server, {"/ex:top/lst{k1}/port": "1"})
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
         element = root.top.lst["k1"]
@@ -792,10 +790,10 @@ def test_get_trans_get_maapi(faux_serveur, environnement_pont):
             ncs.maagic.get_maapi(object())
     assert issubclass(ncs.maagic.BackendError, ncs.maagic.Error)
     with ncs.maapi.Maapi() as m:
-        racine = ncs.maagic.get_root(m)
-        assert ncs.maagic.get_maapi(racine) is m
+        root = ncs.maagic.get_root(m)
+        assert ncs.maagic.get_maapi(root) is m
         with pytest.raises(ncs.maagic.BackendError):
-            ncs.maagic.get_trans(racine)
+            ncs.maagic.get_trans(root)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -804,30 +802,30 @@ def test_get_trans_get_maapi(faux_serveur, environnement_pont):
 
 
 # exigence: NSO-PYAPI-MAAGIC-12
-def test_as_pyval_variantes(faux_serveur, environnement_pont):
-    _preparer(faux_serveur, {
+def test_as_pyval_variants(fake_server, bridge_environment):
+    _prepare(fake_server, {
         "/ex:top/sub/x": "one", "/ex:top/sub/y": "7", "/ex:top/sub/e": "", "/ex:top/sub/st": "up",
         "/ex:top/sub/max-conns": "5", "/ex:top/sub/oper": "99",
         "/ex:top/sub/items{i1}/v": "a", "/ex:top/sub/items{i2}/v": "b"})
     with _transaction() as t:
         sub = ncs.maagic.get_root(t).top.sub
-        defaut = ncs.maagic.as_pyval(sub)
-        assert isinstance(defaut, dict)
-        assert defaut["x"] == "one"
-        assert defaut["y"] == 7
-        assert defaut["e"] is True
-        assert defaut["max_conns"] == 5
-        assert defaut["st"] == "up" and type(defaut["st"]) is str
-        assert defaut.get("oper") is None  # operationnel : None sans include_oper
-        liste = defaut["items"]
+        default_value = ncs.maagic.as_pyval(sub)
+        assert isinstance(default_value, dict)
+        assert default_value["x"] == "one"
+        assert default_value["y"] == 7
+        assert default_value["e"] is True
+        assert default_value["max_conns"] == 5
+        assert default_value["st"] == "up" and type(default_value["st"]) is str
+        assert default_value.get("oper") is None  # operationnel : None sans include_oper
+        liste = default_value["items"]
         assert isinstance(liste, list)
         assert [element["v"] for element in liste] == ["a", "b"]
         assert ncs.maagic.as_pyval(sub.items) == liste
         assert ncs.maagic.as_pyval(sub.e) is True
-        assert ncs.maagic.as_pyval(sub, include_oper=True)["oper"] == 99
-        brut = ncs.maagic.as_pyval(sub, enum_as_string=False)["st"]
-        assert isinstance(brut, ncs.maagic.Enum)
-        assert brut == "up"
+        assert ncs.maagic.as_pyval(sub, include_operations=True)["oper"] == 99
+        raw = ncs.maagic.as_pyval(sub, enum_as_string=False)["st"]
+        assert isinstance(raw, ncs.maagic.Enum)
+        assert raw == "up"
         assert ncs.maagic.NODE_NAME_PY_SHORT == 3
         assert "max_conns" in ncs.maagic.as_pyval(sub, name_type=ncs.maagic.NODE_NAME_PY_SHORT)
         assert "ex__max_conns" in ncs.maagic.as_pyval(sub, name_type=ncs.maagic.NODE_NAME_PY_FULL)
@@ -837,13 +835,13 @@ def test_as_pyval_variantes(faux_serveur, environnement_pont):
 
 
 # ---------------------------------------------------------------------------------------------
-# Squelettes, cache du schema
+# Stubs, schema cache
 # ---------------------------------------------------------------------------------------------
 
 
 # exigence: NSO-PYAPI-MAAGIC-14, NSO-PYAPI-MAAGIC-15, NSO-PYAPI-MAAGIC-17, BRIEF-JUR-4
-def test_actions_et_arbres_en_memoire_non_pris_en_charge(faux_serveur, environnement_pont):
-    _preparer(faux_serveur)
+def test_actions_and_trees_in_memory_unsupported(fake_server, bridge_environment):
+    _prepare(fake_server)
     with _transaction() as t:
         root = ncs.maagic.get_root(t)  # le reste de l'API marche : seuls ces noms sont refuses
         assert root.top is not None
@@ -858,27 +856,27 @@ def test_actions_et_arbres_en_memoire_non_pris_en_charge(faux_serveur, environne
             ("Action.request", lambda: ncs.maagic.Action.request(object())),
             ("Action", lambda: ncs.maagic.Action(t)),
         ]
-        for nom, appel in appels:
+        for name, appel in appels:
             with pytest.raises(NotImplementedError) as info:
                 appel()
             texte = str(info.value)
-            assert nom in texte
-            assert texte.endswith(SUFFIXE)
-    for rpc in ("Ecrire", "Creer", "Supprimer"):
-        assert faux_serveur.compter(rpc) == 0
+            assert name in texte
+            assert texte.endswith(SUFFIX)
+    for rpc in ("Write", "Create", "Delete"):
+        assert fake_server.count_items(rpc) == 0
 
 
 # exigence: BRIEF-TEST-1
-def test_schema_en_cache_un_appel_par_noeud(faux_serveur, environnement_pont):
-    # Le cache vaut pour tout le processus : d'autres tests ont pu y mettre `/` et `/ex:top`. Ce
-    # test ne compte donc que les noeuds du sous-arbre `/ex:top/cache`, lu par lui seul.
-    _preparer(faux_serveur, {"/ex:top/cache/c1": "8080", "/ex:top/cache/cl{k1}/port": "1",
+def test_schema_cached_one_call_per_node(fake_server, bridge_environment):
+    # The cache is valid for the whole process: other tests may have put `/` and `/ex:top` there. This
+    # test therefore counts only the nodes of the subtree `/ex:top/cache`, read by itself alone.
+    _prepare(fake_server, {"/ex:top/cache/c1": "8080", "/ex:top/cache/cl{k1}/port": "1",
                              "/ex:top/cache/cl{k2}/port": "2"})
-    propres = {_canon(p) for p in ("/ex:top/cache", "/ex:top/cache/c1", "/ex:top/cache/cl",
+    propres = {_canonical(p) for p in ("/ex:top/cache", "/ex:top/cache/c1", "/ex:top/cache/cl",
                                    "/ex:top/cache/cl/port")}
 
-    def par_noeud(depuis=0):
-        return collections.Counter(_canon(_sans_cles(c["chemin"])) for c in faux_serveur.champs("Schema", depuis))
+    def per_node(since=0):
+        return collections.Counter(_canonical(_without_keys(c["path"])) for c in fake_server.fields("Schema", since))
 
     with _transaction() as t:
         root = ncs.maagic.get_root(t)
@@ -887,22 +885,22 @@ def test_schema_en_cache_un_appel_par_noeud(faux_serveur, environnement_pont):
         for _ in range(100):
             assert root.top.cache.cl["k1"].port == 1
         assert root.top.cache.cl["k2"].port == 2  # autre cle, meme noeud de schema
-        comptes = par_noeud()
-        assert propres <= set(comptes)  # chaque noeud a bien ete demande au serveur
-        assert max(comptes.values()) == 1  # ... une seule fois
-        assert comptes[_canon("/ex:top/cache/cl/port")] == 1
-    avant = faux_serveur.compter("Schema")
+        counts = per_node()
+        assert propres <= set(counts)  # chaque noeud a bien ete demande au serveur
+        assert max(counts.values()) == 1  # ... une seule fois
+        assert counts[_canonical("/ex:top/cache/cl/port")] == 1
+    avant = fake_server.count_items("Schema")
     with _transaction() as t2:  # le cache vaut pour la duree du processus
         assert ncs.maagic.get_root(t2).top.cache.cl["k1"].port == 1
-    assert faux_serveur.compter("Schema") == avant
+    assert fake_server.count_items("Schema") == avant
 
-    # Rechargement du schema (`LOAD_SCHEMAS_RELOAD`, NSO-PYAPI-MAAPI-01) : le cache est vide, le
-    # noeud est redemande au serveur.
-    debut = len(faux_serveur.appels)
+    # Schema reload (`LOAD_SCHEMAS_RELOAD`, NSO-PYAPI-MAAPI-01): the cache is empty, the
+    # node is requested again from the server.
+    start = len(fake_server.appels)
     with ncs.maapi.Maapi(load_schemas=ncs.maapi.LOAD_SCHEMAS_RELOAD) as m:
         with ncs.maapi.Session(m, "admin", "python"):
             t3 = m.start_read_trans()
             assert ncs.maagic.get_root(t3).top.cache.c1 == 8080
             t3.finish()
-    apres = par_noeud(debut)
-    assert apres[_canon("/ex:top/cache/c1")] == 1
+    after = per_node(start)
+    assert after[_canonical("/ex:top/cache/c1")] == 1

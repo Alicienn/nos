@@ -21,7 +21,7 @@ nos-north = { path = "../crates/nos-north" }
 nos-compat = { path = "../crates/nos-compat" }
 nos-server = { path = "../crates/nos-server" }
 
-# Reste hors du workspace racine.
+# Stays outside the root workspace.
 [workspace]
 
 [[bin]]

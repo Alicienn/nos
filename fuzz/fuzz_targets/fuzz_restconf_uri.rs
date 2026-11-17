@@ -3,12 +3,12 @@
 use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use nos_north::restconf::donnees::analyser_uri;
-use nos_north::restconf::requete::{GenreCible, MethodeHttp};
-use nos_north::restconf::requete;
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_north::restconf::data::parse_uri;
+use nos_north::restconf::request::{TargetKind, HttpMethod};
+use nos_north::restconf::request;
+use nos_yang::context::{ContextBuilder, FormatSource};
 
-const TAILLE_MAX: usize = 16 * 1024;
+const SIZE_MAX: usize = 16 * 1024;
 const SCHEMA: &str = r#"module fuzz-restconf {
   yang-version 1.1;
   namespace "urn:nos:fuzz:restconf";
@@ -23,56 +23,56 @@ const SCHEMA: &str = r#"module fuzz-restconf {
   }
 }"#;
 
-static CONTEXTE: OnceLock<Option<Arc<nos_yang::contexte::ContexteYang>>> = OnceLock::new();
+static CONTEXT: OnceLock<Option<Arc<nos_yang::context::YangContext>>> = OnceLock::new();
 
-fn contexte() -> Option<&'static Arc<nos_yang::contexte::ContexteYang>> {
-    CONTEXTE
+fn context() -> Option<&'static Arc<nos_yang::context::YangContext>> {
+    CONTEXT
         .get_or_init(|| {
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(SCHEMA, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler)
+            ContextBuilder::new()
+                .add_module_text(SCHEMA, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
                 .map(Arc::new)
                 .ok()
         })
         .as_ref()
 }
 
-fn verifier(data: &[u8]) {
-    let Some(schema) = contexte() else {
+fn verify(data: &[u8]) {
+    let Some(schema) = context() else {
         return;
     };
-    let borne = &data[..data.len().min(TAILLE_MAX)];
-    let uri = String::from_utf8_lossy(borne);
-    let _ = analyser_uri(&uri, schema, None);
-    let requete = uri.split_once('?').map_or("", |(_, query)| query);
-    for methode in [
-        MethodeHttp::Get,
-        MethodeHttp::Head,
-        MethodeHttp::Post,
-        MethodeHttp::Put,
-        MethodeHttp::Patch,
-        MethodeHttp::Delete,
-        MethodeHttp::Options,
+    let bound = &data[..data.len().min(SIZE_MAX)];
+    let uri = String::from_utf8_lossy(bound);
+    let _ = parse_uri(&uri, schema, None);
+    let request = uri.split_once('?').map_or("", |(_, query)| query);
+    for method in [
+        HttpMethod::Get,
+        HttpMethod::Head,
+        HttpMethod::Post,
+        HttpMethod::Put,
+        HttpMethod::Patch,
+        HttpMethod::Delete,
+        HttpMethod::Options,
     ] {
-        for genre in [GenreCible::Donnees, GenreCible::Operation, GenreCible::Decouverte] {
-            let _ = requete::analyser(requete, methode, genre);
+        for kind in [TargetKind::Data, TargetKind::Operation, TargetKind::Discovery] {
+            let _ = request::parse(request, method, kind);
         }
     }
 }
 
 fuzz_target!(|data: &[u8]| {
-    verifier(data);
+    verify(data);
 });
 
 #[cfg(test)]
 mod tests {
-    use super::verifier;
+    use super::verify;
 
     #[test]
-    fn visite_uri_et_requetes_valides_et_invalides() {
-        verifier(b"/restconf/data/fuzz-restconf:config?depth=2&content=config");
-        verifier(b"/restconf/data/fuzz-restconf:config/interface=eth0?fields=nom;mtu");
-        verifier(b"%%%\xff");
-        assert!(super::contexte().is_some());
+    fn visit_uri_and_requests_valid_and_invalid() {
+        verify(b"/restconf/data/fuzz-restconf:config?depth=2&content=config");
+        verify(b"/restconf/data/fuzz-restconf:config/interface=eth0?fields=nom;mtu");
+        verify(b"%%%\xff");
+        assert!(super::context().is_some());
     }
 }

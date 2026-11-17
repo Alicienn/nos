@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Démarrage de la démo NOS dans un seul conteneur : trois routeurs simulés (nos-sim) et le serveur NOS.
-# Tout est recréé à chaque démarrage (certificats, magasin, routeurs) : aucune donnée n'est conservée.
+# Starts the NOS demo in a single container: three simulated routers (nos-sim) and the NOS server.
+# Everything is recreated at each start (certificates, store, routers): no data is kept.
 set -euo pipefail
 d=/var/lib/nos-demo
 o=/opt/nos-demo
@@ -10,13 +10,13 @@ chmod 700 "$d"
 
 echo "Préparation de la démo NOS…"
 bash "$o/certificats-j4.sh" "$d"
-mkdir -p "$d/donnees" "$d/cache" "$d/profils/demo-routeur"
+mkdir -p "$d/data" "$d/cache" "$d/profils/demo-routeur"
 cp -R "$o/profils/." "$d/profils/"
 cp "$o/demo-routeur/profil.yaml" "$d/profils/demo-routeur/profil.yaml"
 printf '  demo-routeur:\n    niveau: communautaire\n' >>"$d/profils/registre.yaml"
 
 export NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo
-export NOS_DONNEES="$d/donnees" NOS_CACHE_SCHEMAS="$d/cache" NOS_PROFILS="$d/profils"
+export NOS_DONNEES="$d/data" NOS_CACHE_SCHEMAS="$d/cache" NOS_PROFILS="$d/profils"
 
 cat >"$d/schema.yaml" <<'YAML'
 listes:
@@ -46,10 +46,10 @@ for nom in pe-paris pe-lyon pe-lille; do
   [[ "$ok" == 1 ]] || { cat "$d/$nom.err" >&2; echo "Échec du démarrage du routeur simulé $nom" >&2; exit 1; }
 done
 
-nos-server --donnees "$d/donnees" utilisateur ajouter demo --mot-de-passe-stdin <<<demo >/dev/null
+nos-server --data "$d/data" utilisateur ajouter demo --mot-de-passe-stdin <<<demo >/dev/null
 for nom in pe-paris pe-lyon pe-lille; do
   read -r _ _ _ adresse empreinte < <(grep -m1 '^nos-sim pret ' "$d/$nom.out")
-  nos-server --donnees "$d/donnees" --profils "$d/profils" equipement "$nom" ajouter --hote "${adresse%:*}" \
+  nos-server --data "$d/data" --profils "$d/profils" equipement "$nom" ajouter --hote "${adresse%:*}" \
     --port "${adresse##*:}" --profil demo-routeur --empreinte-hote "$empreinte" \
     --var-utilisateur NOS_SIM_UTILISATEUR --var-mot-de-passe NOS_SIM_MOT_DE_PASSE
 done

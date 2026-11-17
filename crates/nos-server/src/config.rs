@@ -1,4 +1,4 @@
-//! Options de démarrage et chemins utilisés par le serveur J1.
+//! Startup options and paths used by the J1 server.
 
 use std::env;
 use std::io::Read;
@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use nos_north::commandes::{OptionsGlobalesJ2, separer_globales_j2};
+use nos_north::commands::{GlobalOptionsJ2, separate_globals_j2};
 
-/// Configuration des portes J4, distincte des options historiques des commandes J1 à J3.
+/// J4 gate configuration, separate from the historical options of the J1 to J3 commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigurationJ4 {
-    /// Configuration historique du magasin et des transactions.
+    /// Historical configuration of the store and transactions.
     pub base: Configuration,
     /// Section RESTCONF et JSON-RPC HTTPS.
     pub restconf: Option<RestconfJ4>,
@@ -20,281 +20,281 @@ pub struct ConfigurationJ4 {
     pub netconf: Option<SshJ4>,
     /// Section CLI SSH.
     pub cli: Option<SshJ4>,
-    /// Limites exposées aux portes.
-    pub limites: LimitesJ4,
-    /// Durée du cache d'authentification en secondes.
-    pub duree_cache_s: u64,
-    /// Configuration facultative de l'exporteur Prometheus.
-    pub metriques_j4: Option<MetriquesJ4>,
-    /// Autorise les profils marqués communautaires dans le registre chargé au démarrage.
-    pub admettre_profils_communautaires: bool,
-    /// Niveaux de support actuellement inscrits dans le registre.
-    pub niveaux_support_profils: std::collections::BTreeMap<String, String>,
-    /// Chargement des paquets NSO et réglages du pont Python J6.
+    /// Limits exposed to the gates.
+    pub limits: LimitsDay4,
+    /// Duration of the authentication cache in seconds.
+    pub cache_duration_s: u64,
+    /// Optional Prometheus exporter configuration.
+    pub metrics_j4: Option<MetricsDay4>,
+    /// Allows profiles marked as community in the registry loaded at startup.
+    pub admit_community_profiles: bool,
+    /// Support levels currently registered in the registry.
+    pub profile_support_levels: std::collections::BTreeMap<String, String>,
+    /// Loading of NSO packages and settings of the J6 Python bridge.
     pub compat: Option<CompatJ6>,
-    /// Réglages déclaratifs du jalon J7, conservés sous forme YAML après contrôle de taille.
+    /// Declarative settings of the J7 milestone, kept in YAML form after size check.
     pub j7: ConfigurationJ7,
-    /// Réglages déclaratifs du jalon J8.
+    /// Declarative settings of the J8 milestone.
     pub j8: ConfigurationJ8,
 }
 
-/// Sections J8 validées, avec la grappe absente en mode serveur seul.
+/// Validated J8 sections, with the cluster absent in standalone server mode.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigurationJ8 {
-    /// Configuration Raft avec TLS mutuel obligatoire.
-    pub grappe: Option<GrappeJ8>,
-    /// Réglages de la file durable.
-    pub file_commits: FileCommitsJ8,
-    /// Budget des tâches de flotte.
-    pub flotte: FlotteJ8,
-    /// Commande administrateur de redémarrage progressif.
-    pub mise_a_jour: MiseAJourJ8,
-    /// Socket local réservé au contrôle J8.
-    pub serveur: ServeurJ8,
+    /// Raft configuration with mandatory mutual TLS.
+    pub cluster: Option<ClusterJ8>,
+    /// Durable queue settings.
+    pub commit_queue: CommitQueueJ8,
+    /// Budget for fleet tasks.
+    pub fleet: FleetJ8,
+    /// Administrator command for rolling restart.
+    pub update: UpdateDay8,
+    /// Local socket reserved for J8 control.
+    pub server: J8Server,
 }
 
-/// Configuration déclarative d'un nœud Raft.
+/// Declarative configuration of a Raft node.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrappeJ8 {
-    /// Nom de la grappe.
-    pub nom: String,
-    /// Identifiant local.
-    pub id_noeud: u64,
-    /// Adresse locale Raft.
-    pub adresse: SocketAddr,
-    /// Membres initiaux, hors nœud local.
+pub struct ClusterJ8 {
+    /// Cluster name.
+    pub name: String,
+    /// Local identifier.
+    pub node_id: u64,
+    /// Local Raft address.
+    pub address: SocketAddr,
+    /// Initial members, excluding the local node.
     pub pairs: Vec<PairJ8>,
-    /// Crée la grappe lorsque son journal n'existe pas.
-    pub creer: bool,
-    /// Certificat X.509 local.
-    pub certificat: PathBuf,
-    /// Clé privée locale.
-    pub cle: PathBuf,
-    /// Autorité de certification des pairs.
-    pub autorite: PathBuf,
-    /// Délais Raft.
-    pub delais: DelaisGrappeJ8,
+    /// Creates the cluster when its log does not exist.
+    pub create: bool,
+    /// Local X.509 certificate.
+    pub certificate: PathBuf,
+    /// Local private key.
+    pub key: PathBuf,
+    /// Certification authority of the peers.
+    pub authority: PathBuf,
+    /// Raft timeouts.
+    pub timeouts: ClusterTimeoutsJ8,
 }
 
-/// Adresse d'un membre pair.
+/// Address of a peer member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairJ8 {
-    /// Identifiant du pair.
+    /// Identifier of the peer.
     pub id: u64,
-    /// Adresse du pair.
-    pub adresse: SocketAddr,
+    /// Address of the peer.
+    pub address: SocketAddr,
 }
 
-/// Délais Raft configurables.
+/// Configurable Raft timeouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DelaisGrappeJ8 {
-    /// Intervalle de battement.
-    pub battement_ms: u64,
-    /// Début de la plage d'élection.
+pub struct ClusterTimeoutsJ8 {
+    /// Heartbeat interval.
+    pub heartbeat_ms: u64,
+    /// Start of the election range.
     pub election_min_ms: u64,
-    /// Fin de la plage d'élection.
+    /// End of the election range.
     pub election_max_ms: u64,
-    /// Délai d'écriture.
-    pub ecriture_s: u64,
+    /// Write timeout.
+    pub write_s: u64,
 }
 
-/// Réglages par défaut de la file J8.
+/// Default settings of the J8 queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileCommitsJ8 {
-    /// Active la file pour les commits sans option explicite.
-    pub activee_par_defaut: bool,
-    /// Délai entre deux tentatives.
-    pub delai_nouvel_essai_s: u64,
-    /// Nombre maximal d'éléments traités en parallèle.
-    pub parallelisme: usize,
-    /// Mode utilisé par défaut.
-    pub mode_par_defaut: String,
-    /// Politique utilisée par défaut après échec.
-    pub option_erreur_par_defaut: String,
+pub struct CommitQueueJ8 {
+    /// Enables the queue for commits without an explicit option.
+    pub activated_by_default: bool,
+    /// Delay between two attempts.
+    pub retry_delay_s: u64,
+    /// Maximum number of items processed in parallel.
+    pub parallelism: usize,
+    /// Mode used by default.
+    pub default_mode: String,
+    /// Policy used by default after failure.
+    pub default_error_option: String,
 }
 
-impl Default for FileCommitsJ8 {
+impl Default for CommitQueueJ8 {
     fn default() -> Self {
         Self {
-            activee_par_defaut: false,
-            delai_nouvel_essai_s: 30,
-            parallelisme: 16,
-            mode_par_defaut: "atomique".to_owned(),
-            option_erreur_par_defaut: "continuer".to_owned(),
+            activated_by_default: false,
+            retry_delay_s: 30,
+            parallelism: 16,
+            default_mode: "atomique".to_owned(),
+            default_error_option: "continuer".to_owned(),
         }
     }
 }
 
-/// Budget mémoire, connexions et tâches de flotte.
+/// Budget for memory, connections and fleet tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlotteJ8 {
-    /// Budget mémoire maximal en Mio.
-    pub memoire_max_mio: u64,
-    /// Connexions simultanées maximales.
-    pub connexions_max: usize,
-    /// Tâches simultanées maximales.
-    pub parallelisme_max: usize,
+pub struct FleetJ8 {
+    /// Maximum memory budget in MiB.
+    pub max_memory_mib: u64,
+    /// Maximum simultaneous connections.
+    pub max_connections: usize,
+    /// Maximum simultaneous tasks.
+    pub max_parallelism: usize,
 }
 
-impl Default for FlotteJ8 {
+impl Default for FleetJ8 {
     fn default() -> Self {
         Self {
-            memoire_max_mio: 512,
-            connexions_max: 256,
-            parallelisme_max: 64,
+            max_memory_mib: 512,
+            max_connections: 256,
+            max_parallelism: 64,
         }
     }
 }
 
-/// Réglage de la commande administrateur de redémarrage.
+/// Setting for the rolling restart administrator command.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct MiseAJourJ8 {
-    /// Programme d'administration, vide en mode manuel.
-    pub commande_redemarrage: String,
+pub struct UpdateDay8 {
+    /// Administration program, empty in manual mode.
+    pub restart_command: String,
 }
 
-/// Réglages du serveur de contrôle local.
+/// Settings of the local control server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServeurJ8 {
-    /// Chemin de la socket Unix de contrôle.
-    pub socket_controle: PathBuf,
+pub struct J8Server {
+    /// Path of the control Unix socket.
+    pub control_socket: PathBuf,
 }
 
-impl Default for ServeurJ8 {
+impl Default for J8Server {
     fn default() -> Self {
         Self {
-            socket_controle: PathBuf::from("./nos-controle.sock"),
+            control_socket: PathBuf::from("./nos-controle.sock"),
         }
     }
 }
 
-/// Sections de démarrage J7 validées par le parseur YAML borné.
+/// J7 startup sections validated by the bounded YAML parser.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigurationJ7 {
-    /// Politique NACM et session locale de récupération.
+    /// NACM policy and local recovery session.
     pub nacm: Option<yaml_serde::Value>,
-    /// Politique du journal d'audit.
+    /// Audit log policy.
     pub audit: Option<yaml_serde::Value>,
-    /// Seuils et déduplication des alarmes.
-    pub alarmes: Option<yaml_serde::Value>,
-    /// Mode de détection d'écarts en direct.
-    pub ecarts_direct: Option<yaml_serde::Value>,
-    /// Export asynchrone vers Git.
+    /// Alarm thresholds and deduplication.
+    pub alarms: Option<yaml_serde::Value>,
+    /// Live drift detection mode.
+    pub direct_drifts: Option<yaml_serde::Value>,
+    /// Asynchronous export to Git.
     pub git: Option<yaml_serde::Value>,
-    /// Règles de sécurité de démarrage.
-    pub regles: Option<yaml_serde::Value>,
-    /// Politique par défaut des vagues.
-    pub vagues: Option<yaml_serde::Value>,
+    /// Startup security rules.
+    pub rules: Option<yaml_serde::Value>,
+    /// Default wave policy.
+    pub waves: Option<yaml_serde::Value>,
 }
 
-/// Réglages du chargeur J6 et des processus Python séparés.
+/// Settings of the J6 loader and of the separate Python processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompatJ6 {
-    /// Dossiers et archives lus dans l'ordre donné.
-    pub chemins_paquets: Vec<PathBuf>,
-    /// Dossier privé utilisé pour les archives et sockets du pont.
-    pub repertoire_etat: PathBuf,
-    /// Version de NCS exposée aux paquets.
-    pub version_ncs_emulee: String,
-    /// Associations `espace:nom` vers des profils existants.
-    pub ned_id_profils: std::collections::BTreeMap<String, String>,
-    /// Programme Python.
-    pub commande: String,
-    /// Délais du pont en secondes.
-    pub delais_s: DelaisPythonJ6,
-    /// Limite mémoire par VM en Mio (minimum 512).
-    pub limite_memoire_mio: u64,
-    /// Nombre de rappels simultanés par VM.
-    pub rappels_simultanes: u32,
-    /// Politique de relance.
-    pub relance: RelancePythonJ6,
+    /// Directories and archives read in the given order.
+    pub package_paths: Vec<PathBuf>,
+    /// Private directory used for the bridge archives and sockets.
+    pub state_directory: PathBuf,
+    /// NCS version exposed to the packages.
+    pub emulated_ncs_version: String,
+    /// Associations of `space:name` to existing profiles.
+    pub ned_id_profiles: std::collections::BTreeMap<String, String>,
+    /// Python program.
+    pub command: String,
+    /// Bridge timeouts in seconds.
+    pub timeouts_s: PythonTimeoutsJ6,
+    /// Memory limit per VM in MiB (minimum 512).
+    pub memory_limit_mib: u64,
+    /// Number of simultaneous callbacks per VM.
+    pub simultaneous_callbacks: u32,
+    /// Retry policy.
+    pub relaunch: PythonRelaunchJ6,
 }
 
-/// Délais configurables du protocole Python.
+/// Configurable timeouts of the Python protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DelaisPythonJ6 {
-    /// Délai de connexion.
-    pub connexion: u64,
-    /// Délai d'ouverture d'une session.
-    pub nouvelle_session: u64,
-    /// Délai d'une requête.
-    pub requete: u64,
-    /// Délai d'une action.
+pub struct PythonTimeoutsJ6 {
+    /// Connection timeout.
+    pub connection: u64,
+    /// Session opening timeout.
+    pub new_session: u64,
+    /// Request timeout.
+    pub request: u64,
+    /// Action timeout.
     pub action: u64,
-    /// Délai d'arrêt.
-    pub arret: u64,
+    /// Stop timeout.
+    pub stopping: u64,
 }
 
-/// Réglages de relance des VM Python.
+/// Retry settings of the Python VMs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelancePythonJ6 {
-    /// Première attente.
-    pub initiale_s: u64,
-    /// Attente maximale.
-    pub plafond_s: u64,
-    /// Nombre d'échecs avant arrêt des relances.
-    pub echecs_avant_en_echec: u32,
+pub struct PythonRelaunchJ6 {
+    /// First wait.
+    pub initial_s: u64,
+    /// Maximum wait.
+    pub cap_s: u64,
+    /// Number of failures before retries stop.
+    pub failures_before_failed: u32,
 }
 
-/// Réglages TLS du point HTTPS commun à RESTCONF et JSON-RPC.
+/// TLS settings of the HTTPS endpoint shared by RESTCONF and JSON-RPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestconfJ4 {
-    /// Adresse d'écoute.
-    pub adresse: SocketAddr,
-    /// Certificat X.509 du serveur.
-    pub certificat: PathBuf,
-    /// Clé privée TLS.
-    pub cle: PathBuf,
+    /// Listen address.
+    pub address: SocketAddr,
+    /// X.509 certificate of the server.
+    pub certificate: PathBuf,
+    /// TLS private key.
+    pub key: PathBuf,
     /// Port HTTPS.
     pub port: u16,
-    /// Autorité des certificats clients facultative.
-    pub autorite_clients: Option<PathBuf>,
-    /// Mode d'authentification par certificat client.
-    pub certificat_client: String,
-    /// Règles ordonnées qui associent un certificat client à un utilisateur.
-    pub regles_certificat: Vec<nos_north::tls::RegleNomCertificat>,
-    /// Durée d'inactivité des sessions JSON-RPC.
-    pub delai_session_jsonrpc_s: u64,
+    /// Optional client certificate authority.
+    pub client_authority: Option<PathBuf>,
+    /// Client certificate authentication mode.
+    pub client_certificate: String,
+    /// Ordered rules that map a client certificate to a user.
+    pub certificate_rules: Vec<nos_north::tls::CertificateNameRule>,
+    /// Idle duration of JSON-RPC sessions.
+    pub jsonrpc_session_timeout_s: u64,
 }
 
-/// Réglages d'une porte SSH J4.
+/// Settings of a J4 SSH gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshJ4 {
-    /// Adresse d'écoute.
-    pub adresse: SocketAddr,
+    /// Listen address.
+    pub address: SocketAddr,
     /// Port SSH.
     pub port: u16,
-    /// Clé privée d'hôte SSH.
-    pub cle_hote: PathBuf,
+    /// SSH host private key.
+    pub host_key: PathBuf,
 }
 
-/// Limites configurables du serveur J4.
+/// Configurable limits of the J4 server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LimitesJ4 {
-    /// Taille maximale d'un message, en Mio.
-    pub taille_max_mio: usize,
-    /// Nombre maximal de sessions authentifiées.
+pub struct LimitsDay4 {
+    /// Maximum message size, in MiB.
+    pub max_size_mib: usize,
+    /// Maximum number of authenticated sessions.
     pub sessions_max: usize,
-    /// Nombre maximal de requêtes par session JSON-RPC.
-    pub requetes_par_session_jsonrpc: u64,
+    /// Maximum number of requests per JSON-RPC session.
+    pub jsonrpc_requests_per_session: u64,
 }
 
-impl Default for LimitesJ4 {
+impl Default for LimitsDay4 {
     fn default() -> Self {
         Self {
-            taille_max_mio: 16,
+            max_size_mib: 16,
             sessions_max: 1_000,
-            requetes_par_session_jsonrpc: 10_000,
+            jsonrpc_requests_per_session: 10_000,
         }
     }
 }
 
-/// Configuration facultative du point de collecte Prometheus.
+/// Optional configuration of the Prometheus collection point.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetriquesJ4 {
-    /// Adresse d'écoute.
-    pub adresse: SocketAddr,
-    /// TLS est exigé hors boucle locale.
+pub struct MetricsDay4 {
+    /// Listen address.
+    pub address: SocketAddr,
+    /// TLS is required outside the loopback.
     pub tls: bool,
 }
 
@@ -304,140 +304,140 @@ struct DocumentJ4 {
     #[serde(default)]
     version: u8,
     #[serde(default)]
-    portes: PortesYaml,
+    listeners: YamlListeners,
     #[serde(default)]
-    limites: LimitesYaml,
+    limits: YamlLimits,
     #[serde(default)]
-    authentification: AuthYaml,
+    authentication: AuthYaml,
     #[serde(default)]
-    metriques: Option<MetriquesYaml>,
+    metrics: Option<YamlMetrics>,
     #[serde(default)]
-    donnees: Option<PathBuf>,
+    data: Option<PathBuf>,
     #[serde(default)]
     cache_schemas: Option<PathBuf>,
     #[serde(default)]
-    profils: Option<PathBuf>,
+    profiles: Option<PathBuf>,
     #[serde(default)]
-    registre_profils: Option<PathBuf>,
+    profile_registry: Option<PathBuf>,
     #[serde(default)]
     compat: Option<CompatYaml>,
-    #[serde(default = "admettre_communautaires_defaut")]
-    admettre_profils_communautaires: bool,
+    #[serde(default = "admit_community_defaults")]
+    admit_community_profiles: bool,
     #[serde(default)]
     nacm: Option<yaml_serde::Value>,
     #[serde(default)]
     audit: Option<yaml_serde::Value>,
     #[serde(default)]
-    alarmes: Option<yaml_serde::Value>,
+    alarms: Option<yaml_serde::Value>,
     #[serde(default)]
-    ecarts_direct: Option<yaml_serde::Value>,
+    direct_drifts: Option<yaml_serde::Value>,
     #[serde(default)]
     git: Option<yaml_serde::Value>,
     #[serde(default)]
-    regles: Option<yaml_serde::Value>,
+    rules: Option<yaml_serde::Value>,
     #[serde(default)]
-    vagues: Option<yaml_serde::Value>,
+    waves: Option<yaml_serde::Value>,
     #[serde(default)]
-    grappe: Option<GrappeYaml>,
+    cluster: Option<ClusterYaml>,
     #[serde(default)]
-    file_commits: FileCommitsYaml,
+    commit_queue: CommitQueueYaml,
     #[serde(default)]
-    flotte: FlotteYaml,
+    fleet: FleetYaml,
     #[serde(default)]
-    mise_a_jour: MiseAJourYaml,
+    update: YamlUpdate,
     #[serde(default)]
-    serveur: ServeurYaml,
+    server: YamlServer,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GrappeYaml {
-    nom: String,
-    id_noeud: u64,
-    adresse: String,
+struct ClusterYaml {
+    name: String,
+    node_id: u64,
+    address: String,
     pairs: Vec<PairYaml>,
     #[serde(default)]
-    creer: bool,
-    certificat: String,
-    cle: String,
-    autorite: String,
+    create: bool,
+    certificate: String,
+    key: String,
+    authority: String,
     #[serde(default)]
-    delais: DelaisGrappeYaml,
+    timeouts: ClusterTimeoutsYaml,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairYaml {
     id: u64,
-    adresse: String,
+    address: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct DelaisGrappeYaml {
-    battement_ms: u64,
+struct ClusterTimeoutsYaml {
+    heartbeat_ms: u64,
     election_min_ms: u64,
     election_max_ms: u64,
-    ecriture_s: u64,
+    write_s: u64,
 }
-impl Default for DelaisGrappeYaml {
+impl Default for ClusterTimeoutsYaml {
     fn default() -> Self {
         Self {
-            battement_ms: 500,
+            heartbeat_ms: 500,
             election_min_ms: 1500,
             election_max_ms: 3000,
-            ecriture_s: 10,
+            write_s: 10,
         }
     }
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct FileCommitsYaml {
-    activee_par_defaut: bool,
-    delai_nouvel_essai_s: u64,
-    parallelisme: usize,
-    mode_par_defaut: String,
-    option_erreur_par_defaut: String,
+struct CommitQueueYaml {
+    activated_by_default: bool,
+    retry_delay_s: u64,
+    parallelism: usize,
+    default_mode: String,
+    default_error_option: String,
 }
-impl Default for FileCommitsYaml {
+impl Default for CommitQueueYaml {
     fn default() -> Self {
         Self {
-            activee_par_defaut: false,
-            delai_nouvel_essai_s: 30,
-            parallelisme: 16,
-            mode_par_defaut: "atomique".to_owned(),
-            option_erreur_par_defaut: "continuer".to_owned(),
+            activated_by_default: false,
+            retry_delay_s: 30,
+            parallelism: 16,
+            default_mode: "atomique".to_owned(),
+            default_error_option: "continuer".to_owned(),
         }
     }
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct FlotteYaml {
-    memoire_max_mio: u64,
-    connexions_max: usize,
-    parallelisme_max: usize,
+struct FleetYaml {
+    max_memory_mib: u64,
+    max_connections: usize,
+    max_parallelism: usize,
 }
-impl Default for FlotteYaml {
+impl Default for FleetYaml {
     fn default() -> Self {
         Self {
-            memoire_max_mio: 512,
-            connexions_max: 256,
-            parallelisme_max: 64,
+            max_memory_mib: 512,
+            max_connections: 256,
+            max_parallelism: 64,
         }
     }
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct MiseAJourYaml {
-    commande_redemarrage: String,
+struct YamlUpdate {
+    restart_command: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct ServeurYaml {
-    socket_controle: PathBuf,
+struct YamlServer {
+    control_socket: PathBuf,
 }
-impl Default for ServeurYaml {
+impl Default for YamlServer {
     fn default() -> Self {
         Self {
-            socket_controle: PathBuf::from("./nos-controle.sock"),
+            control_socket: PathBuf::from("./nos-controle.sock"),
         }
     }
 }
@@ -445,85 +445,85 @@ impl Default for ServeurYaml {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CompatYaml {
-    chemins_paquets: Vec<PathBuf>,
-    repertoire_etat: PathBuf,
-    version_ncs_emulee: String,
+    package_paths: Vec<PathBuf>,
+    state_directory: PathBuf,
+    emulated_ncs_version: String,
     #[serde(default)]
-    ned_id_profils: std::collections::BTreeMap<String, String>,
-    #[serde(default = "python_defaut")]
+    ned_id_profiles: std::collections::BTreeMap<String, String>,
+    #[serde(default = "python_default")]
     python: PythonYaml,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PythonYaml {
-    #[serde(default = "python_defaut_commande")]
-    commande: String,
+    #[serde(default = "python_default_command")]
+    command: String,
     #[serde(default)]
-    delais_s: DelaisYaml,
-    #[serde(default = "memoire_defaut")]
-    limite_memoire_mio: u64,
-    #[serde(default = "rappels_defaut")]
-    rappels_simultanes: u32,
+    timeouts_s: YamlTimeouts,
+    #[serde(default = "default_memory")]
+    memory_limit_mib: u64,
+    #[serde(default = "default_callbacks")]
+    simultaneous_callbacks: u32,
     #[serde(default)]
-    relance: RelanceYaml,
+    relaunch: YamlRelaunch,
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct DelaisYaml {
-    connexion: u64,
-    nouvelle_session: u64,
-    requete: u64,
+struct YamlTimeouts {
+    connection: u64,
+    new_session: u64,
+    request: u64,
     action: u64,
-    arret: u64,
+    stopping: u64,
 }
-impl Default for DelaisYaml {
+impl Default for YamlTimeouts {
     fn default() -> Self {
         Self {
-            connexion: 10,
-            nouvelle_session: 30,
-            requete: 120,
+            connection: 10,
+            new_session: 30,
+            request: 120,
             action: 240,
-            arret: 1,
+            stopping: 1,
         }
     }
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct RelanceYaml {
-    initiale_s: u64,
-    plafond_s: u64,
-    echecs_avant_en_echec: u32,
+struct YamlRelaunch {
+    initial_s: u64,
+    cap_s: u64,
+    failures_before_failed: u32,
 }
-impl Default for RelanceYaml {
+impl Default for YamlRelaunch {
     fn default() -> Self {
         Self {
-            initiale_s: 1,
-            plafond_s: 60,
-            echecs_avant_en_echec: 5,
+            initial_s: 1,
+            cap_s: 60,
+            failures_before_failed: 5,
         }
     }
 }
-fn python_defaut() -> PythonYaml {
+fn python_default() -> PythonYaml {
     PythonYaml {
-        commande: python_defaut_commande(),
-        delais_s: DelaisYaml::default(),
-        limite_memoire_mio: memoire_defaut(),
-        rappels_simultanes: rappels_defaut(),
-        relance: RelanceYaml::default(),
+        command: python_default_command(),
+        timeouts_s: YamlTimeouts::default(),
+        memory_limit_mib: default_memory(),
+        simultaneous_callbacks: default_callbacks(),
+        relaunch: YamlRelaunch::default(),
     }
 }
-fn python_defaut_commande() -> String {
+fn python_default_command() -> String {
     "python3".to_owned()
 }
-fn memoire_defaut() -> u64 {
+fn default_memory() -> u64 {
     1024
 }
-fn rappels_defaut() -> u32 {
+fn default_callbacks() -> u32 {
     8
 }
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct PortesYaml {
+struct YamlListeners {
     #[serde(default)]
     restconf: Option<RestconfYaml>,
     #[serde(default)]
@@ -534,87 +534,87 @@ struct PortesYaml {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestconfYaml {
-    adresse: String,
+    address: String,
     #[serde(default = "port_https")]
     port: u16,
-    certificat: Option<String>,
-    cle: Option<String>,
+    certificate: Option<String>,
+    key: Option<String>,
     #[serde(default)]
-    autorite_clients: Option<String>,
-    #[serde(default = "certificat_client_defaut")]
-    certificat_client: String,
+    client_authority: Option<String>,
+    #[serde(default = "client_certificate_default")]
+    client_certificate: String,
     #[serde(default)]
-    regles_certificat: Vec<RegleCertificatYaml>,
-    #[serde(default = "inactivite_jsonrpc_defaut")]
-    delai_session_jsonrpc_s: u64,
+    certificate_rules: Vec<YamlCertificateRule>,
+    #[serde(default = "inactivity_jsonrpc_default")]
+    jsonrpc_session_timeout_s: u64,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegleCertificatYaml {
+struct YamlCertificateRule {
     #[serde(default)]
-    empreinte: Option<String>,
+    fingerprint: Option<String>,
     #[serde(default)]
-    utilisateur: Option<String>,
+    user: Option<String>,
     #[serde(default)]
-    nom_commun: Option<bool>,
+    common_name: Option<bool>,
     #[serde(default)]
     san: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SshYaml {
-    adresse: String,
+    address: String,
     #[serde(default = "port_netconf")]
     port: u16,
-    cle_hote: Option<String>,
+    host_key: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CliYaml {
-    adresse: String,
+    address: String,
     #[serde(default = "port_cli")]
     port: u16,
-    cle_hote: Option<String>,
+    host_key: Option<String>,
     #[serde(default)]
     #[serde(rename = "nom_hote")]
-    _nom_hote: Option<String>,
+    _host_name: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LimitesYaml {
-    #[serde(default = "taille_defaut")]
-    taille_max_mio: usize,
-    #[serde(default = "sessions_defaut")]
+struct YamlLimits {
+    #[serde(default = "default_size")]
+    max_size_mib: usize,
+    #[serde(default = "sessions_default")]
     sessions_max: usize,
-    #[serde(default = "requetes_defaut")]
-    requetes_par_session_jsonrpc: u64,
+    #[serde(default = "default_requests")]
+    jsonrpc_requests_per_session: u64,
 }
-impl Default for LimitesYaml {
+impl Default for YamlLimits {
     fn default() -> Self {
         Self {
-            taille_max_mio: taille_defaut(),
-            sessions_max: sessions_defaut(),
-            requetes_par_session_jsonrpc: requetes_defaut(),
+            max_size_mib: default_size(),
+            sessions_max: sessions_default(),
+            jsonrpc_requests_per_session: default_requests(),
         }
     }
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthYaml {
-    #[serde(default = "cache_defaut")]
-    duree_cache_s: u64,
+    #[serde(default = "cache_default")]
+    cache_duration_s: u64,
 }
 impl Default for AuthYaml {
     fn default() -> Self {
         Self {
-            duree_cache_s: cache_defaut(),
+            cache_duration_s: cache_default(),
         }
     }
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MetriquesYaml {
-    adresse: String,
+struct YamlMetrics {
+    address: String,
     #[serde(default)]
     tls: bool,
 }
@@ -627,524 +627,523 @@ fn port_netconf() -> u16 {
 fn port_cli() -> u16 {
     2024
 }
-fn taille_defaut() -> usize {
+fn default_size() -> usize {
     16
 }
-fn sessions_defaut() -> usize {
+fn sessions_default() -> usize {
     1_000
 }
-fn requetes_defaut() -> u64 {
+fn default_requests() -> u64 {
     10_000
 }
-fn cache_defaut() -> u64 {
+fn cache_default() -> u64 {
     300
 }
-fn inactivite_jsonrpc_defaut() -> u64 {
+fn inactivity_jsonrpc_default() -> u64 {
     1800
 }
-fn certificat_client_defaut() -> String {
+fn client_certificate_default() -> String {
     "non".to_owned()
 }
-fn admettre_communautaires_defaut() -> bool {
+fn admit_community_defaults() -> bool {
     true
 }
 
-/// Lit une configuration YAML J4 bornée, développe `${VARIABLE}` et refuse les clés inconnues.
-pub fn charger_j4(chemin: &Path) -> Result<ConfigurationJ4> {
-    let fichier = std::fs::File::open(chemin)
-        .with_context(|| format!("ouverture de la configuration {}", chemin.display()))?;
-    if fichier
+/// Reads a bounded J4 YAML configuration, expands `${VARIABLE}` and refuses unknown keys.
+pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("ouverture de la configuration {}", path.display()))?;
+    if file
         .metadata()
-        .with_context(|| format!("taille de la configuration {}", chemin.display()))?
+        .with_context(|| format!("taille de la configuration {}", path.display()))?
         .len()
         > 1_048_576
     {
         bail!(
             "configuration {} trop volumineuse (maximum 1 Mio)",
-            chemin.display()
+            path.display()
         );
     }
-    let mut contenu = Vec::new();
-    fichier
-        .take(1_048_577)
-        .read_to_end(&mut contenu)
-        .with_context(|| format!("lecture de la configuration {}", chemin.display()))?;
-    if contenu.len() > 1_048_576 {
+    let mut content = Vec::new();
+    file.take(1_048_577)
+        .read_to_end(&mut content)
+        .with_context(|| format!("lecture de la configuration {}", path.display()))?;
+    if content.len() > 1_048_576 {
         bail!(
             "configuration {} trop volumineuse (maximum 1 Mio)",
-            chemin.display()
+            path.display()
         );
     }
-    let texte = std::str::from_utf8(&contenu).context("configuration non UTF-8")?;
-    let texte = developper_variables(texte)?;
-    let brut: DocumentJ4 = yaml_serde::from_str(&texte)
-        .with_context(|| format!("analyse YAML de {}", chemin.display()))?;
-    if brut.version != 1 {
-        bail!("configuration {} : version doit être 1", chemin.display());
+    let text = std::str::from_utf8(&content).context("configuration non UTF-8")?;
+    let text = expand_variables(text)?;
+    let raw: DocumentJ4 = yaml_serde::from_str(&text)
+        .with_context(|| format!("analyse YAML de {}", path.display()))?;
+    if raw.version != 1 {
+        bail!("configuration {} : version doit être 1", path.display());
     }
-    let grappe = brut
-        .grappe
-        .map(|g| -> Result<GrappeJ8> {
-            let adresse = g
-                .adresse
+    let cluster = raw
+        .cluster
+        .map(|g| -> Result<ClusterJ8> {
+            let address = g
+                .address
                 .parse::<SocketAddr>()
                 .context("grappe.adresse doit être IP:port")?;
-            if g.nom.is_empty()
-                || g.nom.len() > 128
-                || g.id_noeud == 0
+            if g.name.is_empty()
+                || g.name.len() > 128
+                || g.node_id == 0
                 || g.pairs.len() < 2
                 || g.pairs.len() > 4
             {
                 bail!("grappe : nom, identifiant ou nombre de pairs hors limites");
             }
             let mut ids = std::collections::BTreeSet::new();
-            let mut adresses = std::collections::BTreeSet::new();
-            ids.insert(g.id_noeud);
-            adresses.insert(adresse);
+            let mut addresses = std::collections::BTreeSet::new();
+            ids.insert(g.node_id);
+            addresses.insert(address);
             let pairs = g
                 .pairs
                 .into_iter()
                 .map(|p| -> Result<PairJ8> {
-                    let pair_adresse = p
-                        .adresse
+                    let pair_address = p
+                        .address
                         .parse::<SocketAddr>()
                         .context("grappe.pairs.adresse doit être IP:port")?;
-                    if p.id == 0 || !ids.insert(p.id) || !adresses.insert(pair_adresse) {
+                    if p.id == 0 || !ids.insert(p.id) || !addresses.insert(pair_address) {
                         bail!("grappe.pairs contient un identifiant ou une adresse dupliqués");
                     }
                     Ok(PairJ8 {
                         id: p.id,
-                        adresse: pair_adresse,
+                        address: pair_address,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            if g.delais.battement_ms == 0
-                || g.delais.election_min_ms <= g.delais.battement_ms
-                || g.delais.election_max_ms < g.delais.election_min_ms
-                || g.delais.ecriture_s == 0
+            if g.timeouts.heartbeat_ms == 0
+                || g.timeouts.election_min_ms <= g.timeouts.heartbeat_ms
+                || g.timeouts.election_max_ms < g.timeouts.election_min_ms
+                || g.timeouts.write_s == 0
             {
                 bail!("grappe.delais est invalide");
             }
-            Ok(GrappeJ8 {
-                nom: g.nom,
-                id_noeud: g.id_noeud,
-                adresse,
+            Ok(ClusterJ8 {
+                name: g.name,
+                node_id: g.node_id,
+                address,
                 pairs,
-                creer: g.creer,
-                certificat: g.certificat.into(),
-                cle: g.cle.into(),
-                autorite: g.autorite.into(),
-                delais: DelaisGrappeJ8 {
-                    battement_ms: g.delais.battement_ms,
-                    election_min_ms: g.delais.election_min_ms,
-                    election_max_ms: g.delais.election_max_ms,
-                    ecriture_s: g.delais.ecriture_s,
+                create: g.create,
+                certificate: g.certificate.into(),
+                key: g.key.into(),
+                authority: g.authority.into(),
+                timeouts: ClusterTimeoutsJ8 {
+                    heartbeat_ms: g.timeouts.heartbeat_ms,
+                    election_min_ms: g.timeouts.election_min_ms,
+                    election_max_ms: g.timeouts.election_max_ms,
+                    write_s: g.timeouts.write_s,
                 },
             })
         })
         .transpose()?;
-    if brut.file_commits.delai_nouvel_essai_s == 0
-        || brut.file_commits.parallelisme == 0
-        || !["atomique", "non-atomique"].contains(&brut.file_commits.mode_par_defaut.as_str())
+    if raw.commit_queue.retry_delay_s == 0
+        || raw.commit_queue.parallelism == 0
+        || !["atomique", "non-atomique"].contains(&raw.commit_queue.default_mode.as_str())
         || !["continuer", "retour", "arret"]
-            .contains(&brut.file_commits.option_erreur_par_defaut.as_str())
+            .contains(&raw.commit_queue.default_error_option.as_str())
     {
         bail!("file_commits : réglages invalides");
     }
-    if brut.flotte.memoire_max_mio == 0
-        || brut.flotte.memoire_max_mio > 544
-        || brut.flotte.connexions_max == 0
-        || brut.flotte.parallelisme_max == 0
+    if raw.fleet.max_memory_mib == 0
+        || raw.fleet.max_memory_mib > 544
+        || raw.fleet.max_connections == 0
+        || raw.fleet.max_parallelism == 0
     {
         bail!(
             "flotte : budget hors bornes (mémoire 1..544 Mio, connexions et parallélisme positifs)"
         );
     }
-    if brut.serveur.socket_controle.as_os_str().is_empty() {
+    if raw.server.control_socket.as_os_str().is_empty() {
         bail!("serveur.socket_controle ne peut pas être vide");
     }
-    let parse_adresse = |texte: &str, porte: &str| -> Result<SocketAddr> {
-        let ip = texte
+    let parse_address = |text: &str, listener: &str| -> Result<SocketAddr> {
+        let ip = text
             .parse::<std::net::IpAddr>()
-            .with_context(|| format!("{porte}.adresse doit être une adresse IP"))?;
+            .with_context(|| format!("{listener}.adresse doit être une adresse IP"))?;
         Ok(SocketAddr::new(ip, 0))
     };
-    let restconf = brut.portes.restconf.map(|c| -> Result<RestconfJ4> {
-        let adresse = parse_adresse(&c.adresse, "portes.restconf")?;
-        let cert = c.certificat.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
-        let cle = c.cle.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
-        if !["exiger", "accepter", "non"].contains(&c.certificat_client.as_str()) { bail!("portes.restconf.certificat_client doit valoir exiger, accepter ou non"); }
-        let regles_certificat = c
-            .regles_certificat
+    let restconf = raw.listeners.restconf.map(|c| -> Result<RestconfJ4> {
+        let address = parse_address(&c.address, "portes.restconf")?;
+        let cert = c.certificate.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
+        let key = c.key.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
+        if !["exiger", "accepter", "non"].contains(&c.client_certificate.as_str()) { bail!("portes.restconf.certificat_client doit valoir exiger, accepter ou non"); }
+        let certificate_rules = c
+            .certificate_rules
             .into_iter()
-            .map(|regle| match (regle.empreinte, regle.utilisateur, regle.nom_commun, regle.san) {
-                (Some(empreinte), Some(nom), None, None) if empreinte.starts_with("SHA256:") => {
-                    let empreinte_hex = empreinte.trim_start_matches("SHA256:").replace(':', "");
-                    if empreinte_hex.len() != 64
-                        || !empreinte_hex.bytes().all(|b| b.is_ascii_hexdigit())
-                        || nom.is_empty()
+            .map(|rule| match (rule.fingerprint, rule.user, rule.common_name, rule.san) {
+                (Some(fingerprint), Some(name), None, None) if fingerprint.starts_with("SHA256:") => {
+                    let fingerprint_hex = fingerprint.trim_start_matches("SHA256:").replace(':', "");
+                    if fingerprint_hex.len() != 64
+                        || !fingerprint_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        || name.is_empty()
                     {
                         bail!("règle de certificat : empreinte SHA256 ou utilisateur invalide");
                     }
-                    Ok(nos_north::tls::RegleNomCertificat::Empreinte { empreinte_hex, nom })
+                    Ok(nos_north::tls::CertificateNameRule::Fingerprint { fingerprint_hex, name })
                 }
-                (None, None, Some(true), None) => Ok(nos_north::tls::RegleNomCertificat::NomCommun),
+                (None, None, Some(true), None) => Ok(nos_north::tls::CertificateNameRule::CommonName),
                 (None, None, None, Some(san)) => {
-                    let genre = match san.as_str() {
-                        "rfc822Name" => nos_north::tls::GenreSan::Rfc822,
-                        "dNSName" => nos_north::tls::GenreSan::Dns,
-                        "iPAddress" => nos_north::tls::GenreSan::Ip,
+                    let kind = match san.as_str() {
+                        "rfc822Name" => nos_north::tls::PlaintextKind::Rfc822,
+                        "dNSName" => nos_north::tls::PlaintextKind::Dns,
+                        "iPAddress" => nos_north::tls::PlaintextKind::Ip,
                         _ => bail!("regles_certificat.san doit être rfc822Name, dNSName ou iPAddress"),
                     };
-                    Ok(nos_north::tls::RegleNomCertificat::PremierSan(genre))
+                    Ok(nos_north::tls::CertificateNameRule::FirstSan(kind))
                 }
                 _ => bail!("chaque regle_certificat doit définir exactement une règle reconnue"),
             })
             .collect::<Result<Vec<_>>>()?;
-        if c.certificat_client != "non" && c.autorite_clients.is_none() {
+        if c.client_certificate != "non" && c.client_authority.is_none() {
             bail!("portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés");
         }
-        if c.autorite_clients.is_some() && regles_certificat.is_empty() {
+        if c.client_authority.is_some() && certificate_rules.is_empty() {
             bail!("portes.restconf.regles_certificat est obligatoire avec une autorité cliente");
         }
         Ok(RestconfJ4 {
-            adresse: SocketAddr::new(adresse.ip(), c.port),
+            address: SocketAddr::new(address.ip(), c.port),
             port: c.port,
-            certificat: cert.into(),
-            cle: cle.into(),
-            autorite_clients: c.autorite_clients.map(Into::into),
-            certificat_client: c.certificat_client,
-            regles_certificat,
-            delai_session_jsonrpc_s: c.delai_session_jsonrpc_s,
+            certificate: cert.into(),
+            key: key.into(),
+            client_authority: c.client_authority.map(Into::into),
+            client_certificate: c.client_certificate,
+            certificate_rules,
+            jsonrpc_session_timeout_s: c.jsonrpc_session_timeout_s,
         })
     }).transpose()?;
-    let netconf = brut
-        .portes
+    let netconf = raw
+        .listeners
         .netconf
         .map(|c| -> Result<SshJ4> {
-            let adresse = parse_adresse(&c.adresse, "portes.netconf")?;
-            let cle_hote = c.cle_hote.ok_or_else(|| {
+            let address = parse_address(&c.address, "portes.netconf")?;
+            let host_key = c.host_key.ok_or_else(|| {
                 anyhow::anyhow!("portes.netconf.cle_hote est obligatoire pour SSH")
             })?;
             Ok(SshJ4 {
-                adresse: SocketAddr::new(adresse.ip(), c.port),
+                address: SocketAddr::new(address.ip(), c.port),
                 port: c.port,
-                cle_hote: cle_hote.into(),
+                host_key: host_key.into(),
             })
         })
         .transpose()?;
-    let cli = brut
-        .portes
+    let cli = raw
+        .listeners
         .cli
         .map(|c| -> Result<SshJ4> {
-            let adresse = parse_adresse(&c.adresse, "portes.cli")?;
-            let cle_hote = c
-                .cle_hote
+            let address = parse_address(&c.address, "portes.cli")?;
+            let host_key = c
+                .host_key
                 .ok_or_else(|| anyhow::anyhow!("portes.cli.cle_hote est obligatoire pour SSH"))?;
             Ok(SshJ4 {
-                adresse: SocketAddr::new(adresse.ip(), c.port),
+                address: SocketAddr::new(address.ip(), c.port),
                 port: c.port,
-                cle_hote: cle_hote.into(),
+                host_key: host_key.into(),
             })
         })
         .transpose()?;
-    if brut.limites.taille_max_mio == 0
-        || brut.limites.taille_max_mio > 1024
-        || brut.limites.sessions_max == 0
-        || brut.limites.sessions_max > 1_000_000
-        || brut.limites.requetes_par_session_jsonrpc == 0
+    if raw.limits.max_size_mib == 0
+        || raw.limits.max_size_mib > 1024
+        || raw.limits.sessions_max == 0
+        || raw.limits.sessions_max > 1_000_000
+        || raw.limits.jsonrpc_requests_per_session == 0
     {
         bail!(
             "limites : valeurs hors bornes (taille 1..1024 Mio, sessions 1..1000000, requêtes > 0)"
         );
     }
-    let metriques_j4 = brut
-        .metriques
-        .map(|m| -> Result<MetriquesJ4> {
-            let adresse = m
-                .adresse
+    let metrics_j4 = raw
+        .metrics
+        .map(|m| -> Result<MetricsDay4> {
+            let address = m
+                .address
                 .parse::<SocketAddr>()
                 .context("metriques.adresse doit être adresse IP:port")?;
-            if !adresse.ip().is_loopback() && !m.tls {
+            if !address.ip().is_loopback() && !m.tls {
                 bail!("metriques.tls doit être true hors boucle locale");
             }
-            Ok(MetriquesJ4 {
-                adresse,
+            Ok(MetricsDay4 {
+                address,
                 tls: m.tls,
             })
         })
         .transpose()?;
     let mut base = Configuration::default();
-    base.donnees = brut
-        .donnees
+    base.data = raw
+        .data
         .or_else(|| env::var_os("NOS_DONNEES").map(PathBuf::from))
-        .unwrap_or(base.donnees);
-    base.profils = brut
-        .profils
+        .unwrap_or(base.data);
+    base.profiles = raw
+        .profiles
         .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
-        .unwrap_or(base.profils);
-    let registre_profils_explicite = brut.registre_profils.is_some();
-    let registre_profils = brut
-        .registre_profils
-        .unwrap_or_else(|| base.profils.join("registre.yaml"));
-    let niveaux_support_profils = if registre_profils_explicite || registre_profils.is_file() {
-        charger_niveaux_registre_profils(&registre_profils)?
+        .unwrap_or(base.profiles);
+    let profiles_registry_explicit = raw.profile_registry.is_some();
+    let profile_registry = raw
+        .profile_registry
+        .unwrap_or_else(|| base.profiles.join("registre.yaml"));
+    let profile_support_levels = if profiles_registry_explicit || profile_registry.is_file() {
+        load_profile_registry_levels(&profile_registry)?
     } else {
         std::collections::BTreeMap::new()
     };
-    if brut.admettre_profils_communautaires {
+    if raw.admit_community_profiles {
         tracing::warn!(
             "admission des profils communautaires activée ; leur niveau de support reste visible"
         );
     }
-    let compat = brut.compat.map(|c| -> Result<CompatJ6> {
-        if c.chemins_paquets.is_empty() {
+    let compat = raw.compat.map(|c| -> Result<CompatJ6> {
+        if c.package_paths.is_empty() {
             bail!("compat.chemins_paquets doit contenir au moins un chemin");
         }
-        for chemin in &c.chemins_paquets {
-            if !chemin.exists() {
-                bail!("compat.chemins_paquets : chemin introuvable {}", chemin.display());
+        for path in &c.package_paths {
+            if !path.exists() {
+                bail!("compat.chemins_paquets : chemin introuvable {}", path.display());
             }
-            let metadonnees = std::fs::symlink_metadata(chemin)
-                .with_context(|| format!("lecture du chemin de paquet {}", chemin.display()))?;
-            if !(metadonnees.is_dir() || metadonnees.is_file()) {
-                bail!("compat.chemins_paquets : type de fichier interdit {}", chemin.display());
+            let metadata = std::fs::symlink_metadata(path)
+                .with_context(|| format!("lecture du chemin de paquet {}", path.display()))?;
+            if !(metadata.is_dir() || metadata.is_file()) {
+                bail!("compat.chemins_paquets : type de fichier interdit {}", path.display());
             }
         }
-        let version_ok = !c.version_ncs_emulee.is_empty()
-            && c.version_ncs_emulee.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let version_ok = !c.emulated_ncs_version.is_empty()
+            && c.emulated_ncs_version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         if !version_ok { bail!("compat.version_ncs_emulee doit être une version numérique séparée par des points"); }
-        if c.repertoire_etat.as_os_str().is_empty() { bail!("compat.repertoire_etat ne peut pas être vide"); }
-        for (ned, profil) in &c.ned_id_profils {
+        if c.state_directory.as_os_str().is_empty() { bail!("compat.repertoire_etat ne peut pas être vide"); }
+        for (ned, profile) in &c.ned_id_profiles {
             if !ned.contains(':') || ned.len() > 256 { bail!("compat.ned_id_profils contient une identité NED invalide"); }
-            if profil.is_empty() || !base.profils.join(profil).is_dir() {
-                bail!("compat.ned_id_profils référence un profil inconnu : {profil}");
+            if profile.is_empty() || !base.profiles.join(profile).is_dir() {
+                bail!("compat.ned_id_profils référence un profil inconnu : {profile}");
             }
         }
-        let d = &c.python.delais_s;
-        if [d.connexion, d.nouvelle_session, d.requete, d.action, d.arret].contains(&0) {
+        let d = &c.python.timeouts_s;
+        if [d.connection, d.new_session, d.request, d.action, d.stopping].contains(&0) {
             bail!("compat.python.delais_s : chaque délai doit être supérieur à zéro");
         }
-        if c.python.limite_memoire_mio < 512 || c.python.rappels_simultanes == 0
-            || c.python.relance.initiale_s == 0 || c.python.relance.plafond_s == 0
-            || c.python.relance.echecs_avant_en_echec == 0 {
+        if c.python.memory_limit_mib < 512 || c.python.simultaneous_callbacks == 0
+            || c.python.relaunch.initial_s == 0 || c.python.relaunch.cap_s == 0
+            || c.python.relaunch.failures_before_failed == 0 {
             bail!("compat.python : mémoire, rappels et relance hors bornes");
         }
-        if c.python.commande.is_empty() || c.python.commande.len() > 256 || c.python.commande.contains('\0') {
+        if c.python.command.is_empty() || c.python.command.len() > 256 || c.python.command.contains('\0') {
             bail!("compat.python.commande est vide ou invalide");
         }
         Ok(CompatJ6 {
-            chemins_paquets: c.chemins_paquets,
-            repertoire_etat: c.repertoire_etat,
-            version_ncs_emulee: c.version_ncs_emulee,
-            ned_id_profils: c.ned_id_profils,
-            commande: c.python.commande,
-            delais_s: DelaisPythonJ6 { connexion: d.connexion, nouvelle_session: d.nouvelle_session, requete: d.requete, action: d.action, arret: d.arret },
-            limite_memoire_mio: c.python.limite_memoire_mio,
-            rappels_simultanes: c.python.rappels_simultanes,
-            relance: RelancePythonJ6 { initiale_s: c.python.relance.initiale_s, plafond_s: c.python.relance.plafond_s, echecs_avant_en_echec: c.python.relance.echecs_avant_en_echec },
+            package_paths: c.package_paths,
+            state_directory: c.state_directory,
+            emulated_ncs_version: c.emulated_ncs_version,
+            ned_id_profiles: c.ned_id_profiles,
+            command: c.python.command,
+            timeouts_s: PythonTimeoutsJ6 { connection: d.connection, new_session: d.new_session, request: d.request, action: d.action, stopping: d.stopping },
+            memory_limit_mib: c.python.memory_limit_mib,
+            simultaneous_callbacks: c.python.simultaneous_callbacks,
+            relaunch: PythonRelaunchJ6 { initial_s: c.python.relaunch.initial_s, cap_s: c.python.relaunch.cap_s, failures_before_failed: c.python.relaunch.failures_before_failed },
         })
     }).transpose()?;
-    base.cache_schemas = brut
+    base.cache_schemas = raw
         .cache_schemas
         .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
-        .unwrap_or(cache_par_defaut(&mut |nom| env::var_os(nom))?);
-    verifier_cache_hors_depot(&base.cache_schemas)?;
-    base.transactions = ReglagesServeur::default();
+        .unwrap_or(cache_default_setting(&mut |name| env::var_os(name))?);
+    verify_cache_outside_repository(&base.cache_schemas)?;
+    base.transactions = ServerSettings::default();
     Ok(ConfigurationJ4 {
         base,
         restconf,
         netconf,
         cli,
-        limites: LimitesJ4 {
-            taille_max_mio: brut.limites.taille_max_mio,
-            sessions_max: brut.limites.sessions_max,
-            requetes_par_session_jsonrpc: brut.limites.requetes_par_session_jsonrpc,
+        limits: LimitsDay4 {
+            max_size_mib: raw.limits.max_size_mib,
+            sessions_max: raw.limits.sessions_max,
+            jsonrpc_requests_per_session: raw.limits.jsonrpc_requests_per_session,
         },
-        duree_cache_s: brut.authentification.duree_cache_s,
-        metriques_j4,
-        admettre_profils_communautaires: brut.admettre_profils_communautaires,
-        niveaux_support_profils,
+        cache_duration_s: raw.authentication.cache_duration_s,
+        metrics_j4,
+        admit_community_profiles: raw.admit_community_profiles,
+        profile_support_levels,
         compat,
         j7: ConfigurationJ7 {
-            nacm: brut.nacm,
-            audit: brut.audit,
-            alarmes: brut.alarmes,
-            ecarts_direct: brut.ecarts_direct,
-            git: brut.git,
-            regles: brut.regles,
-            vagues: brut.vagues,
+            nacm: raw.nacm,
+            audit: raw.audit,
+            alarms: raw.alarms,
+            direct_drifts: raw.direct_drifts,
+            git: raw.git,
+            rules: raw.rules,
+            waves: raw.waves,
         },
         j8: ConfigurationJ8 {
-            grappe,
-            file_commits: FileCommitsJ8 {
-                activee_par_defaut: brut.file_commits.activee_par_defaut,
-                delai_nouvel_essai_s: brut.file_commits.delai_nouvel_essai_s,
-                parallelisme: brut.file_commits.parallelisme,
-                mode_par_defaut: brut.file_commits.mode_par_defaut,
-                option_erreur_par_defaut: brut.file_commits.option_erreur_par_defaut,
+            cluster,
+            commit_queue: CommitQueueJ8 {
+                activated_by_default: raw.commit_queue.activated_by_default,
+                retry_delay_s: raw.commit_queue.retry_delay_s,
+                parallelism: raw.commit_queue.parallelism,
+                default_mode: raw.commit_queue.default_mode,
+                default_error_option: raw.commit_queue.default_error_option,
             },
-            flotte: FlotteJ8 {
-                memoire_max_mio: brut.flotte.memoire_max_mio,
-                connexions_max: brut.flotte.connexions_max,
-                parallelisme_max: brut.flotte.parallelisme_max,
+            fleet: FleetJ8 {
+                max_memory_mib: raw.fleet.max_memory_mib,
+                max_connections: raw.fleet.max_connections,
+                max_parallelism: raw.fleet.max_parallelism,
             },
-            mise_a_jour: MiseAJourJ8 {
-                commande_redemarrage: brut.mise_a_jour.commande_redemarrage,
+            update: UpdateDay8 {
+                restart_command: raw.update.restart_command,
             },
-            serveur: ServeurJ8 {
-                socket_controle: brut.serveur.socket_controle,
+            server: J8Server {
+                control_socket: raw.server.control_socket,
             },
         },
     })
 }
 
-pub(crate) fn charger_niveaux_registre_profils(
-    chemin: &Path,
+pub(crate) fn load_profile_registry_levels(
+    path: &Path,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Registre {
+    struct Registry {
         version_format: u8,
         #[serde(default)]
-        profils: std::collections::BTreeMap<String, EntreeProfil>,
+        profiles: std::collections::BTreeMap<String, ProfileEntry>,
     }
     #[derive(serde::Deserialize)]
-    struct EntreeProfil {
-        niveau: String,
+    struct ProfileEntry {
+        level: String,
     }
-    let fichier = std::fs::File::open(chemin)
-        .with_context(|| format!("ouverture du registre de profils {}", chemin.display()))?;
-    if fichier.metadata()?.len() > 1_048_576 {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("ouverture du registre de profils {}", path.display()))?;
+    if file.metadata()?.len() > 1_048_576 {
         bail!(
             "registre de profils {} trop volumineux (maximum 1 Mio)",
-            chemin.display()
+            path.display()
         );
     }
-    let mut contenu = Vec::new();
-    fichier.take(1_048_577).read_to_end(&mut contenu)?;
-    if contenu.len() > 1_048_576 {
+    let mut content = Vec::new();
+    file.take(1_048_577).read_to_end(&mut content)?;
+    if content.len() > 1_048_576 {
         bail!(
             "registre de profils {} trop volumineux (maximum 1 Mio)",
-            chemin.display()
+            path.display()
         );
     }
-    let registre: Registre = yaml_serde::from_slice(&contenu)
-        .with_context(|| format!("analyse du registre de profils {}", chemin.display()))?;
-    if registre.version_format != 1 {
+    let registry: Registry = yaml_serde::from_slice(&content)
+        .with_context(|| format!("analyse du registre de profils {}", path.display()))?;
+    if registry.version_format != 1 {
         bail!(
             "registre de profils {} : version_format doit être 1",
-            chemin.display()
+            path.display()
         );
     }
-    if registre
-        .profils
+    if registry
+        .profiles
         .keys()
-        .any(|nom| nom.is_empty() || nom.len() > 128)
+        .any(|name| name.is_empty() || name.len() > 128)
     {
         bail!(
             "registre de profils {} : nom de profil vide ou trop long",
-            chemin.display()
+            path.display()
         );
     }
-    if registre.profils.values().any(|profil| {
-        !["communautaire", "simulateur", "certifie"].contains(&profil.niveau.as_str())
+    if registry.profiles.values().any(|profile| {
+        !["communautaire", "simulateur", "certifie"].contains(&profile.level.as_str())
     }) {
         bail!(
             "registre de profils {} : niveau de support invalide",
-            chemin.display()
+            path.display()
         );
     }
-    Ok(registre
-        .profils
+    Ok(registry
+        .profiles
         .into_iter()
-        .map(|(nom, profil)| (nom, profil.niveau))
+        .map(|(name, profile)| (name, profile.level))
         .collect())
 }
 
-fn developper_variables(texte: &str) -> Result<String> {
-    let mut resultat = String::with_capacity(texte.len());
-    let mut restant = texte;
-    while let Some(debut) = restant.find("${") {
-        resultat.push_str(&restant[..debut]);
-        let apres = &restant[debut + 2..];
-        let fin = apres.find('}').ok_or_else(|| {
+fn expand_variables(text: &str) -> Result<String> {
+    let mut outcome = String::with_capacity(text.len());
+    let mut remaining = text;
+    while let Some(start) = remaining.find("${") {
+        outcome.push_str(&remaining[..start]);
+        let after = &remaining[start + 2..];
+        let end = after.find('}').ok_or_else(|| {
             anyhow::anyhow!("variable ${{...}} non terminée dans la configuration")
         })?;
-        let nom = &apres[..fin];
-        if nom.is_empty()
-            || nom.len() > 128
-            || !nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        let name = &after[..end];
+        if name.is_empty()
+            || name.len() > 128
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             bail!("nom de variable d'environnement invalide dans la configuration");
         }
-        let valeur = env::var(nom)
-            .with_context(|| format!("variable d'environnement {nom} absente ou non UTF-8"))?;
-        if valeur.contains(['\n', '\r']) {
-            bail!("la variable d'environnement {nom} contient un retour à la ligne");
+        let value = env::var(name)
+            .with_context(|| format!("variable d'environnement {name} absente ou non UTF-8"))?;
+        if value.contains(['\n', '\r']) {
+            bail!("la variable d'environnement {name} contient un retour à la ligne");
         }
-        if resultat.len().saturating_add(valeur.len()) > 4_194_304 {
+        if outcome.len().saturating_add(value.len()) > 4_194_304 {
             bail!("configuration développée supérieure à 4 Mio");
         }
-        resultat.push_str(&valeur);
-        if resultat.len() > 4_194_304 {
+        outcome.push_str(&value);
+        if outcome.len() > 4_194_304 {
             bail!("configuration développée supérieure à 4 Mio");
         }
-        restant = &apres[fin + 1..];
+        remaining = &after[end + 1..];
     }
-    resultat.push_str(restant);
-    if resultat.len() > 4_194_304 {
+    outcome.push_str(remaining);
+    if outcome.len() > 4_194_304 {
         bail!("configuration développée supérieure à 4 Mio");
     }
-    Ok(resultat)
+    Ok(outcome)
 }
 
-/// Chemins effectifs du serveur après application des options et variables d'environnement.
+/// Effective server paths after applying options and environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Configuration {
-    /// Répertoire du magasin NOS.
-    pub donnees: PathBuf,
-    /// Cache des modèles YANG, obligatoirement extérieur au dépôt.
+    /// NOS store directory.
+    pub data: PathBuf,
+    /// YANG model cache, which must be outside the repository.
     pub cache_schemas: PathBuf,
-    /// Répertoire contenant les profils d'équipement.
-    pub profils: PathBuf,
-    /// Délais et parallélisme appliqués aux transactions J2.
-    pub transactions: ReglagesServeur,
-    /// Endpoint OTLP configuré, réservé pour l'export lorsqu'un SDK est disponible.
+    /// Directory containing the device profiles.
+    pub profiles: PathBuf,
+    /// Timeouts and parallelism applied to J2 transactions.
+    pub transactions: ServerSettings,
+    /// Configured OTLP endpoint, reserved for export when an SDK is available.
     pub otlp: Option<String>,
-    /// Adresse locale du serveur Prometheus demandé.
-    pub metriques: Option<SocketAddr>,
+    /// Local address of the requested Prometheus server.
+    pub metrics: Option<SocketAddr>,
     /// Destination Prometheus textfile.
-    pub metriques_fichier: Option<PathBuf>,
-    /// Dossier de paquets NSO chargé au démarrage.
-    pub paquets: Option<PathBuf>,
-    /// Fichier du substitut déclaratif chargé au démarrage.
-    pub substitut: Option<PathBuf>,
+    pub file_metrics: Option<PathBuf>,
+    /// NSO package directory loaded at startup.
+    pub packages: Option<PathBuf>,
+    /// Declarative stand-in file loaded at startup.
+    pub substitute: Option<PathBuf>,
 }
 
-/// Réglages J2 résolus avec la priorité option, variable d'environnement, défaut.
+/// J2 settings resolved with priority option, environment variable, default.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReglagesServeur {
-    /// Délai de préparation par équipement.
-    pub delai_preparation: Duration,
-    /// Délai de décision.
-    pub delai_decision: Duration,
-    /// Délai de confirmation.
-    pub delai_confirmation: Duration,
-    /// Nombre maximal de préparations simultanées.
-    pub parallelisme: usize,
-    /// Délai d'acquisition des verrous.
-    pub delai_verrou: Duration,
+pub struct ServerSettings {
+    /// Preparation timeout per device.
+    pub prepare_timeout: Duration,
+    /// Decision timeout.
+    pub decision_timeout: Duration,
+    /// Confirmation timeout.
+    pub confirmation_timeout: Duration,
+    /// Maximum number of simultaneous preparations.
+    pub parallelism: usize,
+    /// Lock acquisition timeout.
+    pub lock_timeout: Duration,
 }
 
-impl Default for ReglagesServeur {
+impl Default for ServerSettings {
     fn default() -> Self {
         Self {
-            delai_preparation: Duration::from_secs(30),
-            delai_decision: Duration::from_secs(120),
-            delai_confirmation: Duration::from_secs(600),
-            parallelisme: 16,
-            delai_verrou: Duration::from_secs(30),
+            prepare_timeout: Duration::from_secs(30),
+            decision_timeout: Duration::from_secs(120),
+            confirmation_timeout: Duration::from_secs(600),
+            parallelism: 16,
+            lock_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -1152,47 +1151,48 @@ impl Default for ReglagesServeur {
 impl Default for Configuration {
     fn default() -> Self {
         Self {
-            donnees: PathBuf::from("./nos-donnees"),
+            data: PathBuf::from("./nos-donnees"),
             cache_schemas: PathBuf::from("./cache/nos/schemas"),
-            profils: PathBuf::from("./profils"),
-            transactions: ReglagesServeur::default(),
+            profiles: PathBuf::from("./profils"),
+            transactions: ServerSettings::default(),
             otlp: None,
-            metriques: None,
-            metriques_fichier: None,
-            paquets: None,
-            substitut: None,
+            metrics: None,
+            file_metrics: None,
+            packages: None,
+            substitute: None,
         }
     }
 }
 
-/// Analyse les arguments globaux et résout chaque dossier selon option, variable, défaut.
+/// Parses the global arguments and resolves each directory by option, variable, default.
 ///
-/// Entrée : `args`, les arguments de la ligne de commande (sans le nom du binaire).
-/// Sortie : la [`Configuration`] résolue et la tranche des arguments restants (la commande).
-/// Erreurs : option globale mal formée ou dossier `--cache-schemas` situé à l'intérieur du dépôt git.
+/// Input: `args`, the command-line arguments (without the binary name).
+/// Output: the resolved [`Configuration`] and the slice of remaining arguments (the command).
+/// Errors: malformed global option, or `--cache-schemas` directory located inside the git repository.
 ///
 /// ```no_run
-/// use nos_server::config::charger;
+/// use nos_server::config::do_load;
 ///
 /// let args = vec!["--donnees".to_owned(), "/tmp/nos-d".to_owned(), "aide".to_owned()];
-/// let Ok((cfg, reste)) = charger(&args) else { return; };
-/// assert_eq!(reste, &["aide".to_owned()]);
+/// let Ok((cfg, remains)) = do_load(&args) else { return; };
+/// assert_eq!(remains, &["help".to_owned()]);
 /// ```
-pub fn charger(args: &[String]) -> Result<(Configuration, &[String])> {
-    let (globales, reste) = separer_globales_j2(args).context("analyse des options globales J2")?;
-    let configuration = depuis_globales(&globales, |nom| env::var_os(nom))?;
-    Ok((configuration, reste))
+pub fn do_load(args: &[String]) -> Result<(Configuration, &[String])> {
+    let (globals, remains) =
+        separate_globals_j2(args).context("analyse des options globales J2")?;
+    let configuration = from_globals(&globals, |name| env::var_os(name))?;
+    Ok((configuration, remains))
 }
 
-/// Analyse les options globales J2, y compris les réglages d'observabilité propres au serveur.
-pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
-    let mut globales_j2 = Vec::new();
-    let mut globales_base = Vec::new();
-    let mut commande = Vec::new();
-    let mut metriques_cli = None;
+/// Parses the global J2 options, including the observability settings specific to the server.
+pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
+    let mut j2_globals = Vec::new();
+    let mut base_globals = Vec::new();
+    let mut command = Vec::new();
+    let mut cli_metrics = None;
     let mut otlp_cli = None;
-    let mut paquets_cli = None;
-    let mut substitut_cli = None;
+    let mut packages_cli = None;
+    let mut substitute_cli = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1211,18 +1211,18 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
             | "--cache-schemas"
             | "--profils" => {
                 let option = args[i].as_str();
-                let valeur = args
+                let value = args
                     .get(i + 1)
                     .ok_or_else(|| anyhow::anyhow!("l'option {option} attend une valeur"))?;
-                if valeur.starts_with("--") {
+                if value.starts_with("--") {
                     anyhow::bail!("l'option {option} attend une valeur");
                 }
                 if option == "--metriques" {
-                    if metriques_cli.is_some() {
+                    if cli_metrics.is_some() {
                         anyhow::bail!("l'option --metriques est donnée deux fois");
                     }
-                    metriques_cli = Some(
-                        valeur
+                    cli_metrics = Some(
+                        value
                             .parse::<SocketAddr>()
                             .with_context(|| "--metriques attend une adresse IP:port")?,
                     );
@@ -1230,214 +1230,210 @@ pub fn charger_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                     if otlp_cli.is_some() {
                         anyhow::bail!("l'option --otlp est donnée deux fois");
                     }
-                    verifier_url_otlp(valeur)?;
-                    otlp_cli = Some(valeur.clone());
+                    verify_otlp_url(value)?;
+                    otlp_cli = Some(value.clone());
                 } else if option == "--paquets" {
-                    if paquets_cli.replace(PathBuf::from(valeur)).is_some() {
+                    if packages_cli.replace(PathBuf::from(value)).is_some() {
                         anyhow::bail!("l'option --paquets est donnée deux fois");
                     }
                 } else if option == "--substitut" {
-                    if substitut_cli.replace(PathBuf::from(valeur)).is_some() {
+                    if substitute_cli.replace(PathBuf::from(value)).is_some() {
                         anyhow::bail!("l'option --substitut est donnée deux fois");
                     }
                 } else if matches!(
                     option,
                     "--config" | "--donnees" | "--cache-schemas" | "--profils"
                 ) {
-                    globales_base.push(option.to_owned());
-                    globales_base.push(valeur.clone());
+                    base_globals.push(option.to_owned());
+                    base_globals.push(value.clone());
                 } else {
-                    globales_j2.push(option.to_owned());
-                    globales_j2.push(valeur.clone());
+                    j2_globals.push(option.to_owned());
+                    j2_globals.push(value.clone());
                 }
                 i += 2;
             }
             _ => {
-                commande.extend_from_slice(&args[i..]);
+                command.extend_from_slice(&args[i..]);
                 break;
             }
         }
     }
-    globales_j2.extend(globales_base);
-    globales_j2.extend(commande);
-    let (globales, reste) =
-        separer_globales_j2(&globales_j2).context("analyse des options globales J2")?;
-    let mut configuration = depuis_globales(&globales, |nom| env::var_os(nom))?;
-    if let Some(adresse) = metriques_cli {
-        configuration.metriques = Some(verifier_adresse_locale(adresse)?);
+    j2_globals.extend(base_globals);
+    j2_globals.extend(command);
+    let (globals, remains) =
+        separate_globals_j2(&j2_globals).context("analyse des options globales J2")?;
+    let mut configuration = from_globals(&globals, |name| env::var_os(name))?;
+    if let Some(address) = cli_metrics {
+        configuration.metrics = Some(verify_local_address(address)?);
     }
     if let Some(endpoint) = otlp_cli {
         configuration.otlp = Some(endpoint);
     }
-    configuration.paquets = paquets_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
-    configuration.substitut = substitut_cli.or_else(|| {
+    configuration.packages = packages_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
+    configuration.substitute = substitute_cli.or_else(|| {
         env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
-            (configuration.paquets.is_some())
-                .then(trouver_substitut_exemple)
+            (configuration.packages.is_some())
+                .then(find_substitute_example)
                 .flatten()
         })
     });
-    if let Some(dossier) = configuration.paquets.as_deref() {
-        let metadata = std::fs::metadata(dossier)
-            .with_context(|| format!("lecture du dossier --paquets {}", dossier.display()))?;
+    if let Some(folder) = configuration.packages.as_deref() {
+        let metadata = std::fs::metadata(folder)
+            .with_context(|| format!("lecture du dossier --paquets {}", folder.display()))?;
         if !metadata.is_dir() {
-            anyhow::bail!("--paquets doit désigner un dossier : {}", dossier.display());
+            anyhow::bail!("--paquets doit désigner un dossier : {}", folder.display());
         }
-        std::fs::read_dir(dossier)
-            .with_context(|| format!("dossier --paquets illisible : {}", dossier.display()))?;
+        std::fs::read_dir(folder)
+            .with_context(|| format!("dossier --paquets illisible : {}", folder.display()))?;
     }
-    Ok((configuration, reste.to_vec()))
+    Ok((configuration, remains.to_vec()))
 }
 
-fn depuis_globales<F>(globales: &OptionsGlobalesJ2, mut variable: F) -> Result<Configuration>
+fn from_globals<F>(globals: &GlobalOptionsJ2, mut variable: F) -> Result<Configuration>
 where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
 {
-    let donnees = choisir(
-        &globales.base.donnees,
-        variable("NOS_DONNEES"),
-        "./nos-donnees",
-    );
-    let profils = choisir(&globales.base.profils, variable("NOS_PROFILS"), "./profils");
-    let cache_schemas = if let Some(option) = &globales.base.cache_schemas {
+    let data = choose(&globals.base.data, variable("NOS_DONNEES"), "./nos-donnees");
+    let profiles = choose(&globals.base.profiles, variable("NOS_PROFILS"), "./profils");
+    let cache_schemas = if let Some(option) = &globals.base.cache_schemas {
         option.clone()
-    } else if let Some(valeur) = variable("NOS_CACHE_SCHEMAS") {
-        PathBuf::from(valeur)
+    } else if let Some(value) = variable("NOS_CACHE_SCHEMAS") {
+        PathBuf::from(value)
     } else {
-        cache_par_defaut(&mut variable)?
+        cache_default_setting(&mut variable)?
     };
-    verifier_cache_hors_depot(&cache_schemas)?;
-    let transactions = ReglagesServeur {
-        delai_preparation: choisir_duree(
-            globales.delai_preparation,
+    verify_cache_outside_repository(&cache_schemas)?;
+    let transactions = ServerSettings {
+        prepare_timeout: choose_duration(
+            globals.prepare_timeout,
             variable("NOS_DELAI_PREPARATION"),
             30,
             "NOS_DELAI_PREPARATION",
         )?,
-        delai_decision: choisir_duree(
-            globales.delai_decision,
+        decision_timeout: choose_duration(
+            globals.decision_timeout,
             variable("NOS_DELAI_DECISION"),
             120,
             "NOS_DELAI_DECISION",
         )?,
-        delai_confirmation: choisir_duree(
-            globales.delai_confirmation,
+        confirmation_timeout: choose_duration(
+            globals.confirmation_timeout,
             variable("NOS_DELAI_CONFIRMATION"),
             600,
             "NOS_DELAI_CONFIRMATION",
         )?,
-        parallelisme: choisir_usize(
-            globales.parallelisme,
+        parallelism: choose_usize(
+            globals.parallelism,
             variable("NOS_PARALLELISME"),
             16,
             "NOS_PARALLELISME",
         )?,
-        delai_verrou: choisir_duree(
-            globales.delai_verrou,
+        lock_timeout: choose_duration(
+            globals.lock_timeout,
             variable("NOS_DELAI_VERROU"),
             30,
             "NOS_DELAI_VERROU",
         )?,
     };
-    let metriques = variable("NOS_METRIQUES")
+    let metrics = variable("NOS_METRIQUES")
         .map(|v| {
             v.to_string_lossy()
                 .parse::<SocketAddr>()
                 .context("NOS_METRIQUES doit être une adresse IP:port")
         })
         .transpose()?
-        .map(verifier_adresse_locale)
+        .map(verify_local_address)
         .transpose()?;
-    let metriques_fichier = globales
-        .metriques_fichier
+    let file_metrics = globals
+        .file_metrics
         .clone()
         .or_else(|| variable("NOS_METRIQUES_FICHIER").map(PathBuf::from));
     let otlp = otlp_endpoint(variable("NOS_OTLP_ENDPOINT"))?;
     Ok(Configuration {
-        donnees,
+        data,
         cache_schemas,
-        profils,
+        profiles,
         transactions,
         otlp,
-        metriques,
-        metriques_fichier,
-        paquets: None,
-        substitut: trouver_substitut_exemple(),
+        metrics,
+        file_metrics,
+        packages: None,
+        substitute: find_substitute_example(),
     })
 }
 
-fn trouver_substitut_exemple() -> Option<PathBuf> {
+fn find_substitute_example() -> Option<PathBuf> {
     std::fs::read_dir("exemples")
         .ok()?
         .filter_map(Result::ok)
-        .map(|entree| entree.path().join("substitut.yaml"))
-        .find(|chemin| chemin.is_file())
+        .map(|entry| entry.path().join("substitut.yaml"))
+        .find(|path| path.is_file())
 }
 
-fn otlp_endpoint(valeur: Option<std::ffi::OsString>) -> Result<Option<String>> {
-    let Some(valeur) = valeur else {
+fn otlp_endpoint(value: Option<std::ffi::OsString>) -> Result<Option<String>> {
+    let Some(value) = value else {
         return Ok(None);
     };
-    let texte = valeur.to_string_lossy().into_owned();
-    verifier_url_otlp(&texte)?;
-    Ok(Some(texte))
+    let text = value.to_string_lossy().into_owned();
+    verify_otlp_url(&text)?;
+    Ok(Some(text))
 }
 
-fn verifier_url_otlp(valeur: &str) -> Result<()> {
-    if valeur.starts_with("http://") || valeur.starts_with("https://") {
+fn verify_otlp_url(value: &str) -> Result<()> {
+    if value.starts_with("http://") || value.starts_with("https://") {
         Ok(())
     } else {
-        bail!("endpoint OTLP invalide « {valeur} » : http:// ou https:// attendu")
+        bail!("endpoint OTLP invalide « {value} » : http:// ou https:// attendu")
     }
 }
 
-fn choisir_duree(
+fn choose_duration(
     option: Option<Duration>,
     env: Option<std::ffi::OsString>,
-    defaut: u64,
-    nom: &str,
+    default_value: u64,
+    name: &str,
 ) -> Result<Duration> {
     if let Some(option) = option {
         return Ok(option);
     }
-    let Some(valeur) = env else {
-        return Ok(Duration::from_secs(defaut));
+    let Some(value) = env else {
+        return Ok(Duration::from_secs(default_value));
     };
-    let texte = valeur.to_string_lossy();
-    let secondes = texte
+    let text = value.to_string_lossy();
+    let seconds = text
         .parse::<u64>()
-        .with_context(|| format!("{nom} doit être un entier de secondes"))?;
-    if secondes == 0 {
-        bail!("{nom} doit être supérieur à zéro");
+        .with_context(|| format!("{name} doit être un entier de secondes"))?;
+    if seconds == 0 {
+        bail!("{name} doit être supérieur à zéro");
     }
-    Ok(Duration::from_secs(secondes))
+    Ok(Duration::from_secs(seconds))
 }
 
-fn choisir_usize(
+fn choose_usize(
     option: Option<usize>,
     env: Option<std::ffi::OsString>,
-    defaut: usize,
-    nom: &str,
+    default_value: usize,
+    name: &str,
 ) -> Result<usize> {
     if let Some(option) = option {
         return Ok(option);
     }
-    let Some(valeur) = env else {
-        return Ok(defaut);
+    let Some(value) = env else {
+        return Ok(default_value);
     };
-    let texte = valeur.to_string_lossy();
-    let n = texte
+    let text = value.to_string_lossy();
+    let n = text
         .parse::<usize>()
-        .with_context(|| format!("{nom} doit être un entier de 1 à 1024"))?;
+        .with_context(|| format!("{name} doit être un entier de 1 à 1024"))?;
     if !(1..=1024).contains(&n) {
-        bail!("{nom} doit être un entier de 1 à 1024");
+        bail!("{name} doit être un entier de 1 à 1024");
     }
     Ok(n)
 }
 
-fn verifier_adresse_locale(adresse: SocketAddr) -> Result<SocketAddr> {
-    if adresse.ip().is_loopback() {
-        Ok(adresse)
+fn verify_local_address(address: SocketAddr) -> Result<SocketAddr> {
+    if address.ip().is_loopback() {
+        Ok(address)
     } else {
         bail!(
             "adresse de métriques refusée : seule une adresse locale (127.0.0.1 ou ::1) est autorisée en J2"
@@ -1445,18 +1441,18 @@ fn verifier_adresse_locale(adresse: SocketAddr) -> Result<SocketAddr> {
     }
 }
 
-fn choisir(
+fn choose(
     option: &Option<PathBuf>,
     variable: Option<std::ffi::OsString>,
-    defaut: impl AsRef<Path>,
+    default_value: impl AsRef<Path>,
 ) -> PathBuf {
     option
         .clone()
         .or_else(|| variable.map(PathBuf::from))
-        .unwrap_or_else(|| defaut.as_ref().to_path_buf())
+        .unwrap_or_else(|| default_value.as_ref().to_path_buf())
 }
 
-fn cache_par_defaut<F>(variable: &mut F) -> Result<PathBuf>
+fn cache_default_setting<F>(variable: &mut F) -> Result<PathBuf>
 where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
 {
@@ -1469,18 +1465,18 @@ where
     bail!("impossible de choisir le cache des schémas : XDG_CACHE_HOME et HOME ne sont pas définis")
 }
 
-/// Refuse un cache de schémas situé dans le dépôt courant.
-pub fn verifier_cache_hors_depot(chemin: &Path) -> Result<()> {
-    let absolu = if chemin.is_absolute() {
-        chemin.to_path_buf()
+/// Refuses a schema cache located in the current repository.
+pub fn verify_cache_outside_repository(path: &Path) -> Result<()> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        env::current_dir()?.join(chemin)
+        env::current_dir()?.join(path)
     };
-    for dossier in absolu.ancestors() {
-        if dossier.join(".git").exists() && dossier.join("crates").is_dir() {
+    for folder in absolute.ancestors() {
+        if folder.join(".git").exists() && folder.join("crates").is_dir() {
             bail!(
                 "cache de schémas refusé dans le dépôt git {} : choisir un dossier extérieur",
-                dossier.display()
+                folder.display()
             );
         }
     }
@@ -1492,35 +1488,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn document_j7_accepte_et_conserve_les_sections_operationnelles() {
+    fn document_j7_accepted_and_preserves_operational_sections() {
         let document: DocumentJ4 = yaml_serde::from_str(
-            "version: 1\nnacm: {enable_nacm: true}\naudit: {page_max: 1000}\nalarmes: {historique_max: 50}\necarts_direct: {source_preferee: yang-push}\ngit: {branche: main}\nregles: {actives: true}\nvagues: {strategie: canari}\n",
+            "version: 1\nnacm: {enable_nacm: true}\naudit: {page_max: 1000}\nalarms: {historique_max: 50}\ndirect_drifts: {source_preferee: yang-push}\ngit: {branche: main}\nrules: {actives: true}\nwaves: {strategie: canari}\n",
         )
         .expect("sections J7 valides");
         assert!(document.nacm.is_some());
         assert!(document.audit.is_some());
-        assert!(document.alarmes.is_some());
-        assert!(document.ecarts_direct.is_some());
+        assert!(document.alarms.is_some());
+        assert!(document.direct_drifts.is_some());
         assert!(document.git.is_some());
-        assert!(document.regles.is_some());
-        assert!(document.vagues.is_some());
+        assert!(document.rules.is_some());
+        assert!(document.waves.is_some());
     }
 
     // exigence: NSO-PYAPI-DELAI-01
     #[test]
     fn compat_deserialise_les_defauts_documentes_et_refuse_les_clés_inconnues() {
         let document: CompatYaml = yaml_serde::from_str(
-            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\n",
+            "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\n",
         ).expect("compat minimal valide");
-        assert_eq!(document.python.delais_s.requete, 120);
-        assert_eq!(document.python.limite_memoire_mio, 1024);
-        assert_eq!(document.python.relance.echecs_avant_en_echec, 5);
-        let invalide = yaml_serde::from_str::<CompatYaml>(
-            "chemins_paquets: [/tmp/paquets]\nrepertoire_etat: /tmp/etat\nversion_ncs_emulee: '6.1.21'\necoute_tcp: 4000\n",
+        assert_eq!(document.python.timeouts_s.request, 120);
+        assert_eq!(document.python.memory_limit_mib, 1024);
+        assert_eq!(document.python.relaunch.failures_before_failed, 5);
+        let invalid = yaml_serde::from_str::<CompatYaml>(
+            "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\necoute_tcp: 4000\n",
         );
-        assert!(invalide.is_err());
+        assert!(invalid.is_err());
     }
-    use nos_north::commandes::OptionsGlobales;
+    use nos_north::commands::GlobalOptions;
     use std::collections::HashMap;
 
     fn env_map<'a>(
@@ -1532,22 +1528,22 @@ mod tests {
 
     // exigence: BRIEF-TEST-1
     #[test]
-    fn option_variable_defaut_pour_les_trois_dossiers() {
-        let options = OptionsGlobalesJ2 {
-            base: OptionsGlobales {
-                donnees: Some("option-data".into()),
+    fn option_variable_default_for_three_folders() {
+        let options = GlobalOptionsJ2 {
+            base: GlobalOptions {
+                data: Some("option-data".into()),
                 cache_schemas: Some("/tmp/option-cache".into()),
-                profils: Some("option-profils".into()),
-                ..OptionsGlobales::default()
+                profiles: Some("option-profils".into()),
+                ..GlobalOptions::default()
             },
-            delai_preparation: Some(Duration::from_secs(3)),
-            delai_decision: Some(Duration::from_secs(13)),
-            delai_confirmation: Some(Duration::from_secs(60)),
-            parallelisme: Some(2),
-            delai_verrou: Some(Duration::from_secs(4)),
-            ..OptionsGlobalesJ2::default()
+            prepare_timeout: Some(Duration::from_secs(3)),
+            decision_timeout: Some(Duration::from_secs(13)),
+            confirmation_timeout: Some(Duration::from_secs(60)),
+            parallelism: Some(2),
+            lock_timeout: Some(Duration::from_secs(4)),
+            ..GlobalOptionsJ2::default()
         };
-        let config = depuis_globales(
+        let config = from_globals(
             &options,
             env_map(&[
                 ("NOS_DONNEES", "env-data"),
@@ -1562,22 +1558,22 @@ mod tests {
             ]),
         )
         .expect("configuration valide");
-        assert_eq!(config.donnees, PathBuf::from("option-data"));
+        assert_eq!(config.data, PathBuf::from("option-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/option-cache"));
-        assert_eq!(config.profils, PathBuf::from("option-profils"));
+        assert_eq!(config.profiles, PathBuf::from("option-profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(3));
         assert_eq!(
-            config.transactions.delai_preparation,
-            Duration::from_secs(3)
+            config.transactions.decision_timeout,
+            Duration::from_secs(13)
         );
-        assert_eq!(config.transactions.delai_decision, Duration::from_secs(13));
         assert_eq!(
-            config.transactions.delai_confirmation,
+            config.transactions.confirmation_timeout,
             Duration::from_secs(60)
         );
-        assert_eq!(config.transactions.parallelisme, 2);
-        assert_eq!(config.transactions.delai_verrou, Duration::from_secs(4));
-        let options = OptionsGlobalesJ2::default();
-        let config = depuis_globales(
+        assert_eq!(config.transactions.parallelism, 2);
+        assert_eq!(config.transactions.lock_timeout, Duration::from_secs(4));
+        let options = GlobalOptionsJ2::default();
+        let config = from_globals(
             &options,
             env_map(&[
                 ("NOS_DONNEES", "env-data"),
@@ -1592,38 +1588,38 @@ mod tests {
             ]),
         )
         .expect("variables valides");
-        assert_eq!(config.donnees, PathBuf::from("env-data"));
+        assert_eq!(config.data, PathBuf::from("env-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/cache"));
-        assert_eq!(config.profils, PathBuf::from("env-profils"));
+        assert_eq!(config.profiles, PathBuf::from("env-profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(7));
         assert_eq!(
-            config.transactions.delai_preparation,
-            Duration::from_secs(7)
+            config.transactions.decision_timeout,
+            Duration::from_secs(70)
         );
-        assert_eq!(config.transactions.delai_decision, Duration::from_secs(70));
         assert_eq!(
-            config.transactions.delai_confirmation,
+            config.transactions.confirmation_timeout,
             Duration::from_secs(90)
         );
-        assert_eq!(config.transactions.parallelisme, 3);
-        assert_eq!(config.transactions.delai_verrou, Duration::from_secs(8));
-        let config = depuis_globales(
-            &OptionsGlobalesJ2::default(),
+        assert_eq!(config.transactions.parallelism, 3);
+        assert_eq!(config.transactions.lock_timeout, Duration::from_secs(8));
+        let config = from_globals(
+            &GlobalOptionsJ2::default(),
             env_map(&[("HOME", "/tmp/home")]),
         )
         .expect("défauts valides");
-        assert_eq!(config.donnees, PathBuf::from("./nos-donnees"));
-        assert_eq!(config.profils, PathBuf::from("./profils"));
+        assert_eq!(config.data, PathBuf::from("./nos-donnees"));
+        assert_eq!(config.profiles, PathBuf::from("./profils"));
+        assert_eq!(config.transactions.prepare_timeout, Duration::from_secs(30));
         assert_eq!(
-            config.transactions.delai_preparation,
-            Duration::from_secs(30)
+            config.transactions.decision_timeout,
+            Duration::from_secs(120)
         );
-        assert_eq!(config.transactions.delai_decision, Duration::from_secs(120));
         assert_eq!(
-            config.transactions.delai_confirmation,
+            config.transactions.confirmation_timeout,
             Duration::from_secs(600)
         );
-        assert_eq!(config.transactions.parallelisme, 16);
-        assert_eq!(config.transactions.delai_verrou, Duration::from_secs(30));
+        assert_eq!(config.transactions.parallelism, 16);
+        assert_eq!(config.transactions.lock_timeout, Duration::from_secs(30));
         assert_eq!(
             config.cache_schemas,
             PathBuf::from("/tmp/home/.cache/nos/schemas")
@@ -1632,40 +1628,38 @@ mod tests {
 
     // exigence: BRIEF-TEST-1
     #[test]
-    fn cache_dans_depot_refuse() {
+    fn cache_in_repository_refused() {
         let base = env::current_dir().expect("répertoire courant");
-        let erreur = verifier_cache_hors_depot(&base.join("crates/nos-yang"))
+        let error = verify_cache_outside_repository(&base.join("crates/nos-yang"))
             .expect_err("cache sous dépôt refusé");
-        assert!(erreur.to_string().contains("dépôt git"));
+        assert!(error.to_string().contains("dépôt git"));
     }
 
     // exigence: BRIEF-SEC-1
     #[test]
-    fn adresse_metriques_limitee_a_loopback() {
-        assert!(verifier_adresse_locale("127.0.0.1:0".parse().expect("adresse valide")).is_ok());
-        assert!(verifier_adresse_locale("[::1]:9464".parse().expect("adresse valide")).is_ok());
-        assert!(verifier_adresse_locale("0.0.0.0:9464".parse().expect("adresse valide")).is_err());
-        assert!(
-            verifier_adresse_locale("192.0.2.1:9464".parse().expect("adresse valide")).is_err()
-        );
+    fn metrics_address_limited_to_loopback() {
+        assert!(verify_local_address("127.0.0.1:0".parse().expect("adresse valide")).is_ok());
+        assert!(verify_local_address("[::1]:9464".parse().expect("adresse valide")).is_ok());
+        assert!(verify_local_address("0.0.0.0:9464".parse().expect("adresse valide")).is_err());
+        assert!(verify_local_address("192.0.2.1:9464".parse().expect("adresse valide")).is_err());
     }
 
     // exigence: BRIEF-TECH-15
     #[test]
-    fn endpoint_otlp_invalide_cite_la_valeur() {
-        let erreur = verifier_url_otlp("pas-une-url").expect_err("URL invalide refusée");
-        assert!(erreur.to_string().contains("pas-une-url"));
+    fn endpoint_otlp_invalid_quotes_value() {
+        let error = verify_otlp_url("pas-une-url").expect_err("URL invalide refusée");
+        assert!(error.to_string().contains("pas-une-url"));
     }
 
     #[test]
-    fn options_paquets_substitut_et_erreurs_de_reglages_sont_couvertes() {
-        let dossier_test =
+    fn options_packages_substitute_and_settings_errors_covered() {
+        let folder_test =
             std::env::temp_dir().join(format!("nos-config-paquets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dossier_test);
-        std::fs::create_dir_all(dossier_test.join("pkgs")).expect("dossier paquets créé");
+        let _ = std::fs::remove_dir_all(&folder_test);
+        std::fs::create_dir_all(folder_test.join("pkgs")).expect("dossier paquets créé");
         let args = [
             "--paquets",
-            dossier_test.join("pkgs").to_str().expect("chemin UTF-8"),
+            folder_test.join("pkgs").to_str().expect("chemin UTF-8"),
             "--substitut",
             "s.yaml",
             "--donnees",
@@ -1674,11 +1668,11 @@ mod tests {
             "lister",
         ]
         .map(str::to_owned);
-        let (config, commande) = charger_j2(&args).expect("options J3 analysées");
-        assert_eq!(config.paquets, Some(dossier_test.join("pkgs")));
-        assert_eq!(config.substitut, Some(PathBuf::from("s.yaml")));
-        assert_eq!(config.donnees, PathBuf::from("db"));
-        assert_eq!(commande, vec!["service", "lister"]);
+        let (config, command) = load_j2(&args).expect("options J3 analysées");
+        assert_eq!(config.packages, Some(folder_test.join("pkgs")));
+        assert_eq!(config.substitute, Some(PathBuf::from("s.yaml")));
+        assert_eq!(config.data, PathBuf::from("db"));
+        assert_eq!(command, vec!["service", "lister"]);
         for args in [
             vec!["--paquets".to_owned()],
             vec![
@@ -1702,34 +1696,34 @@ mod tests {
             ],
             vec!["--metriques".to_owned(), "0.0.0.0:9464".to_owned()],
         ] {
-            assert!(charger_j2(&args).is_err());
+            assert!(load_j2(&args).is_err());
         }
         assert!(
-            charger_j2(&[
+            load_j2(&[
                 String::from("--paquets"),
-                dossier_test.join("absent").to_string_lossy().into_owned(),
+                folder_test.join("absent").to_string_lossy().into_owned(),
             ])
             .is_err()
         );
-        let fichier = dossier_test.join("pas-un-dossier");
-        std::fs::write(&fichier, "contenu").expect("fichier temporaire créé");
+        let file = folder_test.join("pas-un-dossier");
+        std::fs::write(&file, "contenu").expect("fichier temporaire créé");
         assert!(
-            charger_j2(&[
+            load_j2(&[
                 String::from("--paquets"),
-                fichier.to_string_lossy().into_owned()
+                file.to_string_lossy().into_owned()
             ])
             .is_err()
         );
-        let (avec_j2, _) = charger_j2(&[
+        let (avec_j2, _) = load_j2(&[
             String::from("--parallelisme"),
             String::from("3"),
             String::from("service"),
             String::from("lister"),
         ])
         .expect("option J2 transmise au parseur global");
-        assert_eq!(avec_j2.transactions.parallelisme, 3);
+        assert_eq!(avec_j2.transactions.parallelism, 3);
         assert!(
-            charger_j2(&[
+            load_j2(&[
                 String::from("--otlp"),
                 String::from("https://collector.example"),
                 String::from("--otlp"),
@@ -1737,9 +1731,9 @@ mod tests {
             ])
             .is_err()
         );
-        let _ = std::fs::remove_dir_all(dossier_test);
-        let globales = OptionsGlobalesJ2::default();
-        for (nom, valeur) in [
+        let _ = std::fs::remove_dir_all(folder_test);
+        let globals = GlobalOptionsJ2::default();
+        for (name, value) in [
             ("NOS_DELAI_PREPARATION", "0"),
             ("NOS_DELAI_DECISION", "x"),
             ("NOS_DELAI_CONFIRMATION", "-1"),
@@ -1747,13 +1741,13 @@ mod tests {
             ("NOS_PARALLELISME", "1025"),
         ] {
             assert!(
-                depuis_globales(&globales, env_map(&[(nom, valeur), ("HOME", "/tmp/home")]))
-                    .is_err()
+                from_globals(&globals, env_map(&[(name, value), ("HOME", "/tmp/home")])).is_err()
             );
         }
-        assert!(cache_par_defaut(&mut env_map(&[])).is_err());
+        assert!(cache_default_setting(&mut env_map(&[])).is_err());
         assert_eq!(
-            cache_par_defaut(&mut env_map(&[("XDG_CACHE_HOME", "/cache")])).expect("XDG accepté"),
+            cache_default_setting(&mut env_map(&[("XDG_CACHE_HOME", "/cache")]))
+                .expect("XDG accepté"),
             PathBuf::from("/cache/nos/schemas")
         );
         assert!(otlp_endpoint(Some("file:///secret".into())).is_err());
@@ -1764,8 +1758,8 @@ mod tests {
             Some("https://collector.example")
         );
         assert!(
-            depuis_globales(
-                &globales,
+            from_globals(
+                &globals,
                 env_map(&[("NOS_METRIQUES", "host:9464"), ("HOME", "/tmp/home")])
             )
             .is_err()
@@ -1773,34 +1767,33 @@ mod tests {
     }
 
     #[test]
-    fn charger_retourne_les_arguments_de_commande_apres_les_options_globales() {
-        let racine =
-            std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&racine);
-        std::fs::create_dir_all(&racine).expect("dossier temporaire créé");
+    fn load_returns_command_arguments_after_global_options() {
+        let root = std::env::temp_dir().join(format!("nos-config-charger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("dossier temporaire créé");
         let args = [
             "--donnees".to_owned(),
-            racine.join("donnees").to_string_lossy().into_owned(),
+            root.join("donnees").to_string_lossy().into_owned(),
             "--cache-schemas".to_owned(),
-            racine.join("cache").to_string_lossy().into_owned(),
+            root.join("cache").to_string_lossy().into_owned(),
             "--profils".to_owned(),
             "profils".to_owned(),
             "service".to_owned(),
             "lister".to_owned(),
         ];
-        let (configuration, reste) = charger(&args).expect("options globales valides");
-        assert_eq!(configuration.donnees, racine.join("donnees"));
-        assert_eq!(reste, &["service".to_owned(), "lister".to_owned()]);
-        assert!(charger(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
-        let _ = std::fs::remove_dir_all(racine);
+        let (configuration, remains) = do_load(&args).expect("options globales valides");
+        assert_eq!(configuration.data, root.join("donnees"));
+        assert_eq!(remains, &["service".to_owned(), "lister".to_owned()]);
+        assert!(do_load(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn yaml_j4_applique_les_ports_par_defaut_et_developpe_les_variables() {
-        let chemin = env::temp_dir().join(format!("nos-j4-config-{}.yaml", std::process::id()));
-        let yaml = "version: 1\nportes:\n  restconf:\n    adresse: 127.0.0.1\n    certificat: ${HOME}/serveur.pem\n    cle: ${HOME}/serveur.cle\n  netconf:\n    adresse: 127.0.0.1\n    cle_hote: ${HOME}/hote.cle\n  cli:\n    adresse: 127.0.0.1\n    cle_hote: ${HOME}/hote.cle\n";
-        std::fs::write(&chemin, yaml).expect("configuration temporaire écrite");
-        let configuration = charger_j4(&chemin).expect("configuration J4 valide");
+    fn yaml_j4_applies_default_ports_and_expands_variables() {
+        let path = env::temp_dir().join(format!("nos-j4-config-{}.yaml", std::process::id()));
+        let yaml = "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: ${HOME}/serveur.pem\n    key: ${HOME}/serveur.cle\n  netconf:\n    address: 127.0.0.1\n    host_key: ${HOME}/hote.cle\n  cli:\n    address: 127.0.0.1\n    host_key: ${HOME}/hote.cle\n";
+        std::fs::write(&path, yaml).expect("configuration temporaire écrite");
+        let configuration = load_j4(&path).expect("configuration J4 valide");
         assert_eq!(configuration.restconf.as_ref().map(|p| p.port), Some(8888));
         assert_eq!(configuration.netconf.as_ref().map(|p| p.port), Some(830));
         assert_eq!(configuration.cli.as_ref().map(|p| p.port), Some(2024));
@@ -1808,120 +1801,119 @@ mod tests {
             configuration
                 .restconf
                 .as_ref()
-                .map(|p| p.delai_session_jsonrpc_s),
+                .map(|p| p.jsonrpc_session_timeout_s),
             Some(1800)
         );
         assert_eq!(
-            configuration.restconf.unwrap().certificat,
+            configuration.restconf.unwrap().certificate,
             PathBuf::from(env::var("HOME").expect("HOME présent")).join("serveur.pem")
         );
-        let _ = std::fs::remove_file(chemin);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn yaml_j4_refuse_portes_non_chiffrees_cles_inconnues_et_metriques_exposees() {
-        let chemin = env::temp_dir().join(format!("nos-j4-invalide-{}.yaml", std::process::id()));
+    fn yaml_j4_refuses_unencrypted_listeners_unknown_keys_and_exposed_metrics() {
+        let path = env::temp_dir().join(format!("nos-j4-invalide-{}.yaml", std::process::id()));
         for yaml in [
-            "version: 1\nportes:\n  restconf: {adresse: 127.0.0.1, port: 8888}\n",
-            "version: 1\nportes:\n  netconf: {adresse: 127.0.0.1, port: 830, cle_hote: /tmp/host}\n    http: true\n",
-            "version: 1\nmetriques: {adresse: 0.0.0.0:9464, tls: false}\n",
+            "version: 1\nlisteners:\n  restconf: {address: 127.0.0.1, port: 8888}\n",
+            "version: 1\nlisteners:\n  netconf: {address: 127.0.0.1, port: 830, host_key: /tmp/host}\n    http: true\n",
+            "version: 1\nmetrics: {address: 0.0.0.0:9464, tls: false}\n",
         ] {
-            std::fs::write(&chemin, yaml).expect("configuration temporaire écrite");
-            assert!(charger_j4(&chemin).is_err());
+            std::fs::write(&path, yaml).expect("configuration temporaire écrite");
+            assert!(load_j4(&path).is_err());
         }
-        let _ = std::fs::remove_file(chemin);
-        assert!(developper_variables("${NOS_WP423_VARIABLE_ABSENTE}").is_err());
+        let _ = std::fs::remove_file(path);
+        assert!(expand_variables("${NOS_WP423_VARIABLE_ABSENTE}").is_err());
     }
 
     // exigence: BRIEF-PROD-4
     #[test]
-    fn registre_j5_charge_les_niveaux_et_refuse_les_versions_inconnues() {
-        let dossier = env::temp_dir().join(format!("nos-registre-j5-{}", std::process::id()));
-        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
-        let chemin = dossier.join("registre.yaml");
+    fn registry_j5_loads_levels_and_refuses_unknown_versions() {
+        let folder = env::temp_dir().join(format!("nos-registre-j5-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("dossier de registre créé");
+        let path = folder.join("registre.yaml");
         std::fs::write(
-            &chemin,
-            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '1'\n  profil-local:\n    niveau: communautaire\n",
+            &path,
+            "version_format: 1\nprofiles:\n  arista-eos:\n    level: simulateur\n    version_kit: '1'\n  profil-local:\n    level: communautaire\n",
         )
         .expect("registre de conformité écrit");
-        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre valide lu");
+        let levels = load_profile_registry_levels(&path).expect("registre valide lu");
         assert_eq!(
-            niveaux.get("arista-eos").map(String::as_str),
+            levels.get("arista-eos").map(String::as_str),
             Some("simulateur")
         );
         assert_eq!(
-            niveaux.get("profil-local").map(String::as_str),
+            levels.get("profil-local").map(String::as_str),
             Some("communautaire")
         );
 
-        std::fs::write(&chemin, "version_format: 2\nprofils: {}\n")
+        std::fs::write(&path, "version_format: 2\nprofiles: {}\n")
             .expect("registre invalide écrit");
-        assert!(charger_niveaux_registre_profils(&chemin).is_err());
-        let _ = std::fs::remove_dir_all(dossier);
+        assert!(load_profile_registry_levels(&path).is_err());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
-    fn registre_j5_accepte_sa_taille_maximale_bornee() {
-        let dossier = env::temp_dir().join(format!("nos-registre-max-{}", std::process::id()));
-        std::fs::create_dir_all(&dossier).expect("dossier de registre créé");
-        let chemin = dossier.join("registre.yaml");
+    fn registry_j5_accepts_its_bounded_max_size() {
+        let folder = env::temp_dir().join(format!("nos-registre-max-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("dossier de registre créé");
+        let path = folder.join("registre.yaml");
         let mut yaml = String::from(
-            "version_format: 1\nprofils:\n  arista-eos:\n    niveau: simulateur\n    version_kit: '0.0.0'\n",
+            "version_format: 1\nprofiles:\n  arista-eos:\n    level: simulateur\n    version_kit: '0.0.0'\n",
         );
         yaml.push('#');
         yaml.extend(std::iter::repeat_n('x', 1_048_576 - yaml.len()));
-        std::fs::write(&chemin, &yaml).expect("registre maximal écrit");
+        std::fs::write(&path, &yaml).expect("registre maximal écrit");
 
-        let debut = std::time::Instant::now();
-        let niveaux = charger_niveaux_registre_profils(&chemin).expect("registre maximal chargé");
-        eprintln!("registre de 1048576 octets chargé en {:?}", debut.elapsed());
+        let start = std::time::Instant::now();
+        let levels = load_profile_registry_levels(&path).expect("registre maximal chargé");
+        eprintln!("registre de 1048576 octets chargé en {:?}", start.elapsed());
         assert_eq!(
-            niveaux.get("arista-eos").map(String::as_str),
+            levels.get("arista-eos").map(String::as_str),
             Some("simulateur")
         );
         assert_eq!(
-            std::fs::metadata(&chemin).expect("métadonnées lues").len(),
+            std::fs::metadata(&path).expect("métadonnées lues").len(),
             1_048_576
         );
-        let _ = std::fs::remove_dir_all(dossier);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
-    fn config_j8_valeurs_par_defaut() {
-        let chemin = env::temp_dir().join(format!("nos-j8-defauts-{}.yaml", std::process::id()));
-        std::fs::write(&chemin, "version: 1\n").expect("configuration écrite");
-        let configuration = charger_j4(&chemin).expect("configuration J8 par défaut");
-        assert_eq!(configuration.j8.flotte.memoire_max_mio, 512);
-        assert_eq!(configuration.j8.file_commits.parallelisme, 16);
-        assert!(configuration.j8.grappe.is_none());
-        let _ = std::fs::remove_file(chemin);
+    fn config_j8_default_values() {
+        let path = env::temp_dir().join(format!("nos-j8-defauts-{}.yaml", std::process::id()));
+        std::fs::write(&path, "version: 1\n").expect("configuration écrite");
+        let configuration = load_j4(&path).expect("configuration J8 par défaut");
+        assert_eq!(configuration.j8.fleet.max_memory_mib, 512);
+        assert_eq!(configuration.j8.commit_queue.parallelism, 16);
+        assert!(configuration.j8.cluster.is_none());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn config_j8_refuse_tls_desactive() {
-        let chemin = env::temp_dir().join(format!("nos-j8-tls-{}.yaml", std::process::id()));
-        std::fs::write(&chemin, "version: 1\ngrappe: {tls: false}\n")
+    fn config_j8_refuses_tls_deactivated() {
+        let path = env::temp_dir().join(format!("nos-j8-tls-{}.yaml", std::process::id()));
+        std::fs::write(&path, "version: 1\ncluster: {tls: false}\n").expect("configuration écrite");
+        assert!(load_j4(&path).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn config_j8_refuses_unknown_key() {
+        let path = env::temp_dir().join(format!("nos-j8-cle-{}.yaml", std::process::id()));
+        std::fs::write(&path, "version: 1\ncluster: {mot_de_passe: secret}\n")
             .expect("configuration écrite");
-        assert!(charger_j4(&chemin).is_err());
-        let _ = std::fs::remove_file(chemin);
+        assert!(load_j4(&path).is_err());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn config_j8_refuse_cle_inconnue() {
-        let chemin = env::temp_dir().join(format!("nos-j8-cle-{}.yaml", std::process::id()));
-        std::fs::write(&chemin, "version: 1\ngrappe: {mot_de_passe: secret}\n")
+    fn config_j8_secrets_never_in_file() {
+        let path = env::temp_dir().join(format!("nos-j8-secret-{}.yaml", std::process::id()));
+        std::fs::write(&path, "version: 1\nserver: {mot_de_passe: secret}\n")
             .expect("configuration écrite");
-        assert!(charger_j4(&chemin).is_err());
-        let _ = std::fs::remove_file(chemin);
-    }
-
-    #[test]
-    fn config_j8_secrets_jamais_dans_le_fichier() {
-        let chemin = env::temp_dir().join(format!("nos-j8-secret-{}.yaml", std::process::id()));
-        std::fs::write(&chemin, "version: 1\nserveur: {mot_de_passe: secret}\n")
-            .expect("configuration écrite");
-        assert!(charger_j4(&chemin).is_err());
-        let _ = std::fs::remove_file(chemin);
+        assert!(load_j4(&path).is_err());
+        let _ = std::fs::remove_file(path);
     }
 }

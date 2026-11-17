@@ -1,38 +1,38 @@
-//! Tests d'acceptation verrouillés (WP829T) : gérer les équipements depuis la CLI interactive pendant
-//! que le serveur tourne (ajouter, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
+//! Locked acceptance tests (WP829T): manage the devices from the
+//! interactive CLI while the server runs (add, `ssh fetch-host-keys`, `sync-from`, `check-sync`, `compare-config`).
 //!
-//! Écrits contre la façade `Coeur` (méthode `gerer_equipement`, types `DemandeEquipement`,
-//! `FicheEquipementNord`, `ResultatEquipement` de `nos_north::tls`) et contre `SessionCli`. Le cœur est une
-//! **doublure** écrite dans ce fichier : elle note chaque appel (identité, porte, demande), garde la liste
-//! des équipements connus, refuse les droits à la demande et simule un suiveur de grappe.
+//! Written against the facade `Core` (method `manage_device`, types `DeviceRequest`,
+//! `NorthDeviceRecord`, `DeviceResult` of `nos_north::tls`) and against `SessionCli`. The core is a
+//! **test double** written in this file: it records each call (identity, listener, request), keeps the list
+//! of known devices, refuses permissions on request and simulates a cluster follower.
 //!
-//! Chaque test contient au moins une attente qui échoue tant que WP829 n'est pas fait (un appel au cœur
-//! après `commit`, ou une action qui doit atteindre le cœur) : `rouge.sh` exige que tous les tests soient
-//! rouges.
+//! Each test contains at least one expectation that fails as long as WP829 is not done (a call to the core
+//! after `commit`, or an action that must reach the core): `rouge.sh` requires that all tests be
+//! red.
 //!
-//! Aucun secret n'est employé : les identifiants sont des **noms** de variables d'environnement.
+//! No secret is used: the credentials are **names** of environment variables.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nos_data::arbre::ArbreDonnees;
-use nos_data::chemin::CheminDonnees;
-use nos_data::codec_json::ArbreOperation;
+use nos_data::codec_json::OperationTree;
+use nos_data::path::DataPath;
+use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
-use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-use nos_north::netconf_serveur::session::ParametresTerminal;
+use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+use nos_north::netconf_server::session::TerminalParameters;
 use nos_north::tls::{
-    ActionAcces, Authentificateur, CibleNord, Coeur, ContextePortes, Datastore, DemandeEquipement,
-    EtatConfirmationNord, FuturCoeur, Identite, InfoSession, LimitesPortes, Methode,
-    ModificationNord, OptionsCommitNord, PlanNord, Porte, ResultatCommitNord, ResultatEquipement,
-    VerrouNord, VersionLue,
+    AccessAction, Authenticator, Core, Datastore, DeviceRequest, DeviceResult, FutureCore,
+    Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method, NorthCommitOptions,
+    NorthConfirmationState, NorthPlan, NorthboundCommitResult, NorthboundLock,
+    NorthboundModification, NorthboundTarget, ReadVersion,
 };
-use nos_store::historique::ResumeCommit;
-use nos_store::moteur::{Horodatage, IdEquipement};
-use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+use nos_store::engine::{DeviceId, Timestamp};
+use nos_store::history_log::CommitSummary;
+use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
-// ---------------------------------------------------------------------------------- modèle YANG
+// ---------------------------------------------------------------------------------- YANG model
 
 const YANG: &str = r#"
 module ex-eq {
@@ -47,14 +47,14 @@ module ex-eq {
 }
 "#;
 
-fn schema() -> Arc<ContexteYang> {
-    static SCHEMA: OnceLock<Arc<ContexteYang>> = OnceLock::new();
+fn schema() -> Arc<YangContext> {
+    static SCHEMA: OnceLock<Arc<YangContext>> = OnceLock::new();
     SCHEMA
         .get_or_init(|| {
-            let contexte = ConstructeurContexte::nouveau()
-                .ajouter_module_texte(YANG, FormatSource::Yang)
-                .and_then(ConstructeurContexte::compiler);
-            match contexte {
+            let context = ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
+                .and_then(ContextBuilder::compile);
+            match context {
                 Ok(c) => Arc::new(c),
                 Err(e) => panic!("modèle d'exemple invalide : {e}"),
             }
@@ -62,111 +62,107 @@ fn schema() -> Arc<ContexteYang> {
         .clone()
 }
 
-fn config_equipement() -> ArbreDonnees {
-    let mut arbre = ArbreDonnees::nouveau(schema());
-    let chemin = match CheminDonnees::analyser("/ex-eq:ex/top/name") {
+fn config_device() -> DataTree {
+    let mut tree = DataTree::new(schema());
+    let path = match DataPath::parse("/ex-eq:ex/top/name") {
         Ok(c) => c,
         Err(e) => panic!("chemin de test invalide : {e}"),
     };
-    if let Err(e) = arbre.definir_texte(&chemin, "ROUTEUR-SIM") {
+    if let Err(e) = tree.define_text(&path, "ROUTEUR-SIM") {
         panic!("préparation impossible : {e}");
     }
-    arbre
+    tree
 }
 
-fn id(nom: &str) -> IdEquipement {
-    match IdEquipement::nouveau(nom) {
+fn id(name: &str) -> DeviceId {
+    match DeviceId::new(name) {
         Ok(i) => i,
-        Err(e) => panic!("identifiant de test invalide {nom} : {e}"),
+        Err(e) => panic!("identifiant de test invalide {name} : {e}"),
     }
 }
 
-// ---------------------------------------------------------------------------------- doublure du cœur
+// ---------------------------------------------------------------------------------- core test double
 
-const EMPREINTE_TEST: &str = "SHA256:EMPREINTE-DE-TEST-0123456789ABCDEFGHIJKLMNOP";
-const ADRESSE_MENEUR: &str = "10.77.0.2:4571";
+const TEST_FINGERPRINT: &str = "SHA256:EMPREINTE-DE-TEST-0123456789ABCDEFGHIJKLMNOP";
+const LEADER_ADDRESS: &str = "10.77.0.2:4571";
 
-/// Un appel reçu par `gerer_equipement`.
+/// A call received by `manage_device`.
 #[derive(Debug, Clone)]
-struct Appel {
-    nom: String,
-    porte: Porte,
+struct Call {
+    name: String,
+    listener: Listener,
     session: Option<u32>,
-    demande: DemandeEquipement,
+    request: DeviceRequest,
 }
 
-struct CoeurEquipements {
-    appels: Mutex<Vec<Appel>>,
-    existants: Mutex<BTreeSet<String>>,
-    synchronises: Mutex<BTreeSet<String>>,
-    /// Droits refusés pour cette action et cet utilisateur (nom, action).
-    refus: Mutex<Vec<(String, ActionAcces)>>,
-    suiveur: Mutex<bool>,
-    candidate_appels: AtomicU32,
+struct DeviceCore {
+    calls: Mutex<Vec<Call>>,
+    existing_nodes: Mutex<BTreeSet<String>>,
+    synchronized: Mutex<BTreeSet<String>>,
+    /// Permissions denied for this action and this user (name, action).
+    denial: Mutex<Vec<(String, AccessAction)>>,
+    follower: Mutex<bool>,
+    candidate_calls: AtomicU32,
     erreur_liste: Mutex<bool>,
 }
 
-fn erreur_protocole(
-    etiquette: EtiquetteErreur,
-    message: &str,
-    app_tag: Option<&str>,
-) -> ErreurNord {
-    ErreurNord::Protocole {
-        type_erreur: TypeErreur::Application,
-        etiquette,
-        chemin: None,
+fn protocol_error(label: ErrorLabel, message: &str, app_tag: Option<&str>) -> NorthError {
+    NorthError::Protocol {
+        error_type: ErrorType::Application,
+        label,
+        path: None,
         message: message.to_owned(),
         app_tag: app_tag.map(str::to_owned),
         info: Vec::new(),
     }
 }
 
-fn non_raccorde<T: Send + 'static>() -> FuturCoeur<'static, T> {
+fn not_connected<T: Send + 'static>() -> FutureCore<'static, T> {
     Box::pin(async {
-        Err(erreur_protocole(
-            EtiquetteErreur::OperationNotSupported,
+        Err(protocol_error(
+            ErrorLabel::OperationNotSupported,
             "doublure : opération non utilisée par ces tests",
             None,
         ))
     })
 }
 
-impl CoeurEquipements {
-    fn nouveau() -> Arc<CoeurEquipements> {
-        Arc::new(CoeurEquipements {
-            appels: Mutex::new(Vec::new()),
-            existants: Mutex::new(BTreeSet::new()),
-            synchronises: Mutex::new(BTreeSet::new()),
-            refus: Mutex::new(Vec::new()),
-            suiveur: Mutex::new(false),
-            candidate_appels: AtomicU32::new(0),
+impl DeviceCore {
+    fn new() -> Arc<DeviceCore> {
+        Arc::new(DeviceCore {
+            calls: Mutex::new(Vec::new()),
+            existing_nodes: Mutex::new(BTreeSet::new()),
+            synchronized: Mutex::new(BTreeSet::new()),
+            denial: Mutex::new(Vec::new()),
+            follower: Mutex::new(false),
+            candidate_calls: AtomicU32::new(0),
             erreur_liste: Mutex::new(false),
         })
     }
 
-    fn appels(&self) -> Vec<Appel> {
-        self.appels
+    fn calls(&self) -> Vec<Call> {
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn demandes(&self) -> Vec<DemandeEquipement> {
-        self.appels().into_iter().map(|a| a.demande).collect()
+    fn requests(&self) -> Vec<DeviceRequest> {
+        self.calls().into_iter().map(|a| a.request).collect()
     }
 
-    fn connaitre(&self, nom: &str) {
-        self.existants
+    fn know(&self, name: &str) {
+        self.existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(nom.to_owned());
+            .insert(name.to_owned());
     }
 
-    fn refuser(&self, nom: &str, action: ActionAcces) {
-        self.refus
+    fn refuse(&self, name: &str, action: AccessAction) {
+        self.denial
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((nom.to_owned(), action));
+            .push((name.to_owned(), action));
     }
 
     fn echouer_liste(&self) {
@@ -177,23 +173,23 @@ impl CoeurEquipements {
     }
 }
 
-impl Coeur for CoeurEquipements {
-    fn schema_serveur(&self) -> Arc<ContexteYang> {
+impl Core for DeviceCore {
+    fn schema_server(&self) -> Arc<YangContext> {
         schema()
     }
 
-    fn schema_equipement(&self, id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-        let connu = self
-            .synchronises
+    fn schema_device(&self, id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+        let known = self
+            .synchronized
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(id.as_str());
         Box::pin(async move {
-            if connu {
+            if known {
                 Ok(schema())
             } else {
-                Err(erreur_protocole(
-                    EtiquetteErreur::DataMissing,
+                Err(protocol_error(
+                    ErrorLabel::DataMissing,
                     "modèles de l'équipement absents : lancer sync-from",
                     None,
                 ))
@@ -201,167 +197,167 @@ impl Coeur for CoeurEquipements {
         })
     }
 
-    fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
-        let erreur = *self
+    fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+        let error = *self
             .erreur_liste
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let noms: Vec<String> = self
-            .existants
+        let names: Vec<String> = self
+            .existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .cloned()
             .collect();
         Box::pin(async move {
-            if erreur {
-                Err(erreur_protocole(
-                    EtiquetteErreur::OperationFailed,
+            if error {
+                Err(protocol_error(
+                    ErrorLabel::OperationFailed,
                     "inventaire indisponible",
                     None,
                 ))
             } else {
-                Ok(noms.iter().map(|n| id(n)).collect())
+                Ok(names.iter().map(|n| id(n)).collect())
             }
         })
     }
 
-    fn lire_config(
+    fn read_config(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _datastore: Datastore,
-        cible: &CibleNord,
-        _version: VersionLue,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-        let resultat = match cible {
-            CibleNord::Equipement { id, .. }
+        target: &NorthboundTarget,
+        _version: ReadVersion,
+    ) -> FutureCore<'_, Option<DataTree>> {
+        let outcome = match target {
+            NorthboundTarget::Device { id, .. }
                 if self
-                    .synchronises
+                    .synchronized
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .contains(id.as_str()) =>
             {
-                Ok(Some(config_equipement()))
+                Ok(Some(config_device()))
             }
             _ => Ok(None),
         };
-        Box::pin(async move { resultat })
+        Box::pin(async move { outcome })
     }
 
-    fn lire_etat(
+    fn read_state(
         &self,
-        _identite: &Identite,
-        _cible: &CibleNord,
-    ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
+        _identity: &Identity,
+        _target: &NorthboundTarget,
+    ) -> FutureCore<'_, Option<DataTree>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn preparer_plan(
+    fn prepare_plan(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, PlanNord> {
-        non_raccorde()
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, NorthPlan> {
+        not_connected()
     }
 
-    fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-        self.candidate_appels.fetch_add(1, Ordering::SeqCst);
-        non_raccorde()
+    fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+        self.candidate_calls.fetch_add(1, Ordering::SeqCst);
+        not_connected()
     }
 
-    fn appliquer_plan(
+    fn apply_plan(
         &self,
-        _identite: &Identite,
-        _plan: &PlanNord,
-        _options: &OptionsCommitNord,
-    ) -> FuturCoeur<'_, ResultatCommitNord> {
-        non_raccorde()
+        _identity: &Identity,
+        _plan: &NorthPlan,
+        _options: &NorthCommitOptions,
+    ) -> FutureCore<'_, NorthboundCommitResult> {
+        not_connected()
     }
 
-    fn modifier_candidate(
+    fn modify_candidate(
         &self,
-        _identite: &Identite,
-        _modifications: Vec<ModificationNord>,
-    ) -> FuturCoeur<'_, ()> {
+        _identity: &Identity,
+        _modifications: Vec<NorthboundModification>,
+    ) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
+    fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
+    fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn poser_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn liberer_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn session_terminee(&self, _session: u32) -> FuturCoeur<'_, ()> {
+    fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn tenant_verrou(&self, _datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
+    fn holding_lock(&self, _datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
+    fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn annuler_confirmation(
+    fn cancel_confirmation(
         &self,
-        _identite: &Identite,
+        _identity: &Identity,
         _persist_id: Option<&str>,
-    ) -> FuturCoeur<'_, ()> {
-        non_raccorde()
+    ) -> FutureCore<'_, ()> {
+        not_connected()
     }
 
-    fn executer_operation(
+    fn execute_operation(
         &self,
-        _identite: &Identite,
-        _equipement: Option<&IdEquipement>,
-        _entree: ArbreOperation,
-    ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-        non_raccorde()
+        _identity: &Identity,
+        _device: Option<&DeviceId>,
+        _entry: OperationTree,
+    ) -> FutureCore<'_, Option<OperationTree>> {
+        not_connected()
     }
 
-    fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-        non_raccorde()
+    fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+        not_connected()
     }
 
-    fn historique(
+    fn history_log(
         &self,
-        _identite: &Identite,
-        _limite: usize,
-    ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
+        _identity: &Identity,
+        _limit: usize,
+    ) -> FutureCore<'_, Vec<CommitSummary>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn autoriser(
+    fn authorize(
         &self,
-        identite: &Identite,
-        action: ActionAcces,
-        _cible: &CibleNord,
-    ) -> Result<(), ErreurNord> {
-        let refuse = self
-            .refus
+        identity: &Identity,
+        action: AccessAction,
+        _target: &NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        let refused = self
+            .denial
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|(nom, a)| *nom == identite.nom && *a == action);
-        if refuse {
-            Err(erreur_protocole(
-                EtiquetteErreur::AccessDenied,
+            .any(|(name, a)| *name == identity.name && *a == action);
+        if refused {
+            Err(protocol_error(
+                ErrorLabel::AccessDenied,
                 "accès refusé",
                 None,
             ))
@@ -370,76 +366,76 @@ impl Coeur for CoeurEquipements {
         }
     }
 
-    fn gerer_equipement(
+    fn manage_device(
         &self,
-        identite: &Identite,
-        demande: DemandeEquipement,
-    ) -> FuturCoeur<'_, ResultatEquipement> {
-        self.appels
+        identity: &Identity,
+        request: DeviceRequest,
+    ) -> FutureCore<'_, DeviceResult> {
+        self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Appel {
-                nom: identite.nom.clone(),
-                porte: identite.porte,
-                session: identite.session,
-                demande: demande.clone(),
+            .push(Call {
+                name: identity.name.clone(),
+                listener: identity.listener,
+                session: identity.session,
+                request: request.clone(),
             });
-        let suiveur = *self.suiveur.lock().unwrap_or_else(PoisonError::into_inner);
-        let resultat = if suiveur {
-            Err(erreur_protocole(
-                EtiquetteErreur::OperationFailed,
-                &format!("opération impossible, ressource indisponible; meneur : {ADRESSE_MENEUR}"),
+        let follower = *self.follower.lock().unwrap_or_else(PoisonError::into_inner);
+        let outcome = if follower {
+            Err(protocol_error(
+                ErrorLabel::OperationFailed,
+                &format!("opération impossible, ressource indisponible; meneur : {LEADER_ADDRESS}"),
                 Some("pas-meneur"),
             ))
         } else {
-            self.traiter(demande)
+            self.process(request)
         };
-        Box::pin(async move { resultat })
+        Box::pin(async move { outcome })
     }
 }
 
-impl CoeurEquipements {
-    fn traiter(&self, demande: DemandeEquipement) -> Result<ResultatEquipement, ErreurNord> {
-        let mut existants = self
-            .existants
+impl DeviceCore {
+    fn process(&self, request: DeviceRequest) -> Result<DeviceResult, NorthError> {
+        let mut existing_nodes = self
+            .existing_nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let ok = |texte: String| {
-            Ok(ResultatEquipement {
-                texte,
-                reussi: true,
+        let ok = |text: String| {
+            Ok(DeviceResult {
+                text,
+                succeeded: true,
             })
         };
-        match demande {
-            DemandeEquipement::Declarer(fiche) => {
-                let nom = fiche.id.as_str().to_owned();
-                let nouveau = !existants.contains(&nom);
-                if nouveau
-                    && (fiche.adresse.is_none()
-                        || fiche.profil.is_none()
-                        || fiche.identifiants.is_none())
+        match request {
+            DeviceRequest::Declare(record) => {
+                let name = record.id.as_str().to_owned();
+                let new = !existing_nodes.contains(&name);
+                if new
+                    && (record.address.is_none()
+                        || record.profile.is_none()
+                        || record.identifiers.is_none())
                 {
-                    return Err(erreur_protocole(
-                        EtiquetteErreur::MissingElement,
-                        &format!("{nom} : adresse, profil et identifiants sont obligatoires"),
+                    return Err(protocol_error(
+                        ErrorLabel::MissingElement,
+                        &format!("{name} : adresse, profil et identifiants sont obligatoires"),
                         None,
                     ));
                 }
-                existants.insert(nom.clone());
+                existing_nodes.insert(name.clone());
                 ok(format!(
-                    "{nom} : {}\n",
-                    if nouveau { "ajouté" } else { "modifié" }
+                    "{name} : {}\n",
+                    if new { "ajouté" } else { "modifié" }
                 ))
             }
-            DemandeEquipement::Retirer(i) => {
-                existants.remove(i.as_str());
+            DeviceRequest::Remove(i) => {
+                existing_nodes.remove(i.as_str());
                 ok(format!("{i} : retiré\n"))
             }
-            DemandeEquipement::RecupererClesHote(i) => {
-                ok(format!("{i} : clé d'hôte enregistrée {EMPREINTE_TEST}\n"))
+            DeviceRequest::RecoverHostKeys(i) => {
+                ok(format!("{i} : clé d'hôte enregistrée {TEST_FINGERPRINT}\n"))
             }
-            DemandeEquipement::SyncFrom(i) => {
-                self.synchronises
+            DeviceRequest::SyncFrom(i) => {
+                self.synchronized
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(i.as_str().to_owned());
@@ -447,99 +443,99 @@ impl CoeurEquipements {
                     "{i} : synchronisé (version 7 : 3 créé(s), 0 supprimé(s), 0 modifié(s), 0 déplacé(s) ; 3 nœud(s))\n"
                 ))
             }
-            DemandeEquipement::CheckSync(i) => ok(format!("{i} : en phase\n")),
-            DemandeEquipement::CompareConfig(i) => Ok(ResultatEquipement {
-                texte: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
-                reussi: false,
+            DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
+            DeviceRequest::CompareConfig(i) => Ok(DeviceResult {
+                text: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
+                succeeded: false,
             }),
         }
     }
 }
 
-// ---------------------------------------------------------------------------------- banc de session
+// ---------------------------------------------------------------------------------- session bench
 
-struct AuthRefusee;
+struct AuthDenied;
 
-impl Authentificateur for AuthRefusee {
-    fn verifier_mot_de_passe(
+impl Authenticator for AuthDenied {
+    fn verify_password(
         &self,
-        _nom: &str,
-        _mot_de_passe: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _password: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn verifier_cle_publique(
+    fn verify_public_key(
         &self,
-        _nom: &str,
-        _cle_openssh: &str,
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _name: &str,
+        _openssh_key: &str,
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 
-    fn identite_depuis_certificat(
+    fn identity_from_certificate(
         &self,
         _der: &[u8],
-        _adresse: std::net::IpAddr,
-        _porte: Porte,
-    ) -> Result<Identite, ErreurNord> {
-        Err(ErreurNord::Authentification {
-            raison: "refusée".to_owned(),
+        _address: std::net::IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "refusée".to_owned(),
         })
     }
 }
 
-static PROCHAINE_SESSION: AtomicU32 = AtomicU32::new(500);
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(500);
 
-struct Banc {
-    coeur: Arc<CoeurEquipements>,
-    ctx: Arc<ContextePortes>,
+struct Bench {
+    core: Arc<DeviceCore>,
+    ctx: Arc<ListenersContext>,
 }
 
-impl Banc {
-    fn nouveau() -> Banc {
-        let coeur = CoeurEquipements::nouveau();
-        let ctx = Arc::new(ContextePortes::nouveau(
-            coeur.clone(),
-            Arc::new(AuthRefusee),
-            LimitesPortes::default(),
+impl Bench {
+    fn new() -> Bench {
+        let core = DeviceCore::new();
+        let ctx = Arc::new(ListenersContext::new(
+            core.clone(),
+            Arc::new(AuthDenied),
+            ListenerLimits::default(),
         ));
-        Banc { coeur, ctx }
+        Bench { core, ctx }
     }
 
-    fn terminal(&self, nom: &str) -> Terminal {
-        let numero = PROCHAINE_SESSION.fetch_add(1, Ordering::SeqCst);
+    fn terminal(&self, name: &str) -> Terminal {
+        let number_value = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
         let info = InfoSession {
-            id: numero,
-            identite: Identite::nouvelle(
-                nom,
-                Methode::MotDePasse,
+            id: number_value,
+            identity: Identity::new_value(
+                name,
+                Method::Password,
                 std::net::IpAddr::from([127, 0, 0, 1]),
-                Porte::Cli,
+                Listener::Cli,
             )
-            .avec_session(numero),
-            ouverte_le: Horodatage(0),
-            rpc_recus: 0,
-            rpc_en_erreur: 0,
+            .with_session(number_value),
+            opened_at: Timestamp(0),
+            rpc_received: 0,
+            rpc_in_error: 0,
         };
         let mut session =
-            SessionCli::nouvelle(self.ctx.clone(), info, ParametresTerminal::par_defaut());
-        let _ = session.ouverture_octets();
+            SessionCli::new_value(self.ctx.clone(), info, TerminalParameters::by_default());
+        let _ = session.opening_bytes();
         Terminal { session }
     }
 
-    /// Terminal déjà en mode configuration.
-    async fn configuration(&self, nom: &str) -> Terminal {
-        let mut t = self.terminal(nom);
-        t.ligne("configure").await;
+    /// Terminal already in configuration mode.
+    async fn configuration(&self, name: &str) -> Terminal {
+        let mut t = self.terminal(name);
+        t.line("configure").await;
         t
     }
 }
@@ -549,20 +545,20 @@ struct Terminal {
 }
 
 impl Terminal {
-    async fn ligne(&mut self, text: &str) -> String {
+    async fn line(&mut self, text: &str) -> String {
         let output = self
             .session
-            .recevoir_octets(format!("{text}\r").as_bytes())
+            .receive_bytes(format!("{text}\r").as_bytes())
             .await;
-        nettoyer(&output.octets)
+        clean(&output.bytes)
     }
 }
 
-/// Texte lisible : séquences d'échappement et retours chariot retirés.
-fn nettoyer(octets: &[u8]) -> String {
-    let texte = String::from_utf8_lossy(octets);
+/// Readable text: escape sequences and carriage returns removed.
+fn clean(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
     let mut s = String::new();
-    let mut it = texte.chars().peekable();
+    let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         if c == '\u{1b}' {
             if it.peek() == Some(&'[') {
@@ -583,53 +579,53 @@ fn nettoyer(octets: &[u8]) -> String {
     s
 }
 
-async fn octets(t: &mut Terminal, input: &[u8]) -> String {
-    let sortie = t.session.recevoir_octets(input).await;
-    nettoyer(&sortie.octets)
+async fn bytes(t: &mut Terminal, input: &[u8]) -> String {
+    let output = t.session.receive_bytes(input).await;
+    clean(&output.bytes)
 }
 
-fn contient_tous(texte: &str, mots: &[&str]) -> bool {
-    mots.iter().all(|mot| texte.contains(mot))
+fn contient_tous(text: &str, words: &[&str]) -> bool {
+    words.iter().all(|word| text.contains(word))
 }
 
 #[tokio::test]
 async fn ceqa_aide_apres_devices_device_liste_les_equipements_du_coeur() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        aide.contains("sros1"),
-        "l'aide doit lister l'équipement connu : {aide:?}"
+        help.contains("sros1"),
+        "l'aide doit lister l'équipement connu : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_aide_apres_no_devices_device_liste_les_equipements() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut terminal = banc.configuration("alice").await;
-    let _ = octets(&mut terminal, b"no devices device ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.configuration("alice").await;
+    let _ = bytes(&mut terminal, b"no devices device ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        aide.contains("sros1"),
-        "l'aide de suppression doit lister les équipements : {aide:?}"
+        help.contains("sros1"),
+        "l'aide de suppression doit lister les équipements : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_aide_apres_le_nom_en_configuration_liste_champs_et_actions() {
     // exigence: NSO-DEVICE-ARBRE-08
-    let banc = Banc::nouveau();
-    let mut terminal = banc.configuration("alice").await;
-    let _ = octets(&mut terminal, b"devices device sros1 ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    let mut terminal = bench.configuration("alice").await;
+    let _ = bytes(&mut terminal, b"devices device sros1 ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
         contient_tous(
-            &aide,
+            &help,
             &[
                 "address",
                 "port",
@@ -642,98 +638,98 @@ async fn ceqa_aide_apres_le_nom_en_configuration_liste_champs_et_actions() {
                 "config"
             ]
         ),
-        "champs et actions attendus : {aide:?}"
+        "champs et actions attendus : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_aide_apres_le_nom_en_operationnel_ne_liste_que_les_actions() {
     // exigence: NSO-DEVICE-ARBRE-08
-    let banc = Banc::nouveau();
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device sros1 ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device sros1 ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        contient_tous(&aide, &["ssh", "sync-from", "check-sync", "compare-config"])
+        contient_tous(&help, &["ssh", "sync-from", "check-sync", "compare-config"])
             && !contient_tous(
-                &aide,
+                &help,
                 &["address", "port", "profil", "identifiants", "config"]
             ),
-        "seules les actions sont permises en mode opérationnel : {aide:?}"
+        "seules les actions sont permises en mode opérationnel : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_aide_apres_ssh_propose_fetch_host_keys() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device sros1 ssh ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device sros1 ssh ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        aide.contains("fetch-host-keys"),
-        "la commande SSH doit être proposée : {aide:?}"
+        help.contains("fetch-host-keys"),
+        "la commande SSH doit être proposée : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_aide_pour_un_nom_nouveau_propose_les_champs_de_declaration() {
     // exigence: NSO-DEVICE-ARBRE-08
-    let banc = Banc::nouveau();
-    let mut terminal = banc.configuration("alice").await;
-    let _ = octets(&mut terminal, b"devices device nouveau ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    let mut terminal = bench.configuration("alice").await;
+    let _ = bytes(&mut terminal, b"devices device nouveau ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        contient_tous(&aide, &["address", "port", "profil", "identifiants", "ssh"]),
-        "l'aide de déclaration ne dépend pas de l'existence préalable : {aide:?}"
+        contient_tous(&help, &["address", "port", "profil", "identifiants", "ssh"]),
+        "l'aide de déclaration ne dépend pas de l'existence préalable : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_tab_complete_un_nom_d_equipement_unique() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device sr\t sync-from\r").await;
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device sr\t sync-from\r").await;
     assert!(
-        matches!(banc.coeur.demandes().as_slice(), [DemandeEquipement::SyncFrom(id)] if id.as_str() == "sros1"),
+        matches!(bench.core.requests().as_slice(), [DeviceRequest::SyncFrom(id)] if id.as_str() == "sros1"),
         "Tab doit compléter le nom avant l'action : {:?}",
-        banc.coeur.demandes()
+        bench.core.requests()
     );
 }
 
 #[tokio::test]
 async fn ceqa_tab_complete_une_action_puis_entree_appelle_le_coeur() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    banc.coeur.connaitre("sros1");
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device sros1 sync\t\r").await;
-    let appels = banc.coeur.appels();
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device sros1 sync\t\r").await;
+    let calls = bench.core.calls();
     assert!(
         matches!(
-            appels.as_slice(),
-            [Appel { nom, porte: Porte::Cli, session: Some(_), demande: DemandeEquipement::SyncFrom(_) }] if nom == "alice"
+            calls.as_slice(),
+            [Call { name, listener: Listener::Cli, session: Some(_), request: DeviceRequest::SyncFrom(_) }] if name == "alice"
         ),
-        "Tab puis Entrée doit appeler SyncFrom avec l'identité CLI : {appels:?}"
+        "Tab puis Entrée doit appeler SyncFrom avec l'identité CLI : {calls:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_tab_ne_complete_pas_un_mot_ambigu() {
     // exigence: NSO-CLI-COMPLETION-01
-    let banc = Banc::nouveau();
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device sros1 c").await;
-    let tab = octets(&mut terminal, b"\t").await;
+    let bench = Bench::new();
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device sros1 c").await;
+    let tab = bytes(&mut terminal, b"\t").await;
     assert!(
         tab.contains("devices device sros1 c"),
         "Tab on an ambiguous prefix must redraw the unchanged input: {tab:?}"
     );
-    let _ = octets(&mut terminal, b"\r").await;
+    let _ = bytes(&mut terminal, b"\r").await;
     assert!(
-        banc.coeur.demandes().is_empty(),
+        bench.core.requests().is_empty(),
         "an ambiguous prefix must not invoke an action"
     );
 }
@@ -741,15 +737,15 @@ async fn ceqa_tab_ne_complete_pas_un_mot_ambigu() {
 #[tokio::test]
 async fn ceqa_droit_d_ecriture_refuse_masque_les_commandes_d_ecriture() {
     // exigence: NSO-OPS-NACM-12
-    let banc = Banc::nouveau();
-    banc.coeur.refuser("alice", ActionAcces::Ecriture);
-    let mut terminal = banc.configuration("alice").await;
-    let _ = octets(&mut terminal, b"devices device sros1 ").await;
-    let aide = octets(&mut terminal, b"?").await;
+    let bench = Bench::new();
+    bench.core.refuse("alice", AccessAction::Write);
+    let mut terminal = bench.configuration("alice").await;
+    let _ = bytes(&mut terminal, b"devices device sros1 ").await;
+    let help = bytes(&mut terminal, b"?").await;
     assert!(
-        contient_tous(&aide, &["check-sync", "compare-config", "config"])
+        contient_tous(&help, &["check-sync", "compare-config", "config"])
             && !contient_tous(
-                &aide,
+                &help,
                 &[
                     "address",
                     "port",
@@ -759,25 +755,25 @@ async fn ceqa_droit_d_ecriture_refuse_masque_les_commandes_d_ecriture() {
                     "sync-from"
                 ]
             ),
-        "l'aide doit respecter le droit d'écriture : {aide:?}"
+        "l'aide doit respecter le droit d'écriture : {help:?}"
     );
 }
 
 #[tokio::test]
 async fn ceqa_erreur_de_liste_d_equipements_n_empeche_pas_la_saisie() {
     // exigence: BRIEF-SEC-1
-    let banc = Banc::nouveau();
-    banc.coeur.echouer_liste();
-    let mut terminal = banc.terminal("alice");
-    let _ = octets(&mut terminal, b"devices device ").await;
-    let aide = octets(&mut terminal, b"?").await;
-    let _ = octets(&mut terminal, b"\x15").await;
-    let suite = octets(&mut terminal, b"configure\r").await;
+    let bench = Bench::new();
+    bench.core.echouer_liste();
+    let mut terminal = bench.terminal("alice");
+    let _ = bytes(&mut terminal, b"devices device ").await;
+    let help = bytes(&mut terminal, b"?").await;
+    let _ = bytes(&mut terminal, b"\x15").await;
+    let sequence = bytes(&mut terminal, b"configure\r").await;
     assert!(
-        !aide.contains("inventaire indisponible")
-            && !aide.contains("sros1")
-            && suite.contains("configure")
-            && suite.contains("(config)#"),
-        "une erreur d'inventaire reste silencieuse et la session accepte la suite : aide={aide:?}, suite={suite:?}"
+        !help.contains("inventaire indisponible")
+            && !help.contains("sros1")
+            && sequence.contains("configure")
+            && sequence.contains("(config)#"),
+        "une erreur d'inventaire reste silencieuse et la session accepte la suite : aide={help:?}, suite={sequence:?}"
     );
 }

@@ -370,6 +370,19 @@ fn protected(source: &str) -> Vec<String> {
         let token = field.trim_matches(|c: char| {
             !c.is_alphanumeric() && !matches!(c, '-' | '_' | ':' | '.' | '/')
         });
+        // Sentence or parenthesis punctuation after a marker is not part of it: French "WP105) :"
+        // becomes English "WP105):", and the marker is still `WP105`.
+        let token = if token.starts_with("http")
+            || matches!(token, "exigence:" | "exigence-na:" | "SAFETY:")
+        {
+            token
+        } else {
+            token
+                .split(|c: char| matches!(c, '`' | ')' | ']'))
+                .next()
+                .unwrap_or(token)
+                .trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '/'))
+        };
         if token.starts_with("http://")
             || token.starts_with("https://")
             || token.starts_with("RFC")

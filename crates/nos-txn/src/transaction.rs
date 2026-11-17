@@ -1,33 +1,33 @@
-//! Transactions tout ou rien sur plusieurs équipements (contrat J2 de WP203, corps de WP216).
+//! All-or-nothing transactions over several devices (WP203 J2 contract, WP216 body).
 //!
-//! Une [`Transaction`] regroupe **une modification par équipement** ; [`Transaction::planifier`]
-//! calcule, sans connexion, un [`PlanTransaction`] (un [`Plan`] de J1 par équipement, plus la
-//! séquence J2 de chacun) ; [`Transaction::appliquer`] l'exécute : soit **tous** les équipements
-//! prennent la nouvelle config et le magasin reçoit **un** commit de config, soit aucun équipement
-//! ne change et le magasin ne reçoit aucun commit de config (seulement des marqueurs). Seule
-//! exception : [`ErreurTxn::AbandonIncomplet`].
+//! A [`Transaction`] groups **one change per device**; [`Transaction::schedule`] computes,
+//! without connection, a [`PlanTransaction`] (one J1 [`Plan`] per device, plus each
+//! device's J2 sequence); [`Transaction::apply`] executes it: either **all**
+//! devices take the new config and the store receives **one**
+//! config commit, or no device changes and the store receives
+//! no config commit (only markers). Only exception: [`TxnError::IncompleteAbandon`].
 //!
-//! Le déroulé exact (12 temps), les messages NETCONF par type d'équipement, les états et les
-//! pannes sont dans la proposition `agentwork/propositions/contrats/WP203-contrat-j2-txn-devices.md`
-//! (§2 à §5). Règles de fond : **équipement d'abord, magasin ensuite** ; un marqueur de début par
-//! équipement ; clôture explicite, jamais devinée ; en cas de doute, **retour à la copie**.
+//! The exact sequence (12 steps), the NETCONF messages per device type, the
+//! states and the failures are in the proposal `agentwork/proposals/contrats/WP203-contrat-j2-txn-devices.md` (§2 to §5). Core rules:
+//! **device first, store next**; one start marker per device; explicit
+//! close, never guessed; when in doubt, **return to the copy**.
 //!
 //! ```no_run
-//! use nos_connect::netconf_client::Connecteur;
-//! use nos_store::moteur::IdEquipement;
-//! use nos_txn::plan::CibleModification;
-//! use nos_txn::transaction::{ContexteTransaction, OptionsTransaction, Transaction};
+//! use nos_connect::netconf_client::Connector;
+//! use nos_store::engine::DeviceId;
+//! use nos_txn::plan::ModificationTarget;
+//! use nos_txn::transaction::{TransactionContext, OptionsTransaction, Transaction};
 //!
-//! # async fn exemple<C: Connecteur>(ctx: &ContexteTransaction<'_, C>, e1: CibleModification, e2: CibleModification)
+//! # async fn exemple<C: Connector>(ctx: &TransactionContext<'_, C>, e1: ModificationTarget, e2: ModificationTarget)
 //! #     -> Result<(), Box<dyn std::error::Error>> {
-//! let mut t = Transaction::nouvelle();
-//! t.modifier(IdEquipement::nouveau("r1")?, e1)?;
-//! t.modifier(IdEquipement::nouveau("r2")?, e2)?;
-//! let options = OptionsTransaction::nouvelles("alice", "deploy 1");
-//! let plan = t.planifier(ctx, &options)?;
-//! println!("{}", plan.afficher());
-//! let rapport = t.appliquer(ctx, &plan, &options).await?;
-//! println!("{:?}", rapport.resultat);
+//! let mut t = Transaction::new_value();
+//! t.modify(DeviceId::new("r1")?, e1)?;
+//! t.modify(DeviceId::new("r2")?, e2)?;
+//! let options = OptionsTransaction::new_items("alice", "deploy 1");
+//! let plan = t.schedule(ctx, &options)?;
+//! println!("{}", plan.display());
+//! let report = t.apply(ctx, &plan, &options).await?;
+//! println!("{:?}", report.outcome);
 //! # Ok(()) }
 //! ```
 
@@ -40,25 +40,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument;
 
-async fn joindre_tout<F: Future>(futurs: Vec<F>) -> Vec<F::Output> {
-    let mut en_cours: Vec<Option<Pin<Box<F>>>> =
-        futurs.into_iter().map(|f| Some(Box::pin(f))).collect();
-    let mut sorties: Vec<Option<F::Output>> = (0..en_cours.len()).map(|_| None).collect();
+async fn join_everything<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut in_progress: Vec<Option<Pin<Box<F>>>> =
+        futures.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut outputs: Vec<Option<F::Output>> = (0..in_progress.len()).map(|_| None).collect();
     std::future::poll_fn(|cx| {
-        let mut restant = 0;
-        for (i, futur) in en_cours.iter_mut().enumerate() {
-            if let Some(f) = futur.as_mut() {
+        let mut remaining = 0;
+        for (i, future) in in_progress.iter_mut().enumerate() {
+            if let Some(f) = future.as_mut() {
                 match f.as_mut().poll(cx) {
-                    std::task::Poll::Ready(valeur) => {
-                        sorties[i] = Some(valeur);
-                        *futur = None;
+                    std::task::Poll::Ready(value) => {
+                        outputs[i] = Some(value);
+                        *future = None;
                     }
-                    std::task::Poll::Pending => restant += 1,
+                    std::task::Poll::Pending => remaining += 1,
                 }
             }
         }
-        if restant == 0 {
-            std::task::Poll::Ready(std::mem::take(&mut sorties).into_iter().flatten().collect())
+        if remaining == 0 {
+            std::task::Poll::Ready(std::mem::take(&mut outputs).into_iter().flatten().collect())
         } else {
             std::task::Poll::Pending
         }
@@ -66,11 +66,11 @@ async fn joindre_tout<F: Future>(futurs: Vec<F>) -> Vec<F::Output> {
     .await
 }
 
-fn rpc_aucune_operation_en_attente(erreur: &nos_connect::erreurs::ErreurConnexion) -> bool {
-    let nos_connect::erreurs::ErreurConnexion::Rpc { erreurs, .. } = erreur else {
+fn rpc_no_operation_pending(error: &nos_connect::errors::ConnectionError) -> bool {
+    let nos_connect::errors::ConnectionError::Rpc { errors, .. } = error else {
         return false;
     };
-    erreurs.iter().any(|rpc| {
+    errors.iter().any(|rpc| {
         rpc.message.as_deref().is_some_and(|message| {
             let message = message.to_ascii_lowercase();
             message.contains("aucune opération en attente")
@@ -82,92 +82,92 @@ fn rpc_aucune_operation_en_attente(erreur: &nos_connect::erreurs::ErreurConnexio
     })
 }
 
-fn marquer_echec_inchange(
-    magasin: &Magasin,
-    auteur: &str,
+fn mark_failure_unchanged(
+    store: &Store,
+    author: &str,
     id: IdTransaction,
-    equipement: &IdEquipement,
-    horodatage: nos_store::moteur::Horodatage,
-) -> Result<nos_store::moteur::NumeroCommit, nos_store::erreurs::ErreurStockage> {
-    magasin.valider_commit(nos_store::moteur::NouveauCommit {
-        auteur: auteur.to_owned(),
-        message: message_echec_equipement(id, equipement, EffetSurEquipement::Inchange),
-        horodatage,
-        changements: Vec::new(),
+    device: &DeviceId,
+    timestamp: nos_store::engine::Timestamp,
+) -> Result<nos_store::engine::CommitNumber, nos_store::errors::StorageError> {
+    store.validate_commit(nos_store::engine::NewCommit {
+        author: author.to_owned(),
+        message: device_failure_message(id, device, EffectOnDevice::Unchanged),
+        timestamp,
+        changes: Vec::new(),
     })
 }
 
-fn evenement_commit_transaction(
-    auteur: &str,
-    horodatage: nos_store::moteur::Horodatage,
+fn commit_transaction_event(
+    author: &str,
+    timestamp: nos_store::engine::Timestamp,
     id: IdTransaction,
-    equipements: &[PlanEquipement],
-) -> Result<nos_store::audit::EvenementAudit, nos_store::erreurs::ErreurAudit> {
-    use nos_data::diff::GenreChangement;
+    devices: &[DevicePlan],
+) -> Result<nos_store::audit::AuditEvent, nos_store::errors::AuditError> {
+    use nos_data::diff::ChangeKind;
     use nos_store::audit::{
-        CheminTouche, EvenementAudit, GenreEvenement, IdentiteActeur, OperationChemin, PorteEntree,
+        ActorIdentity, AuditEvent, EntryListener, EventKind, OperationPath, TouchPath,
     };
-    let acteur = IdentiteActeur::nouvelle(auteur, PorteEntree::Interne)?;
-    let mut evt = EvenementAudit::nouveau(horodatage, acteur, GenreEvenement::Commit);
-    evt.transaction = Some(id.to_string());
-    for pe in equipements {
-        for changement in pe.plan.difference.changements() {
-            if evt.chemins.len() >= 10_000 {
-                return Err(nos_store::erreurs::ErreurAudit::LimiteDepassee {
-                    champ: "chemins".to_owned(),
+    let actor = ActorIdentity::new_value(author, EntryListener::Internal)?;
+    let mut event_item = AuditEvent::new(timestamp, actor, EventKind::Commit);
+    event_item.transaction = Some(id.to_string());
+    for pe in devices {
+        for change in pe.plan.difference.changes() {
+            if event_item.paths.len() >= 10_000 {
+                return Err(nos_store::errors::AuditError::LimitExceeded {
+                    field: "chemins".to_owned(),
                     maximum: 10_000,
                 });
             }
-            let operation = match changement.genre {
-                GenreChangement::Cree { .. } => OperationChemin::Creer,
-                GenreChangement::Supprime { .. } => OperationChemin::Supprimer,
-                _ => OperationChemin::Modifier,
+            let operation = match change.kind {
+                ChangeKind::Created { .. } => OperationPath::Create,
+                ChangeKind::Deleted { .. } => OperationPath::Delete,
+                _ => OperationPath::Modify,
             };
-            evt.chemins.push(CheminTouche {
-                equipement: Some(pe.plan.equipement.clone()),
-                chemin: changement.chemin.to_string(),
+            event_item.paths.push(TouchPath {
+                device: Some(pe.plan.device.clone()),
+                path: change.path.to_string(),
                 operation,
-                valeur: None,
+                value: None,
             });
         }
     }
-    Ok(evt)
+    Ok(event_item)
 }
 
-fn lire_copie_courante_ou_garder_a(
-    lecture: Result<Option<nos_store::moteur::ConfigStockee>, nos_store::erreurs::ErreurStockage>,
-    copie_a: &mut nos_store::moteur::ConfigStockee,
+fn read_current_copy_or_keep(
+    reading: Result<Option<nos_store::engine::ConfigStored>, nos_store::errors::StorageError>,
+    copy_to: &mut nos_store::engine::ConfigStored,
 ) -> bool {
-    match lecture {
-        Ok(Some(courante)) => {
-            *copie_a = courante;
+    match reading {
+        Ok(Some(current_entry)) => {
+            *copy_to = current_entry;
             false
         }
         Ok(None) | Err(_) => true,
     }
 }
 
-type LigneEquipement = (
-    PlanEquipement,
-    nos_devices::inventaire::Equipement,
-    nos_connect::netconf_transport::CibleSsh,
-    nos_store::moteur::ConfigStockee,
-    Arc<ContexteYang>,
-    ReglagesEffectifs,
+type DeviceLine = (
+    DevicePlan,
+    nos_devices::inventory::Device,
+    nos_connect::netconf_transport::SshTarget,
+    nos_store::engine::ConfigStored,
+    Arc<YangContext>,
+    EffectiveSettings,
 );
 
-struct GardeInterruptionTransaction {
+struct TransactionInterruptionGuard {
     id: IdTransaction,
-    equipements: Vec<IdEquipement>,
+    devices: Vec<DeviceId>,
     active: bool,
 }
 
-impl Drop for GardeInterruptionTransaction {
+impl Drop for TransactionInterruptionGuard {
     fn drop(&mut self) {
         if self.active {
             tracing::error!(
                 transaction_id = %self.id,
-                equipements = self.equipements.len(),
+                equipements = self.devices.len(),
                 effet = "incertain",
                 "transaction interrompue avant sa clôture"
             );
@@ -175,985 +175,980 @@ impl Drop for GardeInterruptionTransaction {
     }
 }
 
-async fn annuler_ou_reprendre<C: Connecteur>(
-    ctx: &ContexteTransaction<'_, C>,
-    mut pret: crate::application::EquipementPret<C::Session>,
-    params: &crate::application::ParametresEquipement<'_>,
-    delai: Duration,
-) -> Result<(), ErreurTxn> {
-    if pret.etat == crate::application::EtatEquipement::CommitProvisoire
+async fn cancel_or_resume<C: Connector>(
+    ctx: &TransactionContext<'_, C>,
+    mut ready: crate::application::DeviceReady<C::Session>,
+    params: &crate::application::DeviceParameters<'_>,
+    timeout: Duration,
+) -> Result<(), TxnError> {
+    if ready.state == crate::application::DeviceState::ProvisionalCommit
         && matches!(
             params.sequence.mode,
-            ModeProtection::CandidateConfirme {
-                avec_persist: false
+            ModeProtection::ConfirmedCandidate {
+                with_persist: false
             }
         )
     {
-        // confirmed-commit 1.0 revient à l'état précédent à la fermeture de la session ; il ne
-        // possède ni persist-id ni cancel-commit intersession.
-        let _ = pret.session.fermer().await;
-        let cible = Inventaire::cible_ssh(params.equipement)
-            .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-        let reprise = crate::application::ParametresReprise {
-            equipement: params.equipement,
-            cible: &cible,
-            copie: params.copie,
+        // confirmed-commit 1.0 reverts to the previous state at session close;
+        // it has neither persist-id nor cancel-commit cross-session.
+        let _ = ready.session.close().await;
+        let target =
+            Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
+        let resumption = crate::application::ResumptionParameters {
+            device: params.device,
+            target: &target,
+            copy: params.copy,
             schema: params.schema,
-            reglages: params.reglages,
-            jeton: params.jeton,
+            settings: params.settings,
+            token: params.token,
             mode: params.sequence.mode,
-            cible_hachage: Some(crate::application::empreinte_configuration_locale(
-                &params.plan.voulue,
-                params.plan.mode_defauts,
+            hash_target: Some(crate::application::fingerprint_local_configuration(
+                &params.plan.desired,
+                params.plan.defaults_mode,
             )),
-            ecraser: false,
-            delai,
+            overwrite: false,
+            timeout,
         };
-        let _ = crate::confirme::vider_candidate(ctx, params.equipement).await;
-        return crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+        let _ = crate::confirmed::clear_candidate(ctx, params.device).await;
+        return crate::application::return_to_copy(ctx.connector, &resumption)
             .await
             .map(|_| ());
     }
-    if pret.session.est_utilisable() {
-        let resultat = crate::application::annuler_equipement(&mut pret, params).await;
-        let _ = pret.session.fermer().await;
-        return resultat;
+    if ready.session.is_usable() {
+        let outcome = crate::application::cancel_device(&mut ready, params).await;
+        let _ = ready.session.close().await;
+        return outcome;
     }
 
-    let cible =
-        Inventaire::cible_ssh(params.equipement).map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-    let reprise = crate::application::ParametresReprise {
-        equipement: params.equipement,
-        cible: &cible,
-        copie: params.copie,
+    let target = Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
+    let resumption = crate::application::ResumptionParameters {
+        device: params.device,
+        target: &target,
+        copy: params.copy,
         schema: params.schema,
-        reglages: params.reglages,
-        jeton: params.jeton,
+        settings: params.settings,
+        token: params.token,
         mode: params.sequence.mode,
-        cible_hachage: Some(crate::application::empreinte_configuration_locale(
-            &params.plan.voulue,
-            params.plan.mode_defauts,
+        hash_target: Some(crate::application::fingerprint_local_configuration(
+            &params.plan.desired,
+            params.plan.defaults_mode,
         )),
-        ecraser: false,
-        delai,
+        overwrite: false,
+        timeout,
     };
-    crate::application::retour_a_la_copie(ctx.connecteur, &reprise)
+    crate::application::return_to_copy(ctx.connector, &resumption)
         .await
         .map(|_| ())
 }
-type EquipementPrepare<S> = (
-    PlanEquipement,
-    nos_devices::inventaire::Equipement,
-    nos_connect::netconf_transport::CibleSsh,
-    nos_store::moteur::ConfigStockee,
-    Arc<ContexteYang>,
-    ReglagesEffectifs,
-    crate::application::EquipementPret<S>,
+type DevicePrepare<S> = (
+    DevicePlan,
+    nos_devices::inventory::Device,
+    nos_connect::netconf_transport::SshTarget,
+    nos_store::engine::ConfigStored,
+    Arc<YangContext>,
+    EffectiveSettings,
+    crate::application::DeviceReady<S>,
 );
 
-use nos_connect::netconf_client::{Connecteur, SessionEquipement};
-use nos_connect::profil::ReglagesEffectifs;
-use nos_data::arbre::IdDatastore;
-use nos_devices::identifiants::CleMaitresse;
-use nos_devices::inventaire::{Equipement, Inventaire};
-use nos_store::historique::FiltreJournal;
-use nos_store::moteur::{Horodatage, IdEquipement, Magasin, NumeroCommit};
-use nos_yang::contexte::ContexteYang;
+use nos_connect::netconf_client::{Connector, DeviceSession};
+use nos_connect::profile::EffectiveSettings;
+use nos_data::tree::IdDatastore;
+use nos_devices::identifiers::MasterKey;
+use nos_devices::inventory::{Device, Inventory};
+use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
+use nos_store::history_log::LogFilter;
+use nos_yang::context::YangContext;
 
-use crate::application::MessageEnvoye;
-use crate::erreurs::{EffetSurEquipement, ErreurTxn};
-use crate::plan::{CibleModification, EmpreintePlan, Plan, preparer_plan};
-use crate::suivi::{
-    Chronologie, EtatTransaction, GenreMarque, IdTransaction, TransactionInachevee,
-    analyser_message, message_debut,
+use crate::application::SentMessage;
+use crate::errors::{EffectOnDevice, TxnError};
+use crate::plan::{ModificationTarget, Plan, PlanFingerprint, prepare_plan};
+use crate::tracked::{
+    BrandKind, Chronology, IdTransaction, TransactionState, UnfinishedTransaction, parse_message,
+    start_message,
 };
 
-/// Étendue de suivi : calcul du plan de transaction (sans connexion).
-pub const ETENDUE_PLANIFICATION: &str = "planification";
-/// Étendue de suivi : acquisition des verrous fins.
-pub const ETENDUE_VERROUS_FINS: &str = "verrous_fins";
-/// Étendue de suivi : tout ce qui concerne un équipement (champ `equipement`) ; parent des étapes.
-pub const ETENDUE_EQUIPEMENT: &str = "equipement";
-/// Étendue de suivi : confirmation d'un commit confirmé (`commit` avec `persist-id`).
-pub const ETENDUE_CONFIRMATION: &str = "confirmation";
-/// Étendue de suivi : `cancel-commit` ou `discard-changes` d'abandon.
-pub const ETENDUE_ANNULATION: &str = "annulation";
-/// Étendue de suivi : restauration de la copie par plan inverse.
-pub const ETENDUE_RESTAURATION: &str = "restauration";
+/// Tracking scope: transaction plan computation (without connection).
+pub const SCHEDULING_SCOPE: &str = "planification";
+/// Tracking scope: acquisition of the fine-grained locks.
+pub const LOCKS_ENDS_SCOPE: &str = "verrous_fins";
+/// Tracking scope: everything concerning a device (field `device`); parent of the steps.
+pub const DEVICE_SCOPE: &str = "equipement";
+/// Tracking scope: confirmation of a confirmed commit (`commit` with `persist-id`).
+pub const CONFIRMATION_SCOPE: &str = "confirmation";
+/// Tracking scope: `cancel-commit` or `discard-changes` abort.
+pub const CANCEL_SCOPE: &str = "annulation";
+/// Tracking scope: restoration of the copy by inverse plan.
+pub const RESTORATION_SCOPE: &str = "restauration";
 
-/// Réglages d'une transaction. Valeurs par défaut (`Default`) : voir chaque champ.
+/// Settings of a transaction. Default values (`Default`): see each field.
 ///
-/// `verifier` contrôle les bornes (tous les délais ≥ 1 ms et ≤ 24 h, `parallelisme` de 1 à 1024,
-/// `delai_decision` ≥ 2 × `delai_preparation` + `delai_etape_decision`) ; sinon
-/// [`ErreurTxn::ReglagesInvalides`]. Pour N équipements, `planifier` **calcule** le délai de décision
-/// effectif : `max(delai_decision, (⌈N / parallelisme⌉ + 1) × delai_preparation + ⌈N / parallelisme⌉ ×
-/// delai_etape_decision)` (le dernier lot prêt attend toute la préparation, puis chaque lot de décision) ; il est
-/// figé dans [`PlanTransaction::delai_decision`] et dans l'empreinte.
+/// `verify` checks the bounds (all timeouts ≥ 1 ms and ≤ 24 h, `parallelism` from 1 to 1024,
+/// `decision_timeout` ≥ 2 × `prepare_timeout` + `decision_step_timeout`); otherwise [`TxnError::InvalidSettings`]. For N devices, `schedule` **computes** the
+/// effective decision timeout: `max(delai_decision, (⌈N / parallelisme⌉ + 1) ×
+/// delai_preparation + ⌈N / parallelisme⌉ × delai_etape_decision)` (the last
+/// ready batch waits for all the preparation, then each decision batch); it is
+/// frozen in [`PlanTransaction::decision_timeout`] and in the fingerprint.
 ///
 /// ```
 /// use std::time::Duration;
-/// use nos_txn::transaction::ReglagesTransaction;
+/// use nos_txn::transaction::TransactionSettings;
 ///
-/// let r = ReglagesTransaction::default();
-/// assert_eq!(r.delai_decision, Duration::from_secs(120));
-/// assert_eq!(r.parallelisme, 16);
+/// let r = TransactionSettings::default();
+/// assert_eq!(r.decision_timeout, Duration::from_secs(120));
+/// assert_eq!(r.parallelism, 16);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReglagesTransaction {
-    /// Délai maximal de **préparation d'un équipement** (connexion jusqu'à « prêt »). Défaut 30 s.
-    pub delai_preparation: Duration,
-    /// Délai de décision : `<confirm-timeout>` du commit confirmé provisoire quand l'utilisateur ne
-    /// demande pas `--confirme`. Défaut 120 s (`NSO-TXN-CONFIRME-05`).
-    pub delai_decision: Duration,
-    /// Délai d'obtention des verrous fins ; `None` : attente sans limite. Défaut `Some(30 s)`.
-    pub delai_verrou: Option<Duration>,
-    /// Nombre maximal d'équipements préparés en même temps. Défaut 16.
-    pub parallelisme: usize,
-    /// Délai de confirmation quand `--confirme` est donné sans valeur. Défaut 600 s
-    /// (`RFC6241-8.4.1-MUST-1`).
-    pub delai_confirmation: Duration,
-    /// Délai maximal d'**une étape de décision** (`commit` simple, confirmation, relecture) d'un équipement.
-    /// Défaut 10 s. Entre dans le calcul du délai de décision effectif (voir `planifier`).
-    pub delai_etape_decision: Duration,
+pub struct TransactionSettings {
+    /// Maximum timeout for **preparing a device** (connection until "ready"). Default 30 s.
+    pub prepare_timeout: Duration,
+    /// Decision timeout: `<confirm-timeout>` of the provisional confirmed commit
+    /// when the user does not request `--confirmed`. Default 120 s (`NSO-TXN-CONFIRME-05`).
+    pub decision_timeout: Duration,
+    /// Timeout for obtaining the fine-grained locks; `None`: wait without limit. Default `Some(30 s)`.
+    pub lock_timeout: Option<Duration>,
+    /// Maximum number of devices prepared at the same time. Default 16.
+    pub parallelism: usize,
+    /// Confirmation timeout when `--confirmed` is given
+    /// without a value. Default 600 s (`RFC6241-8.4.1-MUST-1`).
+    pub confirmation_timeout: Duration,
+    /// Maximum timeout for **one decision step** (`commit` simple, confirmation, re-read) of a device.
+    /// Default 10 s. Enters the calculation of the effective decision timeout (see `schedule`).
+    pub decision_step_timeout: Duration,
 }
 
-impl Default for ReglagesTransaction {
-    fn default() -> ReglagesTransaction {
-        ReglagesTransaction {
-            delai_preparation: Duration::from_secs(30),
-            delai_decision: Duration::from_secs(120),
-            delai_verrou: Some(Duration::from_secs(30)),
-            parallelisme: 16,
-            delai_confirmation: Duration::from_secs(600),
-            delai_etape_decision: Duration::from_secs(10),
+impl Default for TransactionSettings {
+    fn default() -> TransactionSettings {
+        TransactionSettings {
+            prepare_timeout: Duration::from_secs(30),
+            decision_timeout: Duration::from_secs(120),
+            lock_timeout: Some(Duration::from_secs(30)),
+            parallelism: 16,
+            confirmation_timeout: Duration::from_secs(600),
+            decision_step_timeout: Duration::from_secs(10),
         }
     }
 }
 
-impl ReglagesTransaction {
-    /// Contrôle les bornes (voir le type).
+impl TransactionSettings {
+    /// Checks the bounds (see the type).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurTxn::ReglagesInvalides`] qui nomme le champ.
+    /// [`TxnError::InvalidSettings`] naming the field.
     ///
     /// ```no_run
-    /// use nos_txn::transaction::ReglagesTransaction;
+    /// use nos_txn::transaction::TransactionSettings;
     ///
-    /// assert!(ReglagesTransaction::default().verifier().is_ok());
+    /// assert!(TransactionSettings::default().verify().is_ok());
     /// ```
-    pub fn verifier(&self) -> Result<(), ErreurTxn> {
+    pub fn verify(&self) -> Result<(), TxnError> {
         let max = Duration::from_secs(24 * 60 * 60);
-        for (champ, valeur) in [
-            ("delai_preparation", self.delai_preparation),
-            ("delai_decision", self.delai_decision),
-            ("delai_etape_decision", self.delai_etape_decision),
-            ("delai_confirmation", self.delai_confirmation),
+        for (field, value) in [
+            ("delai_preparation", self.prepare_timeout),
+            ("delai_decision", self.decision_timeout),
+            ("delai_etape_decision", self.decision_step_timeout),
+            ("delai_confirmation", self.confirmation_timeout),
         ] {
-            let min = if champ == "delai_confirmation" {
+            let min = if field == "delai_confirmation" {
                 Duration::from_secs(1)
             } else {
                 Duration::from_millis(1)
             };
-            if valeur < min || valeur > max {
-                return Err(ErreurTxn::ReglagesInvalides {
-                    champ: champ.to_owned(),
-                    raison: format!("doit être entre {min:?} et {max:?}"),
+            if value < min || value > max {
+                return Err(TxnError::InvalidSettings {
+                    field: field.to_owned(),
+                    reason: format!("doit être entre {min:?} et {max:?}"),
                 });
             }
         }
-        if let Some(delai) = self.delai_verrou
-            && (delai < Duration::from_millis(1) || delai > max)
+        if let Some(timeout) = self.lock_timeout
+            && (timeout < Duration::from_millis(1) || timeout > max)
         {
-            return Err(ErreurTxn::ReglagesInvalides {
-                champ: "delai_verrou".to_owned(),
-                raison: "doit être entre 1 ms et 24 h".to_owned(),
+            return Err(TxnError::InvalidSettings {
+                field: "delai_verrou".to_owned(),
+                reason: "doit être entre 1 ms et 24 h".to_owned(),
             });
         }
-        if !(1..=1024).contains(&self.parallelisme) {
-            return Err(ErreurTxn::ReglagesInvalides {
-                champ: "parallelisme".to_owned(),
-                raison: "doit être entre 1 et 1024".to_owned(),
+        if !(1..=1024).contains(&self.parallelism) {
+            return Err(TxnError::InvalidSettings {
+                field: "parallelisme".to_owned(),
+                reason: "doit être entre 1 et 1024".to_owned(),
             });
         }
-        if self.delai_decision
+        if self.decision_timeout
             < self
-                .delai_preparation
+                .prepare_timeout
                 .saturating_mul(2)
-                .saturating_add(self.delai_etape_decision)
+                .saturating_add(self.decision_step_timeout)
         {
-            return Err(ErreurTxn::ReglagesInvalides {
-                champ: "delai_decision".to_owned(),
-                raison: "doit couvrir deux préparations et une étape de décision".to_owned(),
+            return Err(TxnError::InvalidSettings {
+                field: "delai_decision".to_owned(),
+                reason: "doit couvrir deux préparations et une étape de décision".to_owned(),
             });
         }
         Ok(())
     }
 }
 
-/// Source de l'heure. **Jamais lue ailleurs** : les tests fournissent une horloge réglable.
-pub trait Horloge: Send + Sync {
-    /// Millisecondes Unix UTC.
-    fn maintenant(&self) -> Horodatage;
+/// Time source. **Never read elsewhere**: tests provide an adjustable clock.
+pub trait Clock: Send + Sync {
+    /// Unix UTC milliseconds.
+    fn now(&self) -> Timestamp;
 }
 
-/// Horloge du système (UTC).
+/// System clock (UTC).
 ///
 /// ```no_run
-/// use nos_txn::transaction::{Horloge, HorlogeSysteme};
+/// use nos_txn::transaction::{Clock, SystemClock};
 ///
-/// let _h = HorlogeSysteme.maintenant();
+/// let _h = SystemClock.now();
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HorlogeSysteme;
+pub struct SystemClock;
 
-impl Horloge for HorlogeSysteme {
-    fn maintenant(&self) -> Horodatage {
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        Horodatage(ms.min(u64::MAX as u128) as u64)
+        Timestamp(ms.min(u64::MAX as u128) as u64)
     }
 }
 
-/// Fournit, **sans connexion**, les modèles et les réglages d'un équipement. L'implémentation du
-/// serveur (WP221) s'appuie sur le cache de modèles et sur `Equipement::reglages_hors_ligne`.
-pub trait FournisseurEquipement: Send + Sync {
-    /// Modèles YANG de l'équipement (déjà chargés). Erreur : `ErreurTxn::Equipement` (par exemple
-    /// `ProfilIncompatible`, « lancer charger-modeles »).
-    fn schema(&self, equipement: &Equipement) -> Result<Arc<ContexteYang>, ErreurTxn>;
+/// Provides, **without connection**, the models and settings of a device.
+/// The server implementation (WP221) relies on the model cache and on `Device::offline_settings`.
+pub trait DeviceProvider: Send + Sync {
+    /// YANG models of the device (already loaded). Error:
+    /// `TxnError::Device` (for example `IncompatibleProfile`, « run charger-modeles »).
+    fn schema(&self, device: &Device) -> Result<Arc<YangContext>, TxnError>;
 
-    /// Réglages effectifs de l'équipement calculés hors ligne (`CapacitesInconnues` rangée dans
-    /// `ErreurTxn::Equipement` si aucun `<hello>` n'a été mémorisé).
-    fn reglages(&self, equipement: &Equipement) -> Result<ReglagesEffectifs, ErreurTxn>;
+    /// Effective settings of the device computed offline
+    /// (`UnknownCapabilities` stored in `TxnError::Device` if no `<hello>` has been memorized).
+    fn settings(&self, device: &Device) -> Result<EffectiveSettings, TxnError>;
 }
 
-/// Tout ce dont une transaction a besoin. Se construit avec [`ContexteTransaction::nouveau`] puis les
-/// méthodes `avec_*`. Les champs sont publics (lecture seule en pratique).
-pub struct ContexteTransaction<'a, C: Connecteur> {
-    /// Magasin (copie des configs, journal, marqueurs).
-    pub magasin: &'a Magasin,
-    /// Inventaire (fiches des équipements) ; construit par `Inventaire::sur(magasin)`.
-    pub inventaire: Inventaire<'a>,
-    /// Ouvre les sessions NETCONF.
-    pub connecteur: &'a C,
-    /// Verrous fins.
-    pub verrous: &'a crate::verrous::GestionnaireVerrous,
-    /// Modèles et réglages par équipement.
-    pub fournisseur: &'a dyn FournisseurEquipement,
-    /// Horloge (échéances, horodatage des commits).
-    pub horloge: &'a dyn Horloge,
-    /// Clé maîtresse pour les identifiants chiffrés (`None` : variables d'environnement seulement).
-    pub cle_maitresse: Option<&'a CleMaitresse>,
-    /// Vérificateur de fraîcheur des retours (`None` : `modifier_retour` refusé à l'application).
-    pub retour: Option<&'a dyn VerificateurRetour>,
-    /// Réglages (délais, parallélisme).
-    pub reglages: ReglagesTransaction,
-    /// Registre et contexte explicites des règles J7.
-    pub regles: Option<(
-        Arc<crate::regles::RegistreRegles>,
-        crate::regles::ContexteRegle<'a>,
+/// Everything a transaction needs. Built with [`TransactionContext::new`], then the
+/// methods `avec_*`. The fields are public (read-only in practice).
+pub struct TransactionContext<'a, C: Connector> {
+    /// Store (copy of the configs, log, markers).
+    pub store: &'a Store,
+    /// Inventory (device records); built by `Inventory::on(store)`.
+    pub inventory: Inventory<'a>,
+    /// Opens the NETCONF sessions.
+    pub connector: &'a C,
+    /// Fine-grained locks.
+    pub locks: &'a crate::locks::LockManager,
+    /// Models and settings per device.
+    pub provider: &'a dyn DeviceProvider,
+    /// Clock (deadlines, commit timestamps).
+    pub clock: &'a dyn Clock,
+    /// Master key for encrypted identifiers (`None`: environment variables only).
+    pub master_key: Option<&'a MasterKey>,
+    /// Freshness checker for returns (`None`: `modify_rollback` refused on apply).
+    pub returned: Option<&'a dyn ReturnVerifier>,
+    /// Settings (timeouts, parallelism).
+    pub settings: TransactionSettings,
+    /// Explicit registry and context of the J7 rules.
+    pub rules: Option<(
+        Arc<crate::rules::RuleRegistry>,
+        crate::rules::RuleContext<'a>,
     )>,
-    /// Journal d'audit atomique facultatif des commits M4.
+    /// Optional atomic audit log of the M4 commits.
     ///
-    /// Quand il est configuré avec [`ContexteTransaction::avec_audit`], chaque commit de
-    /// configuration passe par `JournalAudit::valider_commit_audite` : un échec d'audit refuse
-    /// aussi le commit. Sans journal, les appels historiques gardent leur comportement actuel.
-    pub audit: Option<&'a nos_store::audit::JournalAudit>,
+    /// When configured with [`TransactionContext::with_audit`], each config commit goes through
+    /// `AuditLog::validate_commit_audited`: an audit failure also refuses the commit. Without a
+    /// log, the historical calls keep their current behavior.
+    pub audit: Option<&'a nos_store::audit::AuditLog>,
 }
 
-impl<'a, C: Connecteur> ContexteTransaction<'a, C> {
-    /// Contexte avec réglages par défaut et sans clé maîtresse.
+impl<'a, C: Connector> TransactionContext<'a, C> {
+    /// Context with default settings and without master key.
     ///
     /// ```no_run
-    /// # use nos_connect::netconf_client::Connecteur;
-    /// # use nos_store::moteur::Magasin;
+    /// # use nos_connect::netconf_client::Connector;
+    /// # use nos_store::engine::Store;
     /// # use nos_txn::transaction::*;
-    /// # use nos_txn::verrous::GestionnaireVerrous;
-    /// # fn exemple<C: Connecteur>(m: &Magasin, c: &C, v: &GestionnaireVerrous, f: &dyn FournisseurEquipement, h: &dyn Horloge) {
-    /// let _ctx = ContexteTransaction::nouveau(m, c, v, f, h);
+    /// # use nos_txn::locks::LockManager;
+    /// # fn exemple<C: Connector>(m: &Store, c: &C, v: &LockManager, f: &dyn DeviceProvider, h: &dyn Clock) {
+    /// let _ctx = TransactionContext::new(m, c, v, f, h);
     /// # }
     /// ```
-    pub fn nouveau(
-        magasin: &'a Magasin,
-        connecteur: &'a C,
-        verrous: &'a crate::verrous::GestionnaireVerrous,
-        fournisseur: &'a dyn FournisseurEquipement,
-        horloge: &'a dyn Horloge,
-    ) -> ContexteTransaction<'a, C> {
-        ContexteTransaction {
-            magasin,
-            inventaire: Inventaire::sur(magasin),
-            connecteur,
-            verrous,
-            fournisseur,
-            horloge,
-            cle_maitresse: None,
-            retour: None,
-            reglages: ReglagesTransaction::default(),
-            regles: None,
+    pub fn new(
+        store: &'a Store,
+        connector: &'a C,
+        locks: &'a crate::locks::LockManager,
+        provider: &'a dyn DeviceProvider,
+        clock: &'a dyn Clock,
+    ) -> TransactionContext<'a, C> {
+        TransactionContext {
+            store,
+            inventory: Inventory::on(store),
+            connector,
+            locks,
+            provider,
+            clock,
+            master_key: None,
+            returned: None,
+            settings: TransactionSettings::default(),
+            rules: None,
             audit: None,
         }
     }
 
-    /// Installe un registre de règles et son contexte d'évaluation pour les applications.
-    pub fn avec_regles(
+    /// Installs a rule registry and its evaluation context for applications.
+    pub fn with_rules(
         mut self,
-        registre: Arc<crate::regles::RegistreRegles>,
-        contexte: crate::regles::ContexteRegle<'a>,
+        registry: Arc<crate::rules::RuleRegistry>,
+        context: crate::rules::RuleContext<'a>,
     ) -> Self {
-        self.regles = Some((registre, contexte));
+        self.rules = Some((registry, context));
         self
     }
 
-    /// Installe le journal qui écrit les commits et leurs événements dans une transaction atomique.
+    /// Installs the log that writes the commits and their events in an atomic transaction.
     ///
-    /// Les commits de cette transaction échouent fermés si l'audit échoue. Le serveur doit fournir
-    /// le journal dans son câblage (WP722) pour que cette garantie s'applique en production.
-    pub fn avec_audit(mut self, audit: &'a nos_store::audit::JournalAudit) -> Self {
+    /// The commits of this transaction fail closed if the audit fails. The server must
+    /// provide the log in its wiring (WP722) for this guarantee to apply in production.
+    pub fn with_audit(mut self, audit: &'a nos_store::audit::AuditLog) -> Self {
         self.audit = Some(audit);
         self
     }
 
-    fn verifier_regles(&self, plan: &PlanTransaction) -> Result<(), ErreurTxn> {
-        if let Some((registre, contexte)) = &self.regles {
+    fn verify_rules(&self, plan: &PlanTransaction) -> Result<(), TxnError> {
+        if let Some((registry, context)) = &self.rules {
             if self.audit.is_none() {
-                return Err(ErreurTxn::Audit(Box::new(
-                    nos_store::erreurs::ErreurAudit::FormatInvalide {
-                        raison: "journal requis pour appliquer des règles de sécurité".to_owned(),
+                return Err(TxnError::Audit(Box::new(
+                    nos_store::errors::AuditError::InvalidFormat {
+                        reason: "journal requis pour appliquer des règles de sécurité".to_owned(),
                     },
                 )));
             }
-            let jeu = registre.actif();
-            let verdicts = jeu.evaluer(plan, contexte).map_err(ErreurTxn::Regles)?;
-            let bloquantes = crate::regles::regles_bloquantes(&verdicts);
-            if !bloquantes.is_empty() {
-                return Err(ErreurTxn::PlanBloque { regles: bloquantes });
+            let set = registry.active();
+            let verdicts = set.evaluate(plan, context).map_err(TxnError::Rules)?;
+            let blocking_items = crate::rules::blocking_rules(&verdicts);
+            if !blocking_items.is_empty() {
+                return Err(TxnError::BlockedPlan {
+                    rules: blocking_items,
+                });
             }
         }
         Ok(())
     }
 
-    /// Remplace les réglages.
+    /// Replaces the settings.
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: nos_txn::transaction::ContexteTransaction<'_, C>) {
-    /// let _ctx = ctx.avec_reglages(nos_txn::transaction::ReglagesTransaction::default());
+    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>) {
+    /// let _ctx = ctx.with_settings(nos_txn::transaction::TransactionSettings::default());
     /// # }
     /// ```
-    pub fn avec_reglages(mut self, reglages: ReglagesTransaction) -> Self {
-        self.reglages = reglages;
+    pub fn with_settings(mut self, settings: TransactionSettings) -> Self {
+        self.settings = settings;
         self
     }
 
-    /// Fournit le vérificateur de fraîcheur des retours.
+    /// Provides the freshness checker for returns.
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: nos_txn::transaction::ContexteTransaction<'_, C>, v: &dyn nos_txn::transaction::VerificateurRetour) {
-    /// let _ctx = ctx.avec_verificateur_retour(v);
+    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, v: &dyn nos_txn::transaction::ReturnVerifier) {
+    /// let _ctx = ctx.with_return_verifier(v);
     /// # }
     /// ```
-    pub fn avec_verificateur_retour(mut self, verificateur: &'a dyn VerificateurRetour) -> Self {
-        self.retour = Some(verificateur);
+    pub fn with_return_verifier(mut self, verifier: &'a dyn ReturnVerifier) -> Self {
+        self.returned = Some(verifier);
         self
     }
 
-    /// Fournit la clé maîtresse (identifiants chiffrés).
+    /// Provides the master key (encrypted identifiers).
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: nos_txn::transaction::ContexteTransaction<'_, C>, cle: &nos_devices::identifiants::CleMaitresse) {
-    /// let _ctx = ctx.avec_cle_maitresse(cle);
+    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, key: &nos_devices::identifiers::MasterKey) {
+    /// let _ctx = ctx.with_master_key(key);
     /// # }
     /// ```
-    pub fn avec_cle_maitresse(mut self, cle: &'a CleMaitresse) -> Self {
-        self.cle_maitresse = Some(cle);
+    pub fn with_master_key(mut self, key: &'a MasterKey) -> Self {
+        self.master_key = Some(key);
         self
     }
 }
 
-/// Façon dont un équipement est protégé pendant la transaction (choisie à la planification d'après
-/// ses capacités ; le détail des messages est dans la proposition, §2.3).
+/// How a device is protected during the transaction (chosen at planning from
+/// its capabilities; the detail of the messages is in the proposal, §2.3).
 ///
 /// ```
 /// use nos_txn::transaction::ModeProtection;
 ///
-/// assert!(ModeProtection::CandidateConfirme { avec_persist: true }.garde_apres_session());
-/// assert!(!ModeProtection::RunningSeul.garde_apres_session());
+/// assert!(ModeProtection::ConfirmedCandidate { with_persist: true }.guard_after_session());
+/// assert!(!ModeProtection::RunningOnly.guard_after_session());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModeProtection {
-    /// `candidate` et `:confirmed-commit` : commit confirmé provisoire. `avec_persist` : `1.1`
-    /// (jeton `persist`, retour automatique même si la session ou le serveur disparaît) ; faux :
-    /// `1.0` (retour à la fin de la session, confirmation sur la **même** session).
-    CandidateConfirme {
-        /// `true` pour `:confirmed-commit:1.1`.
-        avec_persist: bool,
+    /// `candidate` and `:confirmed-commit`: provisional confirmed commit. `with_persist`: `1.1` (token `persist`, automatic
+    /// rollback even if the session or the server disappears); false: `1.0`
+    /// (rollback at end of session, confirmation on the **same** session).
+    ConfirmedCandidate {
+        /// `true` for `:confirmed-commit:1.1`.
+        with_persist: bool,
     },
-    /// `candidate` sans `:confirmed-commit` : `commit` simple à la décision ; après lui, le retour
-    /// passe par la restauration de la copie.
+    /// `candidate` without `:confirmed-commit`: simple `commit` at decision; after it,
+    /// the return goes through the restoration of the copy.
     CandidateSimple,
-    /// `running` seul : `edit-config` direct ; le retour passe par la restauration de la copie.
-    RunningSeul,
+    /// `running` alone: direct `edit-config`; the return goes through the restoration of the copy.
+    RunningOnly,
 }
 
 impl ModeProtection {
-    /// `true` si l'équipement garde son retour automatique après la fin de la session (`1.1` avec
-    /// `persist`) : condition de `--confirme`.
+    /// `true` if the device keeps its automatic rollback after the
+    /// end of the session (`1.1` with `persist`): condition of `--confirmed`.
     ///
     /// ```
     /// use nos_txn::transaction::ModeProtection;
     ///
-    /// assert!(!ModeProtection::CandidateConfirme { avec_persist: false }.garde_apres_session());
+    /// assert!(!ModeProtection::ConfirmedCandidate { with_persist: false }.guard_after_session());
     /// ```
-    pub fn garde_apres_session(&self) -> bool {
+    pub fn guard_after_session(&self) -> bool {
         matches!(
             self,
-            ModeProtection::CandidateConfirme { avec_persist: true }
+            ModeProtection::ConfirmedCandidate { with_persist: true }
         )
     }
 }
 
-/// Une étape de la séquence J2 d'un équipement, ou une action d'abandon. `Display` : voir la
-/// proposition (§2.4), exemple `lock candidate`, `commit confirmé 120 s (persist)`.
+/// One step of a device's J2 sequence, or an abort action.
+/// `Display`: see the proposal (§2.4), example `lock candidate`, `commit confirmé 120 s (persist)`.
 ///
 /// ```no_run
-/// use nos_txn::transaction::EtapeTransaction;
+/// use nos_txn::transaction::TransactionStep;
 ///
-/// assert_eq!(EtapeTransaction::ControlerSynchro.to_string(), "get-config running");
+/// assert_eq!(TransactionStep::CheckSync.to_string(), "get-config running");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EtapeTransaction {
-    /// `lock` du datastore.
-    Verrouiller(IdDatastore),
-    /// `get-config` de contrôle de synchro (`HorsSynchro` si écart ; jamais de contournement).
-    ControlerSynchro,
-    /// `edit-config` avec **exactement** `Plan::charge` (`error-option rollback-on-error` si l'équipement
-    /// l'annonce).
-    Editer(IdDatastore),
-    /// `validate` (si annoncée).
-    Valider(IdDatastore),
-    /// `commit` confirmé provisoire : `<confirmed/>`, `<confirm-timeout>`, et `<persist>` si
-    /// `avec_persist`.
-    CommitConfirme {
-        /// Délai de retour automatique.
-        delai: Duration,
-        /// Avec jeton `persist`.
-        avec_persist: bool,
+pub enum TransactionStep {
+    /// `lock` of the datastore.
+    LockAction(IdDatastore),
+    /// `get-config` of the sync check (`OutOfSync` if drift; never a bypass).
+    CheckSync,
+    /// `edit-config` with **exactly** `Plan::load` (`error-option rollback-on-error` if the device
+    /// announces it).
+    Edit(IdDatastore),
+    /// `validate` (if announced).
+    Validate(IdDatastore),
+    /// `commit` provisionally confirmed: `<confirmed/>`, `<confirm-timeout>`, and `<persist>` if
+    /// `with_persist`.
+    CommitConfirmed {
+        /// Automatic rollback timeout.
+        timeout: Duration,
+        /// With token `persist`.
+        with_persist: bool,
     },
-    /// `commit` simple (équipement `candidate` sans commit confirmé).
+    /// `commit` simple (device `candidate` without confirmed commit).
     CommitSimple,
-    /// Confirmation : `commit` (avec `<persist-id>` si `avec_persist`).
-    Confirmer {
-        /// Avec `persist-id`.
-        avec_persist: bool,
+    /// Confirmation: `commit` (with `<persist-id>` if `with_persist`).
+    Confirm {
+        /// With `persist-id`.
+        with_persist: bool,
     },
-    /// Relecture `get-config` de `running` (racines du profil), comparée à la config voulue.
-    Relire,
-    /// `unlock` du datastore.
-    Deverrouiller(IdDatastore),
-    /// Abandon : `cancel-commit` (avec `persist-id` si `avec_persist`).
-    Annuler {
-        /// Avec `persist-id`.
-        avec_persist: bool,
+    /// `get-config` re-read of `running` (profile roots), compared with the desired config.
+    Reread,
+    /// `unlock` of the datastore.
+    Unlock(IdDatastore),
+    /// Abort: `cancel-commit` (with `persist-id` if `with_persist`).
+    Cancel {
+        /// With `persist-id`.
+        with_persist: bool,
     },
     /// Abandon : `discard-changes`.
-    Abandonner,
-    /// Abandon : `edit-config` du plan inverse (de la relecture vers la copie) : `restaurer_copie`.
-    Restaurer,
+    Abandon,
+    /// Abort: `edit-config` of the inverse plan (from the re-read back to the copy): `restore_copy`.
+    Restore,
 }
 
-impl fmt::Display for EtapeTransaction {
-    /// Texte de la ligne `étapes` de l'affichage du plan (proposition §2.4).
+impl fmt::Display for TransactionStep {
+    /// Text of line `étapes` of the plan display (proposal §2.4).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let texte = match self {
-            Self::Verrouiller(ds) => format!("lock {}", ds.nom()),
-            Self::ControlerSynchro => "get-config running".to_owned(),
-            Self::Editer(ds) => format!("edit-config {}", ds.nom()),
-            Self::Valider(ds) => format!("validate {}", ds.nom()),
-            Self::CommitConfirme {
-                delai,
-                avec_persist,
+        let text = match self {
+            Self::LockAction(ds) => format!("lock {}", ds.name()),
+            Self::CheckSync => "get-config running".to_owned(),
+            Self::Edit(ds) => format!("edit-config {}", ds.name()),
+            Self::Validate(ds) => format!("validate {}", ds.name()),
+            Self::CommitConfirmed {
+                timeout,
+                with_persist,
             } => format!(
                 "commit confirmé {} s{}",
-                delai.as_secs(),
-                if *avec_persist { " (persist)" } else { "" }
+                timeout.as_secs(),
+                if *with_persist { " (persist)" } else { "" }
             ),
             Self::CommitSimple => "commit".to_owned(),
-            Self::Confirmer { avec_persist: true } => "commit (persist-id)".to_owned(),
-            Self::Confirmer {
-                avec_persist: false,
+            Self::Confirm { with_persist: true } => "commit (persist-id)".to_owned(),
+            Self::Confirm {
+                with_persist: false,
             } => "commit".to_owned(),
-            Self::Relire => "get-config running".to_owned(),
-            Self::Deverrouiller(ds) => format!("unlock {}", ds.nom()),
-            Self::Annuler { avec_persist: true } => "cancel-commit persist-id".to_owned(),
-            Self::Annuler {
-                avec_persist: false,
+            Self::Reread => "get-config running".to_owned(),
+            Self::Unlock(ds) => format!("unlock {}", ds.name()),
+            Self::Cancel { with_persist: true } => "cancel-commit persist-id".to_owned(),
+            Self::Cancel {
+                with_persist: false,
             } => "fermer la session".to_owned(),
-            Self::Abandonner => "discard-changes".to_owned(),
-            Self::Restaurer => "edit-config plan inverse".to_owned(),
+            Self::Abandon => "discard-changes".to_owned(),
+            Self::Restore => "edit-config plan inverse".to_owned(),
         };
-        f.write_str(&texte)
+        f.write_str(&text)
     }
 }
 
-impl EtapeTransaction {
-    /// Effet sur `running` si cette étape échoue avec `source` (fonction pure ; table de la
-    /// proposition, §9) : `rpc-error` à un `commit` ou un `lock` : `Inchange` ; coupure ou délai à
-    /// `CommitConfirme`, `CommitSimple`, `Confirmer` ou `Annuler` : `Incertain` ; `Editer(Running)` :
-    /// `Incertain` (sauf `rpc-error` avec `rollback-on-error` : `Inchange`) ; toute étape après le
-    /// point d'effet : `Modifie`.
+impl TransactionStep {
+    /// Effect on `running` if this step fails with `source` (pure
+    /// function; table of the proposal, §9): `rpc-error` at a `commit`
+    /// or a `lock`: `Unchanged`; cut or timeout at `CommitConfirmed`, `CommitSimple`, `Confirm` or
+    /// `Cancel`: `Uncertain`; `Edit(Running)`: `Uncertain` (except `rpc-error` with `rollback-on-error`:
+    /// `Unchanged`); any step after the effect point: `Modified`.
     ///
     /// ```no_run
-    /// use nos_connect::erreurs::ErreurConnexion;
-    /// use nos_txn::transaction::EtapeTransaction;
+    /// use nos_connect::errors::ConnectionError;
+    /// use nos_txn::transaction::TransactionStep;
     ///
-    /// let e = EtapeTransaction::CommitSimple.effet_apres_echec(&ErreurConnexion::SessionFermee, false);
+    /// let e = TransactionStep::CommitSimple.effect_after_failure(&ConnectionError::ClosedSession, false);
     /// let _ = e;
     /// ```
-    pub fn effet_apres_echec(
+    pub fn effect_after_failure(
         &self,
-        source: &nos_connect::erreurs::ErreurConnexion,
+        source: &nos_connect::errors::ConnectionError,
         rollback_on_error: bool,
-    ) -> EffetSurEquipement {
-        use nos_connect::erreurs::ErreurConnexion as EC;
+    ) -> EffectOnDevice {
+        use nos_connect::errors::ConnectionError as EC;
         match self {
-            Self::Editer(IdDatastore::Running) => {
+            Self::Edit(IdDatastore::Running) => {
                 if matches!(source.cause(), EC::Rpc { .. }) && rollback_on_error {
-                    EffetSurEquipement::Inchange
+                    EffectOnDevice::Unchanged
                 } else {
-                    EffetSurEquipement::Incertain
+                    EffectOnDevice::Uncertain
                 }
             }
-            Self::CommitConfirme { .. }
+            Self::CommitConfirmed { .. }
             | Self::CommitSimple
-            | Self::Confirmer { .. }
-            | Self::Annuler { .. } => {
+            | Self::Confirm { .. }
+            | Self::Cancel { .. } => {
                 if matches!(
                     source.cause(),
-                    EC::Rpc { .. } | EC::CapaciteAbsente { .. } | EC::OperationRefusee { .. }
+                    EC::Rpc { .. } | EC::AbsentCapability { .. } | EC::DeniedOperation { .. }
                 ) {
-                    EffetSurEquipement::Inchange
+                    EffectOnDevice::Unchanged
                 } else {
-                    EffetSurEquipement::Incertain
+                    EffectOnDevice::Uncertain
                 }
             }
-            _ => EffetSurEquipement::Inchange,
+            _ => EffectOnDevice::Unchanged,
         }
     }
 }
 
-/// Séquence J2 d'un équipement, en trois phases (voir la proposition §2.3 pour les trois types).
+/// J2 sequence of a device, in three phases (see proposal §2.3 for the three types).
 ///
-/// - `preparation` : jusqu'à « prêt » (types A et B : `Verrouiller(Candidate)`, `Verrouiller(Running)`, puis
-///   `Abandonner` (`discard-changes`) tout de suite après les verrous ; type C : `Verrouiller(Running)` ;
-///   puis contrôle de synchro, édition, validation, commit confirmé provisoire et relecture quand il y
-///   en a un) ;
-/// - `decision` : après que **tous** les équipements sont prêts (`CommitSimple` puis `Relire` pour
-///   `CandidateSimple` ; `Confirmer` pour `CandidateConfirme`) ; suspendue avec `--confirme` ;
-/// - `fin` : déverrouillage (`running` puis `candidate`).
+/// - `preparation`: up to "ready" (types A and B: `LockAction(Candidate)`, `LockAction(Running)`, then
+///   `Abandon` (`discard-changes`) right after the locks; type C: `LockAction(Running)`; then
+///   sync check, edit, validation, provisionally confirmed
+///   commit and re-read when there is one);
+/// - `decision`: after **all** devices are ready (`CommitSimple` then `Reread` for
+///   `CandidateSimple`; `Confirm` for `ConfirmedCandidate`); suspended with `--confirmed`;
+/// - `end`: unlocking (`running` then `candidate`).
 ///
 /// ```
-/// use nos_txn::transaction::SequenceEquipement;
+/// use nos_txn::transaction::DeviceSequence;
 ///
-/// # fn exemple(s: &SequenceEquipement) {
-/// assert_eq!(s.etapes().len(), s.preparation.len() + s.decision.len() + s.fin.len());
+/// # fn exemple(s: &DeviceSequence) {
+/// assert_eq!(s.steps().len(), s.preparation.len() + s.decision.len() + s.end.len());
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SequenceEquipement {
-    /// Équipement.
-    pub equipement: IdEquipement,
-    /// Protection retenue.
+pub struct DeviceSequence {
+    /// Device.
+    pub device: DeviceId,
+    /// Protection retained.
     pub mode: ModeProtection,
-    /// Étapes de préparation.
-    pub preparation: Vec<EtapeTransaction>,
-    /// Étapes de décision.
-    pub decision: Vec<EtapeTransaction>,
-    /// Étapes de fin.
-    pub fin: Vec<EtapeTransaction>,
+    /// Preparation steps.
+    pub preparation: Vec<TransactionStep>,
+    /// Decision steps.
+    pub decision: Vec<TransactionStep>,
+    /// End steps.
+    pub end: Vec<TransactionStep>,
 }
 
-impl SequenceEquipement {
-    /// Toutes les étapes dans l'ordre : préparation, décision, fin.
+impl DeviceSequence {
+    /// All steps in order: preparation, decision, end.
     ///
     /// ```
-    /// # fn exemple(s: &nos_txn::transaction::SequenceEquipement) {
-    /// let _toutes = s.etapes();
+    /// # fn exemple(s: &nos_txn::transaction::DeviceSequence) {
+    /// let _toutes = s.steps();
     /// # }
     /// ```
-    pub fn etapes(&self) -> Vec<EtapeTransaction> {
+    pub fn steps(&self) -> Vec<TransactionStep> {
         self.preparation
             .iter()
             .chain(&self.decision)
-            .chain(&self.fin)
+            .chain(&self.end)
             .copied()
             .collect()
     }
 }
 
-/// Le plan d'**un** équipement dans une transaction : le plan de J1 (`charge`, `difference`,
-/// `voulue`…) et la séquence J2.
+/// The plan of **one** device in a transaction: the J1 plan (`load`, `difference`,
+/// `desired`…) and the J2 sequence.
 ///
-/// `plan.id` vaut l'identifiant de la **transaction** (champ public remplacé à la planification) ;
-/// `plan.etapes` (J1) n'est pas exécuté en J2 : c'est `sequence` qui l'est.
+/// `plan.id` equals the identifier of the **transaction** (public field replaced at planning);
+/// `plan.steps` (J1) is not executed in J2: it is `sequence` that is.
 #[derive(Clone)]
-pub struct PlanEquipement {
-    /// Plan de J1 (calculé par `preparer_plan` après `valider_complet`).
+pub struct DevicePlan {
+    /// J1 plan (computed by `prepare_plan` after `validate_complete`).
     pub plan: Plan,
-    /// Séquence J2.
-    pub sequence: SequenceEquipement,
+    /// J2 sequence.
+    pub sequence: DeviceSequence,
 }
 
-impl fmt::Debug for PlanEquipement {
-    /// Tailles seulement (jamais de configuration) : équipement, mode, nombre d'étapes.
+impl fmt::Debug for DevicePlan {
+    /// Sizes only (never configuration): device, mode, number of steps.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanEquipement")
-            .field("equipement", &self.sequence.equipement)
+            .field("equipement", &self.sequence.device)
             .field("mode", &self.sequence.mode)
-            .field("etapes", &self.sequence.etapes().len())
+            .field("etapes", &self.sequence.steps().len())
             .finish()
     }
 }
 
-impl PlanEquipement {
-    /// Affichage de la section de cet équipement : celui de `Plan::afficher` (WP106 §2.6) où la ligne
-    /// `étapes :` est remplacée par la séquence J2 (étapes de `sequence`, séparées par `, `).
+impl DevicePlan {
+    /// Display of this device's section: that of `Plan::display` (WP106 §2.6) where the line
+    /// `étapes :` is replaced by the J2 sequence (steps of `sequence`, separated by `, `).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_txn::transaction::PlanEquipement) {
-    /// println!("{}", p.afficher());
+    /// # fn exemple(p: &nos_txn::transaction::DevicePlan) {
+    /// println!("{}", p.display());
     /// # }
     /// ```
-    pub fn afficher(&self) -> String {
-        let mut texte = self.plan.afficher();
-        let etapes = if self.sequence.etapes().is_empty() {
+    pub fn display(&self) -> String {
+        let mut text = self.plan.display();
+        let steps = if self.sequence.steps().is_empty() {
             "aucune".to_owned()
         } else {
             self.sequence
-                .etapes()
+                .steps()
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        if let Some(ligne) = texte.lines().find(|l| l.starts_with("étapes :")) {
-            texte = texte.replacen(ligne, &format!("étapes : {etapes}"), 1);
+        if let Some(line) = text.lines().find(|l| l.starts_with("étapes :")) {
+            text = text.replacen(line, &format!("étapes : {steps}"), 1);
         }
-        texte
+        text
     }
 }
 
-/// Le plan d'une transaction : un [`PlanEquipement`] par équipement, **trié par nom d'équipement**,
-/// avec une empreinte de l'ensemble.
+/// The plan of a transaction: one [`DevicePlan`] per device, **sorted by device name**,
+/// with a fingerprint of the set.
 ///
-/// L'empreinte (`EmpreintePlan`, SHA-256) couvre, dans l'ordre : le préfixe `"nos-txn-plan-multi-v1"`,
-/// le nombre d'équipements, puis pour chacun `lp(nom)`, l'empreinte de son `Plan` de J1, le mode
-/// (u8), les étapes de sa séquence (genre u8, délai en millisecondes u64 LE si présent) et le
-/// drapeau `confirme` (+ délai de confirmation). Elle ne couvre pas `id` ni le jeton.
+/// The fingerprint (`PlanFingerprint`, SHA-256) covers, in order: the prefix `"nos-txn-plan-multi-v1"`, the number of
+/// devices, then for each `lp(name)`, the fingerprint of its `Plan` of J1, the mode (u8), the
+/// steps of its sequence (kind u8, delay in milliseconds u64 LE if present) and the
+/// flag `confirmed` (+ confirmation delay). It does not cover `id` nor the token.
 #[derive(Clone)]
 pub struct PlanTransaction {
-    /// Identifiant de la transaction.
+    /// Transaction identifier.
     pub id: IdTransaction,
-    /// Plans par équipement, triés par nom.
-    pub equipements: Vec<PlanEquipement>,
-    /// Empreinte de l'ensemble.
-    pub empreinte: EmpreintePlan,
-    /// `--confirme` : délai demandé (`None` : pas de commit confirmé de l'utilisateur).
-    pub confirme: Option<Duration>,
-    /// Jeton `persist` des commits confirmés : `nos-<id en 16 chiffres hexadécimaux>` ou celui de
-    /// l'utilisateur.
-    pub jeton: String,
-    /// Délai de décision **effectif** (`<confirm-timeout>` du commit confirmé de sécurité) calculé par
-    /// `planifier` d'après le nombre d'équipements (voir `ReglagesTransaction`).
-    pub delai_decision: Duration,
-    /// Annexes à écrire avec le commit final, par clé (`None` : annexe retirée), reprises de la
-    /// [`Transaction`] par `planifier` (clés déjà validées). Public comme les autres champs : un
-    /// plan construit à la main (tests, prévisualisation) les fixe lui-même, en général vides.
+    /// Per-device plans, sorted by name.
+    pub devices: Vec<DevicePlan>,
+    /// Fingerprint of the set.
+    pub fingerprint: PlanFingerprint,
+    /// `--confirmed`: requested timeout (`None`: no user confirmed commit).
+    pub confirmed: Option<Duration>,
+    /// `persist` token for confirmed
+    /// commits: `nos-<id en 16 digits hexadécimaux>` or the user's.
+    pub token: String,
+    /// **Effective** decision timeout (`<confirm-timeout>` of the security confirmed commit) computed by
+    /// `schedule` from the number of devices (see `TransactionSettings`).
+    pub decision_timeout: Duration,
+    /// Annexes to write with the final commit, by key (`None`: annex removed), taken over from the
+    /// [`Transaction`] by `schedule` (keys already validated). Public like the other fields: a
+    /// plan built by hand (tests, preview) sets them itself, usually empty.
     pub annexes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl fmt::Debug for PlanTransaction {
-    /// Tailles seulement.
+    /// Sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanTransaction")
             .field("id", &self.id)
-            .field("equipements", &self.equipements.len())
-            .field("confirme", &self.confirme)
+            .field("equipements", &self.devices.len())
+            .field("confirme", &self.confirmed)
             .finish()
     }
 }
 
 impl PlanTransaction {
-    /// `true` si **tous** les plans de J1 sont vides (rien à envoyer : `RienAFaire`).
+    /// `true` if **all** J1 plans are empty (nothing to send: `NothingToDo`).
     ///
     /// ```
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
-    /// let _vide = p.est_vide();
+    /// let _vide = p.is_empty();
     /// # }
     /// ```
-    pub fn est_vide(&self) -> bool {
-        self.equipements.iter().all(|e| e.plan.est_vide())
+    pub fn is_empty(&self) -> bool {
+        self.devices.iter().all(|e| e.plan.is_empty())
     }
 
-    /// Les annexes que la transaction écrira : une ligne par clé, **triée par clé**, avec la taille en
-    /// octets (`Some`) ou `None` pour un retrait. N'entre ni dans [`PlanTransaction::est_vide`] ni
-    /// dans l'empreinte du plan.
+    /// The annexes that the transaction will write: one line per key,
+    /// **sorted by key**, with the size in bytes (`Some`) or `None` for a
+    /// removal. Does not enter [`PlanTransaction::is_empty`] nor the fingerprint of the plan.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
-    /// for (cle, taille) in p.annexes() {
-    ///     println!("{cle} : {taille:?}");
+    /// for (key, size) in p.annexes() {
+    ///     println!("{key} : {size:?}");
     /// }
     /// # }
     /// ```
     pub fn annexes(&self) -> Vec<(String, Option<usize>)> {
         self.annexes
             .iter()
-            .map(|(cle, octets)| (cle.clone(), octets.as_ref().map(Vec::len)))
+            .map(|(key, bytes)| (key.clone(), bytes.as_ref().map(Vec::len)))
             .collect()
     }
 
-    /// Le plan d'un équipement.
+    /// The plan of a device.
     ///
     /// ```
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction, id: &nos_store::moteur::IdEquipement) {
-    /// let _ = p.plan_de(id);
+    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction, id: &nos_store::engine::DeviceId) {
+    /// let _ = p.plan_of(id);
     /// # }
     /// ```
-    pub fn plan_de(&self, equipement: &IdEquipement) -> Option<&PlanEquipement> {
-        self.equipements
-            .iter()
-            .find(|e| &e.sequence.equipement == equipement)
+    pub fn plan_of(&self, device: &DeviceId) -> Option<&DevicePlan> {
+        self.devices.iter().find(|e| &e.sequence.device == device)
     }
 
-    /// Résumé : les lignes de `Plan::resume` de chaque équipement, préfixées de `<équipement> : `
-    /// (un équipement sans changement : `<équipement> : aucun changement`).
+    /// Summary: the lines of `Plan::summary` for each device, prefixed by `<équipement> : `
+    /// (a device with no change: `<équipement> : none change`).
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
-    /// print!("{}", p.resume());
+    /// print!("{}", p.summary());
     /// # }
     /// ```
-    pub fn resume(&self) -> String {
+    pub fn summary(&self) -> String {
         let mut s = String::new();
-        for e in &self.equipements {
-            for ligne in e.plan.resume().lines() {
-                s.push_str(&format!("{} : {ligne}\n", e.sequence.equipement));
+        for e in &self.devices {
+            for line in e.plan.summary().lines() {
+                s.push_str(&format!("{} : {line}\n", e.sequence.device));
             }
         }
         s
     }
 
-    /// Affichage complet (format exact : proposition §7.2) : `transaction : <n> équipement(s)`,
-    /// `empreinte : <64 hex>`, une ligne vide, puis pour chaque équipement `--- <nom>` et
-    /// [`PlanEquipement::afficher`], sections séparées par une ligne vide.
+    /// Full display (exact format: proposal §7.2): `transaction : <n> équipement(s)`,
+    /// `fingerprint : <64 hex>`, a blank line, then for each device `--- <name>` and
+    /// [`DevicePlan::display`], sections separated by a blank line.
     ///
     /// ```no_run
     /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
-    /// print!("{}", p.afficher());
+    /// print!("{}", p.display());
     /// # }
     /// ```
-    pub fn afficher(&self) -> String {
+    pub fn display(&self) -> String {
         let mut s = format!(
             "transaction : {} équipement(s)\nempreinte : {}\n",
-            self.equipements.len(),
-            self.empreinte
+            self.devices.len(),
+            self.fingerprint
         );
-        for e in &self.equipements {
-            s.push_str(&format!(
-                "\n--- {}\n{}",
-                e.sequence.equipement,
-                e.afficher()
-            ));
+        for e in &self.devices {
+            s.push_str(&format!("\n--- {}\n{}", e.sequence.device, e.display()));
         }
         s
     }
 }
 
-/// Options d'une transaction. `confirme` et `persist` sont lues par `planifier` et **figées dans le
-/// plan** ; `appliquer` ne lit que `auteur`, `message` et `empreinte_attendue`.
+/// Options of a transaction. `confirmed` and `persist` are read by `schedule` and
+/// **frozen in the plan**; `apply` reads only `author`, `message` and `fingerprint_expected`.
 ///
 /// ```
 /// use nos_txn::transaction::OptionsTransaction;
 ///
-/// let o = OptionsTransaction::nouvelles("alice", "deploy 1");
-/// assert!(o.confirme.is_none() && o.persist.is_none() && o.empreinte_attendue.is_none());
+/// let o = OptionsTransaction::new_items("alice", "deploy 1");
+/// assert!(o.confirmed.is_none() && o.persist.is_none() && o.fingerprint_expected.is_none());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsTransaction {
-    /// Auteur du commit final et des marqueurs ; non vide.
-    pub auteur: String,
-    /// Message du commit final (l'identifiant de transaction y est ajouté).
+    /// Author of the final commit and of the markers; non-empty.
+    pub author: String,
+    /// Message of the final commit (the transaction identifier is added to it).
     pub message: String,
-    /// Empreinte vue par l'utilisateur : différente de celle du plan → `EmpreinteDifferente`, aucune
-    /// connexion.
-    pub empreinte_attendue: Option<EmpreintePlan>,
-    /// `--confirme` : délai du commit confirmé de l'utilisateur ; `Some(Duration::ZERO)` n'existe pas
-    /// (la commande refuse 0) ; le délai par défaut vient de `ReglagesTransaction::delai_confirmation`.
-    pub confirme: Option<Duration>,
-    /// `--persist` : jeton choisi par l'utilisateur (`[A-Za-z0-9._-]`, 1 à 64 caractères).
+    /// Fingerprint seen by the user: different from
+    /// that of the plan → `DifferentFingerprint`, no connection.
+    pub fingerprint_expected: Option<PlanFingerprint>,
+    /// `--confirmed`: user confirmed commit timeout; `Some(Duration::ZERO)` does not exist (the
+    /// command refuses 0); the default timeout comes from `TransactionSettings::confirmation_timeout`.
+    pub confirmed: Option<Duration>,
+    /// `--persist`: token chosen by the user (`[A-Za-z0-9._-]`, 1 to 64 characters).
     pub persist: Option<String>,
 }
 
 impl OptionsTransaction {
-    /// Options sans empreinte attendue, sans commit confirmé, jeton par défaut.
+    /// Options without expected fingerprint, without confirmed commit, default token.
     ///
     /// ```
     /// use nos_txn::transaction::OptionsTransaction;
     ///
-    /// assert_eq!(OptionsTransaction::nouvelles("bob", "").auteur, "bob");
+    /// assert_eq!(OptionsTransaction::new_items("bob", "").author, "bob");
     /// ```
-    pub fn nouvelles(auteur: &str, message: &str) -> OptionsTransaction {
+    pub fn new_items(author: &str, message: &str) -> OptionsTransaction {
         OptionsTransaction {
-            auteur: auteur.to_owned(),
+            author: author.to_owned(),
             message: message.to_owned(),
-            empreinte_attendue: None,
-            confirme: None,
+            fingerprint_expected: None,
+            confirmed: None,
             persist: None,
         }
     }
 }
 
-/// Issue d'une transaction réussie.
+/// Outcome of a successful transaction.
 ///
 /// ```
-/// use nos_store::moteur::NumeroCommit;
-/// use nos_txn::transaction::ResultatTransaction;
+/// use nos_store::engine::CommitNumber;
+/// use nos_txn::transaction::TransactionResult;
 ///
-/// assert_ne!(ResultatTransaction::RienAFaire, ResultatTransaction::Appliquee { version: NumeroCommit(3) });
+/// assert_ne!(TransactionResult::NothingToDo, TransactionResult::WasApplied { version: CommitNumber(3) });
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultatTransaction {
-    /// Plan vide partout : aucune connexion, aucun commit (pas même un marqueur).
-    RienAFaire,
-    /// Tous les équipements ont la nouvelle config ; `version` est le numéro du **commit final
-    /// unique** du magasin.
-    Appliquee {
-        /// Numéro du commit final.
-        version: NumeroCommit,
+pub enum TransactionResult {
+    /// Plan empty everywhere: no connection, no commit (not even a marker).
+    NothingToDo,
+    /// All devices have the new config; `version` is the number
+    /// of the **single final commit** of the store.
+    WasApplied {
+        /// Number of the final commit.
+        version: CommitNumber,
     },
-    /// `--confirme` : les équipements ont la config provisoire ; rien n'est dans le magasin que des
-    /// marqueurs. `confirmer` ou `annuler` termine ; sinon les équipements reviennent seuls.
-    EnAttente {
-        /// Échéance (millisecondes Unix UTC) : instant de lancement + délai (borne **basse** de
-        /// l'échéance réelle de chaque équipement).
-        jusqu_a: Horodatage,
-        /// Jeton `persist` à donner à `confirmer`.
+    /// `--confirmed`: devices have the provisional config; nothing in the store but
+    /// markers. `confirm` or `cancel` ends it; otherwise the devices revert on their own.
+    Waiting {
+        /// Deadline (Unix milliseconds UTC): launch instant + timeout
+        /// (**lower** bound of the actual deadline of each device).
+        until: Timestamp,
+        /// `persist` token to give to `confirm`.
         persist_id: String,
     },
 }
 
-/// Une cible de **retour** (même forme que `CibleRetour` de WP202) : `base` = la version de la copie
-/// **trouvée**, `cible` = la config à écrire, calculée depuis **cette** config trouvée (elle garde donc une
-/// écriture faite ailleurs). Au moment de l'application, **sous les verrous**, `appliquer` appelle
-/// [`VerificateurRetour::verifier_fraicheur`] (`verifier_fraicheur` de WP202 : accepte si les empreintes de
-/// toutes les branches touchées sont inchangées, sinon `ConflitTransaction`), reçoit les `CibleRetour`
-/// **recalculées**, puis **recalcule le plan** de chaque équipement avec `CibleModification::Voulue(cible)` ;
-/// la version attendue du plan est `base`. Écrire la cible **périmée** de la préparation est interdit (elle
-/// perdrait l'écriture concurrente).
+/// A **rollback** target (same form as `ReturnTarget` of WP202): `base` = the version of the
+/// copy **found**, `target` = the config to write, computed from **this** found
+/// config (so it keeps a write made elsewhere). At application time, **under
+/// the locks**, `apply` calls [`ReturnVerifier::verify_freshness`] (`verify_freshness` of WP202: accepts if the fingerprints of
+/// all touched branches are unchanged, otherwise `TransactionConflict`), receives the
+/// **recomputed** `ReturnTarget`, then **recomputes the plan** of each device with `ModificationTarget::Wanted(target)`;
+/// the expected version of the plan is `base`. Writing the **stale** target from
+/// preparation is forbidden (it would lose the concurrent write).
 ///
 /// ```
-/// # fn exemple(c: &nos_txn::transaction::CibleRetour) {
-/// let _ = (&c.equipement, c.base);
+/// # fn exemple(c: &nos_txn::transaction::ReturnTarget) {
+/// let _ = (&c.device, c.base);
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct CibleRetour {
-    /// Équipement.
-    pub equipement: IdEquipement,
-    /// Config à écrire (recalculée depuis la config trouvée quand la version a bougé).
-    pub cible: nos_data::arbre::ArbreDonnees,
-    /// Version de la copie trouvée : la version attendue de la transaction.
-    pub base: NumeroCommit,
+pub struct ReturnTarget {
+    /// Device.
+    pub device: DeviceId,
+    /// Config to write (recomputed from the found config when the version has changed).
+    pub target: nos_data::tree::DataTree,
+    /// Version of the copy found: the expected version of the transaction.
+    pub base: CommitNumber,
 }
 
-impl fmt::Debug for CibleRetour {
-    /// Taille seulement.
+impl fmt::Debug for ReturnTarget {
+    /// Size only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CibleRetour")
-            .field("equipement", &self.equipement)
+            .field("equipement", &self.device)
             .field("base", &self.base)
-            .field("noeuds", &self.cible.taille())
+            .field("noeuds", &self.target.size())
             .finish()
     }
 }
 
-/// Vérifie la fraîcheur d'un retour **sous les verrous** (implémenté par le serveur au-dessus de
-/// `PreparationRetour::verifier_fraicheur` de WP202).
-pub trait VerificateurRetour: Send + Sync {
-    /// Rend une `CibleRetour` **recalculée** par équipement de `retours`, dans le même ordre (`base` = version
-    /// trouvée, `cible` = config trouvée + retour) si, pour chaque cible, les empreintes de toutes les
-    /// branches touchées sont inchangées. L'implémenteur range `ConflitDeVersion` de WP202 dans
-    /// `ErreurTxn::ConflitTransaction` (équipement, `base`, version trouvée, branches), `RetourImpossible`
-    /// et les autres erreurs du magasin dans `ErreurTxn::Stockage`.
-    fn verifier_fraicheur(&self, retours: &[CibleRetour]) -> Result<Vec<CibleRetour>, ErreurTxn>;
+/// Checks the freshness of a rollback **under the locks**
+/// (implemented by the server on top of `PrepareReturn::verify_freshness` of WP202).
+pub trait ReturnVerifier: Send + Sync {
+    /// Returns a **recomputed** `ReturnTarget` per device of `returns`, in the same order
+    /// (`base` = version found, `target` = config found + rollback) if, for each
+    /// target, the fingerprints of all touched branches are unchanged. The
+    /// implementer puts `VersionConflict` of WP202 into `TxnError::TransactionConflict` (device, `base`, version found,
+    /// branches), `RollbackImpossible` and the other store errors into `TxnError::Storage`.
+    fn verify_freshness(&self, returns: &[ReturnTarget]) -> Result<Vec<ReturnTarget>, TxnError>;
 }
 
-/// Rapport d'une transaction réussie. `Debug` : tailles seulement.
+/// Report of a successful transaction. `Debug`: sizes only.
 #[derive(Clone)]
-pub struct RapportTransaction {
-    /// Identifiant de la transaction.
+pub struct TransactionReport {
+    /// Transaction identifier.
     pub id: IdTransaction,
     /// Issue.
-    pub resultat: ResultatTransaction,
-    /// Équipements concernés, triés.
-    pub equipements: Vec<IdEquipement>,
-    /// Messages envoyés à chaque équipement (`<hello>` compris).
-    pub envoye: BTreeMap<IdEquipement, Vec<MessageEnvoye>>,
-    /// Étapes communes (planification, verrous, enregistrement).
-    pub chronologie: Chronologie,
-    /// Étapes par équipement.
-    pub chronologies: BTreeMap<IdEquipement, Chronologie>,
-    /// Avertissements (par exemple `unlock` refusé après un succès).
-    pub avertissements: Vec<String>,
+    pub outcome: TransactionResult,
+    /// Devices concerned, sorted.
+    pub devices: Vec<DeviceId>,
+    /// Messages sent to each device (`<hello>` included).
+    pub sent: BTreeMap<DeviceId, Vec<SentMessage>>,
+    /// Common steps (planning, locks, recording).
+    pub chronology: Chronology,
+    /// Per-device steps.
+    pub chronologies: BTreeMap<DeviceId, Chronology>,
+    /// Warnings (for example `unlock` refused after a success).
+    pub warnings: Vec<String>,
 }
 
-impl fmt::Debug for RapportTransaction {
-    /// Tailles seulement.
+impl fmt::Debug for TransactionReport {
+    /// Sizes only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RapportTransaction")
             .field("id", &self.id)
-            .field("resultat", &self.resultat)
-            .field("equipements", &self.equipements.len())
+            .field("resultat", &self.outcome)
+            .field("equipements", &self.devices.len())
             .finish()
     }
 }
 
-/// Une transaction : une modification par équipement.
+/// A transaction: one change per device.
 ///
 /// ```
 /// use nos_txn::transaction::Transaction;
 ///
-/// let t = Transaction::nouvelle();
+/// let t = Transaction::new_value();
 /// assert_eq!(t.id(), t.id());
 /// ```
 pub struct Transaction {
     id: IdTransaction,
-    _modifications: BTreeMap<IdEquipement, CibleModification>,
-    _retours: BTreeMap<IdEquipement, CibleRetour>,
+    _modifications: BTreeMap<DeviceId, ModificationTarget>,
+    _returns: BTreeMap<DeviceId, ReturnTarget>,
     annexes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl Transaction {
-    /// Transaction vide avec un identifiant neuf (`IdTransaction::nouveau`).
+    /// Empty transaction with a new identifier (`IdTransaction::new`).
     ///
     /// ```
     /// use nos_txn::transaction::Transaction;
     ///
-    /// assert_ne!(Transaction::nouvelle().id(), Transaction::nouvelle().id());
+    /// assert_ne!(Transaction::new_value().id(), Transaction::new_value().id());
     /// ```
-    pub fn nouvelle() -> Transaction {
+    pub fn new_value() -> Transaction {
         Transaction {
-            id: IdTransaction::nouveau(),
+            id: IdTransaction::new(),
             _modifications: BTreeMap::new(),
-            _retours: BTreeMap::new(),
+            _returns: BTreeMap::new(),
             annexes: BTreeMap::new(),
         }
     }
 
-    /// Identifiant de la transaction (le même dans les marqueurs, le message du commit final et les
-    /// traces de tous les équipements).
+    /// Transaction identifier (the same in the markers, the message
+    /// of the final commit and the traces of all devices).
     ///
     /// ```
     /// # fn exemple(t: &nos_txn::transaction::Transaction) {
@@ -1164,382 +1159,372 @@ impl Transaction {
         self.id
     }
 
-    /// Ajoute la modification d'un équipement.
+    /// Adds the change of a device.
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurTxn::EquipementDejaModifie`] si l'équipement a déjà une modification.
+    /// [`TxnError::DeviceAlreadyModified`] if the device already has a change.
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, e: nos_store::moteur::IdEquipement, c: nos_txn::plan::CibleModification) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-    /// t.modifier(e, c)?;
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, e: nos_store::engine::DeviceId, c: nos_txn::plan::ModificationTarget) -> Result<(), nos_txn::errors::TxnError> {
+    /// t.modify(e, c)?;
     /// # Ok(()) }
     /// ```
-    pub fn modifier(
-        &mut self,
-        equipement: IdEquipement,
-        cible: CibleModification,
-    ) -> Result<(), ErreurTxn> {
-        if self._modifications.contains_key(&equipement) {
-            return Err(ErreurTxn::EquipementDejaModifie { equipement });
+    pub fn modify(&mut self, device: DeviceId, target: ModificationTarget) -> Result<(), TxnError> {
+        if self._modifications.contains_key(&device) {
+            return Err(TxnError::DeviceAlreadyModified { device });
         }
-        self._modifications.insert(equipement, cible);
+        self._modifications.insert(device, target);
         Ok(())
     }
 
-    /// Ajoute la cible d'un **retour** (WP202) pour un équipement : comme [`Transaction::modifier`] avec
-    /// `CibleModification::Voulue(cible.cible)`, et garde `base` pour la vérification de fraîcheur de
-    /// `appliquer` (sous les verrous, avec `VerificateurRetour`, puis recalcul du plan).
+    /// Adds the target of a **rollback** (WP202) for a device: like
+    /// [`Transaction::modify`] with `ModificationTarget::Wanted(target.target)`, and keeps `base` for the freshness check of `apply`
+    /// (under the locks, with `ReturnVerifier`, then plan recomputation).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// [`ErreurTxn::EquipementDejaModifie`].
+    /// [`TxnError::DeviceAlreadyModified`].
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, c: nos_txn::transaction::CibleRetour) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-    /// t.modifier_retour(c)?;
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, c: nos_txn::transaction::ReturnTarget) -> Result<(), nos_txn::errors::TxnError> {
+    /// t.modify_rollback(c)?;
     /// # Ok(()) }
     /// ```
-    pub fn modifier_retour(&mut self, cible: CibleRetour) -> Result<(), ErreurTxn> {
-        let equipement = cible.equipement.clone();
-        self.modifier(
-            equipement.clone(),
-            CibleModification::Voulue(cible.cible.clone()),
+    pub fn modify_rollback(&mut self, target: ReturnTarget) -> Result<(), TxnError> {
+        let device = target.device.clone();
+        self.modify(
+            device.clone(),
+            ModificationTarget::Wanted(target.target.clone()),
         )?;
-        self._retours.insert(equipement, cible);
+        self._returns.insert(device, target);
         Ok(())
     }
 
-    /// Demande d'écrire l'**annexe** `cle` (octets opaques, par exemple la mémoire d'un service) dans
-    /// le **commit final** de la transaction, après les configs (WP325T, contrat WP302 §12).
-    /// Plusieurs annexes sont permises ; pour une même clé, **le dernier appel gagne** (écriture ou
-    /// retrait, voir [`Transaction::retirer_annexe`]).
+    /// Request to write the **annex** `key` (opaque bytes, for example the memory
+    /// of a service) into the **final commit** of the transaction, after the
+    /// configs (WP325T, contract WP302 §12). Several annexes are allowed; for the
+    /// same key, **the last call wins** (write or removal, see [`Transaction::remove_annex`]).
     ///
-    /// Écart avec la spec de WP325T (`OptionsTransaction::avec_annexe`) : `OptionsTransaction` est
-    /// construite par un littéral de structure dans `nos-server` (`assemblage.rs`), qui casserait avec
-    /// un champ de plus ; la `Transaction`, elle, est opaque. `Transaction::planifier` reçoit donc les
-    /// annexes dès la planification (clés validées, `confirme` refusé, `PlanTransaction::annexes`).
+    /// Deviation from the WP325T spec (`OptionsTransaction::avec_annexe`): `OptionsTransaction` is
+    /// built by a structure literal in `nos-server` (`assembly.rs`), which would break with
+    /// one more field; the `Transaction`, for its part, is opaque. `Transaction::schedule` therefore receives the
+    /// annexes at planning time (validated keys, `confirmed` refused, `PlanTransaction::annexes`).
     ///
-    /// Règles de `planifier` et `appliquer` (WP325) : clé refusée par
-    /// `nos_store::moteur::valider_cle_annexe` → `ErreurTxn::Stockage(IdentifiantInvalide)`, avant
-    /// toute connexion ; annexe avec `OptionsTransaction::confirme` à `Some(_)` →
-    /// `ErreurTxn::ReglagesInvalides { champ: "confirme", .. }` (écart : la spec prévoyait une variante
-    /// `AnnexeEtConfirmation`, impossible sans casser le `match` exhaustif de `nos-north`), avant
-    /// toute connexion ; l'empreinte du plan ne dépend pas des annexes ; les annexes sont écrites
-    /// **uniquement** dans le commit final (jamais dans un marqueur), après tous les `Config`, dans
-    /// l'ordre croissant des clés ; sur tout chemin d'abandon rien n'est écrit ; les annexes ne sont
-    /// jamais envoyées à un équipement. Une transaction **sans modification d'équipement** mais avec
-    /// annexes est acceptée : aucune connexion, aucun marqueur, un commit qui ne contient que les
-    /// annexes, `Appliquee { version }`. Sans modification ni annexe : `TransactionVide` (planifier).
-    ///
-    /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
-    /// t.ecrire_annexe("service_memoire/a", b"octets".to_vec());
-    /// # }
-    /// ```
-    pub fn ecrire_annexe(&mut self, cle: &str, octets: Vec<u8>) {
-        self.annexes.insert(cle.to_owned(), Some(octets));
-    }
-
-    /// Demande de **retirer** l'annexe `cle` dans le commit final (retirer une annexe absente est
-    /// permis). Mêmes règles que [`Transaction::ecrire_annexe`].
+    /// Rules of `schedule` and `apply` (WP325): key refused by
+    /// `nos_store::engine::validate_annex_key` → `TxnError::Storage(InvalidIdentifier)`, before
+    /// any connection; annex with `OptionsTransaction::confirmed` to `Some(_)` →
+    /// `TxnError::InvalidSettings { field: "confirmed", .. }` (deviation: the spec foresaw a variant
+    /// `AnnexeEtConfirmation`, impossible without breaking the exhaustive `match` of `nos-north`), before
+    /// any connection; the plan fingerprint does not depend on annexes; annexes are written
+    /// **only** in the final commit (never in a marker), after all `Config`, in
+    /// increasing key order; on any abort path nothing is written; annexes are
+    /// never sent to a device. A transaction **with no device change** but with
+    /// annexes is accepted: no connection, no marker, a commit that contains only the
+    /// annexes, `WasApplied { version }`. Without change nor annex: `EmptyTransaction` (planning).
     ///
     /// ```no_run
     /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
-    /// t.retirer_annexe("service_memoire/a");
+    /// t.write_annex("service_memoire/a", b"octets".to_vec());
     /// # }
     /// ```
-    pub fn retirer_annexe(&mut self, cle: &str) {
-        self.annexes.insert(cle.to_owned(), None);
+    pub fn write_annex(&mut self, key: &str, bytes: Vec<u8>) {
+        self.annexes.insert(key.to_owned(), Some(bytes));
     }
 
-    /// **Planification, sans aucune connexion** (temps 1 du déroulé). Dans l'ordre : transaction non
-    /// vide ; jeton valide ; `--confirme` seulement si tous les équipements ont `ModeProtection::
-    /// CandidateConfirme { avec_persist: true }` (`ConfirmationNonSupportee`) ; pour chaque équipement :
-    /// fiche (`EquipementInconnu`), copie (`EquipementNonSynchronise`), modèles et réglages du
-    /// fournisseur, config voulue, `valider_complet` de `nos-data` (`ValidationRefusee` **nomme
-    /// l'équipement**), puis `preparer_plan` de J1 ; `plan.id` est remplacé par l'identifiant de la
-    /// transaction ; séquence J2 ; tri par nom ; empreinte.
-    ///
-    /// # Erreurs
-    ///
-    /// `TransactionVide`, `JetonInvalide`, `ConfirmationNonSupportee`, `EquipementInconnu`,
-    /// `EquipementNonSynchronise`, `ValidationRefuseeEquipement`, `Donnees`, `Equipement`, `Stockage`,
-    /// `ReglagesInvalides`. Aucune ne laisse de trace dans le magasin.
+    /// Request to **remove** the annex `key` in the final commit
+    /// (removing an absent annex is allowed). Same rules as [`Transaction::write_annex`].
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connecteur>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::ContexteTransaction<'_, C>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-    /// let plan = t.planifier(ctx, &nos_txn::transaction::OptionsTransaction::nouvelles("alice", ""))?;
-    /// println!("{}", plan.resume());
+    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
+    /// t.remove_annex("service_memoire/a");
+    /// # }
+    /// ```
+    pub fn remove_annex(&mut self, key: &str) {
+        self.annexes.insert(key.to_owned(), None);
+    }
+
+    /// **Planning, with no connection** (time 1 of the sequence). In order:
+    /// transaction not empty; token valid; `--confirmed` only if all devices have
+    /// `ModeProtection:: CandidateConfirme { avec_persist: true
+    /// }` (`ConfirmationNonSupportee`); for each device: record (`UnknownDevice`), copy
+    /// (`DeviceNotSynchronized`), models and vendor settings, desired config, `validate_complete` of `nos-data` (`ValidationDenied`
+    /// **names the device**), then `prepare_plan` of J1; `plan.id` is replaced by the
+    /// transaction identifier; J2 sequence; sort by name; fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// `EmptyTransaction`, `InvalidToken`, `UnsupportedConfirmation`, `UnknownDevice`,
+    /// `DeviceNotSynchronized`, `DeviceValidationDenied`, `Data`, `Device`, `Storage`,
+    /// `InvalidSettings`. None leaves any trace in the store.
+    ///
+    /// ```no_run
+    /// # fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+    /// let plan = t.schedule(ctx, &nos_txn::transaction::OptionsTransaction::new_items("alice", ""))?;
+    /// println!("{}", plan.summary());
     /// # Ok(()) }
     /// ```
-    pub fn planifier<C: Connecteur>(
+    pub fn schedule<C: Connector>(
         &self,
-        ctx: &ContexteTransaction<'_, C>,
+        ctx: &TransactionContext<'_, C>,
         options: &OptionsTransaction,
-    ) -> Result<PlanTransaction, ErreurTxn> {
-        use crate::plan::CibleModification as CM;
-        use nos_data::validation::{OptionsValidationComplete, Portee, valider_complet};
+    ) -> Result<PlanTransaction, TxnError> {
+        use crate::plan::ModificationTarget as CM;
+        use nos_data::validation::{OptionsValidationComplete, Scope, validate_complete};
         if self._modifications.is_empty() && self.annexes.is_empty() {
-            return Err(ErreurTxn::TransactionVide);
+            return Err(TxnError::EmptyTransaction);
         }
-        for cle in self.annexes.keys() {
-            nos_store::moteur::valider_cle_annexe(cle).map_err(ErreurTxn::Stockage)?;
+        for key in self.annexes.keys() {
+            nos_store::engine::validate_annex_key(key).map_err(TxnError::Storage)?;
         }
-        if options.confirme.is_some() && !self.annexes.is_empty() {
-            return Err(ErreurTxn::ReglagesInvalides {
-                champ: "confirme".to_owned(),
-                raison: "un commit confirmé ne peut pas inclure une annexe".to_owned(),
+        if options.confirmed.is_some() && !self.annexes.is_empty() {
+            return Err(TxnError::InvalidSettings {
+                field: "confirme".to_owned(),
+                reason: "un commit confirmé ne peut pas inclure une annexe".to_owned(),
             });
         }
-        ctx.reglages.verifier()?;
-        let jeton = options
+        ctx.settings.verify()?;
+        let token = options
             .persist
             .clone()
             .unwrap_or_else(|| format!("nos-{}", self.id));
-        if jeton.is_empty()
-            || jeton.len() > 64
-            || !jeton
+        if token.is_empty()
+            || token.len() > 64
+            || !token
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
-            return Err(ErreurTxn::JetonInvalide {
+            return Err(TxnError::InvalidToken {
                 transaction: Some(self.id),
-                raison: "format attendu : 1 à 64 caractères ASCII [A-Za-z0-9._-]".to_owned(),
+                reason: "format attendu : 1 à 64 caractères ASCII [A-Za-z0-9._-]".to_owned(),
             });
         }
-        let mut resultats = Vec::new();
-        for (id, cible) in &self._modifications {
+        let mut results = Vec::new();
+        for (id, target) in &self._modifications {
             let eq = ctx
-                .inventaire
-                .obtenir(id)
-                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
-                .ok_or_else(|| ErreurTxn::EquipementInconnu {
-                    equipement: id.clone(),
-                })?;
-            let schema = ctx.fournisseur.schema(&eq)?;
-            let reglages = ctx.fournisseur.reglages(&eq)?;
-            let copie = ctx
-                .magasin
-                .lire_config(id, &schema)
-                .map_err(ErreurTxn::Stockage)?
-                .ok_or_else(|| ErreurTxn::EquipementNonSynchronise {
-                    equipement: id.clone(),
-                })?;
-            let voulue = match cible {
-                CM::Voulue(a) => a.clone(),
+                .inventory
+                .obtain(id)
+                .map_err(|e| TxnError::Device(Box::new(e)))?
+                .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
+            let schema = ctx.provider.schema(&eq)?;
+            let settings = ctx.provider.settings(&eq)?;
+            let copy = ctx
+                .store
+                .read_config(id, &schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::DeviceNotSynchronized { device: id.clone() })?;
+            let desired = match target {
+                CM::Wanted(a) => a.clone(),
                 CM::Edition(ed) => {
-                    let mut a = copie.arbre.clone();
-                    nos_data::fusion::appliquer_edition(
+                    let mut a = copy.tree.clone();
+                    nos_data::merge::apply_edition(
                         &mut a,
                         ed,
-                        nos_data::fusion::OperationParDefaut::Fusion,
+                        nos_data::merge::DefaultOperation::Merge,
                     )
-                    .map_err(ErreurTxn::Donnees)?;
+                    .map_err(TxnError::Data)?;
                     a
                 }
             };
-            if let Err(mut rapport) = valider_complet(
-                &voulue,
+            if let Err(mut report) = validate_complete(
+                &desired,
                 &OptionsValidationComplete {
-                    portee: Portee::Config,
+                    scope: Scope::Config,
                     ..Default::default()
                 },
             ) {
-                // Les obligations sous un conteneur optionnel ne s'appliquent que lorsque ce
-                // conteneur est explicitement présent dans l'arbre demandé. L'arbre normalisé du
-                // validateur matérialise certains ancêtres virtuels ; ne les confondons pas avec
-                // une demande explicite de conteneur vide.
-                let presents: std::collections::BTreeSet<String> = voulue
-                    .parcourir()
-                    .map(|(chemin, _)| chemin.to_string())
-                    .collect();
-                rapport.erreurs.retain(|erreur| {
+                // The obligations under an optional container only apply when this
+                // container is explicitly present in the requested tree. The normalized tree of the
+                // validator materializes certain virtual ancestors; let's not confuse them with
+                // an explicit request for an empty container.
+                let presents: std::collections::BTreeSet<String> =
+                    desired.browse().map(|(path, _)| path.to_string()).collect();
+                report.errors.retain(|error| {
                     !matches!(
-                        erreur.genre,
-                        nos_data::erreurs::GenreValidation::ObligatoireManquant { .. }
-                    ) || presents.contains(&erreur.chemin.to_string())
+                        error.kind,
+                        nos_data::errors::ValidationKind::MissingMandatory { .. }
+                    ) || presents.contains(&error.path.to_string())
                 });
-                if !rapport.erreurs.is_empty() {
-                    return Err(ErreurTxn::ValidationRefuseeEquipement {
-                        equipement: id.clone(),
-                        rapport,
+                if !report.errors.is_empty() {
+                    return Err(TxnError::DeviceValidationDenied {
+                        device: id.clone(),
+                        report,
                     });
                 }
             }
-            let mut plan = match preparer_plan(
+            let mut plan = match prepare_plan(
                 id,
-                CM::Voulue(voulue.clone()),
-                &ctx.inventaire,
-                ctx.magasin,
+                CM::Wanted(desired.clone()),
+                &ctx.inventory,
+                ctx.store,
                 &schema,
-                &reglages,
+                &settings,
             ) {
                 Ok(p) => p,
-                Err(ErreurTxn::ValidationRefusee(_)) => {
-                    // J1 et la validation complète de J2 n'interprètent pas de la même façon
-                    // les obligations sous un conteneur optionnel absent. Recalculer le plan sans
-                    // réexécuter cette validation partielle, déjà faite ci-dessus.
-                    use nos_data::defauts::{ModeDefauts, forme_explicite, forme_reduite};
-                    let (a, b) = if reglages.mode_defauts == ModeDefauts::Explicite {
-                        (forme_explicite(&copie.arbre), forme_explicite(&voulue))
+                Err(TxnError::ValidationDenied(_)) => {
+                    // J1 and the full validation of J2 do not interpret in the same way
+                    // the obligations under an absent optional container. Recompute the plan without
+                    // re-running this partial validation, already done above.
+                    use nos_data::defaults::{DefaultMode, explicit_form, reduced_form};
+                    let (a, b) = if settings.defaults_mode == DefaultMode::Explicit {
+                        (explicit_form(&copy.tree), explicit_form(&desired))
                     } else {
-                        (forme_reduite(&copie.arbre), forme_reduite(&voulue))
+                        (reduced_form(&copy.tree), reduced_form(&desired))
                     };
-                    let difference = nos_data::diff::diff(&a, &b).map_err(ErreurTxn::Donnees)?;
-                    let edition_envoyee = difference.en_edition(reglages.suppression);
-                    let charge = nos_data::codec_xml::encoder_edition_xml(
-                        &edition_envoyee,
-                        &nos_data::codec_xml::OptionsEncodage::default(),
+                    let difference = nos_data::diff::diff(&a, &b).map_err(TxnError::Data)?;
+                    let revision_sent = difference.in_revision(settings.deletion);
+                    let load = nos_data::codec_xml::encoder_edition_xml(
+                        &revision_sent,
+                        &nos_data::codec_xml::EncodingOptions::default(),
                     )
-                    .map_err(ErreurTxn::Donnees)?
+                    .map_err(TxnError::Data)?
                     .into_bytes();
-                    let mut etapes = Vec::new();
-                    if !difference.est_vide() {
-                        if reglages.verrouiller {
-                            etapes.push(crate::plan::EtapePlan::Verrouiller(reglages.cible));
+                    let mut steps = Vec::new();
+                    if !difference.is_empty() {
+                        if settings.acquire_lock {
+                            steps.push(crate::plan::PlanStep::LockAction(settings.target));
                         }
-                        etapes.push(crate::plan::EtapePlan::ControlerSynchro);
-                        etapes.push(crate::plan::EtapePlan::Editer(reglages.cible));
-                        if reglages.cible == IdDatastore::Candidate {
-                            if reglages.valider {
-                                etapes.push(crate::plan::EtapePlan::Valider(reglages.cible));
+                        steps.push(crate::plan::PlanStep::CheckSync);
+                        steps.push(crate::plan::PlanStep::Edit(settings.target));
+                        if settings.target == IdDatastore::Candidate {
+                            if settings.validate {
+                                steps.push(crate::plan::PlanStep::Validate(settings.target));
                             }
-                            etapes.push(crate::plan::EtapePlan::ValiderCandidat);
+                            steps.push(crate::plan::PlanStep::ValidateCandidate);
                         }
-                        if reglages.verrouiller {
-                            etapes.push(crate::plan::EtapePlan::Deverrouiller(reglages.cible));
+                        if settings.acquire_lock {
+                            steps.push(crate::plan::PlanStep::Unlock(settings.target));
                         }
                     }
                     let mut ph = Sha256::new();
                     ph.update(b"nos-txn-j2-fallback-plan");
                     ph.update(id.as_str());
-                    ph.update(copie.version.0.to_le_bytes());
-                    ph.update(&charge);
+                    ph.update(copy.version.0.to_le_bytes());
+                    ph.update(&load);
                     Plan {
                         id: self.id,
-                        equipement: id.clone(),
-                        version_base: copie.version,
-                        cible: reglages.cible,
+                        device: id.clone(),
+                        version_base: copy.version,
+                        target: settings.target,
                         difference,
-                        voulue: voulue.clone(),
-                        edition_envoyee,
-                        charge,
-                        etapes,
-                        empreinte: EmpreintePlan::depuis_octets(ph.finalize().into()),
-                        operation_defaut: reglages.operation_par_defaut,
-                        empreinte_schema: copie.empreinte_schema,
-                        mode_defauts: reglages.mode_defauts,
+                        desired: desired.clone(),
+                        revision_sent,
+                        load,
+                        steps,
+                        fingerprint: PlanFingerprint::from_bytes(ph.finalize().into()),
+                        default_operation: settings.default_operation,
+                        fingerprint_schema: copy.fingerprint_schema,
+                        defaults_mode: settings.defaults_mode,
                     }
                 }
                 Err(e) => return Err(e),
             };
             plan.id = self.id;
-            let mode = mode_protection(&eq, &reglages);
+            let mode = mode_protection(&eq, &settings);
             let mut preparation = Vec::new();
             let mut decision = Vec::new();
-            let fin = match mode {
-                ModeProtection::CandidateConfirme { avec_persist } => {
+            let end = match mode {
+                ModeProtection::ConfirmedCandidate { with_persist } => {
                     preparation.extend([
-                        EtapeTransaction::Verrouiller(IdDatastore::Candidate),
-                        EtapeTransaction::Verrouiller(IdDatastore::Running),
-                        EtapeTransaction::Abandonner,
-                        EtapeTransaction::ControlerSynchro,
-                        EtapeTransaction::Editer(IdDatastore::Candidate),
+                        TransactionStep::LockAction(IdDatastore::Candidate),
+                        TransactionStep::LockAction(IdDatastore::Running),
+                        TransactionStep::Abandon,
+                        TransactionStep::CheckSync,
+                        TransactionStep::Edit(IdDatastore::Candidate),
                     ]);
-                    if eq.capacites.iter().any(|c| c.contains(":validate:")) {
-                        preparation.push(EtapeTransaction::Valider(IdDatastore::Candidate));
+                    if eq.capabilities.iter().any(|c| c.contains(":validate:")) {
+                        preparation.push(TransactionStep::Validate(IdDatastore::Candidate));
                     }
-                    preparation.push(EtapeTransaction::CommitConfirme {
-                        delai: ctx.reglages.delai_decision,
-                        avec_persist,
+                    preparation.push(TransactionStep::CommitConfirmed {
+                        timeout: ctx.settings.decision_timeout,
+                        with_persist,
                     });
-                    preparation.push(EtapeTransaction::Relire);
-                    decision.push(EtapeTransaction::Confirmer { avec_persist });
+                    preparation.push(TransactionStep::Reread);
+                    decision.push(TransactionStep::Confirm { with_persist });
                     vec![
-                        EtapeTransaction::Deverrouiller(IdDatastore::Running),
-                        EtapeTransaction::Deverrouiller(IdDatastore::Candidate),
+                        TransactionStep::Unlock(IdDatastore::Running),
+                        TransactionStep::Unlock(IdDatastore::Candidate),
                     ]
                 }
                 ModeProtection::CandidateSimple => {
                     preparation.extend([
-                        EtapeTransaction::Verrouiller(IdDatastore::Candidate),
-                        EtapeTransaction::Verrouiller(IdDatastore::Running),
-                        EtapeTransaction::Abandonner,
-                        EtapeTransaction::ControlerSynchro,
-                        EtapeTransaction::Editer(IdDatastore::Candidate),
+                        TransactionStep::LockAction(IdDatastore::Candidate),
+                        TransactionStep::LockAction(IdDatastore::Running),
+                        TransactionStep::Abandon,
+                        TransactionStep::CheckSync,
+                        TransactionStep::Edit(IdDatastore::Candidate),
                     ]);
-                    if eq.capacites.iter().any(|c| c.contains(":validate:")) {
-                        preparation.push(EtapeTransaction::Valider(IdDatastore::Candidate));
+                    if eq.capabilities.iter().any(|c| c.contains(":validate:")) {
+                        preparation.push(TransactionStep::Validate(IdDatastore::Candidate));
                     }
-                    decision.extend([EtapeTransaction::CommitSimple, EtapeTransaction::Relire]);
+                    decision.extend([TransactionStep::CommitSimple, TransactionStep::Reread]);
                     vec![
-                        EtapeTransaction::Deverrouiller(IdDatastore::Running),
-                        EtapeTransaction::Deverrouiller(IdDatastore::Candidate),
+                        TransactionStep::Unlock(IdDatastore::Running),
+                        TransactionStep::Unlock(IdDatastore::Candidate),
                     ]
                 }
-                ModeProtection::RunningSeul => {
+                ModeProtection::RunningOnly => {
                     preparation.extend([
-                        EtapeTransaction::Verrouiller(IdDatastore::Running),
-                        EtapeTransaction::ControlerSynchro,
-                        EtapeTransaction::Editer(IdDatastore::Running),
-                        EtapeTransaction::Relire,
+                        TransactionStep::LockAction(IdDatastore::Running),
+                        TransactionStep::CheckSync,
+                        TransactionStep::Edit(IdDatastore::Running),
+                        TransactionStep::Reread,
                     ]);
-                    vec![EtapeTransaction::Deverrouiller(IdDatastore::Running)]
+                    vec![TransactionStep::Unlock(IdDatastore::Running)]
                 }
             };
-            resultats.push(PlanEquipement {
+            results.push(DevicePlan {
                 plan,
-                sequence: SequenceEquipement {
-                    equipement: id.clone(),
+                sequence: DeviceSequence {
+                    device: id.clone(),
                     mode,
                     preparation,
                     decision,
-                    fin,
+                    end,
                 },
             });
         }
-        if options.confirme.is_some()
-            && resultats.iter().any(|p| {
+        if options.confirmed.is_some()
+            && results.iter().any(|p| {
                 !matches!(
                     p.sequence.mode,
-                    ModeProtection::CandidateConfirme { avec_persist: true }
+                    ModeProtection::ConfirmedCandidate { with_persist: true }
                 )
             })
         {
-            return Err(ErreurTxn::ConfirmationNonSupportee {
-                equipements: resultats
+            return Err(TxnError::UnsupportedConfirmation {
+                devices: results
                     .iter()
                     .filter(|p| {
                         !matches!(
                             p.sequence.mode,
-                            ModeProtection::CandidateConfirme { avec_persist: true }
+                            ModeProtection::ConfirmedCandidate { with_persist: true }
                         )
                     })
-                    .map(|p| p.sequence.equipement.clone())
+                    .map(|p| p.sequence.device.clone())
                     .collect(),
             });
         }
-        let n = resultats.len();
-        let lots = n.div_ceil(ctx.reglages.parallelisme);
-        let effectif = ctx
-            .reglages
-            .delai_preparation
-            .saturating_mul((lots + 1) as u32)
+        let n = results.len();
+        let batches = n.div_ceil(ctx.settings.parallelism);
+        let effective = ctx
+            .settings
+            .prepare_timeout
+            .saturating_mul((batches + 1) as u32)
             .saturating_add(
-                ctx.reglages
-                    .delai_etape_decision
-                    .saturating_mul(lots as u32),
+                ctx.settings
+                    .decision_step_timeout
+                    .saturating_mul(batches as u32),
             )
-            .max(ctx.reglages.delai_decision);
-        for equipement in &mut resultats {
-            for etape in &mut equipement.sequence.preparation {
-                if matches!(etape, EtapeTransaction::CommitConfirme { .. }) {
-                    *etape = EtapeTransaction::CommitConfirme {
-                        delai: options.confirme.unwrap_or(effectif),
-                        avec_persist: matches!(
-                            equipement.sequence.mode,
-                            ModeProtection::CandidateConfirme { avec_persist: true }
+            .max(ctx.settings.decision_timeout);
+        for device in &mut results {
+            for step in &mut device.sequence.preparation {
+                if matches!(step, TransactionStep::CommitConfirmed { .. }) {
+                    *step = TransactionStep::CommitConfirmed {
+                        timeout: options.confirmed.unwrap_or(effective),
+                        with_persist: matches!(
+                            device.sequence.mode,
+                            ModeProtection::ConfirmedCandidate { with_persist: true }
                         ),
                     };
                 }
@@ -1548,491 +1533,485 @@ impl Transaction {
         let mut h = Sha256::new();
         h.update(b"nos-txn-plan-multi-v1");
         h.update((n as u32).to_le_bytes());
-        for e in &resultats {
-            h.update((e.sequence.equipement.as_str().len() as u32).to_le_bytes());
-            h.update(e.sequence.equipement.as_str().as_bytes());
-            h.update(e.plan.empreinte.octets());
+        for e in &results {
+            h.update((e.sequence.device.as_str().len() as u32).to_le_bytes());
+            h.update(e.sequence.device.as_str().as_bytes());
+            h.update(e.plan.fingerprint.bytes());
             h.update([match e.sequence.mode {
-                ModeProtection::CandidateConfirme { .. } => 1,
+                ModeProtection::ConfirmedCandidate { .. } => 1,
                 ModeProtection::CandidateSimple => 2,
-                ModeProtection::RunningSeul => 3,
+                ModeProtection::RunningOnly => 3,
             }]);
-            for step in e.sequence.etapes() {
+            for step in e.sequence.steps() {
                 h.update(format!("{step:?}").as_bytes());
             }
         }
-        h.update([u8::from(options.confirme.is_some())]);
-        if let Some(d) = options.confirme {
+        h.update([u8::from(options.confirmed.is_some())]);
+        if let Some(d) = options.confirmed {
             h.update(d.as_millis().to_le_bytes());
         }
-        let empreinte = EmpreintePlan::depuis_octets(h.finalize().into());
+        let fingerprint = PlanFingerprint::from_bytes(h.finalize().into());
         Ok(PlanTransaction {
             id: self.id,
-            equipements: resultats,
-            empreinte,
-            confirme: options.confirme,
-            jeton,
-            delai_decision: effectif,
+            devices: results,
+            fingerprint,
+            confirmed: options.confirmed,
+            token,
+            decision_timeout: effective,
             annexes: self.annexes.clone(),
         })
     }
 
-    /// **Exécute le plan** (temps 2 à 10 du déroulé, proposition §2). Contrôles sans connexion
-    /// d'abord (`EmpreinteDifferente`, auteur, plan vide → `RienAFaire`), puis verrous fins, contrôles
-    /// sous verrou (`ConflitTransaction`, `TransactionInachevee`), marqueurs de début, préparation en
-    /// parallèle, décision tout ou rien, relecture, commit final unique, ou abandon.
+    /// **Executes the plan** (times 2 to 10 of the sequence, proposal §2). Checks
+    /// without connection first (`DifferentFingerprint`, author, empty plan → `NothingToDo`), then fine locks,
+    /// checks under lock (`TransactionConflict`, `UnfinishedTransaction`), start markers, preparation in parallel,
+    /// all-or-nothing decision, re-read, single final commit, or abort.
     ///
-    /// Les verrous fins sont rendus sur **tous** les chemins (succès, erreur, annulation du futur).
+    /// The fine locks are released on **all** paths (success, error, cancellation of the future).
     ///
-    /// # Erreurs
+    /// # Errors
     ///
-    /// Toutes celles de la table du §9 de la proposition ; `AbandonIncomplet` quand un équipement n'a
-    /// pas pu être ramené à la copie.
+    /// All those of the table in §9 of the proposal; `IncompleteAbandon` when a device could not be
+    /// brought back to the copy.
     ///
     /// ```no_run
-    /// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::ContexteTransaction<'_, C>, plan: &nos_txn::transaction::PlanTransaction, o: &nos_txn::transaction::OptionsTransaction) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-    /// let rapport = t.appliquer(ctx, plan, o).await?;
-    /// println!("{:?}", rapport.resultat);
+    /// # async fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>, plan: &nos_txn::transaction::PlanTransaction, o: &nos_txn::transaction::OptionsTransaction) -> Result<(), nos_txn::errors::TxnError> {
+    /// let report = t.apply(ctx, plan, o).await?;
+    /// println!("{:?}", report.outcome);
     /// # Ok(()) }
     /// ```
-    pub async fn appliquer<C: Connecteur>(
+    pub async fn apply<C: Connector>(
         &self,
-        ctx: &ContexteTransaction<'_, C>,
+        ctx: &TransactionContext<'_, C>,
         plan: &PlanTransaction,
         options: &OptionsTransaction,
-    ) -> Result<RapportTransaction, ErreurTxn> {
-        use crate::application::{
-            EquipementPret, ParametresEquipement, confirmer_equipement, preparer_equipement,
-        };
-        use crate::confirme::{MarqueAttente, message_attente};
+    ) -> Result<TransactionReport, TxnError> {
+        use crate::application::{DeviceParameters, DeviceReady, confirm_device, prepare_device};
+        use crate::confirmed::{MarkWait, wait_message};
         use nos_data::diff::diff;
-        use nos_store::moteur::{ChangementEquipement, NouveauCommit};
+        use nos_store::engine::{DeviceChange, NewCommit};
         use std::collections::BTreeSet;
         let mut plan = plan.clone();
-        if let Some(attendue) = options.empreinte_attendue
-            && attendue != plan.empreinte
+        if let Some(expected_value) = options.fingerprint_expected
+            && expected_value != plan.fingerprint
         {
-            return Err(ErreurTxn::EmpreinteDifferente {
-                attendue,
-                calculee: plan.empreinte,
+            return Err(TxnError::DifferentFingerprint {
+                expected_value,
+                computed: plan.fingerprint,
             });
         }
-        if options.auteur.is_empty() {
-            return Err(ErreurTxn::Stockage(
-                nos_store::erreurs::ErreurStockage::IdentifiantInvalide {
-                    valeur: String::new(),
-                    raison: "l'auteur ne doit pas être vide".into(),
+        if options.author.is_empty() {
+            return Err(TxnError::Storage(
+                nos_store::errors::StorageError::InvalidIdentifier {
+                    value: String::new(),
+                    reason: "l'auteur ne doit pas être vide".into(),
                 },
             ));
         }
         if plan.id != self.id {
-            return Err(ErreurTxn::IdentifiantInvalide {
-                texte: plan.id.to_string(),
-                raison: "le plan ne correspond pas à la transaction".into(),
+            return Err(TxnError::InvalidIdentifier {
+                text: plan.id.to_string(),
+                reason: "le plan ne correspond pas à la transaction".into(),
             });
         }
-        ctx.verifier_regles(&plan)?;
-        if plan.est_vide() && plan.annexes.is_empty() {
-            return Ok(RapportTransaction {
+        ctx.verify_rules(&plan)?;
+        if plan.is_empty() && plan.annexes.is_empty() {
+            return Ok(TransactionReport {
                 id: plan.id,
-                resultat: ResultatTransaction::RienAFaire,
-                equipements: plan
-                    .equipements
+                outcome: TransactionResult::NothingToDo,
+                devices: plan
+                    .devices
                     .iter()
-                    .map(|e| e.sequence.equipement.clone())
+                    .map(|e| e.sequence.device.clone())
                     .collect(),
-                envoye: BTreeMap::new(),
-                chronologie: Chronologie(Vec::new()),
+                sent: BTreeMap::new(),
+                chronology: Chronology(Vec::new()),
                 chronologies: BTreeMap::new(),
-                avertissements: Vec::new(),
+                warnings: Vec::new(),
             });
         }
-        if plan.est_vide() {
-            let changements = plan
+        if plan.is_empty() {
+            let changes = plan
                 .annexes
                 .iter()
-                .map(|(cle, octets)| ChangementEquipement::Annexe {
-                    cle: cle.clone(),
-                    octets: octets.clone(),
+                .map(|(key, bytes)| DeviceChange::Annex {
+                    key: key.clone(),
+                    bytes: bytes.clone(),
                 })
                 .collect();
-            let horodatage = ctx.horloge.maintenant();
-            let commit = NouveauCommit {
-                auteur: options.auteur.clone(),
-                message: crate::suivi::message_de_commit(&options.message, plan.id),
-                horodatage,
-                changements,
+            let timestamp = ctx.clock.now();
+            let commit = NewCommit {
+                author: options.author.clone(),
+                message: crate::tracked::commit_message(&options.message, plan.id),
+                timestamp,
+                changes,
             };
             let version = if let Some(audit) = ctx.audit {
-                let evt = evenement_commit_transaction(&options.auteur, horodatage, plan.id, &[])
-                    .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+                let event_item = commit_transaction_event(&options.author, timestamp, plan.id, &[])
+                    .map_err(|e| TxnError::Audit(Box::new(e)))?;
                 audit
-                    .valider_commit_audite(commit, &[evt])
+                    .validate_commit_audited(commit, &[event_item])
                     .map(|(n, _)| n)
-                    .map_err(|e| ErreurTxn::Audit(Box::new(e)))?
+                    .map_err(|e| TxnError::Audit(Box::new(e)))?
             } else {
-                ctx.magasin
-                    .valider_commit(commit)
-                    .map_err(ErreurTxn::Stockage)?
+                ctx.store
+                    .validate_commit(commit)
+                    .map_err(TxnError::Storage)?
             };
-            return Ok(RapportTransaction {
+            return Ok(TransactionReport {
                 id: plan.id,
-                resultat: ResultatTransaction::Appliquee { version },
-                equipements: Vec::new(),
-                envoye: BTreeMap::new(),
-                chronologie: Chronologie(Vec::new()),
+                outcome: TransactionResult::WasApplied { version },
+                devices: Vec::new(),
+                sent: BTreeMap::new(),
+                chronology: Chronology(Vec::new()),
                 chronologies: BTreeMap::new(),
-                avertissements: Vec::new(),
+                warnings: Vec::new(),
             });
         }
-        let mut lignes: Vec<LigneEquipement> = Vec::new();
+        let mut lines: Vec<DeviceLine> = Vec::new();
         let mut ids = BTreeSet::new();
-        for pe in plan.equipements.iter().filter(|e| !e.plan.est_vide()) {
-            let id = &pe.sequence.equipement;
+        for pe in plan.devices.iter().filter(|e| !e.plan.is_empty()) {
+            let id = &pe.sequence.device;
             if !self._modifications.contains_key(id) {
-                return Err(ErreurTxn::EquipementDifferent {
+                return Err(TxnError::DifferentDevice {
                     plan: id.clone(),
-                    fourni: id.clone(),
+                    provided: id.clone(),
                 });
             }
             let eq = ctx
-                .inventaire
-                .obtenir(id)
-                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
-                .ok_or_else(|| ErreurTxn::EquipementInconnu {
-                    equipement: id.clone(),
-                })?;
-            let schema = ctx.fournisseur.schema(&eq)?;
-            let reglages = ctx.fournisseur.reglages(&eq)?;
-            if schema.empreinte() != pe.plan.empreinte_schema {
-                return Err(ErreurTxn::Donnees(
-                    nos_data::erreurs::ErreurDonnees::SchemaDifferent {
-                        attendu: pe.plan.empreinte_schema,
-                        trouve: schema.empreinte(),
+                .inventory
+                .obtain(id)
+                .map_err(|e| TxnError::Device(Box::new(e)))?
+                .ok_or_else(|| TxnError::UnknownDevice { device: id.clone() })?;
+            let schema = ctx.provider.schema(&eq)?;
+            let settings = ctx.provider.settings(&eq)?;
+            if schema.fingerprint() != pe.plan.fingerprint_schema {
+                return Err(TxnError::Data(
+                    nos_data::errors::DataError::SchemaDifferent {
+                        expected: pe.plan.fingerprint_schema,
+                        found: schema.fingerprint(),
                     },
                 ));
             }
-            let copie = ctx
-                .magasin
-                .lire_config(id, &schema)
-                .map_err(ErreurTxn::Stockage)?
-                .ok_or_else(|| ErreurTxn::PlanPerime {
-                    equipement: id.clone(),
+            let copy = ctx
+                .store
+                .read_config(id, &schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::ExpiredPlan {
+                    device: id.clone(),
                     base: pe.plan.version_base,
-                    actuelle: None,
+                    present: None,
                 })?;
-            if copie.version != pe.plan.version_base && !self._retours.contains_key(id) {
-                let ancienne = ctx
-                    .magasin
-                    .lire_version(id, pe.plan.version_base, &schema)
-                    .map_err(ErreurTxn::Stockage)?;
-                let branches = ancienne
-                    .and_then(|a| diff(&a, &copie.arbre).ok())
-                    .map(|d| d.changements().iter().map(|c| c.chemin.clone()).collect())
+            if copy.version != pe.plan.version_base && !self._returns.contains_key(id) {
+                let former = ctx
+                    .store
+                    .read_version(id, pe.plan.version_base, &schema)
+                    .map_err(TxnError::Storage)?;
+                let branches = former
+                    .and_then(|a| diff(&a, &copy.tree).ok())
+                    .map(|d| d.changes().iter().map(|c| c.path.clone()).collect())
                     .unwrap_or_default();
-                return Err(ErreurTxn::ConflitTransaction {
-                    equipement: id.clone(),
+                return Err(TxnError::TransactionConflict {
+                    device: id.clone(),
                     base: pe.plan.version_base,
-                    actuelle: Some(copie.version),
+                    present: Some(copy.version),
                     branches,
                 });
             }
-            let cible = if let Some(cle) = ctx.cle_maitresse {
-                Inventaire::cible_ssh_avec(&eq, cle)
-                    .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+            let target = if let Some(key) = ctx.master_key {
+                Inventory::ssh_target_with(&eq, key).map_err(|e| TxnError::Device(Box::new(e)))?
             } else {
-                Inventaire::cible_ssh(&eq).map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+                Inventory::ssh_target(&eq).map_err(|e| TxnError::Device(Box::new(e)))?
             };
             ids.insert(id.clone());
-            lignes.push((pe.clone(), eq, cible, copie, schema, reglages));
+            lines.push((pe.clone(), eq, target, copy, schema, settings));
         }
-        let span_racine = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.empreinte);
-        let _garde = ctx
-            .verrous
-            .acquerir(&ids, plan.id, ctx.reglages.delai_verrou)
-            .instrument(span_racine.clone())
+        let span_root = tracing::info_span!("transaction", transaction_id = %plan.id, empreinte_plan = %plan.fingerprint);
+        let _guard = ctx
+            .locks
+            .acquire(&ids, plan.id, ctx.settings.lock_timeout)
+            .instrument(span_root.clone())
             .await?;
         // Recheck all versions and markers while the complete lock set is held.
-        let transactions_ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
-        for (pe, _, _, copie, schema, reglages) in &mut lignes {
+        let open_transactions = multiple_unfinished_transactions(ctx.store)?;
+        for (pe, _, _, copy, schema, settings) in &mut lines {
             let current = ctx
-                .magasin
-                .lire_config(&pe.plan.equipement, schema)
-                .map_err(ErreurTxn::Stockage)?
-                .ok_or_else(|| ErreurTxn::PlanPerime {
-                    equipement: pe.plan.equipement.clone(),
+                .store
+                .read_config(&pe.plan.device, schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::ExpiredPlan {
+                    device: pe.plan.device.clone(),
                     base: pe.plan.version_base,
-                    actuelle: None,
+                    present: None,
                 })?;
             if current.version != pe.plan.version_base {
-                if let Some(retour) = self._retours.get(&pe.plan.equipement) {
-                    let Some(verificateur) = ctx.retour else {
-                        return Err(ErreurTxn::ConflitTransaction {
-                            equipement: pe.plan.equipement.clone(),
-                            base: retour.base,
-                            actuelle: Some(current.version),
+                if let Some(returned) = self._returns.get(&pe.plan.device) {
+                    let Some(verifier) = ctx.returned else {
+                        return Err(TxnError::TransactionConflict {
+                            device: pe.plan.device.clone(),
+                            base: returned.base,
+                            present: Some(current.version),
                             branches: Vec::new(),
                         });
                     };
-                    let recalculees =
-                        verificateur.verifier_fraicheur(std::slice::from_ref(retour))?;
-                    let Some(recalculee) = recalculees.into_iter().next() else {
-                        return Err(ErreurTxn::ConflitTransaction {
-                            equipement: pe.plan.equipement.clone(),
-                            base: retour.base,
-                            actuelle: Some(current.version),
+                    let recalculated_items =
+                        verifier.verify_freshness(std::slice::from_ref(returned))?;
+                    let Some(recalculated) = recalculated_items.into_iter().next() else {
+                        return Err(TxnError::TransactionConflict {
+                            device: pe.plan.device.clone(),
+                            base: returned.base,
+                            present: Some(current.version),
                             branches: Vec::new(),
                         });
                     };
-                    let mut nouveau = crate::plan::preparer_plan(
-                        &pe.plan.equipement,
-                        CibleModification::Voulue(recalculee.cible),
-                        &ctx.inventaire,
-                        ctx.magasin,
+                    let mut new = crate::plan::prepare_plan(
+                        &pe.plan.device,
+                        ModificationTarget::Wanted(recalculated.target),
+                        &ctx.inventory,
+                        ctx.store,
                         schema,
-                        reglages,
+                        settings,
                     )?;
-                    nouveau.id = plan.id;
-                    pe.plan = nouveau;
-                    *copie = current;
+                    new.id = plan.id;
+                    pe.plan = new;
+                    *copy = current;
                     if let Some(dans_plan) = plan
-                        .equipements
+                        .devices
                         .iter_mut()
-                        .find(|p| p.sequence.equipement == pe.sequence.equipement)
+                        .find(|p| p.sequence.device == pe.sequence.device)
                     {
                         dans_plan.plan = pe.plan.clone();
                     }
                 } else {
-                    return Err(ErreurTxn::ConflitTransaction {
-                        equipement: pe.plan.equipement.clone(),
+                    return Err(TxnError::TransactionConflict {
+                        device: pe.plan.device.clone(),
                         base: pe.plan.version_base,
-                        actuelle: Some(current.version),
+                        present: Some(current.version),
                         branches: Vec::new(),
                     });
                 }
             }
-            if let Some(t) = transactions_ouvertes
+            if let Some(t) = open_transactions
                 .iter()
-                .find(|t| t.equipement == pe.plan.equipement)
+                .find(|t| t.device == pe.plan.device)
             {
-                return Err(ErreurTxn::TransactionInachevee {
-                    equipement: pe.plan.equipement.clone(),
+                return Err(TxnError::UnfinishedTransaction {
+                    device: pe.plan.device.clone(),
                     transaction: t.id,
                     commit: t.commit,
                 });
             }
         }
-        let mut marqueurs_poses = Vec::new();
-        for (pe, _, _, _, _, _) in &lignes {
-            let msg = message_debut_cible(
+        let mut markers_set = Vec::new();
+        for (pe, _, _, _, _, _) in &lines {
+            let msg = start_target_message(
                 plan.id,
-                &pe.plan.equipement,
-                &pe.plan.empreinte,
-                &crate::application::empreinte_configuration_locale(
-                    &pe.plan.voulue,
-                    pe.plan.mode_defauts,
+                &pe.plan.device,
+                &pe.plan.fingerprint,
+                &crate::application::fingerprint_local_configuration(
+                    &pe.plan.desired,
+                    pe.plan.defaults_mode,
                 ),
             );
-            if let Err(e) = ctx.magasin.valider_commit(NouveauCommit {
-                auteur: options.auteur.clone(),
+            if let Err(e) = ctx.store.validate_commit(NewCommit {
+                author: options.author.clone(),
                 message: msg,
-                horodatage: ctx.horloge.maintenant(),
-                changements: Vec::new(),
+                timestamp: ctx.clock.now(),
+                changes: Vec::new(),
             }) {
-                for deja_pose in marqueurs_poses {
-                    let _ = marquer_echec_inchange(
-                        ctx.magasin,
-                        &options.auteur,
+                for deja_pose in markers_set {
+                    let _ = mark_failure_unchanged(
+                        ctx.store,
+                        &options.author,
                         plan.id,
                         &deja_pose,
-                        ctx.horloge.maintenant(),
+                        ctx.clock.now(),
                     );
                 }
-                return Err(ErreurTxn::Stockage(e));
+                return Err(TxnError::Storage(e));
             }
-            marqueurs_poses.push(pe.plan.equipement.clone());
+            markers_set.push(pe.plan.device.clone());
         }
-        let mut garde_interruption = GardeInterruptionTransaction {
+        let mut guard_interruption = TransactionInterruptionGuard {
             id: plan.id,
-            equipements: lignes.iter().map(|l| l.0.plan.equipement.clone()).collect(),
+            devices: lines.iter().map(|l| l.0.plan.device.clone()).collect(),
             active: true,
         };
-        let attente_confirmation = if let Some(delai) = plan.confirme {
-            let maintenant = ctx.horloge.maintenant();
-            let jusqu_a = Horodatage(
-                maintenant
-                    .0
-                    .saturating_add(delai.as_millis().min(u64::MAX as u128) as u64),
+        let waiting_confirmation = if let Some(timeout) = plan.confirmed {
+            let now = ctx.clock.now();
+            let until = Timestamp(
+                now.0
+                    .saturating_add(timeout.as_millis().min(u64::MAX as u128) as u64),
             );
-            let mut equipements: Vec<_> = lignes
+            let mut devices: Vec<_> = lines
                 .iter()
-                .map(|ligne| ligne.0.plan.equipement.clone())
+                .map(|line| line.0.plan.device.clone())
                 .collect();
-            equipements.sort();
-            let marque = MarqueAttente {
+            devices.sort();
+            let brand = MarkWait {
                 id: plan.id,
-                jusqu_a,
-                jeton: plan.jeton.clone(),
-                equipements,
+                until,
+                token: plan.token.clone(),
+                devices,
                 message: options.message.clone(),
             };
-            ctx.magasin
-                .valider_commit(NouveauCommit {
-                    auteur: options.auteur.clone(),
-                    message: message_attente(&marque),
-                    horodatage: maintenant,
-                    changements: Vec::new(),
+            ctx.store
+                .validate_commit(NewCommit {
+                    author: options.author.clone(),
+                    message: wait_message(&brand),
+                    timestamp: now,
+                    changes: Vec::new(),
                 })
-                .map_err(ErreurTxn::Stockage)?;
-            Some((jusqu_a, plan.jeton.clone()))
+                .map_err(TxnError::Storage)?;
+            Some((until, plan.token.clone()))
         } else {
             None
         };
-        let mut prepares: Vec<EquipementPrepare<C::Session>> = Vec::new();
-        let mut echecs_abandon = BTreeSet::new();
-        let controle_synchro = Arc::new(
-            crate::application::ControleSynchroTransaction::avec_parallelisme(
-                lignes.len(),
-                ctx.reglages.parallelisme,
+        let mut prepared_list: Vec<DevicePrepare<C::Session>> = Vec::new();
+        let mut abandon_failures = BTreeSet::new();
+        let sync_control = Arc::new(
+            crate::application::TransactionSyncControl::with_parallelism(
+                lines.len(),
+                ctx.settings.parallelism,
             ),
         );
-        let taches = joindre_tout(
-            lignes
+        let tasks = join_everything(
+            lines
                 .iter()
-                .map(|(pe, eq, cible, copie, schema, reglages)| {
-                  let parent = span_racine.clone();
-                  let jeton = plan.jeton.clone();
-                  let controle_synchro = Arc::clone(&controle_synchro);
+                .map(|(pe, eq, target, copy, schema, settings)| {
+                  let parent = span_root.clone();
+                  let token = plan.token.clone();
+                  let sync_control = Arc::clone(&sync_control);
                   async move {
-                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.equipement);
-                    let connexion = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.equipement);
-                    let _verrou = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.equipement);
-                    let envoi = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.equipement);
-                    let params = ParametresEquipement {
-                        equipement: eq,
-                        cible,
+                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let params = DeviceParameters {
+                        device: eq,
+                        target,
                         plan: &pe.plan,
                         sequence: &pe.sequence,
-                        copie,
+                        copy,
                         schema,
-                        reglages,
-                        jeton: &jeton,
-                        delai_preparation: ctx.reglages.delai_preparation,
-                        controle_synchro: Some(controle_synchro),
+                        settings,
+                        token: &token,
+                        prepare_timeout: ctx.settings.prepare_timeout,
+                        sync_control: Some(sync_control),
                     };
-                    let futur = preparer_equipement(ctx.connecteur, &params).instrument(envoi);
-                    futur.instrument(connexion).instrument(span).await
+                    let future = prepare_device(ctx.connector, &params).instrument(send);
+                    future.instrument(connection).instrument(span).await
                   }
                 })
                 .collect(),
         )
         .await;
-        let mut cause: Option<ErreurTxn> = None;
-        for ((pe, eq, cible, copie, schema, reglages), resultat) in lignes.iter().zip(taches) {
-            match resultat {
-                Ok(pret) => {
-                    prepares.push((
+        let mut cause: Option<TxnError> = None;
+        for ((pe, eq, target, copy, schema, settings), outcome) in lines.iter().zip(tasks) {
+            match outcome {
+                Ok(ready) => {
+                    prepared_list.push((
                         pe.clone(),
                         eq.clone(),
-                        cible.clone(),
-                        copie.clone(),
+                        target.clone(),
+                        copy.clone(),
                         schema.clone(),
-                        reglages.clone(),
-                        pret,
+                        settings.clone(),
+                        ready,
                     ));
                 }
                 Err(e) => {
-                    let crate::application::EchecOperationEquipement {
-                        erreur,
-                        etat,
+                    let crate::application::DeviceOperationFailure {
+                        error,
+                        state,
                         session,
-                        envoye: _,
-                        annulee_par_controle,
+                        sent: _,
+                        cancelled_by_control,
                     } = *e;
-                    if !annulee_par_controle && cause.is_none() {
-                        cause = Some(erreur);
+                    if !cancelled_by_control && cause.is_none() {
+                        cause = Some(error);
                     }
                     if let Some(session) = session {
-                        let pret = EquipementPret {
-                            equipement: pe.plan.equipement.clone(),
+                        let ready = DeviceReady {
+                            device: pe.plan.device.clone(),
                             session,
-                            etat,
-                            relue: None,
-                            envoye: Vec::new(),
-                            chronologie: Vec::new(),
+                            state,
+                            reread_entry: None,
+                            sent: Vec::new(),
+                            chronology: Vec::new(),
                         };
-                        let params = ParametresEquipement {
-                            equipement: eq,
-                            cible,
+                        let params = DeviceParameters {
+                            device: eq,
+                            target,
                             plan: &pe.plan,
                             sequence: &pe.sequence,
-                            copie,
+                            copy,
                             schema,
-                            reglages,
-                            jeton: &plan.jeton,
-                            delai_preparation: ctx.reglages.delai_preparation,
-                            controle_synchro: None,
+                            settings,
+                            token: &plan.token,
+                            prepare_timeout: ctx.settings.prepare_timeout,
+                            sync_control: None,
                         };
-                        let modifiant_commence = etat != crate::application::EtatEquipement::Intact;
-                        if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                        let modifying_start = state != crate::application::DeviceState::Intact;
+                        if cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout)
                             .await
                             .is_err()
-                            && modifiant_commence
+                            && modifying_start
                         {
-                            echecs_abandon.insert(pe.plan.equipement.clone());
+                            abandon_failures.insert(pe.plan.device.clone());
                         }
                     }
                 }
             }
         }
         if cause.is_none() {
-            let decisions_simples = joindre_tout(
-                prepares
+            let decisions_simples = join_everything(
+                prepared_list
                     .iter_mut()
                     .filter(|(pe, ..)| {
                         pe.sequence.mode == ModeProtection::CandidateSimple
-                            || pe.sequence.mode == ModeProtection::RunningSeul
+                            || pe.sequence.mode == ModeProtection::RunningOnly
                     })
-                    .map(|(pe, eq, cible, copie, schema, reglages, pret)| {
-                        let jeton = plan.jeton.clone();
+                    .map(|(pe, eq, target, copy, schema, settings, ready)| {
+                        let token = plan.token.clone();
                         async move {
-                            let params = ParametresEquipement {
-                                equipement: eq,
-                                cible,
+                            let params = DeviceParameters {
+                                device: eq,
+                                target,
                                 plan: &pe.plan,
                                 sequence: &pe.sequence,
-                                copie,
+                                copy,
                                 schema,
-                                reglages,
-                                jeton: &jeton,
-                                delai_preparation: ctx.reglages.delai_etape_decision,
-                                controle_synchro: None,
+                                settings,
+                                token: &token,
+                                prepare_timeout: ctx.settings.decision_step_timeout,
+                                sync_control: None,
                             };
-                            let mut resultat = confirmer_equipement(pret, &params).await;
-                            if resultat.is_err()
-                                && let Ok(mut session) = ctx.connecteur.ouvrir(cible, None).await
+                            let mut outcome = confirm_device(ready, &params).await;
+                            if outcome.is_err()
+                                && let Ok(mut session) = ctx.connector.open(target, None).await
                             {
-                                let annulable = session.annuler_commit(Some(params.jeton)).await;
-                                if annulable.is_err()
-                                    && let Ok(relue) =
-                                        crate::application::relire_equipement(&mut session, &params)
+                                let cancelable = session.cancel_commit(Some(params.token)).await;
+                                if cancelable.is_err()
+                                    && let Ok(reread_entry) =
+                                        crate::application::reread_device(&mut session, &params)
                                             .await
                                 {
-                                    let correspond = nos_devices::ecarts::comparer(
-                                        &pe.plan.voulue,
-                                        &relue,
-                                        pe.plan.mode_defauts,
+                                    let corresponds = nos_devices::drifts::compare(
+                                        &pe.plan.desired,
+                                        &reread_entry,
+                                        pe.plan.defaults_mode,
                                     )
-                                    .is_ok_and(|d| d.est_vide());
-                                    if correspond {
-                                        pret.etat = crate::application::EtatEquipement::Confirme;
-                                        pret.relue = Some(relue);
-                                        resultat = Ok(());
+                                    .is_ok_and(|d| d.is_empty());
+                                    if corresponds {
+                                        ready.state = crate::application::DeviceState::Confirmed;
+                                        ready.reread_entry = Some(reread_entry);
+                                        outcome = Ok(());
                                     }
                                 }
-                                let _ = session.fermer().await;
+                                let _ = session.close().await;
                             }
-                            (pe.plan.equipement.clone(), resultat)
+                            (pe.plan.device.clone(), outcome)
                         }
                     })
                     .collect(),
@@ -2040,544 +2019,531 @@ impl Transaction {
             .await;
             cause = decisions_simples
                 .into_iter()
-                .find_map(|(_, resultat)| resultat.err());
-            if cause.is_none() && attente_confirmation.is_none() {
-                let decisions_confirmees = joindre_tout(
-                    prepares
+                .find_map(|(_, outcome)| outcome.err());
+            if cause.is_none() && waiting_confirmation.is_none() {
+                let confirmed_decisions = join_everything(
+                    prepared_list
                         .iter_mut()
                         .filter(|(pe, ..)| {
-                            matches!(pe.sequence.mode, ModeProtection::CandidateConfirme { .. })
+                            matches!(pe.sequence.mode, ModeProtection::ConfirmedCandidate { .. })
                         })
-                        .map(|(pe, eq, cible, copie, schema, reglages, pret)| {
-                            let jeton = plan.jeton.clone();
+                        .map(|(pe, eq, target, copy, schema, settings, ready)| {
+                            let token = plan.token.clone();
                             async move {
-                                let params = ParametresEquipement {
-                                    equipement: eq,
-                                    cible,
+                                let params = DeviceParameters {
+                                    device: eq,
+                                    target,
                                     plan: &pe.plan,
                                     sequence: &pe.sequence,
-                                    copie,
+                                    copy,
                                     schema,
-                                    reglages,
-                                    jeton: &jeton,
-                                    delai_preparation: ctx.reglages.delai_etape_decision,
-                                    controle_synchro: None,
+                                    settings,
+                                    token: &token,
+                                    prepare_timeout: ctx.settings.decision_step_timeout,
+                                    sync_control: None,
                                 };
-                                let mut resultat = confirmer_equipement(pret, &params).await;
-                                if resultat.is_err()
+                                let mut outcome = confirm_device(ready, &params).await;
+                                if outcome.is_err()
                                     && matches!(
                                         pe.sequence.mode,
-                                        ModeProtection::CandidateConfirme { avec_persist: true }
+                                        ModeProtection::ConfirmedCandidate { with_persist: true }
                                     )
-                                    && let Ok(mut session) =
-                                        ctx.connecteur.ouvrir(cible, None).await
+                                    && let Ok(mut session) = ctx.connector.open(target, None).await
                                 {
-                                    let annulation =
-                                        session.annuler_commit(Some(params.jeton)).await;
-                                    if annulation
+                                    let cancellation =
+                                        session.cancel_commit(Some(params.token)).await;
+                                    if cancellation
                                         .as_ref()
-                                        .is_err_and(|e| rpc_aucune_operation_en_attente(e.cause()))
-                                        && let Ok(relue) = crate::application::relire_equipement(
-                                            &mut session,
-                                            &params,
-                                        )
-                                        .await
+                                        .is_err_and(|e| rpc_no_operation_pending(e.cause()))
+                                        && let Ok(reread_entry) =
+                                            crate::application::reread_device(&mut session, &params)
+                                                .await
                                     {
-                                        let correspond = nos_devices::ecarts::comparer(
-                                            &pe.plan.voulue,
-                                            &relue,
-                                            pe.plan.mode_defauts,
+                                        let corresponds = nos_devices::drifts::compare(
+                                            &pe.plan.desired,
+                                            &reread_entry,
+                                            pe.plan.defaults_mode,
                                         )
-                                        .is_ok_and(|d| d.est_vide());
-                                        if correspond {
-                                            pret.etat =
-                                                crate::application::EtatEquipement::Confirme;
-                                            pret.relue = Some(relue);
-                                            resultat = Ok(());
+                                        .is_ok_and(|d| d.is_empty());
+                                        if corresponds {
+                                            ready.state =
+                                                crate::application::DeviceState::Confirmed;
+                                            ready.reread_entry = Some(reread_entry);
+                                            outcome = Ok(());
                                         }
                                     }
-                                    let _ = session.fermer().await;
+                                    let _ = session.close().await;
                                 }
-                                (pe.plan.equipement.clone(), resultat)
+                                (pe.plan.device.clone(), outcome)
                             }
                         })
                         .collect(),
                 )
                 .await;
-                cause = decisions_confirmees
+                cause = confirmed_decisions
                     .into_iter()
-                    .find_map(|(_, resultat)| resultat.err());
+                    .find_map(|(_, outcome)| outcome.err());
             }
         }
         if let Some(cause) = cause {
-            for (pe, eq, cible, copie, schema, reglages, pret) in prepares {
-                let params = ParametresEquipement {
-                    equipement: &eq,
-                    cible: &cible,
+            for (pe, eq, target, copy, schema, settings, ready) in prepared_list {
+                let params = DeviceParameters {
+                    device: &eq,
+                    target: &target,
                     plan: &pe.plan,
                     sequence: &pe.sequence,
-                    copie: &copie,
+                    copy: &copy,
                     schema: &schema,
-                    reglages: &reglages,
-                    jeton: &plan.jeton,
-                    delai_preparation: ctx.reglages.delai_preparation,
-                    controle_synchro: None,
+                    settings: &settings,
+                    token: &plan.token,
+                    prepare_timeout: ctx.settings.prepare_timeout,
+                    sync_control: None,
                 };
-                if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                if cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout)
                     .await
                     .is_err()
                 {
-                    echecs_abandon.insert(pe.plan.equipement.clone());
+                    abandon_failures.insert(pe.plan.device.clone());
                 }
             }
-            for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
-                let effet = if echecs_abandon.contains(&pe.plan.equipement) {
-                    match cause.effet_sur_equipement() {
-                        EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
-                        effet => effet,
+            for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
+                let effect = if abandon_failures.contains(&pe.plan.device) {
+                    match cause.effect_on_device() {
+                        EffectOnDevice::Unchanged => EffectOnDevice::Uncertain,
+                        effect => effect,
                     }
                 } else {
-                    EffetSurEquipement::Inchange
+                    EffectOnDevice::Unchanged
                 };
-                let _ = ctx.magasin.valider_commit(NouveauCommit {
-                    auteur: options.auteur.clone(),
-                    message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
-                    horodatage: ctx.horloge.maintenant(),
-                    changements: Vec::new(),
+                let _ = ctx.store.validate_commit(NewCommit {
+                    author: options.author.clone(),
+                    message: device_failure_message(plan.id, &pe.plan.device, effect),
+                    timestamp: ctx.clock.now(),
+                    changes: Vec::new(),
                 });
             }
-            if !echecs_abandon.is_empty() {
-                garde_interruption.active = false;
-                return Err(ErreurTxn::AbandonIncomplet {
+            if !abandon_failures.is_empty() {
+                guard_interruption.active = false;
+                return Err(TxnError::IncompleteAbandon {
                     transaction: plan.id,
-                    equipements: echecs_abandon.into_iter().collect(),
+                    devices: abandon_failures.into_iter().collect(),
                     cause: Box::new(cause),
                 });
             }
-            garde_interruption.active = false;
+            guard_interruption.active = false;
             return Err(cause);
         }
-        if let Some((jusqu_a, persist_id)) = attente_confirmation {
-            for (pe, _, _, _, _, _, mut pret) in prepares {
-                // Le commit provisoire applique running, mais certains équipements laissent encore
-                // candidate marqué comme modifié. Le vider avant fermeture permet à la reprise de
-                // reprendre son verrou et d'annuler proprement la confirmation.
-                let _ = pret.session.abandonner().await;
-                for step in &pe.sequence.fin {
-                    if let EtapeTransaction::Deverrouiller(ds) = step {
-                        let _ = pret.session.deverrouiller(*ds).await;
+        if let Some((until, persist_id)) = waiting_confirmation {
+            for (pe, _, _, _, _, _, mut ready) in prepared_list {
+                // The provisional commit applies running, but some devices still leave
+                // candidate marked as modified. Clearing it before closing lets the
+                // recovery take its lock back and cleanly cancel the confirmation.
+                let _ = ready.session.abandon().await;
+                for step in &pe.sequence.end {
+                    if let TransactionStep::Unlock(ds) = step {
+                        let _ = ready.session.unlock(*ds).await;
                     }
                 }
-                let _ = pret.session.fermer().await;
+                let _ = ready.session.close().await;
             }
-            span_racine.in_scope(|| drop(_garde));
-            garde_interruption.active = false;
-            return Ok(RapportTransaction {
+            span_root.in_scope(|| drop(_guard));
+            guard_interruption.active = false;
+            return Ok(TransactionReport {
                 id: plan.id,
-                resultat: ResultatTransaction::EnAttente {
-                    jusqu_a,
-                    persist_id,
-                },
-                equipements: plan
-                    .equipements
+                outcome: TransactionResult::Waiting { until, persist_id },
+                devices: plan
+                    .devices
                     .iter()
-                    .map(|e| e.sequence.equipement.clone())
+                    .map(|e| e.sequence.device.clone())
                     .collect(),
-                envoye: BTreeMap::new(),
-                chronologie: Chronologie(Vec::new()),
+                sent: BTreeMap::new(),
+                chronology: Chronology(Vec::new()),
                 chronologies: BTreeMap::new(),
-                avertissements: Vec::new(),
+                warnings: Vec::new(),
             });
         }
-        let mut changements = Vec::new();
-        let mut envoye = BTreeMap::new();
-        for (pe, _, _, copie, _, _, pret) in &prepares {
-            let relue = pret
-                .relue
-                .as_ref()
-                .ok_or_else(|| ErreurTxn::ApplicationNonVerifiee {
-                    equipement: pe.plan.equipement.clone(),
-                    source: Box::new(nos_devices::erreurs::ErreurEquipement::InventaireInvalide {
-                        raison: "relecture absente".into(),
-                    }),
-                })?;
-            let d = diff(&copie.arbre, relue).map_err(ErreurTxn::Donnees)?;
-            changements.push(ChangementEquipement::Config {
-                equipement: pe.plan.equipement.clone(),
+        let mut changes = Vec::new();
+        let mut sent = BTreeMap::new();
+        for (pe, _, _, copy, _, _, ready) in &prepared_list {
+            let reread_entry =
+                ready
+                    .reread_entry
+                    .as_ref()
+                    .ok_or_else(|| TxnError::UnverifiedApplication {
+                        device: pe.plan.device.clone(),
+                        source: Box::new(nos_devices::errors::DeviceError::InventoryInvalid {
+                            reason: "relecture absente".into(),
+                        }),
+                    })?;
+            let d = diff(&copy.tree, reread_entry).map_err(TxnError::Data)?;
+            changes.push(DeviceChange::Config {
+                device: pe.plan.device.clone(),
                 base: Some(pe.plan.version_base),
                 difference: d,
             });
-            envoye.insert(pe.plan.equipement.clone(), pret.envoye.clone());
+            sent.insert(pe.plan.device.clone(), ready.sent.clone());
         }
-        for (cle, octets) in &plan.annexes {
-            changements.push(ChangementEquipement::Annexe {
-                cle: cle.clone(),
-                octets: octets.clone(),
+        for (key, bytes) in &plan.annexes {
+            changes.push(DeviceChange::Annex {
+                key: key.clone(),
+                bytes: bytes.clone(),
             });
         }
-        let nouveau_commit = NouveauCommit {
-            auteur: options.auteur.clone(),
-            message: crate::suivi::message_de_commit(&options.message, plan.id),
-            horodatage: ctx.horloge.maintenant(),
-            changements,
+        let new_commit = NewCommit {
+            author: options.author.clone(),
+            message: crate::tracked::commit_message(&options.message, plan.id),
+            timestamp: ctx.clock.now(),
+            changes,
         };
         let commit = if let Some(audit) = ctx.audit {
-            let evenement = evenement_commit_transaction(
-                &options.auteur,
-                nouveau_commit.horodatage,
+            let event = commit_transaction_event(
+                &options.author,
+                new_commit.timestamp,
                 plan.id,
-                &plan.equipements,
+                &plan.devices,
             )
-            .map_err(|e| ErreurTxn::Audit(Box::new(e)))?;
+            .map_err(|e| TxnError::Audit(Box::new(e)))?;
             audit
-                .valider_commit_audite(nouveau_commit, &[evenement])
+                .validate_commit_audited(new_commit, &[event])
                 .map(|(n, _)| n)
-                .map_err(|e| ErreurTxn::Audit(Box::new(e)))
+                .map_err(|e| TxnError::Audit(Box::new(e)))
         } else {
-            ctx.magasin
-                .valider_commit(nouveau_commit)
-                .map_err(ErreurTxn::Stockage)
+            ctx.store
+                .validate_commit(new_commit)
+                .map_err(TxnError::Storage)
         };
         let version = match commit {
             Ok(v) => v,
-            Err(ErreurTxn::Stockage(e)) => {
-                let premier = plan
-                    .equipements
+            Err(TxnError::Storage(e)) => {
+                let first = plan
+                    .devices
                     .iter()
-                    .find(|p| !p.plan.est_vide())
-                    .map(|p| (p.plan.equipement.clone(), p.plan.version_base));
-                let Some((equipement, base)) = premier else {
-                    return Err(ErreurTxn::Stockage(e));
+                    .find(|p| !p.plan.is_empty())
+                    .map(|p| (p.plan.device.clone(), p.plan.version_base));
+                let Some((device, base)) = first else {
+                    return Err(TxnError::Storage(e));
                 };
                 let cause = if matches!(
                     &e,
-                    nos_store::erreurs::ErreurStockage::BaseObsolete { .. }
-                        | nos_store::erreurs::ErreurStockage::Donnees(_)
-                        | nos_store::erreurs::ErreurStockage::SchemaIncompatible { .. }
+                    nos_store::errors::StorageError::BaseObsolete { .. }
+                        | nos_store::errors::StorageError::Data(_)
+                        | nos_store::errors::StorageError::SchemaIncompatible { .. }
                 ) {
-                    ErreurTxn::Stockage(e)
+                    TxnError::Storage(e)
                 } else {
-                    ErreurTxn::CopieNonEnregistree {
-                        equipement,
+                    TxnError::UnrecordedCopy {
+                        device,
                         base,
                         source: Box::new(e),
                     }
                 };
-                if !cause.copie_certainement_inchangee() {
-                    for (_, _, _, _, _, _, pret) in prepares {
-                        let _ = pret.session.fermer().await;
+                if !cause.copy_certainly_unchanged() {
+                    for (_, _, _, _, _, _, ready) in prepared_list {
+                        let _ = ready.session.close().await;
                     }
-                    for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
-                        let _ = ctx.magasin.valider_commit(NouveauCommit {
-                            auteur: options.auteur.clone(),
-                            message: message_echec_equipement(
+                    for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
+                        let _ = ctx.store.validate_commit(NewCommit {
+                            author: options.author.clone(),
+                            message: device_failure_message(
                                 plan.id,
-                                &pe.plan.equipement,
-                                EffetSurEquipement::Modifie,
+                                &pe.plan.device,
+                                EffectOnDevice::Modified,
                             ),
-                            horodatage: ctx.horloge.maintenant(),
-                            changements: Vec::new(),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
                         });
                     }
-                    garde_interruption.active = false;
+                    guard_interruption.active = false;
                     return Err(cause);
                 }
-                let mut echoues = BTreeSet::new();
-                for (pe, eq, cible, mut copie, schema, reglages, pret) in prepares {
-                    let lecture_invalide = lire_copie_courante_ou_garder_a(
-                        ctx.magasin.lire_config(&pe.plan.equipement, &schema),
-                        &mut copie,
+                let mut failed_items = BTreeSet::new();
+                for (pe, eq, target, mut copy, schema, settings, ready) in prepared_list {
+                    let reading_invalid = read_current_copy_or_keep(
+                        ctx.store.read_config(&pe.plan.device, &schema),
+                        &mut copy,
                     );
-                    if lecture_invalide {
-                        echoues.insert(pe.plan.equipement.clone());
+                    if reading_invalid {
+                        failed_items.insert(pe.plan.device.clone());
                     }
-                    let params = ParametresEquipement {
-                        equipement: &eq,
-                        cible: &cible,
+                    let params = DeviceParameters {
+                        device: &eq,
+                        target: &target,
                         plan: &pe.plan,
                         sequence: &pe.sequence,
-                        copie: &copie,
+                        copy: &copy,
                         schema: &schema,
-                        reglages: &reglages,
-                        jeton: &plan.jeton,
-                        delai_preparation: ctx.reglages.delai_preparation,
-                        controle_synchro: None,
+                        settings: &settings,
+                        token: &plan.token,
+                        prepare_timeout: ctx.settings.prepare_timeout,
+                        sync_control: None,
                     };
-                    if annuler_ou_reprendre(ctx, pret, &params, ctx.reglages.delai_preparation)
+                    if cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout)
                         .await
                         .is_err()
                     {
-                        echoues.insert(pe.plan.equipement.clone());
+                        failed_items.insert(pe.plan.device.clone());
                     }
                 }
-                for pe in plan.equipements.iter().filter(|p| !p.plan.est_vide()) {
-                    let effet = if echoues.contains(&pe.plan.equipement) {
-                        match cause.effet_sur_equipement() {
-                            EffetSurEquipement::Inchange => EffetSurEquipement::Incertain,
-                            effet => effet,
+                for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
+                    let effect = if failed_items.contains(&pe.plan.device) {
+                        match cause.effect_on_device() {
+                            EffectOnDevice::Unchanged => EffectOnDevice::Uncertain,
+                            effect => effect,
                         }
                     } else {
-                        EffetSurEquipement::Inchange
+                        EffectOnDevice::Unchanged
                     };
-                    let _ = ctx.magasin.valider_commit(NouveauCommit {
-                        auteur: options.auteur.clone(),
-                        message: message_echec_equipement(plan.id, &pe.plan.equipement, effet),
-                        horodatage: ctx.horloge.maintenant(),
-                        changements: Vec::new(),
+                    let _ = ctx.store.validate_commit(NewCommit {
+                        author: options.author.clone(),
+                        message: device_failure_message(plan.id, &pe.plan.device, effect),
+                        timestamp: ctx.clock.now(),
+                        changes: Vec::new(),
                     });
                 }
-                if !echoues.is_empty() {
-                    garde_interruption.active = false;
-                    return Err(ErreurTxn::AbandonIncomplet {
+                if !failed_items.is_empty() {
+                    guard_interruption.active = false;
+                    return Err(TxnError::IncompleteAbandon {
                         transaction: plan.id,
-                        equipements: echoues.into_iter().collect(),
+                        devices: failed_items.into_iter().collect(),
                         cause: Box::new(cause),
                     });
                 }
-                garde_interruption.active = false;
+                guard_interruption.active = false;
                 return Err(cause);
             }
             Err(e) => return Err(e),
         };
-        for (pe, _, _, _, _, _, mut pret) in prepares {
-            for step in &pe.sequence.fin {
-                if let EtapeTransaction::Deverrouiller(ds) = step {
-                    let _ = pret.session.deverrouiller(*ds).await;
+        for (pe, _, _, _, _, _, mut ready) in prepared_list {
+            for step in &pe.sequence.end {
+                if let TransactionStep::Unlock(ds) = step {
+                    let _ = ready.session.unlock(*ds).await;
                 }
             }
-            let _ = pret.session.fermer().await;
+            let _ = ready.session.close().await;
         }
-        let resultat = ResultatTransaction::Appliquee { version };
-        span_racine.in_scope(|| drop(_garde));
-        garde_interruption.active = false;
-        Ok(RapportTransaction {
+        let outcome = TransactionResult::WasApplied { version };
+        span_root.in_scope(|| drop(_guard));
+        guard_interruption.active = false;
+        Ok(TransactionReport {
             id: plan.id,
-            resultat,
-            equipements: plan
-                .equipements
+            outcome,
+            devices: plan
+                .devices
                 .iter()
-                .map(|e| e.sequence.equipement.clone())
+                .map(|e| e.sequence.device.clone())
                 .collect(),
-            envoye,
-            chronologie: Chronologie(Vec::new()),
+            sent,
+            chronology: Chronology(Vec::new()),
             chronologies: BTreeMap::new(),
-            avertissements: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
 
-/// Nature d'une fin par équipement (formats J2, proposition § 5.2).
+/// Nature of an end per device (J2 formats, proposal § 5.2).
 ///
 /// ```
-/// use nos_txn::transaction::GenreMarqueEquipement;
+/// use nos_txn::transaction::DeviceBrandKind;
 ///
 /// assert_ne!(
-///     GenreMarqueEquipement::Cloture { raison: "annulée".to_owned() },
-///     GenreMarqueEquipement::Echec { effet: "inchange".to_owned() }
+///     DeviceBrandKind::Closure { reason: "annulée".to_owned() },
+///     DeviceBrandKind::Failure { effect: "inchange".to_owned() }
 /// );
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GenreMarqueEquipement {
-    /// `échec (effet <inchange|incertain|modifie>)`.
-    Echec {
-        /// Étiquette de l'effet (`EffetSurEquipement::etiquette`).
-        effet: String,
+pub enum DeviceBrandKind {
+    /// `échec (effect <unchanged|uncertain|modified>)`.
+    Failure {
+        /// Label of the effect (`EffectOnDevice::label`).
+        effect: String,
     },
-    /// `clôture (<raison>)`.
-    Cloture {
-        /// Raison, sur une ligne.
-        raison: String,
+    /// `clusterôture (<reason>)`.
+    Closure {
+        /// Reason, on one line.
+        reason: String,
     },
 }
 
-/// Une fin par équipement lue dans un message de commit.
+/// One end per device read from a commit message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MarqueEquipement {
+pub struct DeviceMark {
     /// Transaction.
     pub id: IdTransaction,
-    /// Équipement.
-    pub equipement: IdEquipement,
-    /// Échec ou clôture.
-    pub genre: GenreMarqueEquipement,
+    /// Device.
+    pub device: DeviceId,
+    /// Failure or closure.
+    pub kind: DeviceBrandKind,
 }
 
-/// `transaction <id> : équipement <eq> : échec (effet <étiquette>)` (une ligne). `analyser_message` de
-/// J1 ne le reconnaît pas.
+/// `transaction <id> : équipement <eq> : échec (effect <étiquette>)` (one line). `parse_message` of J1
+/// does not recognize it.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::suivi::IdTransaction, r1: &nos_store::moteur::IdEquipement) {
-/// let m = nos_txn::transaction::message_echec_equipement(id, r1, nos_txn::erreurs::EffetSurEquipement::Inchange);
+/// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
+/// let m = nos_txn::transaction::device_failure_message(id, r1, nos_txn::errors::EffectOnDevice::Unchanged);
 /// assert!(m.ends_with(" : échec (effet inchange)"));
 /// # }
 /// ```
-pub fn message_echec_equipement(
+pub fn device_failure_message(
     id: IdTransaction,
-    equipement: &IdEquipement,
-    effet: EffetSurEquipement,
+    device: &DeviceId,
+    effect: EffectOnDevice,
 ) -> String {
     format!(
-        "transaction {id} : équipement {equipement} : échec (effet {})",
-        effet.etiquette()
+        "transaction {id} : équipement {device} : échec (effet {})",
+        effect.label()
     )
 }
 
-/// `transaction <id> : équipement <eq> : clôture (<raison>)` (une ligne ; les sauts de ligne de
-/// `raison` deviennent des espaces).
+/// `transaction <id> : équipement <eq> : clusterôture (<reason>)` (one line; the line breaks
+/// of `reason` become spaces).
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::suivi::IdTransaction, r1: &nos_store::moteur::IdEquipement) {
-/// let m = nos_txn::transaction::message_cloture_equipement(id, r1, "annulée");
+/// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
+/// let m = nos_txn::transaction::closure_device_message(id, r1, "annulée");
 /// assert!(m.ends_with(" : clôture (annulée)"));
 /// # }
 /// ```
-pub fn message_cloture_equipement(
-    id: IdTransaction,
-    equipement: &IdEquipement,
-    raison: &str,
-) -> String {
+pub fn closure_device_message(id: IdTransaction, device: &DeviceId, reason: &str) -> String {
     format!(
-        "transaction {id} : équipement {equipement} : clôture ({})",
-        raison.replace(['\n', '\r'], " ")
+        "transaction {id} : équipement {device} : clôture ({})",
+        reason.replace(['\n', '\r'], " ")
     )
 }
 
-/// Relit l'un des deux formats ci-dessus dans la **dernière ligne** d'un message (comme
-/// `analyser_message`) ; `None` pour tout autre texte, sans jamais paniquer.
+/// Reads back one of the two formats above from the **last line** of a
+/// message (like `parse_message`); `None` for any other text, without ever panicking.
 ///
 /// ```no_run
-/// assert!(nos_txn::transaction::analyser_message_equipement("transaction 0000000000000001").is_none());
+/// assert!(nos_txn::transaction::parse_device_message("transaction 0000000000000001").is_none());
 /// ```
-pub fn analyser_message_equipement(message: &str) -> Option<MarqueEquipement> {
-    let ligne = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
-    let (prefix, rest) = ligne.split_once(" : équipement ")?;
+pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
+    let line = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
+    let (prefix, rest) = line.split_once(" : équipement ")?;
     let id = prefix.strip_prefix("transaction ")?.parse().ok()?;
-    let (eq, genre) = rest.split_once(" : ")?;
-    let equipement = IdEquipement::nouveau(eq).ok()?;
-    let genre = if let Some(s) = genre
+    let (eq, kind) = rest.split_once(" : ")?;
+    let device = DeviceId::new(eq).ok()?;
+    let kind = if let Some(s) = kind
         .strip_prefix("échec (effet ")
         .and_then(|s| s.strip_suffix(')'))
     {
-        GenreMarqueEquipement::Echec {
-            effet: s.to_owned(),
+        DeviceBrandKind::Failure {
+            effect: s.to_owned(),
         }
     } else {
-        let s = genre
+        let s = kind
             .strip_prefix("clôture (")
             .and_then(|s| s.strip_suffix(')'))?;
-        GenreMarqueEquipement::Cloture {
-            raison: s.to_owned(),
+        DeviceBrandKind::Closure {
+            reason: s.to_owned(),
         }
     };
-    Some(MarqueEquipement {
-        id,
-        equipement,
-        genre,
-    })
+    Some(DeviceMark { id, device, kind })
 }
 
-/// Toutes les lignes de vie à résoudre, **par couple (transaction, équipement)**, du plus récent au
-/// plus ancien (`Magasin::journal`). Contrairement à `transactions_inachevees` de J1 (qui ne voit que
-/// le début le plus récent d'un identifiant), celle-ci rend **chaque** équipement d'une transaction à
-/// plusieurs équipements. Règles : proposition §5.2. Une transaction `EnAttente` est rendue
-/// (état `Ouverte`) : elle bloque ses équipements ; `etat_confirmations` la distingue.
+/// All lifelines to resolve, **per (transaction, device) pair**, from
+/// newest to oldest (`Store::log`). Unlike `unfinished_transactions` of J1 (which only sees the most
+/// recent start of an identifier), this one returns **each** device of a
+/// multi-device transaction. Rules: proposal §5.2. A transaction `Waiting` is
+/// returned (state `Opened`): it blocks its devices; `confirmations_state` distinguishes it.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurTxn::Stockage`] (lecture du journal).
+/// [`TxnError::Storage`] (journal read).
 ///
 /// ```no_run
-/// # fn exemple(m: &nos_store::moteur::Magasin) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-/// for t in nos_txn::transaction::transactions_multiples_inachevees(m)? {
-///     println!("{} sur {} : {:?}", t.id, t.equipement, t.etat);
+/// # fn exemple(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
+/// for t in nos_txn::transaction::multiple_unfinished_transactions(m)? {
+///     println!("{} sur {} : {:?}", t.id, t.device, t.state);
 /// }
 /// # Ok(()) }
 /// ```
-pub fn transactions_multiples_inachevees(
-    magasin: &Magasin,
-) -> Result<Vec<TransactionInachevee>, ErreurTxn> {
-    let lignes = magasin
-        .journal(&FiltreJournal::default())
-        .map_err(ErreurTxn::Stockage)?;
-    let mut resolus = std::collections::BTreeSet::new();
-    let mut terminees = std::collections::BTreeSet::new();
-    let mut effets_transaction = BTreeMap::new();
-    let mut effets: BTreeMap<(IdTransaction, IdEquipement), String> = BTreeMap::new();
-    let mut debuts: BTreeMap<(IdTransaction, IdEquipement), TransactionInachevee> = BTreeMap::new();
-    for c in &lignes {
-        if let Some(m) = analyser_message(&c.message) {
-            match m.genre {
-                GenreMarque::Succes | GenreMarque::Cloture { .. } => {
-                    terminees.insert(m.id);
+pub fn multiple_unfinished_transactions(
+    store: &Store,
+) -> Result<Vec<UnfinishedTransaction>, TxnError> {
+    let lines = store
+        .log(&LogFilter::default())
+        .map_err(TxnError::Storage)?;
+    let mut resolved_items = std::collections::BTreeSet::new();
+    let mut terminated_items = std::collections::BTreeSet::new();
+    let mut effects_transaction = BTreeMap::new();
+    let mut effects: BTreeMap<(IdTransaction, DeviceId), String> = BTreeMap::new();
+    let mut starts: BTreeMap<(IdTransaction, DeviceId), UnfinishedTransaction> = BTreeMap::new();
+    for c in &lines {
+        if let Some(m) = parse_message(&c.message) {
+            match m.kind {
+                BrandKind::Success | BrandKind::Closure { .. } => {
+                    terminated_items.insert(m.id);
                 }
-                GenreMarque::Echec { effet } => {
+                BrandKind::Failure { effect } => {
                     // J1 writes a transaction-wide ending; apply it to every matching open start.
-                    if effet == "inchange" {
-                        terminees.insert(m.id);
-                        for key in debuts.keys() {
+                    if effect == "inchange" {
+                        terminated_items.insert(m.id);
+                        for key in starts.keys() {
                             if key.0 == m.id {
-                                resolus.insert(key.clone());
+                                resolved_items.insert(key.clone());
                             }
                         }
                     } else {
-                        effets_transaction.insert(m.id, effet.clone());
-                        for key in debuts.keys() {
+                        effects_transaction.insert(m.id, effect.clone());
+                        for key in starts.keys() {
                             if key.0 == m.id {
-                                effets.insert(key.clone(), effet.clone());
+                                effects.insert(key.clone(), effect.clone());
                             }
                         }
                     }
                 }
-                GenreMarque::Debut {
-                    equipement,
-                    empreinte,
+                BrandKind::Begin {
+                    device,
+                    fingerprint,
                 } => {
-                    if let Ok(eq) = IdEquipement::nouveau(&equipement) {
+                    if let Ok(eq) = DeviceId::new(&device) {
                         let key = (m.id, eq.clone());
-                        if !resolus.contains(&key) {
-                            let empreinte = empreinte
+                        if !resolved_items.contains(&key) {
+                            let fingerprint = fingerprint
                                 .parse()
-                                .unwrap_or(EmpreintePlan::depuis_octets([0; 32]));
-                            let mut debut = TransactionInachevee {
+                                .unwrap_or(PlanFingerprint::from_bytes([0; 32]));
+                            let mut start = UnfinishedTransaction {
                                 id: m.id,
-                                equipement: eq,
-                                empreinte,
-                                commit: c.numero,
-                                auteur: c.auteur.clone(),
-                                horodatage: c.horodatage,
-                                etat: EtatTransaction::Ouverte,
+                                device: eq,
+                                fingerprint,
+                                commit: c.number_value,
+                                author: c.author.clone(),
+                                timestamp: c.timestamp,
+                                state: TransactionState::Opened,
                             };
-                            if let Some(effet) = effets_transaction.get(&m.id) {
-                                debut.etat = if effet == "modifie" {
-                                    EtatTransaction::EchecModifie
+                            if let Some(effect) = effects_transaction.get(&m.id) {
+                                start.state = if effect == "modifie" {
+                                    TransactionState::ModifiedFailure
                                 } else {
-                                    EtatTransaction::EchecIncertain
+                                    TransactionState::UncertainFailure
                                 };
                             }
-                            debuts.entry(key.clone()).or_insert(debut);
+                            starts.entry(key.clone()).or_insert(start);
                         }
                     }
                 }
             }
         }
-        if let Some(m) = analyser_message_equipement(&c.message) {
-            let key = (m.id, m.equipement);
-            match m.genre {
-                GenreMarqueEquipement::Echec { effet } if effet != "inchange" => {
-                    effets.insert(key, effet);
+        if let Some(m) = parse_device_message(&c.message) {
+            let key = (m.id, m.device);
+            match m.kind {
+                DeviceBrandKind::Failure { effect } if effect != "inchange" => {
+                    effects.insert(key, effect);
                 }
                 _ => {
-                    resolus.insert(key);
+                    resolved_items.insert(key);
                 }
             }
         }
     }
     let mut out = Vec::new();
-    for (key, mut start) in debuts {
-        if !terminees.contains(&key.0) && !resolus.contains(&key) {
-            if effets.get(&key).is_some_and(|e| e == "modifie") {
-                start.etat = EtatTransaction::EchecModifie;
-            } else if effets.get(&key).is_some_and(|e| e == "incertain") {
-                start.etat = EtatTransaction::EchecIncertain;
+    for (key, mut start) in starts {
+        if !terminated_items.contains(&key.0) && !resolved_items.contains(&key) {
+            if effects.get(&key).is_some_and(|e| e == "modifie") {
+                start.state = TransactionState::ModifiedFailure;
+            } else if effects.get(&key).is_some_and(|e| e == "incertain") {
+                start.state = TransactionState::UncertainFailure;
             }
             out.push(start);
         }
@@ -2586,613 +2552,608 @@ pub fn transactions_multiples_inachevees(
     Ok(out)
 }
 
-/// Ce que la reprise a fait d'un équipement.
+/// What the recovery did for a device.
 ///
 /// ```
-/// use nos_txn::transaction::IssueReprise;
+/// use nos_txn::transaction::IssueResumption;
 ///
-/// assert_ne!(IssueReprise::DejaALaCopie, IssueReprise::Restauree);
+/// assert_ne!(IssueResumption::AlreadyCopied, IssueResumption::Restored);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueReprise {
-    /// `running` était déjà égal à la copie (retour automatique fait, ou rien d'appliqué).
-    DejaALaCopie,
-    /// `cancel-commit` avec `persist-id` a ramené l'équipement à la copie (vérifié par relecture).
-    Annulee,
-    /// `running` différait de la copie : plan inverse envoyé (`restaurer_copie`), vérifié.
-    Restauree,
-    /// Équipement injoignable ou refus : il reste « à résoudre ».
-    AResoudre,
+pub enum IssueResumption {
+    /// `running` was already equal to the copy (automatic rollback done, or nothing applied).
+    AlreadyCopied,
+    /// `cancel-commit` with `persist-id` brought the device back to the copy (verified by re-read).
+    WasCancelled,
+    /// `running` differed from the copy: inverse plan sent (`restore_copy`), verified.
+    Restored,
+    /// Device unreachable or refused: it stays "to resolve".
+    ToResolve,
 }
 
-/// Résultat de la reprise d'une transaction.
+/// Result of the recovery of a transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransactionReprise {
+pub struct TransactionResumption {
     /// Transaction.
     pub id: IdTransaction,
-    /// Issue par équipement, triée par nom.
-    pub equipements: Vec<(IdEquipement, IssueReprise)>,
-    /// Raison écrite dans les clôtures (`reprise : retour à la copie` ou `expirée`).
-    pub raison: String,
-    /// Commits de clôture écrits (un par équipement résolu).
-    pub clotures: Vec<NumeroCommit>,
+    /// Outcome per device, sorted by name.
+    pub devices: Vec<(DeviceId, IssueResumption)>,
+    /// Reason written into the closures (`resumption : returned à current copy` or `expirée`).
+    pub reason: String,
+    /// End commits written (one per resolved device).
+    pub closures: Vec<CommitNumber>,
 }
 
-/// Rapport de [`reprendre_transactions`].
+/// Report of [`resume_transactions`].
 #[derive(Debug, Clone, Default)]
-pub struct RapportReprise {
-    /// Transactions traitées, de la plus récente à la plus ancienne.
-    pub transactions: Vec<TransactionReprise>,
-    /// Transactions en attente dont l'échéance n'est pas passée : **non reprises**.
-    pub en_attente: Vec<IdTransaction>,
-    /// Équipements dont la reprise a **refusé d'écraser** un changement manuel : transaction, équipement et
-    /// différence (copie → relecture).
-    pub changements_manuels: Vec<(IdTransaction, IdEquipement, nos_data::diff::Difference)>,
+pub struct ResumptionReport {
+    /// Transactions processed, from newest to oldest.
+    pub transactions: Vec<TransactionResumption>,
+    /// Pending transactions whose deadline has not passed: **not recovered**.
+    pub waiting: Vec<IdTransaction>,
+    /// Devices whose recovery **refused to overwrite** a manual
+    /// change: transaction, device and difference (copy → re-read).
+    pub manual_changes: Vec<(IdTransaction, DeviceId, nos_data::diff::Difference)>,
 }
 
-/// Mode de protection d'un équipement d'après ses capacités mémorisées (`Equipement::capacites`) et ses
-/// réglages : `CandidateConfirme { avec_persist: true }` si `candidate` et `confirmed-commit:1.1` ;
-/// `{ avec_persist: false }` si `candidate` et `confirmed-commit:1.0` seul ; `CandidateSimple` si
-/// `candidate` sans commit confirmé ; sinon `RunningSeul`. Sert à `planifier`, à l'abandon et à la reprise
-/// (jamais de `cancel-commit` vers un équipement sans `1.1`).
+/// Protection mode of a device from its stored capabilities
+/// (`Device::capabilities`) and its settings: `ConfirmedCandidate { with_persist: true }` if `candidate` and `confirmed-commit:1.1`; `{ with_persist: false }` if `candidate`
+/// and `confirmed-commit:1.0` alone; `CandidateSimple` if `candidate` without confirmed commit;
+/// otherwise `RunningOnly`. Used for `schedule`, for abort and for recovery
+/// (never `cancel-commit` toward a device without `1.1`).
 ///
 /// ```no_run
-/// # fn exemple(e: &nos_devices::inventaire::Equipement, r: &nos_connect::profil::ReglagesEffectifs) {
+/// # fn exemple(e: &nos_devices::inventory::Device, r: &nos_connect::profile::EffectiveSettings) {
 /// let _mode = nos_txn::transaction::mode_protection(e, r);
 /// # }
 /// ```
-pub fn mode_protection(equipement: &Equipement, reglages: &ReglagesEffectifs) -> ModeProtection {
-    if reglages.cible == IdDatastore::Running
-        || !equipement
-            .capacites
+pub fn mode_protection(device: &Device, settings: &EffectiveSettings) -> ModeProtection {
+    if settings.target == IdDatastore::Running
+        || !device
+            .capabilities
             .iter()
             .any(|c| c.starts_with("urn:ietf:params:netconf:capability:candidate:"))
     {
-        return ModeProtection::RunningSeul;
+        return ModeProtection::RunningOnly;
     }
-    let cc11 = equipement
-        .capacites
+    let cc11 = device
+        .capabilities
         .iter()
         .any(|c| c.starts_with("urn:ietf:params:netconf:capability:confirmed-commit:1.1"));
-    let cc10 = equipement
-        .capacites
+    let cc10 = device
+        .capabilities
         .iter()
         .any(|c| c.starts_with("urn:ietf:params:netconf:capability:confirmed-commit:1.0"));
     if cc11 || cc10 {
-        ModeProtection::CandidateConfirme { avec_persist: cc11 }
+        ModeProtection::ConfirmedCandidate { with_persist: cc11 }
     } else {
         ModeProtection::CandidateSimple
     }
 }
 
-/// Message du commit de **début** de J2 : une première ligne `cible <64 hex>` (hachage de la config
-/// voulue de l'équipement, voir `confirme::empreinte_configuration`) puis, en **dernière** ligne, le
-/// marqueur de début de J1 (`message_debut`), que `analyser_message` de J1 lit inchangé. Aucun commit de
-/// plus.
+/// Message of the **start** commit of J2: a first line `target <64 hex>`
+/// (hash of the desired config of the device, see `confirmed::empreinte_configuration`) then,
+/// on the **last** line, the start marker of J1 (`start_message`), which
+/// `parse_message` of J1 reads unchanged. No further commit.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::suivi::IdTransaction, e: &nos_store::moteur::IdEquipement, p: &nos_txn::plan::EmpreintePlan, c: &nos_txn::plan::EmpreintePlan) {
-/// let m = nos_txn::transaction::message_debut_cible(id, e, p, c);
+/// # fn exemple(id: nos_txn::tracked::IdTransaction, e: &nos_store::engine::DeviceId, p: &nos_txn::plan::PlanFingerprint, c: &nos_txn::plan::PlanFingerprint) {
+/// let m = nos_txn::transaction::start_target_message(id, e, p, c);
 /// assert!(m.starts_with("cible "));
 /// # }
 /// ```
-pub fn message_debut_cible(
+pub fn start_target_message(
     id: IdTransaction,
-    equipement: &IdEquipement,
-    empreinte_plan: &EmpreintePlan,
-    cible: &EmpreintePlan,
+    device: &DeviceId,
+    fingerprint_plan: &PlanFingerprint,
+    target: &PlanFingerprint,
 ) -> String {
     format!(
-        "cible {cible}\n{}",
-        message_debut(id, equipement, empreinte_plan)
+        "cible {target}\n{}",
+        start_message(id, device, fingerprint_plan)
     )
 }
 
-/// Relit le hachage `cible` de la première ligne d'un message de début de J2 ; `None` pour un message de
-/// début de J1 (sans cette ligne) ou tout autre texte.
+/// Reads back the hash `target` from the first line of a J2 start message;
+/// `None` for a J1 start message (without this line) or any other text.
 ///
 /// ```no_run
-/// assert!(nos_txn::transaction::cible_du_message("transaction 0000000000000001").is_none());
+/// assert!(nos_txn::transaction::message_target("transaction 0000000000000001").is_none());
 /// ```
-pub fn cible_du_message(message: &str) -> Option<EmpreintePlan> {
+pub fn message_target(message: &str) -> Option<PlanFingerprint> {
     message.lines().next()?.strip_prefix("cible ")?.parse().ok()
 }
 
-/// Reprend les transactions interrompues ou expirées : **toujours revenir à la copie, jamais finir**
-/// (proposition §5). Lit le journal une fois (`transactions_multiples_inachevees` et
-/// `etat_confirmations`), laisse intactes les attentes non échues, et pour chaque équipement de
-/// chaque autre transaction à résoudre : verrou fin, connexion, `cancel-commit` avec `persist-id =
-/// nos-<id>` (« aucune opération en attente » ignoré), `discard-changes`, relecture, restauration si
-/// `running` ≠ copie, `unlock`, puis clôture par équipement. Idempotente : sans transaction à
-/// reprendre, aucun message, aucun commit.
+/// Resumes interrupted or expired transactions: **always go back to the
+/// copy, never finish** (proposal §5). Reads the log once (`multiple_unfinished_transactions` and `confirmations_state`),
+/// leaves untouched the pending waits that are not due, and for each
+/// device of each other transaction to resolve: fine lock, connection,
+/// `cancel-commit` with `persist-id = nos-<id>` (« none_one opération en waiting » ignoré), `discard-changes`, re-read,
+/// restoration if `running` ≠ copy, `unlock`, then closure per device. Idempotent:
+/// without a transaction to resume, no message, no commit.
 ///
-/// **Changement manuel** : si, après `cancel-commit` (ou le retour automatique), la config relue diffère
-/// de la copie **et** n'est pas la cible de la transaction (hachage `cible` du marqueur de début), la
-/// reprise **refuse de l'écraser** : l'équipement reste `AResoudre` et figure dans
-/// `RapportReprise::changements_manuels` avec sa différence, sauf si `ecraser` est vrai (`--ecraser`) :
-/// alors retour à la copie.
+/// **Manual change**: if, after `cancel-commit` (or the automatic rollback), the re-read config differs
+/// from the copy **and** is not the target of the transaction (hash `target` of the start marker), the
+/// recovery **refuses to overwrite it**: the device stays `ToResolve` and appears in
+/// `ResumptionReport::manual_changes` with its difference, unless `overwrite` is true (`--overwrite`):
+/// then back to the copy.
 ///
-/// # Erreurs
+/// # Errors
 ///
-/// [`ErreurTxn::Stockage`] ; un équipement injoignable ou à changement manuel n'est **pas** une erreur
-/// (issue `AResoudre`).
+/// [`TxnError::Storage`]; a device unreachable or with a manual
+/// change is **not** an error (outcome `ToResolve`).
 ///
 /// ```no_run
-/// # async fn exemple<C: nos_connect::netconf_client::Connecteur>(ctx: &nos_txn::transaction::ContexteTransaction<'_, C>) -> Result<(), nos_txn::erreurs::ErreurTxn> {
-/// let rapport = nos_txn::transaction::reprendre_transactions(ctx, "alice", false).await?;
-/// println!("{} transaction(s) reprise(s)", rapport.transactions.len());
+/// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+/// let report = nos_txn::transaction::resume_transactions(ctx, "alice", false).await?;
+/// println!("{} transaction(s) reprise(s)", report.transactions.len());
 /// # Ok(()) }
 /// ```
-pub async fn reprendre_transactions<C: Connecteur>(
-    ctx: &ContexteTransaction<'_, C>,
-    auteur: &str,
-    ecraser: bool,
-) -> Result<RapportReprise, ErreurTxn> {
-    use crate::application::ParametresReprise;
-    use nos_store::moteur::NouveauCommit;
-    let etats_confirmation =
-        crate::confirme::etat_confirmations(ctx.magasin, ctx.horloge.maintenant())?;
-    let ouvertes = transactions_multiples_inachevees(ctx.magasin)?;
-    if ouvertes.is_empty() {
-        return Ok(RapportReprise {
-            en_attente: etats_confirmation
+pub async fn resume_transactions<C: Connector>(
+    ctx: &TransactionContext<'_, C>,
+    author: &str,
+    overwrite: bool,
+) -> Result<ResumptionReport, TxnError> {
+    use crate::application::ResumptionParameters;
+    use nos_store::engine::NewCommit;
+    let confirmation_states = crate::confirmed::confirmations_state(ctx.store, ctx.clock.now())?;
+    let opened_items = multiple_unfinished_transactions(ctx.store)?;
+    if opened_items.is_empty() {
+        return Ok(ResumptionReport {
+            waiting: confirmation_states
                 .into_iter()
-                .filter(|etat| etat.etat == crate::confirme::EtatConfirmation::EnAttente)
-                .map(|etat| etat.marque.id)
+                .filter(|state| state.state == crate::confirmed::ConfirmationState::Waiting)
+                .map(|state| state.brand.id)
                 .collect(),
-            ..RapportReprise::default()
+            ..ResumptionReport::default()
         });
     }
-    let journal = ctx
-        .magasin
-        .journal(&FiltreJournal::default())
-        .map_err(ErreurTxn::Stockage)?;
-    let mut groupes: BTreeMap<IdTransaction, Vec<TransactionInachevee>> = BTreeMap::new();
-    for t in ouvertes {
-        groupes.entry(t.id).or_default().push(t);
+    let log = ctx
+        .store
+        .log(&LogFilter::default())
+        .map_err(TxnError::Storage)?;
+    let mut groups: BTreeMap<IdTransaction, Vec<UnfinishedTransaction>> = BTreeMap::new();
+    for t in opened_items {
+        groups.entry(t.id).or_default().push(t);
     }
-    let mut rapport = RapportReprise::default();
-    for (id, cibles) in groupes.into_iter().rev() {
-        if etats_confirmation.iter().any(|etat| {
-            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::EnAttente
+    let mut report = ResumptionReport::default();
+    for (id, targets) in groups.into_iter().rev() {
+        if confirmation_states.iter().any(|state| {
+            state.brand.id == id && state.state == crate::confirmed::ConfirmationState::Waiting
         }) {
-            rapport.en_attente.push(id);
+            report.waiting.push(id);
             continue;
         }
-        let mut resultats = Vec::new();
-        let mut clotures = Vec::new();
-        let mut raison = if etats_confirmation.iter().any(|etat| {
-            etat.marque.id == id && etat.etat == crate::confirme::EtatConfirmation::Expiree
+        let mut results = Vec::new();
+        let mut closures = Vec::new();
+        let mut reason = if confirmation_states.iter().any(|state| {
+            state.brand.id == id && state.state == crate::confirmed::ConfirmationState::Expired
         }) {
             "expirée".to_owned()
         } else {
             "reprise : retour à la copie".to_owned()
         };
-        for t in cibles {
+        for t in targets {
             let eq = match ctx
-                .inventaire
-                .obtenir(&t.equipement)
-                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?
+                .inventory
+                .obtain(&t.device)
+                .map_err(|e| TxnError::Device(Box::new(e)))?
             {
                 Some(e) => e,
                 None => {
-                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    results.push((t.device, IssueResumption::ToResolve));
                     continue;
                 }
             };
-            let schema = match ctx.fournisseur.schema(&eq) {
+            let schema = match ctx.provider.schema(&eq) {
                 Ok(s) => s,
                 Err(_) => {
-                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    results.push((t.device, IssueResumption::ToResolve));
                     continue;
                 }
             };
-            let reglages = match ctx.fournisseur.reglages(&eq) {
+            let settings = match ctx.provider.settings(&eq) {
                 Ok(r) => r,
                 Err(_) => {
-                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    results.push((t.device, IssueResumption::ToResolve));
                     continue;
                 }
             };
-            let copie = match ctx
-                .magasin
-                .lire_config(&t.equipement, &schema)
-                .map_err(ErreurTxn::Stockage)?
+            let copy = match ctx
+                .store
+                .read_config(&t.device, &schema)
+                .map_err(TxnError::Storage)?
             {
                 Some(c) => c,
                 None => {
-                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    results.push((t.device, IssueResumption::ToResolve));
                     continue;
                 }
             };
-            let mode = mode_protection(&eq, &reglages);
-            let cible_hash = journal
+            let mode = mode_protection(&eq, &settings);
+            let target_hash = log
                 .iter()
                 .find(|c| {
-                    cible_du_message(&c.message).is_some()
-                        && analyser_message(&c.message).is_some_and(|m| {
+                    message_target(&c.message).is_some()
+                        && parse_message(&c.message).is_some_and(|m| {
                             m.id == id
                                 && matches!(
-                                    m.genre,
-                                    GenreMarque::Debut { ref equipement, .. }
-                                        if equipement == t.equipement.as_str()
+                                    m.kind,
+                                    BrandKind::Begin { ref device, .. }
+                                        if device == t.device.as_str()
                                 )
                         })
                 })
-                .and_then(|c| cible_du_message(&c.message));
-            let mut cles = std::collections::BTreeSet::new();
-            cles.insert(t.equipement.clone());
-            let _garde = match ctx
-                .verrous
-                .acquerir(&cles, id, ctx.reglages.delai_verrou)
+                .and_then(|c| message_target(&c.message));
+            let mut keys = std::collections::BTreeSet::new();
+            keys.insert(t.device.clone());
+            let _guard = match ctx
+                .locks
+                .acquire(&keys, id, ctx.settings.lock_timeout)
                 .await
             {
                 Ok(g) => g,
                 Err(_) => {
-                    resultats.push((t.equipement, IssueReprise::AResoudre));
+                    results.push((t.device, IssueResumption::ToResolve));
                     continue;
                 }
             };
-            let cible = nos_devices::inventaire::Inventaire::cible_ssh(&eq)
-                .map_err(|e| ErreurTxn::Equipement(Box::new(e)))?;
-            let jeton = jeton_reprise(&etats_confirmation, id);
-            let pr = ParametresReprise {
-                equipement: &eq,
-                cible: &cible,
-                copie: &copie,
+            let target = nos_devices::inventory::Inventory::ssh_target(&eq)
+                .map_err(|e| TxnError::Device(Box::new(e)))?;
+            let token = token_resumption(&confirmation_states, id);
+            let pr = ResumptionParameters {
+                device: &eq,
+                target: &target,
+                copy: &copy,
                 schema: &schema,
-                reglages: &reglages,
-                jeton: &jeton,
+                settings: &settings,
+                token: &token,
                 mode,
-                cible_hachage: cible_hash,
-                ecraser,
-                delai: ctx.reglages.delai_preparation,
+                hash_target: target_hash,
+                overwrite,
+                timeout: ctx.settings.prepare_timeout,
             };
-            if !matches!(mode, ModeProtection::RunningSeul)
-                && !crate::confirme::vider_candidate(ctx, &eq).await
+            if !matches!(mode, ModeProtection::RunningOnly)
+                && !crate::confirmed::clear_candidate(ctx, &eq).await
             {
-                resultats.push((t.equipement, IssueReprise::AResoudre));
+                results.push((t.device, IssueResumption::ToResolve));
                 continue;
             }
-            match crate::application::retour_a_la_copie(ctx.connecteur, &pr).await {
-                Ok(crate::application::IssueEquipement::DejaALaCopie) => {
+            match crate::application::return_to_copy(ctx.connector, &pr).await {
+                Ok(crate::application::IssueDevice::AlreadyCopied) => {
                     let no = ctx
-                        .magasin
-                        .valider_commit(NouveauCommit {
-                            auteur: auteur.to_owned(),
-                            message: message_cloture_equipement(id, &t.equipement, &raison),
-                            horodatage: ctx.horloge.maintenant(),
-                            changements: Vec::new(),
+                        .store
+                        .validate_commit(NewCommit {
+                            author: author.to_owned(),
+                            message: closure_device_message(id, &t.device, &reason),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
                         })
-                        .map_err(ErreurTxn::Stockage)?;
-                    clotures.push(no);
-                    resultats.push((t.equipement, IssueReprise::DejaALaCopie));
+                        .map_err(TxnError::Storage)?;
+                    closures.push(no);
+                    results.push((t.device, IssueResumption::AlreadyCopied));
                 }
-                Ok(crate::application::IssueEquipement::Annulee) => {
+                Ok(crate::application::IssueDevice::WasCancelled) => {
                     let no = ctx
-                        .magasin
-                        .valider_commit(NouveauCommit {
-                            auteur: auteur.to_owned(),
-                            message: message_cloture_equipement(id, &t.equipement, &raison),
-                            horodatage: ctx.horloge.maintenant(),
-                            changements: Vec::new(),
+                        .store
+                        .validate_commit(NewCommit {
+                            author: author.to_owned(),
+                            message: closure_device_message(id, &t.device, &reason),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
                         })
-                        .map_err(ErreurTxn::Stockage)?;
-                    clotures.push(no);
-                    resultats.push((t.equipement, IssueReprise::Annulee));
+                        .map_err(TxnError::Storage)?;
+                    closures.push(no);
+                    results.push((t.device, IssueResumption::WasCancelled));
                 }
                 Ok(_) => {
                     let no = ctx
-                        .magasin
-                        .valider_commit(NouveauCommit {
-                            auteur: auteur.to_owned(),
-                            message: message_cloture_equipement(id, &t.equipement, &raison),
-                            horodatage: ctx.horloge.maintenant(),
-                            changements: Vec::new(),
+                        .store
+                        .validate_commit(NewCommit {
+                            author: author.to_owned(),
+                            message: closure_device_message(id, &t.device, &reason),
+                            timestamp: ctx.clock.now(),
+                            changes: Vec::new(),
                         })
-                        .map_err(ErreurTxn::Stockage)?;
-                    clotures.push(no);
-                    resultats.push((t.equipement, IssueReprise::Restauree));
+                        .map_err(TxnError::Storage)?;
+                    closures.push(no);
+                    results.push((t.device, IssueResumption::Restored));
                 }
-                Err(ErreurTxn::ChangementManuelDetecte {
-                    equipement,
-                    difference,
-                }) => {
-                    raison = "changement manuel détecté".to_owned();
-                    rapport
-                        .changements_manuels
-                        .push((id, equipement.clone(), difference));
-                    resultats.push((equipement, IssueReprise::AResoudre));
+                Err(TxnError::ManualChangeDetected { device, difference }) => {
+                    reason = "changement manuel détecté".to_owned();
+                    report.manual_changes.push((id, device.clone(), difference));
+                    results.push((device, IssueResumption::ToResolve));
                 }
-                Err(_) => resultats.push((t.equipement, IssueReprise::AResoudre)),
+                Err(_) => results.push((t.device, IssueResumption::ToResolve)),
             }
         }
-        resultats.sort_by(|a, b| a.0.cmp(&b.0));
-        rapport.transactions.push(TransactionReprise {
+        results.sort_by(|a, b| a.0.cmp(&b.0));
+        report.transactions.push(TransactionResumption {
             id,
-            equipements: resultats,
-            raison,
-            clotures,
+            devices: results,
+            reason,
+            closures,
         });
     }
-    Ok(rapport)
+    Ok(report)
 }
 
-fn jeton_reprise(etats: &[crate::confirme::ConfirmationEnCours], id: IdTransaction) -> String {
-    etats
+fn token_resumption(
+    states: &[crate::confirmed::ConfirmationInProgress],
+    id: IdTransaction,
+) -> String {
+    states
         .iter()
-        .find(|etat| etat.marque.id == id)
-        .map(|etat| etat.marque.jeton.clone())
+        .find(|state| state.brand.id == id)
+        .map(|state| state.brand.token.clone())
         .unwrap_or_else(|| format!("nos-{id}"))
 }
 
 #[cfg(test)]
-mod tests_reprise_wp217 {
+mod tests_resumption_wp217 {
     use super::*;
 
     // exigence: RFC6241-8.4.4.1-MUST-2
     #[test]
-    fn reprise_garde_le_jeton_persist_du_marqueur() {
-        let id = IdTransaction::depuis_valeur(217);
-        let confirmation = crate::confirme::ConfirmationEnCours {
-            marque: crate::confirme::MarqueAttente {
+    fn resumption_keeps_persist_token_of_marker() {
+        let id = IdTransaction::from_value(217);
+        let confirmation = crate::confirmed::ConfirmationInProgress {
+            brand: crate::confirmed::MarkWait {
                 id,
-                jusqu_a: Horodatage(1),
-                jeton: "mon-jeton-x".to_owned(),
-                equipements: vec![IdEquipement::nouveau("r1").expect("id valide")],
+                until: Timestamp(1),
+                token: "mon-jeton-x".to_owned(),
+                devices: vec![DeviceId::new("r1").expect("id valide")],
                 message: String::new(),
             },
-            auteur: "alice".to_owned(),
-            commit: NumeroCommit(1),
-            etat: crate::confirme::EtatConfirmation::Expiree,
+            author: "alice".to_owned(),
+            commit: CommitNumber(1),
+            state: crate::confirmed::ConfirmationState::Expired,
         };
 
-        assert_eq!(jeton_reprise(&[confirmation], id), "mon-jeton-x");
-        assert_eq!(jeton_reprise(&[], id), format!("nos-{id}"));
+        assert_eq!(token_resumption(&[confirmation], id), "mon-jeton-x");
+        assert_eq!(token_resumption(&[], id), format!("nos-{id}"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_connect::erreurs::ErreurConnexion;
-    use nos_connect::profil::ReglagesEffectifs;
-    use nos_store::moteur::NouveauCommit;
-    use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+    use nos_connect::errors::ConnectionError;
+    use nos_connect::profile::EffectiveSettings;
+    use nos_store::engine::NewCommit;
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
     // exigence: NSO-TXN-CONFIRME-05
     #[test]
-    fn reglages_acceptent_les_minima_et_refusent_le_verrou_au_dela_du_maximum() {
-        let minimums = ReglagesTransaction {
-            delai_preparation: Duration::from_millis(1),
-            delai_decision: Duration::from_millis(3),
-            delai_verrou: Some(Duration::from_millis(1)),
-            parallelisme: 1,
-            delai_confirmation: Duration::from_secs(1),
-            delai_etape_decision: Duration::from_millis(1),
+    fn settings_accept_minima_and_refuse_lock_above_maximum() {
+        let minimums = TransactionSettings {
+            prepare_timeout: Duration::from_millis(1),
+            decision_timeout: Duration::from_millis(3),
+            lock_timeout: Some(Duration::from_millis(1)),
+            parallelism: 1,
+            confirmation_timeout: Duration::from_secs(1),
+            decision_step_timeout: Duration::from_millis(1),
         };
-        assert!(minimums.verifier().is_ok());
+        assert!(minimums.verify().is_ok());
 
-        let verrou_trop_long = ReglagesTransaction {
-            delai_verrou: Some(Duration::from_secs(24 * 60 * 60 + 1)),
-            ..ReglagesTransaction::default()
+        let lock_too_long = TransactionSettings {
+            lock_timeout: Some(Duration::from_secs(24 * 60 * 60 + 1)),
+            ..TransactionSettings::default()
         };
         assert!(matches!(
-            verrou_trop_long.verifier(),
-            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+            lock_too_long.verify(),
+            Err(TxnError::InvalidSettings { field, .. }) if field == "delai_verrou"
         ));
     }
 
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-ATOMIQUE-01
     #[test]
-    fn rattrapage_confirmation_reconnait_uniquement_le_rpc_aucune_attente() {
-        use nos_connect::erreurs::{ErreurRpc, EtiquetteRpc, SeveriteRpc, TypeErreurRpc};
-        let rpc = |message: &str| ErreurConnexion::Rpc {
-            equipement: "r1".into(),
-            erreurs: vec![ErreurRpc {
-                type_erreur: TypeErreurRpc::Application,
-                etiquette: EtiquetteRpc::OperationFailed,
-                severite: SeveriteRpc::Error,
-                etiquette_app: None,
-                chemin: None,
+    fn catch_up_confirmation_recognizes_only_rpc_no_wait() {
+        use nos_connect::errors::{RpcError, RpcErrorType, RpcLabel, RpcSeverity};
+        let rpc = |message: &str| ConnectionError::Rpc {
+            device: "r1".into(),
+            errors: vec![RpcError {
+                error_type: RpcErrorType::Application,
+                label: RpcLabel::OperationFailed,
+                severity: RpcSeverity::Error,
+                label_app: None,
+                path: None,
                 message: Some(message.into()),
                 info: Vec::new(),
             }],
         };
-        assert!(rpc_aucune_operation_en_attente(&rpc(
+        assert!(rpc_no_operation_pending(&rpc(
             "aucune opération en attente"
         )));
-        assert!(!rpc_aucune_operation_en_attente(&rpc("permission denied")));
-        assert!(!rpc_aucune_operation_en_attente(
-            &ErreurConnexion::SessionFermee
-        ));
+        assert!(!rpc_no_operation_pending(&rpc("permission denied")));
+        assert!(!rpc_no_operation_pending(&ConnectionError::ClosedSession));
     }
 
     // exigence: NSO-TXN-ATOMIQUE-01
     #[test]
-    fn echec_du_marqueur_suivant_cloture_les_marqueurs_deja_ecrits() {
-        let magasin = Magasin::en_memoire().unwrap();
-        let id = IdTransaction::depuis_valeur(219);
-        let equipement = IdEquipement::nouveau("r1").unwrap();
-        let plan = EmpreintePlan::depuis_octets([1; 32]);
-        let cible = EmpreintePlan::depuis_octets([2; 32]);
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
-                message: message_debut_cible(id, &equipement, &plan, &cible),
-                horodatage: nos_store::moteur::Horodatage(1),
-                changements: Vec::new(),
+    fn next_marker_failure_closes_already_written_markers() {
+        let store = Store::in_memory().unwrap();
+        let id = IdTransaction::from_value(219);
+        let device = DeviceId::new("r1").unwrap();
+        let plan = PlanFingerprint::from_bytes([1; 32]);
+        let target = PlanFingerprint::from_bytes([2; 32]);
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: start_target_message(id, &device, &plan, &target),
+                timestamp: nos_store::engine::Timestamp(1),
+                changes: Vec::new(),
             })
             .unwrap();
-        marquer_echec_inchange(
-            &magasin,
+        mark_failure_unchanged(
+            &store,
             "alice",
             id,
-            &equipement,
-            nos_store::moteur::Horodatage(2),
+            &device,
+            nos_store::engine::Timestamp(2),
         )
         .unwrap();
-        assert!(
-            transactions_multiples_inachevees(&magasin)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(multiple_unfinished_transactions(&store).unwrap().is_empty());
     }
 
     // exigence: NSO-TXN-ATOMIQUE-01
     #[test]
-    fn echec_de_relecture_de_copie_conserve_a_et_signale_lequipement() {
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let mut copie_a = nos_store::moteur::ConfigStockee {
-            arbre: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
-            version: nos_store::moteur::NumeroCommit(7),
-            empreinte_schema: schema.empreinte(),
+    fn reread_failure_preserves_copy_and_signals_device() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let mut copy_to = nos_store::engine::ConfigStored {
+            tree: nos_data::tree::DataTree::new(schema.clone()),
+            version: nos_store::engine::CommitNumber(7),
+            fingerprint_schema: schema.fingerprint(),
         };
-        let resultat = lire_copie_courante_ou_garder_a(
-            Err(nos_store::erreurs::ErreurStockage::Io {
-                chemin: std::path::PathBuf::from("store"),
+        let outcome = read_current_copy_or_keep(
+            Err(nos_store::errors::StorageError::Io {
+                path: std::path::PathBuf::from("store"),
                 message: "lecture impossible".into(),
             }),
-            &mut copie_a,
+            &mut copy_to,
         );
-        assert!(resultat);
-        assert_eq!(copie_a.version, nos_store::moteur::NumeroCommit(7));
+        assert!(outcome);
+        assert_eq!(copy_to.version, nos_store::engine::CommitNumber(7));
     }
 
-    struct FournisseurTest {
-        schema: Arc<nos_yang::contexte::ContexteYang>,
+    struct TestProvider {
+        schema: Arc<nos_yang::context::YangContext>,
     }
 
-    impl FournisseurEquipement for FournisseurTest {
+    impl DeviceProvider for TestProvider {
         fn schema(
             &self,
-            _equipement: &nos_devices::inventaire::Equipement,
-        ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+            _device: &nos_devices::inventory::Device,
+        ) -> Result<Arc<nos_yang::context::YangContext>, TxnError> {
             Ok(Arc::clone(&self.schema))
         }
 
-        fn reglages(
+        fn settings(
             &self,
-            _equipement: &nos_devices::inventaire::Equipement,
-        ) -> Result<ReglagesEffectifs, ErreurTxn> {
-            Ok(ReglagesEffectifs {
-                cible: IdDatastore::Running,
-                verrouiller: false,
-                valider: false,
-                suppression: nos_data::fusion::Suppression::Delete,
-                operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
-                mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
-                filtres_lecture: vec![],
+            _device: &nos_devices::inventory::Device,
+        ) -> Result<EffectiveSettings, TxnError> {
+            Ok(EffectiveSettings {
+                target: IdDatastore::Running,
+                acquire_lock: false,
+                validate: false,
+                deletion: nos_data::merge::Deletion::Delete,
+                default_operation: nos_data::merge::DefaultOperation::Merge,
+                defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+                read_filters: vec![],
             })
         }
     }
 
     // exigence: BRIEF-TEST-1
-    // (le test vérifie le stockage de la cible de retour ; aucune exigence NSO-TXN-ROLLBACK précise ne le prouve)
+    // (the test checks the storage of the rollback target; no precise NSO-TXN-ROLLBACK requirement proves it)
     #[test]
-    fn modifier_retour_conserve_equipement_base_et_cible() {
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let equipement = IdEquipement::nouveau("retour").unwrap();
-        let cible = nos_data::arbre::ArbreDonnees::nouveau(schema);
-        let mut transaction = Transaction::nouvelle();
+    fn modify_rollback_preserves_device_base_and_target() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let device = DeviceId::new("retour").unwrap();
+        let target = nos_data::tree::DataTree::new(schema);
+        let mut transaction = Transaction::new_value();
         transaction
-            .modifier_retour(CibleRetour {
-                equipement: equipement.clone(),
-                cible: cible.clone(),
-                base: NumeroCommit(8),
+            .modify_rollback(ReturnTarget {
+                device: device.clone(),
+                target: target.clone(),
+                base: CommitNumber(8),
             })
             .unwrap();
-        assert_eq!(transaction._retours[&equipement].base, NumeroCommit(8));
-        assert_eq!(transaction._retours[&equipement].cible, cible);
+        assert_eq!(transaction._returns[&device].base, CommitNumber(8));
+        assert_eq!(transaction._returns[&device].target, target);
     }
 
     // exigence: NSO-TXN-ATOMIQUE-09
     #[test]
-    fn reprise_garde_les_confirmations_en_attente_et_signale_les_equipements_absents() {
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let magasin = Magasin::en_memoire().unwrap();
-        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
-            "nom: profil-reprise\nmarque: test\nmodele: test\nfamille: test\n\
-             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
-             modules: {source: get-schema, depart: [test]}\ndatastore_cible: running\n\
-             verrouiller: false\nvalider_avant_commit: false\nfiltres_lecture: [\"<config/>\"]\n\
-             delais: {connexion_s: 1, reponse_s: 1}\n",
+    fn resumption_keeps_pending_confirmations_and_signals_absent_devices() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: profil-reprise\nbrand: test\nmodel: test\nfamily: test\n\
+             support_level: simulateur\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, departure: [test]}\ntarget_datastore: running\n\
+             acquire_lock: false\nvalidate_before_commit: false\nread_filters: [\"<config/>\"]\n\
+             timeouts: {connection_s: 1, response_s: 1}\n",
         )
         .unwrap();
-        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
-        let fournisseur = FournisseurTest {
+        let connector = nos_connect::netconf_client::NetconfConnector::per_profile(profile);
+        let provider = TestProvider {
             schema: Arc::clone(&schema),
         };
-        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
-        let horloge = HorlogeSysteme;
-        let ctx =
-            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
 
-        let id_attente = IdTransaction::depuis_valeur(701);
-        let eq_attente = IdEquipement::nouveau("attente-absent").unwrap();
-        let empreinte = EmpreintePlan::depuis_octets([1; 32]);
-        let cible = EmpreintePlan::depuis_octets([2; 32]);
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
-                message: message_debut_cible(id_attente, &eq_attente, &empreinte, &cible),
-                horodatage: Horodatage(1),
-                changements: Vec::new(),
+        let id_wait = IdTransaction::from_value(701);
+        let dev_wait = DeviceId::new("attente-absent").unwrap();
+        let fingerprint = PlanFingerprint::from_bytes([1; 32]);
+        let target = PlanFingerprint::from_bytes([2; 32]);
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: start_target_message(id_wait, &dev_wait, &fingerprint, &target),
+                timestamp: Timestamp(1),
+                changes: Vec::new(),
             })
             .unwrap();
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
-                message: crate::confirme::message_attente(&crate::confirme::MarqueAttente {
-                    id: id_attente,
-                    jusqu_a: Horodatage(u64::MAX),
-                    jeton: "persist-701".into(),
-                    equipements: vec![eq_attente],
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: crate::confirmed::wait_message(&crate::confirmed::MarkWait {
+                    id: id_wait,
+                    until: Timestamp(u64::MAX),
+                    token: "persist-701".into(),
+                    devices: vec![dev_wait],
                     message: "confirmation en attente".into(),
                 }),
-                horodatage: Horodatage(2),
-                changements: Vec::new(),
+                timestamp: Timestamp(2),
+                changes: Vec::new(),
             })
             .unwrap();
 
-        let id_absent = IdTransaction::depuis_valeur(702);
-        let eq_absent = IdEquipement::nouveau("equipement-absent").unwrap();
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
-                message: message_debut_cible(id_absent, &eq_absent, &empreinte, &cible),
-                horodatage: Horodatage(3),
-                changements: Vec::new(),
+        let id_absent = IdTransaction::from_value(702);
+        let dev_absent = DeviceId::new("equipement-absent").unwrap();
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: start_target_message(id_absent, &dev_absent, &fingerprint, &target),
+                timestamp: Timestamp(3),
+                changes: Vec::new(),
             })
             .unwrap();
 
-        let eq_sans_copie = IdEquipement::nouveau("reprise-sans-copie").unwrap();
-        let fiche_sans_copie = nos_devices::inventaire::Equipement::nouveau(
-            eq_sans_copie.as_str(),
+        let dev_without_copy = DeviceId::new("reprise-sans-copie").unwrap();
+        let record_without_copy = nos_devices::inventory::Device::new(
+            dev_without_copy.as_str(),
             "127.0.0.3",
             "profil-reprise",
-            nos_devices::inventaire::SourceIdentifiants::Environnement {
-                utilisateur: "REPRISE_USER".into(),
-                mot_de_passe: "REPRISE_PASSWORD".into(),
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "REPRISE_USER".into(),
+                password: "REPRISE_PASSWORD".into(),
             },
             "SHA256:test",
         )
         .unwrap();
-        nos_devices::inventaire::Inventaire::sur(&magasin)
-            .ajouter(
-                fiche_sans_copie,
+        nos_devices::inventory::Inventory::on(&store)
+            .add(
+                record_without_copy,
                 &["profil-reprise".into()],
                 "alice",
-                Horodatage(4),
+                Timestamp(4),
             )
             .unwrap();
-        let id_sans_copie = IdTransaction::depuis_valeur(703);
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
-                message: message_debut_cible(id_sans_copie, &eq_sans_copie, &empreinte, &cible),
-                horodatage: Horodatage(5),
-                changements: Vec::new(),
+        let id_without_copy = IdTransaction::from_value(703);
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: start_target_message(
+                    id_without_copy,
+                    &dev_without_copy,
+                    &fingerprint,
+                    &target,
+                ),
+                timestamp: Timestamp(5),
+                changes: Vec::new(),
             })
             .unwrap();
 
@@ -3200,213 +3161,205 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let rapport = runtime
-            .block_on(reprendre_transactions(&ctx, "alice", false))
+        let report = runtime
+            .block_on(resume_transactions(&ctx, "alice", false))
             .unwrap();
-        assert_eq!(rapport.en_attente, vec![id_attente]);
-        assert_eq!(rapport.transactions.len(), 2);
-        assert_eq!(rapport.transactions[0].id, id_sans_copie);
+        assert_eq!(report.waiting, vec![id_wait]);
+        assert_eq!(report.transactions.len(), 2);
+        assert_eq!(report.transactions[0].id, id_without_copy);
         assert!(matches!(
-            rapport.transactions[0].equipements[0].1,
-            IssueReprise::AResoudre
+            report.transactions[0].devices[0].1,
+            IssueResumption::ToResolve
         ));
-        assert_eq!(rapport.transactions[1].id, id_absent);
+        assert_eq!(report.transactions[1].id, id_absent);
         assert!(matches!(
-            rapport.transactions[1].equipements[0].1,
-            IssueReprise::AResoudre
+            report.transactions[1].devices[0].1,
+            IssueResumption::ToResolve
         ));
     }
 
     // exigence: NSO-TXN-ATOMIQUE-06
     #[test]
-    fn effet_apres_echec_distingue_running_et_etapes_sans_effet() {
-        let rpc = ErreurConnexion::Rpc {
-            equipement: "r1".into(),
-            erreurs: vec![nos_connect::erreurs::ErreurRpc {
-                type_erreur: nos_connect::erreurs::TypeErreurRpc::Application,
-                etiquette: nos_connect::erreurs::EtiquetteRpc::OperationFailed,
-                severite: nos_connect::erreurs::SeveriteRpc::Error,
-                etiquette_app: None,
-                chemin: None,
+    fn effect_after_failure_distinguishes_running_and_steps_without_effect() {
+        let rpc = ConnectionError::Rpc {
+            device: "r1".into(),
+            errors: vec![nos_connect::errors::RpcError {
+                error_type: nos_connect::errors::RpcErrorType::Application,
+                label: nos_connect::errors::RpcLabel::OperationFailed,
+                severity: nos_connect::errors::RpcSeverity::Error,
+                label_app: None,
+                path: None,
                 message: Some("refusé".into()),
                 info: vec![],
             }],
         };
-        let delai = ErreurConnexion::DelaiDepasse {
+        let timeout = ConnectionError::TimeoutExceeded {
             operation: "edit-config".into(),
-            duree: Duration::from_secs(1),
+            duration: Duration::from_secs(1),
         };
 
         assert_eq!(
-            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, true),
-            EffetSurEquipement::Inchange
+            TransactionStep::Edit(IdDatastore::Running).effect_after_failure(&rpc, true),
+            EffectOnDevice::Unchanged
         );
         assert_eq!(
-            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&rpc, false),
-            EffetSurEquipement::Incertain
+            TransactionStep::Edit(IdDatastore::Running).effect_after_failure(&rpc, false),
+            EffectOnDevice::Uncertain
         );
         assert_eq!(
-            EtapeTransaction::Editer(IdDatastore::Running).effet_apres_echec(&delai, true),
-            EffetSurEquipement::Incertain
+            TransactionStep::Edit(IdDatastore::Running).effect_after_failure(&timeout, true),
+            EffectOnDevice::Uncertain
         );
         assert_eq!(
-            EtapeTransaction::ControlerSynchro.effet_apres_echec(&delai, false),
-            EffetSurEquipement::Inchange
+            TransactionStep::CheckSync.effect_after_failure(&timeout, false),
+            EffectOnDevice::Unchanged
         );
 
-        let reglages = ReglagesTransaction {
-            delai_verrou: Some(Duration::ZERO),
-            ..ReglagesTransaction::default()
+        let settings = TransactionSettings {
+            lock_timeout: Some(Duration::ZERO),
+            ..TransactionSettings::default()
         };
         assert!(matches!(
-            reglages.verifier(),
-            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "delai_verrou"
+            settings.verify(),
+            Err(TxnError::InvalidSettings { field, .. }) if field == "delai_verrou"
         ));
-        assert!(HorlogeSysteme.maintenant().0 > 0);
+        assert!(SystemClock.now().0 > 0);
     }
 
     // exigence: NSO-TXN-ATOMIQUE-01
     #[test]
-    fn affichages_des_cibles_etapes_et_rapport_ne_divulguent_pas_la_configuration() {
-        let equipement = IdEquipement::nouveau("routeur-test").unwrap();
-        let schema = Arc::new(
-            nos_yang::contexte::ConstructeurContexte::nouveau()
-                .compiler()
-                .unwrap(),
-        );
-        let difference =
-            nos_data::diff::Difference::depuis_changements(schema.clone(), vec![]).unwrap();
-        let cible = CibleRetour {
-            equipement: equipement.clone(),
-            cible: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
-            base: NumeroCommit(2),
+    fn displays_targets_steps_and_report_do_not_disclose_configuration() {
+        let device = DeviceId::new("routeur-test").unwrap();
+        let schema = Arc::new(nos_yang::context::ContextBuilder::new().compile().unwrap());
+        let difference = nos_data::diff::Difference::from_changes(schema.clone(), vec![]).unwrap();
+        let target = ReturnTarget {
+            device: device.clone(),
+            target: nos_data::tree::DataTree::new(schema.clone()),
+            base: CommitNumber(2),
         };
-        assert!(format!("{cible:?}").contains("noeuds"));
+        assert!(format!("{target:?}").contains("noeuds"));
         assert!(
-            EtapeTransaction::CommitConfirme {
-                delai: Duration::from_secs(30),
-                avec_persist: true
+            TransactionStep::CommitConfirmed {
+                timeout: Duration::from_secs(30),
+                with_persist: true
             }
             .to_string()
             .contains("persist")
         );
-        let affichages = [
+        let displays = [
             (
-                EtapeTransaction::Verrouiller(IdDatastore::Running),
+                TransactionStep::LockAction(IdDatastore::Running),
                 "lock running",
             ),
-            (EtapeTransaction::ControlerSynchro, "get-config running"),
+            (TransactionStep::CheckSync, "get-config running"),
             (
-                EtapeTransaction::Editer(IdDatastore::Candidate),
+                TransactionStep::Edit(IdDatastore::Candidate),
                 "edit-config candidate",
             ),
             (
-                EtapeTransaction::Valider(IdDatastore::Candidate),
+                TransactionStep::Validate(IdDatastore::Candidate),
                 "validate candidate",
             ),
-            (EtapeTransaction::CommitSimple, "commit"),
+            (TransactionStep::CommitSimple, "commit"),
             (
-                EtapeTransaction::Confirmer {
-                    avec_persist: false,
+                TransactionStep::Confirm {
+                    with_persist: false,
                 },
                 "commit",
             ),
+            (TransactionStep::Cancel { with_persist: true }, "persist-id"),
             (
-                EtapeTransaction::Annuler { avec_persist: true },
-                "persist-id",
-            ),
-            (
-                EtapeTransaction::Annuler {
-                    avec_persist: false,
+                TransactionStep::Cancel {
+                    with_persist: false,
                 },
                 "fermer la session",
             ),
-            (EtapeTransaction::Relire, "get-config running"),
+            (TransactionStep::Reread, "get-config running"),
             (
-                EtapeTransaction::Deverrouiller(IdDatastore::Running),
+                TransactionStep::Unlock(IdDatastore::Running),
                 "unlock running",
             ),
-            (EtapeTransaction::Abandonner, "discard-changes"),
-            (EtapeTransaction::Restaurer, "plan inverse"),
+            (TransactionStep::Abandon, "discard-changes"),
+            (TransactionStep::Restore, "plan inverse"),
         ];
-        for (etape, attendu) in affichages {
-            assert!(etape.to_string().contains(attendu));
+        for (step, expected) in displays {
+            assert!(step.to_string().contains(expected));
         }
 
         let plan = Plan {
-            id: IdTransaction::depuis_valeur(1),
-            equipement: equipement.clone(),
-            version_base: NumeroCommit(2),
-            cible: IdDatastore::Running,
+            id: IdTransaction::from_value(1),
+            device: device.clone(),
+            version_base: CommitNumber(2),
+            target: IdDatastore::Running,
             difference,
-            voulue: nos_data::arbre::ArbreDonnees::nouveau(schema.clone()),
-            edition_envoyee: nos_data::fusion::Edition::nouvelle(schema.clone()),
-            charge: vec![],
-            etapes: vec![],
-            empreinte: EmpreintePlan::depuis_octets([3; 32]),
-            operation_defaut: nos_data::fusion::OperationParDefaut::Fusion,
-            empreinte_schema: schema.empreinte(),
-            mode_defauts: nos_data::defauts::ModeDefauts::Explicite,
+            desired: nos_data::tree::DataTree::new(schema.clone()),
+            revision_sent: nos_data::merge::Edition::new_value(schema.clone()),
+            load: vec![],
+            steps: vec![],
+            fingerprint: PlanFingerprint::from_bytes([3; 32]),
+            default_operation: nos_data::merge::DefaultOperation::Merge,
+            fingerprint_schema: schema.fingerprint(),
+            defaults_mode: nos_data::defaults::DefaultMode::Explicit,
         };
-        let equipement_plan = PlanEquipement {
+        let device_plan = DevicePlan {
             plan,
-            sequence: SequenceEquipement {
-                equipement: equipement.clone(),
+            sequence: DeviceSequence {
+                device: device.clone(),
                 mode: ModeProtection::CandidateSimple,
                 preparation: vec![],
                 decision: vec![],
-                fin: vec![],
+                end: vec![],
             },
         };
-        assert!(format!("{equipement_plan:?}").contains("PlanEquipement"));
-        assert!(equipement_plan.afficher().contains("étapes : aucune"));
+        assert!(format!("{device_plan:?}").contains("PlanEquipement"));
+        assert!(device_plan.display().contains("étapes : aucune"));
         let plan_transaction = PlanTransaction {
-            id: IdTransaction::depuis_valeur(1),
-            equipements: vec![equipement_plan],
-            empreinte: EmpreintePlan::depuis_octets([3; 32]),
-            confirme: None,
-            jeton: "nos-test".into(),
-            delai_decision: Duration::from_secs(60),
+            id: IdTransaction::from_value(1),
+            devices: vec![device_plan],
+            fingerprint: PlanFingerprint::from_bytes([3; 32]),
+            confirmed: None,
+            token: "nos-test".into(),
+            decision_timeout: Duration::from_secs(60),
             annexes: BTreeMap::new(),
         };
-        assert!(plan_transaction.est_vide());
-        assert!(plan_transaction.plan_de(&equipement).is_some());
+        assert!(plan_transaction.is_empty());
+        assert!(plan_transaction.plan_of(&device).is_some());
         assert!(
             plan_transaction
-                .resume()
+                .summary()
                 .contains("routeur-test : aucun changement")
         );
         assert!(
             plan_transaction
-                .afficher()
+                .display()
                 .contains("transaction : 1 équipement(s)")
         );
         assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
 
-        let rapport = RapportTransaction {
-            id: IdTransaction::depuis_valeur(1),
-            resultat: ResultatTransaction::Appliquee {
-                version: NumeroCommit(4),
+        let report = TransactionReport {
+            id: IdTransaction::from_value(1),
+            outcome: TransactionResult::WasApplied {
+                version: CommitNumber(4),
             },
-            equipements: vec![equipement],
-            envoye: BTreeMap::new(),
-            chronologie: Chronologie::default(),
+            devices: vec![device],
+            sent: BTreeMap::new(),
+            chronology: Chronology::default(),
             chronologies: BTreeMap::new(),
-            avertissements: vec![],
+            warnings: vec![],
         };
-        let debug = format!("{rapport:?}");
+        let debug = format!("{report:?}");
         assert!(debug.contains("RapportTransaction"));
         assert!(!debug.contains("secret"));
     }
 
     // exigence: NSO-TXN-VALIDATION-01, RFC7950-8.3.3-MUST-1
     #[test]
-    fn planification_ne_refuse_pas_un_sous_conteneur_optionnel_absent() {
+    fn scheduling_does_not_reject_missing_optional_subcontainer() {
         use std::str::FromStr;
 
         let schema = Arc::new(
-            ConstructeurContexte::nouveau()
-                .ajouter_module_texte(
+            ContextBuilder::new()
+                .add_module_text(
                     r#"module test-plan-fallback {
                       yang-version 1.1;
                       namespace "urn:test-plan-fallback";
@@ -3421,350 +3374,340 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .unwrap()
-                .compiler()
+                .compile()
                 .unwrap(),
         );
-        let arbre_voulu = nos_data::codec_xml::decoder_xml(
+        let tree_wanted = nos_data::codec_xml::decoder_xml(
             &schema,
             br#"<conf xmlns="urn:test-plan-fallback"><nom>routeur</nom></conf>"#,
-            &nos_data::codec_xml::OptionsDecodage::default(),
+            &nos_data::codec_xml::DecodingOptions::default(),
         )
         .unwrap();
-        let equipement = IdEquipement::from_str("routeur-fallback").unwrap();
-        let fiche = nos_devices::inventaire::Equipement::nouveau(
+        let device = DeviceId::from_str("routeur-fallback").unwrap();
+        let record = nos_devices::inventory::Device::new(
             "routeur-fallback",
             "127.0.0.1",
             "profil-test",
-            nos_devices::inventaire::SourceIdentifiants::Environnement {
-                utilisateur: "TEST_USER".into(),
-                mot_de_passe: "TEST_PASSWORD".into(),
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "TEST_USER".into(),
+                password: "TEST_PASSWORD".into(),
             },
             "SHA256:test",
         )
         .unwrap();
-        let magasin = Magasin::en_memoire().unwrap();
-        nos_devices::inventaire::Inventaire::sur(&magasin)
-            .ajouter(fiche, &["profil-test".into()], "alice", Horodatage(1))
+        let store = Store::in_memory().unwrap();
+        nos_devices::inventory::Inventory::on(&store)
+            .add(record, &["profil-test".into()], "alice", Timestamp(1))
             .unwrap();
-        magasin
-            .valider_commit(NouveauCommit {
-                auteur: "alice".into(),
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
                 message: "initialisation de la copie".into(),
-                horodatage: Horodatage(2),
-                changements: vec![nos_store::moteur::ChangementEquipement::Config {
-                    equipement: equipement.clone(),
+                timestamp: Timestamp(2),
+                changes: vec![nos_store::engine::DeviceChange::Config {
+                    device: device.clone(),
                     base: None,
-                    difference: nos_data::diff::Difference::depuis_changements(
-                        schema.clone(),
-                        vec![],
-                    )
-                    .unwrap(),
+                    difference: nos_data::diff::Difference::from_changes(schema.clone(), vec![])
+                        .unwrap(),
                 }],
             })
             .unwrap();
 
-        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
-            "nom: profil-test\nmarque: test\nmodele: test\nfamille: test\n\
-             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
-             modules: {source: get-schema, depart: [\"test-plan-fallback\"]}\n\
-             datastore_cible: candidate\nverrouiller: true\nvalider_avant_commit: true\nmode_defauts: trim\n\
-             filtres_lecture: [\"<conf xmlns=\\\"urn:test-plan-fallback\\\"/>\"]\n\
-             delais: {connexion_s: 1, reponse_s: 1}\n",
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: profil-test\nbrand: test\nmodel: test\nfamily: test\n\
+             support_level: simulateur\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, departure: [\"test-plan-fallback\"]}\n\
+             target_datastore: candidate\nacquire_lock: true\nvalidate_before_commit: true\ndefaults_mode: trim\n\
+             read_filters: [\"<conf xmlns=\\\"urn:test-plan-fallback\\\"/>\"]\n\
+             timeouts: {connection_s: 1, response_s: 1}\n",
         )
         .unwrap();
-        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
-        struct FournisseurFallback {
-            schema: Arc<nos_yang::contexte::ContexteYang>,
+        let connector = nos_connect::netconf_client::NetconfConnector::per_profile(profile);
+        struct FallbackProvider {
+            schema: Arc<nos_yang::context::YangContext>,
         }
-        impl FournisseurEquipement for FournisseurFallback {
+        impl DeviceProvider for FallbackProvider {
             fn schema(
                 &self,
-                _equipement: &nos_devices::inventaire::Equipement,
-            ) -> Result<Arc<nos_yang::contexte::ContexteYang>, ErreurTxn> {
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<Arc<nos_yang::context::YangContext>, TxnError> {
                 Ok(Arc::clone(&self.schema))
             }
 
-            fn reglages(
+            fn settings(
                 &self,
-                _equipement: &nos_devices::inventaire::Equipement,
-            ) -> Result<ReglagesEffectifs, ErreurTxn> {
-                Ok(ReglagesEffectifs {
-                    cible: IdDatastore::Candidate,
-                    verrouiller: true,
-                    valider: true,
-                    suppression: nos_data::fusion::Suppression::Delete,
-                    operation_par_defaut: nos_data::fusion::OperationParDefaut::Fusion,
-                    mode_defauts: nos_data::defauts::ModeDefauts::Reduire,
-                    filtres_lecture: Vec::new(),
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<EffectiveSettings, TxnError> {
+                Ok(EffectiveSettings {
+                    target: IdDatastore::Candidate,
+                    acquire_lock: true,
+                    validate: true,
+                    deletion: nos_data::merge::Deletion::Delete,
+                    default_operation: nos_data::merge::DefaultOperation::Merge,
+                    defaults_mode: nos_data::defaults::DefaultMode::Reduce,
+                    read_filters: Vec::new(),
                 })
             }
         }
-        let fournisseur = FournisseurFallback {
+        let provider = FallbackProvider {
             schema: schema.clone(),
         };
-        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
-        let horloge = HorlogeSysteme;
-        let ctx =
-            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
-        let cle_maitresse = nos_devices::identifiants::CleMaitresse::depuis_octets([7; 32]);
-        let contexte_chiffre =
-            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge)
-                .avec_cle_maitresse(&cle_maitresse);
-        assert!(contexte_chiffre.cle_maitresse.is_some());
-        let mut transaction = Transaction::nouvelle();
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let master_key = nos_devices::identifiers::MasterKey::from_bytes([7; 32]);
+        let encrypted_context =
+            TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+                .with_master_key(&master_key);
+        assert!(encrypted_context.master_key.is_some());
+        let mut transaction = Transaction::new_value();
         transaction
-            .modifier(equipement, CibleModification::Voulue(arbre_voulu))
+            .modify(device, ModificationTarget::Wanted(tree_wanted))
             .unwrap();
         let plan = transaction
-            .planifier(&ctx, &OptionsTransaction::nouvelles("alice", "test"))
+            .schedule(&ctx, &OptionsTransaction::new_items("alice", "test"))
             .unwrap();
 
-        assert_eq!(plan.equipements.len(), 1);
-        assert!(!plan.equipements[0].plan.charge.is_empty());
+        assert_eq!(plan.devices.len(), 1);
+        assert!(!plan.devices[0].plan.load.is_empty());
         assert!(
-            plan.equipements[0]
+            plan.devices[0]
                 .sequence
-                .etapes()
-                .contains(&EtapeTransaction::ControlerSynchro)
+                .steps()
+                .contains(&TransactionStep::CheckSync)
         );
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let mut equipement_different = plan.clone();
-        equipement_different.equipements[0].sequence.equipement =
-            IdEquipement::nouveau("autre-routeur").unwrap();
+        let mut different_device = plan.clone();
+        different_device.devices[0].sequence.device = DeviceId::new("autre-routeur").unwrap();
         assert!(matches!(
-            runtime.block_on(transaction.appliquer(
+            runtime.block_on(transaction.apply(
                 &ctx,
-                &equipement_different,
-                &OptionsTransaction::nouvelles("alice", "")
+                &different_device,
+                &OptionsTransaction::new_items("alice", "")
             )),
-            Err(ErreurTxn::EquipementDifferent { .. })
+            Err(TxnError::DifferentDevice { .. })
         ));
 
         let mut schema_different = plan.clone();
-        schema_different.equipements[0].plan.empreinte_schema =
-            nos_yang::contexte::EmpreinteSchema::depuis_octets([0; 32]);
+        schema_different.devices[0].plan.fingerprint_schema =
+            nos_yang::context::SchemaFingerprint::from_bytes([0; 32]);
         assert!(matches!(
-            runtime.block_on(transaction.appliquer(
+            runtime.block_on(transaction.apply(
                 &ctx,
                 &schema_different,
-                &OptionsTransaction::nouvelles("alice", "")
+                &OptionsTransaction::new_items("alice", "")
             )),
-            Err(ErreurTxn::Donnees(
-                nos_data::erreurs::ErreurDonnees::SchemaDifferent { .. }
+            Err(TxnError::Data(
+                nos_data::errors::DataError::SchemaDifferent { .. }
             ))
         ));
 
-        let id_absent = IdEquipement::nouveau("absent-inventaire").unwrap();
-        let mut transaction_absente = Transaction::nouvelle();
-        transaction_absente._modifications.insert(
+        let id_absent = DeviceId::new("absent-inventaire").unwrap();
+        let mut transaction_absent = Transaction::new_value();
+        transaction_absent._modifications.insert(
             id_absent.clone(),
-            CibleModification::Voulue(plan.equipements[0].plan.voulue.clone()),
+            ModificationTarget::Wanted(plan.devices[0].plan.desired.clone()),
         );
         let mut plan_absent = plan.clone();
-        plan_absent.id = transaction_absente.id;
-        plan_absent.equipements[0].plan.equipement = id_absent.clone();
-        plan_absent.equipements[0].sequence.equipement = id_absent;
+        plan_absent.id = transaction_absent.id;
+        plan_absent.devices[0].plan.device = id_absent.clone();
+        plan_absent.devices[0].sequence.device = id_absent;
         assert!(matches!(
-            runtime.block_on(transaction_absente.appliquer(
+            runtime.block_on(transaction_absent.apply(
                 &ctx,
                 &plan_absent,
-                &OptionsTransaction::nouvelles("alice", "")
+                &OptionsTransaction::new_items("alice", "")
             )),
-            Err(ErreurTxn::EquipementInconnu { .. })
+            Err(TxnError::UnknownDevice { .. })
         ));
 
-        let id_sans_copie = IdEquipement::from_str("routeur-sans-copie").unwrap();
-        let fiche_sans_copie = nos_devices::inventaire::Equipement::nouveau(
+        let id_without_copy = DeviceId::from_str("routeur-sans-copie").unwrap();
+        let record_without_copy = nos_devices::inventory::Device::new(
             "routeur-sans-copie",
             "127.0.0.2",
             "profil-test",
-            nos_devices::inventaire::SourceIdentifiants::Environnement {
-                utilisateur: "TEST_USER".into(),
-                mot_de_passe: "TEST_PASSWORD".into(),
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "TEST_USER".into(),
+                password: "TEST_PASSWORD".into(),
             },
             "SHA256:test",
         )
         .unwrap();
-        nos_devices::inventaire::Inventaire::sur(&magasin)
-            .ajouter(
-                fiche_sans_copie,
+        nos_devices::inventory::Inventory::on(&store)
+            .add(
+                record_without_copy,
                 &["profil-test".into()],
                 "alice",
-                Horodatage(3),
+                Timestamp(3),
             )
             .unwrap();
-        let mut transaction_sans_copie = Transaction::nouvelle();
-        transaction_sans_copie
-            .modifier(
-                id_sans_copie,
-                CibleModification::Voulue(plan.equipements[0].plan.voulue.clone()),
+        let mut transaction_without_copy = Transaction::new_value();
+        transaction_without_copy
+            .modify(
+                id_without_copy,
+                ModificationTarget::Wanted(plan.devices[0].plan.desired.clone()),
             )
             .unwrap();
         assert!(matches!(
-            transaction_sans_copie.planifier(&ctx, &OptionsTransaction::nouvelles("alice", "")),
-            Err(ErreurTxn::EquipementNonSynchronise { .. })
+            transaction_without_copy.schedule(&ctx, &OptionsTransaction::new_items("alice", "")),
+            Err(TxnError::DeviceNotSynchronized { .. })
         ));
         assert!(
-            plan.equipements[0]
+            plan.devices[0]
                 .plan
-                .etapes
-                .contains(&crate::plan::EtapePlan::ValiderCandidat)
+                .steps
+                .contains(&crate::plan::PlanStep::ValidateCandidate)
         );
 
-        let mut edition = Transaction::nouvelle();
+        let mut edition = Transaction::new_value();
         edition
-            .modifier(
-                IdEquipement::from_str("routeur-fallback").unwrap(),
-                CibleModification::Edition(nos_data::fusion::Edition::nouvelle(schema.clone())),
+            .modify(
+                DeviceId::from_str("routeur-fallback").unwrap(),
+                ModificationTarget::Edition(nos_data::merge::Edition::new_value(schema.clone())),
             )
             .unwrap();
         let plan_edition = edition
-            .planifier(
+            .schedule(
                 &ctx,
-                &OptionsTransaction::nouvelles("alice", "édition vide"),
+                &OptionsTransaction::new_items("alice", "édition vide"),
             )
             .unwrap();
-        assert!(plan_edition.est_vide());
+        assert!(plan_edition.is_empty());
 
-        let mut jeton_invalide = OptionsTransaction::nouvelles("alice", "jeton invalide");
-        jeton_invalide.persist = Some("jeton invalide!".into());
+        let mut invalid_token = OptionsTransaction::new_items("alice", "jeton invalide");
+        invalid_token.persist = Some("jeton invalide!".into());
         assert!(matches!(
-            transaction.planifier(&ctx, &jeton_invalide),
-            Err(ErreurTxn::JetonInvalide { .. })
+            transaction.schedule(&ctx, &invalid_token),
+            Err(TxnError::InvalidToken { .. })
         ));
 
-        let mut options_confirme =
-            OptionsTransaction::nouvelles("alice", "confirmation non supportée");
-        options_confirme.confirme = Some(Duration::from_secs(30));
+        let mut options_confirmed =
+            OptionsTransaction::new_items("alice", "confirmation non supportée");
+        options_confirmed.confirmed = Some(Duration::from_secs(30));
         assert!(matches!(
-            transaction.planifier(&ctx, &options_confirme),
-            Err(ErreurTxn::ConfirmationNonSupportee { equipements }) if equipements.len() == 1
+            transaction.schedule(&ctx, &options_confirmed),
+            Err(TxnError::UnsupportedConfirmation { devices }) if devices.len() == 1
         ));
     }
 
     #[test]
-    fn annexe_transaction_remplacement_et_retrait_gagnent_par_ordre() {
-        let mut transaction = Transaction::nouvelle();
-        transaction.ecrire_annexe("k", Vec::new());
-        transaction.ecrire_annexe("k", vec![1, 2]);
-        transaction.retirer_annexe("k");
+    fn annex_transaction_replacement_and_removal_win_by_order() {
+        let mut transaction = Transaction::new_value();
+        transaction.write_annex("k", Vec::new());
+        transaction.write_annex("k", vec![1, 2]);
+        transaction.remove_annex("k");
         assert_eq!(transaction.annexes.get("k"), Some(&None));
-        transaction.ecrire_annexe("a", vec![3]);
+        transaction.write_annex("a", vec![3]);
         assert_eq!(transaction.annexes.len(), 2);
     }
 
     #[test]
-    fn annexe_seule_se_planifie_et_se_valide_sans_equipement() {
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let magasin = Magasin::en_memoire().unwrap();
-        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
-            "nom: profil-annexe\nmarque: test\nmodele: test\nfamille: test\n\
-             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
-             modules: {source: get-schema, depart: [\"test-annexe\"]}\ndatastore_cible: running\n\
-             verrouiller: false\nvalider_avant_commit: false\nfiltres_lecture: [\"<config/>\"]\n\
-             delais: {connexion_s: 1, reponse_s: 1}\n",
+    fn annex_only_is_planned_and_validated_without_device() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: profil-annexe\nbrand: test\nmodel: test\nfamily: test\n\
+             support_level: simulateur\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, departure: [\"test-annexe\"]}\ntarget_datastore: running\n\
+             acquire_lock: false\nvalidate_before_commit: false\nread_filters: [\"<config/>\"]\n\
+             timeouts: {connection_s: 1, response_s: 1}\n",
         )
         .unwrap();
-        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
-        let fournisseur = FournisseurTest { schema };
-        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
-        let horloge = HorlogeSysteme;
-        let ctx =
-            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
-        let options = OptionsTransaction::nouvelles("alice", "annexe seule");
-        let mut transaction = Transaction::nouvelle();
-        transaction.ecrire_annexe("service/a", vec![1, 2, 3]);
+        let connector = nos_connect::netconf_client::NetconfConnector::per_profile(profile);
+        let provider = TestProvider { schema };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let options = OptionsTransaction::new_items("alice", "annexe seule");
+        let mut transaction = Transaction::new_value();
+        transaction.write_annex("service/a", vec![1, 2, 3]);
 
-        let plan = transaction.planifier(&ctx, &options).unwrap();
+        let plan = transaction.schedule(&ctx, &options).unwrap();
         assert_eq!(plan.annexes(), vec![("service/a".to_owned(), Some(3))]);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let rapport = runtime
-            .block_on(transaction.appliquer(&ctx, &plan, &options))
+        let report = runtime
+            .block_on(transaction.apply(&ctx, &plan, &options))
             .unwrap();
         assert!(matches!(
-            rapport.resultat,
-            ResultatTransaction::Appliquee { .. }
+            report.outcome,
+            TransactionResult::WasApplied { .. }
         ));
-        assert_eq!(
-            magasin.lire_annexe("service/a").unwrap(),
-            Some(vec![1, 2, 3])
-        );
+        assert_eq!(store.read_annex("service/a").unwrap(), Some(vec![1, 2, 3]));
 
-        let vide = Transaction::nouvelle();
-        let plan_vide = PlanTransaction {
-            id: vide.id,
-            equipements: Vec::new(),
-            empreinte: EmpreintePlan::depuis_octets([0; 32]),
-            confirme: None,
-            jeton: "nos-vide".to_owned(),
-            delai_decision: Duration::from_secs(1),
+        let empty = Transaction::new_value();
+        let plan_empty = PlanTransaction {
+            id: empty.id,
+            devices: Vec::new(),
+            fingerprint: PlanFingerprint::from_bytes([0; 32]),
+            confirmed: None,
+            token: "nos-vide".to_owned(),
+            decision_timeout: Duration::from_secs(1),
             annexes: BTreeMap::new(),
         };
-        let rapport_vide = runtime
-            .block_on(vide.appliquer(&ctx, &plan_vide, &options))
+        let empty_report = runtime
+            .block_on(empty.apply(&ctx, &plan_empty, &options))
             .unwrap();
         assert!(matches!(
-            rapport_vide.resultat,
-            ResultatTransaction::RienAFaire
+            empty_report.outcome,
+            TransactionResult::NothingToDo
         ));
 
-        let mut auteur_vide = options.clone();
-        auteur_vide.auteur.clear();
+        let mut author_empty = options.clone();
+        author_empty.author.clear();
         assert!(matches!(
-            runtime.block_on(vide.appliquer(&ctx, &plan_vide, &auteur_vide)),
-            Err(ErreurTxn::Stockage(_))
+            runtime.block_on(empty.apply(&ctx, &plan_empty, &author_empty)),
+            Err(TxnError::Storage(_))
         ));
-        let mut mauvais_plan = plan_vide;
-        mauvais_plan.id = IdTransaction::depuis_valeur(999);
+        let mut bad_plan = plan_empty;
+        bad_plan.id = IdTransaction::from_value(999);
         assert!(matches!(
-            runtime.block_on(vide.appliquer(&ctx, &mauvais_plan, &options)),
-            Err(ErreurTxn::IdentifiantInvalide { .. })
+            runtime.block_on(empty.apply(&ctx, &bad_plan, &options)),
+            Err(TxnError::InvalidIdentifier { .. })
         ));
     }
 
     #[test]
-    fn planifier_refuse_annexe_invalide_et_confirmation() {
-        let schema = Arc::new(ConstructeurContexte::nouveau().compiler().unwrap());
-        let magasin = Magasin::en_memoire().unwrap();
-        let profil = nos_connect::profil::ProfilEquipement::depuis_yaml(
-            "nom: profil-annexe\nmarque: test\nmodele: test\nfamille: test\n\
-             niveau_support: simulateur\nreconnaissance: [\"urn:ietf:params:netconf:base:1.0\"]\n\
-             modules: {source: get-schema, depart: [\"test-annexe\"]}\ndatastore_cible: running\n\
-             verrouiller: false\nvalider_avant_commit: false\nfiltres_lecture: [\"<config/>\"]\n\
-             delais: {connexion_s: 1, reponse_s: 1}\n",
+    fn schedule_rejects_invalid_annex_and_confirmation() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: profil-annexe\nbrand: test\nmodel: test\nfamily: test\n\
+             support_level: simulateur\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, departure: [\"test-annexe\"]}\ntarget_datastore: running\n\
+             acquire_lock: false\nvalidate_before_commit: false\nread_filters: [\"<config/>\"]\n\
+             timeouts: {connection_s: 1, response_s: 1}\n",
         )
         .unwrap();
-        let connecteur = nos_connect::netconf_client::ConnecteurNetconf::pour_profil(profil);
-        let fournisseur = FournisseurTest { schema };
-        let verrous = crate::verrous::GestionnaireVerrous::nouveau();
-        let horloge = HorlogeSysteme;
-        let ctx =
-            ContexteTransaction::nouveau(&magasin, &connecteur, &verrous, &fournisseur, &horloge);
-        let mut transaction = Transaction::nouvelle();
-        transaction.ecrire_annexe("", vec![1]);
+        let connector = nos_connect::netconf_client::NetconfConnector::per_profile(profile);
+        let provider = TestProvider { schema };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let mut transaction = Transaction::new_value();
+        transaction.write_annex("", vec![1]);
         assert!(matches!(
-            transaction.planifier(&ctx, &OptionsTransaction::nouvelles("alice", "")),
-            Err(ErreurTxn::Stockage(_))
+            transaction.schedule(&ctx, &OptionsTransaction::new_items("alice", "")),
+            Err(TxnError::Storage(_))
         ));
 
-        let mut transaction = Transaction::nouvelle();
-        transaction.ecrire_annexe("service/a", vec![1]);
-        let mut options = OptionsTransaction::nouvelles("alice", "");
-        options.confirme = Some(Duration::from_secs(30));
+        let mut transaction = Transaction::new_value();
+        transaction.write_annex("service/a", vec![1]);
+        let mut options = OptionsTransaction::new_items("alice", "");
+        options.confirmed = Some(Duration::from_secs(30));
         assert!(matches!(
-            transaction.planifier(&ctx, &options),
-            Err(ErreurTxn::ReglagesInvalides { champ, .. }) if champ == "confirme"
+            transaction.schedule(&ctx, &options),
+            Err(TxnError::InvalidSettings { field, .. }) if field == "confirme"
         ));
         assert!(matches!(
-            Transaction::nouvelle().planifier(&ctx, &OptionsTransaction::nouvelles("alice", "")),
-            Err(ErreurTxn::TransactionVide)
+            Transaction::new_value().schedule(&ctx, &OptionsTransaction::new_items("alice", "")),
+            Err(TxnError::EmptyTransaction)
         ));
     }
 }

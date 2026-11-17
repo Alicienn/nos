@@ -1,17 +1,17 @@
 version: 1
-nom: gnmi_get_sans_chemin
-description: "Get sans aucun chemin"
+name: gnmi_get_sans_chemin
+description: "Get sans aucun path"
 exigences: [BRIEF-TEST-4]
 cibles:
   eq:
     type: simulateur-gnmi
-etapes:
-  - nom: etape_saine
-    cible: eq
+steps:
+  - name: etape_saine
+    target: eq
     gnmi:
       capabilities: {}
-  - nom: etape_fautive
-    cible: eq
+  - name: etape_fautive
+    target: eq
     gnmi:
       get:
         chemins: []

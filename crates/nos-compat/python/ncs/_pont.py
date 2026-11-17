@@ -1,121 +1,121 @@
-"""Client prive du pont gRPC entre la VM Python et le serveur."""
+"""Private client of the gRPC bridge between the Python VM and the server."""
 
 import os as _os
 import threading as _threading
 import uuid as _uuid
 
-VARIABLE_ADRESSE = "NOS_PONT_ADRESSE"
-VARIABLE_JETON = "NOS_PONT_JETON"
+VARIABLE_ADDRESS = "NOS_PONT_ADRESSE"
+VARIABLE_TOKEN = "NOS_PONT_JETON"
 VARIABLE_VM = "NOS_VM_NOM"
 VARIABLE_TRACEPARENT = "TRACEPARENT"
-METADONNEE_JETON = "nos-jeton"
-VERSION_PROTOCOLE = 1
-SUFFIXE_NON_PRIS_EN_CHARGE = "non pris en charge par NOS"
+TOKEN_METADATA = "nos-jeton"
+VERSION_PROTOCOL = 1
+SUFFIX_UNSUPPORTED = "non pris en charge par NOS"
 
-_verrou = _threading.RLock()
+_lock = _threading.RLock()
 _instance = None
-_jeton = None
+_token = None
 _trace = _threading.local()
-_trace_processus = None
+_process_trace = None
 
 
-def non_pris_en_charge(nom):
-    """Construit l'erreur normalisee pour une API hors perimetre."""
-    return NotImplementedError("%s : %s" % (nom, SUFFIXE_NON_PRIS_EN_CHARGE))
+def unsupported(name):
+    """Builds the normalized error for an API outside the scope."""
+    return NotImplementedError("%s : %s" % (name, SUFFIX_UNSUPPORTED))
 
 
 class ErreurPont(Exception):
-    """Erreur metier privee retournee par le serveur."""
+    """Private business error returned by the server."""
 
-    CODE_INCONNU = 0
-    CODE_DONNEES = 1
-    CODE_CONFLIT = 2
-    CODE_DELAI = 3
-    CODE_NON_SUPPORTE = 4
-    CODE_INTERNE = 5
+    CODE_UNKNOWN = 0
+    CODE_DATA = 1
+    CODE_CONFLICT = 2
+    CODE_TIMEOUT = 3
+    CODE_UNSUPPORTED = 4
+    CODE_INTERNAL = 5
     CODE_EXCEPTION = 6
 
-    def __init__(self, code=0, classe="", message="", trace=""):
+    def __init__(self, code=0, class_name="", message="", trace=""):
         super().__init__(message)
         self.code = code
-        self.classe = classe
+        self.class_name = class_name
         self.message = message
         self.trace = trace
 
     def __str__(self):
-        return self.message or self.classe or "erreur du pont"
+        return self.message or self.class_name or "erreur du pont"
 
 
-def adresse_du_pont():
-    """Lit et normalise l'adresse de socket definie par le serveur."""
-    adresse = _os.environ.get(VARIABLE_ADRESSE)
-    if not adresse:
+def bridge_address():
+    """Reads and normalizes the socket address defined by the server."""
+    address = _os.environ.get(VARIABLE_ADDRESS)
+    if not address:
         from ncs.maagic import Error
         raise Error("variable NOS_PONT_ADRESSE absente")
-    return adresse if adresse.startswith("unix:") else "unix:" + adresse
+    return address if address.startswith("unix:") else "unix:" + address
 
 
-def lire_jeton():
-    """Lit le jeton une fois, le retire de l'environnement et le garde prive."""
-    global _jeton
-    with _verrou:
-        if _jeton is None:
-            valeur = _os.environ.pop(VARIABLE_JETON, None)
-            if not valeur:
+def read_token():
+    """Reads the token once, removes it from the environment and keeps it private."""
+    global _token
+    with _lock:
+        if _token is None:
+            value = _os.environ.pop(VARIABLE_TOKEN, None)
+            if not value:
                 from ncs.maagic import Error
                 raise Error("variable NOS_PONT_JETON absente")
-            _jeton = valeur
-        return _jeton
+            _token = value
+        return _token
 
 
-def surveiller_parent(periode_ms, a_la_sortie):
-    """Surveille le processus parent ; une periode nulle desactive le fil."""
-    arret = _threading.Event()
-    if not periode_ms:
-        return arret
+def watch_parent(period_ms, at_exit):
+    """Watches the parent process; a zero period disables the thread."""
+    stop = _threading.Event()
+    if not period_ms:
+        return stop
     parent = _os.getppid()
 
-    def _surveiller():
-        while not arret.wait(max(1, periode_ms) / 1000.0):
+    def _watch():
+        while not stop.wait(max(1, period_ms) / 1000.0):
             if _os.getppid() != parent:
-                a_la_sortie()
+                at_exit()
                 return
 
-    _threading.Thread(target=_surveiller, name="ncs-parent", daemon=True).start()
-    return arret
+    _threading.Thread(target=_watch, name="ncs-parent", daemon=True).start()
+    return stop
 
 
 def traceparent():
-    """Rend la trace du fil ou une trace W3C stable pour le processus."""
-    local = getattr(_trace, "valeur", None)
+    """Returns the trace of the thread or a stable W3C trace for the process."""
+    local = getattr(_trace, "value", None)
     if local:
         return local
-    global _trace_processus
-    with _verrou:
-        if _trace_processus is None:
-            _trace_processus = _os.environ.get(VARIABLE_TRACEPARENT)
-            if not _trace_processus:
-                _trace_processus = "00-%s-%s-01" % (_uuid.uuid4().hex, _uuid.uuid4().hex[:16])
-        return _trace_processus
+    global _process_trace
+    with _lock:
+        if _process_trace is None:
+            _process_trace = _os.environ.get(VARIABLE_TRACEPARENT)
+            if not _process_trace:
+                _process_trace = "00-%s-%s-01" % (_uuid.uuid4().hex, _uuid.uuid4().hex[:16])
+        return _process_trace
 
 
-def poser_traceparent(valeur):
-    """Pose le contexte de trace du fil courant ; None retire le contexte local."""
-    if valeur is None:
-        if hasattr(_trace, "valeur"):
-            del _trace.valeur
+def set_traceparent(value):
+    """Sets the trace context of the current thread; None removes the local context."""
+    if value is None:
+        if hasattr(_trace, "value"):
+            del _trace.value
     else:
-        _trace.valeur = valeur
+        _trace.value = value
 
 
-def convertir_erreur(erreur):
-    """Convertit une erreur metier en exception de l'API Python."""
-    if erreur is None:
+def convert_error(error):
+    """Converts a business error into an exception of the Python API."""
+    if error is None:
         return None
-    code = getattr(erreur, "code", 0)
-    if code == 0 and not getattr(erreur, "message", "") and not getattr(erreur, "classe", ""):
+    code = getattr(error, "code", 0)
+    if code == 0 and not getattr(error, "message", "") and not getattr(error, "class_name", ""):
         return None
-    message = getattr(erreur, "message", "") or getattr(erreur, "classe", "") or "erreur du pont"
+    message = getattr(error, "message", "") or getattr(error, "class_name", "") or "erreur du pont"
     from ncs.maagic import Error
     if code == 2:
         from ncs.maapi import ConflictError
@@ -123,44 +123,44 @@ def convertir_erreur(erreur):
     if code == 3:
         return TimeoutError(message)
     if code == 4:
-        return non_pris_en_charge(message)
+        return unsupported(message)
     if code in (5, 0):
         return Error("erreur interne du serveur : " + message, code=code)
     if code == 6:
         return Error(message, code=code)
-    chemin = None
+    path = None
     if message.startswith("/") and " : " in message:
-        chemin = message.split(" : ", 1)[0]
-    return Error(message, path=chemin, code=code)
+        path = message.split(" : ", 1)[0]
+    return Error(message, path=path, code=code)
 
 
 class ClientPont(object):
-    """Canal gRPC singleton avec metadonnees privees et conversion des erreurs."""
+    """Singleton gRPC channel with private metadata and error conversion."""
 
-    def __init__(self, adresse, jeton, vm):
+    def __init__(self, address, jeton, vm):
         import grpc
         from ncs._proto import pont_python_pb2_grpc
         self._grpc = grpc
-        self._canal = grpc.insecure_channel(
-            adresse, options=(("grpc.default_authority", "localhost"),)
+        self._channel = grpc.insecure_channel(
+            address, options=(("grpc.default_authority", "localhost"),)
         )
-        self._stub = pont_python_pb2_grpc.ServeurStub(self._canal)
-        self._jeton = jeton
+        self._stub = pont_python_pb2_grpc.ServerStub(self._channel)
+        self._token = jeton
         self._vm = vm
 
-    def contexte(self, transaction=0):
-        """Construit le contexte lie a la VM et a la transaction courante."""
-        from ncs._proto import pont_python_pb2 as pb
-        return pb.Contexte(vm=self._vm, transaction=transaction, traceparent=traceparent())
+    def context(self, transaction=0):
+        """Builds the context bound to the VM and the current transaction."""
+        from ncs._proto import pont_python_pb2 as problem
+        return problem.Context(vm=self._vm, transaction=transaction, traceparent=traceparent())
 
-    def appeler(self, rpc, requete):
-        """Envoie un RPC avec delai borne et sans exposer le jeton dans les erreurs."""
+    def call(self, rpc, request):
+        """Sends an RPC with a bounded timeout, without exposing the token in the errors."""
         appel = getattr(self._stub, rpc)
         try:
-            delai = 30 if rpc == "OuvrirSession" else 120
-            reponse = appel(requete, timeout=delai, metadata=((METADONNEE_JETON, self._jeton),))
-        except self._grpc.RpcError as erreur:
-            code = erreur.code()
+            timeout = 30 if rpc == "OpenSession" else 120
+            response = appel(request, timeout=timeout, metadata=((TOKEN_METADATA, self._token),))
+        except self._grpc.RpcError as error:
+            code = error.code()
             details = "echec de l'appel au pont"
             if code == self._grpc.StatusCode.UNAVAILABLE:
                 raise ConnectionError(details) from None
@@ -170,39 +170,39 @@ class ClientPont(object):
             if code == self._grpc.StatusCode.UNAUTHENTICATED:
                 raise Error("jeton refuse par le serveur") from None
             raise Error("appel du pont refuse (%s)" % getattr(code, "name", "protocole")) from None
-        metier = convertir_erreur(getattr(reponse, "erreur", None))
-        if metier is not None:
-            raise metier
-        return reponse
+        business = convert_error(getattr(response, "error", None))
+        if business is not None:
+            raise business
+        return response
 
-    def ouvrir_rappels(self, messages_vm):
-        """Ouvre le flux bidirectionnel de rappels."""
-        return self._stub.Rappels(messages_vm, metadata=((METADONNEE_JETON, self._jeton),))
+    def open_callbacks(self, messages_vm):
+        """Opens the bidirectional callback stream."""
+        return self._stub.Callbacks(messages_vm, metadata=((TOKEN_METADATA, self._token),))
 
-    def fermer(self):
-        """Ferme le canal gRPC."""
-        self._canal.close()
+    def close(self):
+        """Closes the gRPC channel."""
+        self._channel.close()
 
 
 def client():
-    """Rend l'unique client du processus et retire le jeton de l'environnement."""
+    """Returns the single client of the process and removes the token from the environment."""
     global _instance
-    with _verrou:
+    with _lock:
         if _instance is None:
-            adresse = adresse_du_pont()
-            jeton = lire_jeton()
+            address = bridge_address()
+            jeton = read_token()
             vm = _os.environ.get(VARIABLE_VM, "")
-            _instance = ClientPont(adresse, jeton, vm)
+            _instance = ClientPont(address, jeton, vm)
         return _instance
 
 
-def reinitialiser():
-    """Ferme et oublie le client et les valeurs privees pour les tests."""
-    global _instance, _jeton, _trace_processus
-    with _verrou:
+def reset():
+    """Closes and forgets the client and the private values, for tests."""
+    global _instance, _token, _process_trace
+    with _lock:
         if _instance is not None:
-            _instance.fermer()
+            _instance.close()
         _instance = None
-        _jeton = None
-        _trace_processus = None
-        poser_traceparent(None)
+        _token = None
+        _process_trace = None
+        set_traceparent(None)

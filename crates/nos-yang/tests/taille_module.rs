@@ -1,75 +1,70 @@
-//! Tests de taille maximale des modules YANG (NSO-DEVICE-SCHEMAS-04).
+//! Maximum size tests for YANG modules (NSO-DEVICE-SCHEMAS-04).
 
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
-use nos_yang::erreurs::ErreurYang;
+use nos_yang::context::{ContextBuilder, FormatSource};
+use nos_yang::errors::YangError;
 
-const MIO: usize = 1024 * 1024;
-const MAX_MODULE: usize = 64 * MIO;
+const MIB: usize = 1024 * 1024;
+const MAX_MODULE: usize = 64 * MIB;
 
-fn module_de_taille(taille: usize) -> String {
-    let prefixe = "module m { namespace \"urn:m\"; prefix m; leaf a { type string; description \"";
-    let suffixe = "\"; } }\n";
-    assert!(taille >= prefixe.len() + suffixe.len());
-    let taille_description = taille - prefixe.len() - suffixe.len();
-    let mut texte = String::with_capacity(taille);
-    texte.push_str(prefixe);
-    texte.extend(std::iter::repeat_n('x', taille_description));
-    texte.push_str(suffixe);
-    assert_eq!(texte.len(), taille);
-    texte
+fn module_size(size: usize) -> String {
+    let path_prefix =
+        "module m { namespace \"urn:m\"; prefix m; leaf a { type string; description \"";
+    let suffix = "\"; } }\n";
+    assert!(size >= path_prefix.len() + suffix.len());
+    let description_size = size - path_prefix.len() - suffix.len();
+    let mut text = String::with_capacity(size);
+    text.push_str(path_prefix);
+    text.extend(std::iter::repeat_n('x', description_size));
+    text.push_str(suffix);
+    assert_eq!(text.len(), size);
+    text
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
 #[test]
-fn tm_module_de_vingt_mio_accepte() {
-    let texte = module_de_taille(20 * MIO);
-    let contexte = ConstructeurContexte::nouveau()
-        .ajouter_module_texte(&texte, FormatSource::Yang)
-        .and_then(ConstructeurContexte::compiler);
-    let contexte = contexte.expect("un module YANG valide de 20 Mio doit compiler");
-    assert_eq!(
-        contexte.noeud("/m:a").expect("nœud /m:a présent").nom(),
-        "a"
-    );
+fn tm_module_twenty_mib_accepted() {
+    let text = module_size(20 * MIB);
+    let context = ContextBuilder::new()
+        .add_module_text(&text, FormatSource::Yang)
+        .and_then(ContextBuilder::compile);
+    let context = context.expect("un module YANG valide de 20 Mio doit compiler");
+    assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
 #[test]
-fn tm_module_au_dela_de_64_mio_refuse() {
-    let texte = module_de_taille(MAX_MODULE + 1);
-    let resultat = ConstructeurContexte::nouveau()
-        .ajouter_module_texte(&texte, FormatSource::Yang)
-        .and_then(ConstructeurContexte::compiler);
-    match resultat {
-        Err(ErreurYang::Syntaxe { message, .. }) => {
+fn tm_module_beyond_64_mib_refused() {
+    let text = module_size(MAX_MODULE + 1);
+    let outcome = ContextBuilder::new()
+        .add_module_text(&text, FormatSource::Yang)
+        .and_then(ContextBuilder::compile);
+    match outcome {
+        Err(YangError::Syntax { message, .. }) => {
             assert!(
                 message.contains("67108864"),
                 "message sans plafond attendu : {message}"
             );
         }
-        autre => panic!("Syntaxe avec le plafond de 67108864 octets attendue, obtenu {autre:?}"),
+        other => panic!("Syntaxe avec le plafond de 67108864 octets attendue, obtenu {other:?}"),
     }
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
 #[test]
-fn tm_module_de_64_mio_exactement_accepte_ou_refuse_sans_panique() {
-    let texte = module_de_taille(MAX_MODULE);
-    let resultat = ConstructeurContexte::nouveau()
-        .ajouter_module_texte(&texte, FormatSource::Yang)
-        .and_then(ConstructeurContexte::compiler);
-    match resultat {
-        Ok(contexte) => assert_eq!(
-            contexte.noeud("/m:a").expect("nœud /m:a présent").nom(),
-            "a"
-        ),
-        Err(ErreurYang::Syntaxe { message, .. }) => assert!(
+fn tm_module_exactly_64_mib_accepted_or_refused_without_panic() {
+    let text = module_size(MAX_MODULE);
+    let outcome = ContextBuilder::new()
+        .add_module_text(&text, FormatSource::Yang)
+        .and_then(ContextBuilder::compile);
+    match outcome {
+        Ok(context) => assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a"),
+        Err(YangError::Syntax { message, .. }) => assert!(
             !message.contains("67108864") && !message.contains("taille maximale"),
             "le module exact ne doit pas être refusé pour sa taille : {message}"
         ),
-        Err(erreur) => assert!(
-            !erreur.to_string().contains("taille maximale"),
-            "le module exact ne doit pas être refusé pour sa taille : {erreur}"
+        Err(error) => assert!(
+            !error.to_string().contains("taille maximale"),
+            "le module exact ne doit pas être refusé pour sa taille : {error}"
         ),
     }
 }

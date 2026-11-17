@@ -1,15 +1,15 @@
-# Profil de nuit. Ces volumes complètent le profil court et ne sont pas le done_when local.
-profil: stockage-gros
+# Night profile. These volumes complement the short profile and are not the local done_when.
+profile: stockage-gros
 graine: 218
 moteurs: [redb, rocksdb]
 mesures:
   - id: S1_commit_petit
     type: ecriture_durable
-    parametres: { equipements: 1, feuilles: 5, commits: 10000 }
+    parametres: { devices: 1, feuilles: 5, commits: 10000 }
     repetitions: 20
   - id: S2_synchronisation_grosse
     type: ecriture_durable
-    parametres: { equipements: 1000, lignes_par_equipement: 50000 }
+    parametres: { devices: 1000, lignes_par_equipement: 50000 }
     repetitions: 10
   - id: S3_lecture_historique
     type: lecture_version
@@ -25,7 +25,7 @@ mesures:
     repetitions: 20
   - id: S6_espace_disque
     type: taille_stockage
-    parametres: { grosses_versions: 1000, petites_versions: 10000, octets: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
+    parametres: { grosses_versions: 1000, petites_versions: 10000, bytes: 64, valeurs: pseudo_aleatoires_splitmix64, graines: [218, 219], construction: une_fois_hors_chronometrage, critere: lectures_taille_disque }
     repetitions: 10
   - id: S7_memoire_maximale
     type: memoire_maximale

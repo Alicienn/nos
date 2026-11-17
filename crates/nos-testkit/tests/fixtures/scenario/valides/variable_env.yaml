@@ -1,5 +1,5 @@
 version: 1
-nom: variable_env
+name: variable_env
 description: Références ${VAR} résolues à l'exécution seulement ; le contrôle statique ne lit pas l'environnement
 exigences: [BRIEF-TEST-4, BRIEF-SEC-5]
 cibles:
@@ -7,25 +7,25 @@ cibles:
     type: netconf
     hote: 127.0.0.1
     port: "${NOS_X_PORT}"
-    utilisateur: "${NOS_X_UTILISATEUR}"
+    user: "${NOS_X_UTILISATEUR}"
     mot_de_passe: "${NOS_X}"
-    delai_s: "${NOS_X_DELAI}"
+    timeout_s: "${NOS_X_DELAI}"
   autre:
     type: netconf
     hote: 127.0.0.1
     port: 2022
-    utilisateur: admin
+    user: admin
     mot_de_passe: "${NOS_X}"
-    empreinte: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    delai_s: 30
-etapes:
-  - nom: ouvrir
-    cible: nso
+    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    timeout_s: 30
+steps:
+  - name: ouvrir
+    target: nso
     connecter: {}
-    delai_s: "${NOS_X_DELAI}"
-  - nom: ouvrir_autre
-    cible: autre
+    timeout_s: "${NOS_X_DELAI}"
+  - name: ouvrir_autre
+    target: autre
     connecter: {}
-  - nom: patienter
-    attendre:
+  - name: patienter
+    wait:
       secondes: "${NOS_X_SECONDES}"

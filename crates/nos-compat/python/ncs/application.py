@@ -1,12 +1,11 @@
-"""Applications d'un paquet : classe de composant, points de service, assistants d'equipement.
+"""Applications of a package: component class, service points, device helpers.
 
-Reproduit les noms publics de `ncs.application` pour la compatibilite avec les paquets NSO
-(BRIEF-JUR-4) ; tout le texte est ecrit par le projet. Une machine virtuelle Python du projet
-demarre par `_demarrer_vm()`, qui parle au serveur par le pont gRPC.
+Reproduces the public names of `ncs.application` for compatibility with NSO packages
+(BRIEF-JUR-4); all text is written by the project. A Python virtual machine of the
+project starts through `_demarrer_vm()`, which talks to the server over the gRPC bridge.
 
-Contrat de WP602 ; corps ecrits par WP615. Les noms marques `squelette` levent
-`NotImplementedError` avec un message se terminant par `non pris en charge par NOS`.
-"""
+Contract of WP602; bodies written by WP615. The names marked `squelette` raise
+`NotImplementedError` with a message ending with `non pris en charge par NOS`."""
 
 import threading as _threading
 import concurrent.futures as _futures
@@ -27,45 +26,45 @@ __all__ = [
     "get_ned_id",
 ]
 
-_JOURNAL_LEVELS = {"debug": 0, "info": 1, "warning": 2, "error": 3, "critical": 4}
-_JOURNAL_MIN = 1
+_LOG_LEVELS = {"debug": 0, "info": 1, "warning": 2, "error": 3, "critical": 4}
+_LOG_MIN = 1
 _MAX_COMPONENTS = 256
 _MAX_NAME = 512
 _VM_SERVICES = {}
 
 
-def _journal(message, niveau, composant):
-    """Envoie une ligne au serveur ; le jeton reste dans le client prive."""
-    if _JOURNAL_LEVELS[niveau] < _JOURNAL_MIN:
+def _log(message, level, component):
+    """Sends a line to the server; the token stays in the private client."""
+    if _LOG_LEVELS[level] < _LOG_MIN:
         return
-    from ncs._proto import pont_python_pb2 as _pb
+    from ncs._proto import pont_python_pb2 as _problem
     client = _pont.client()
-    levels = {"debug": _pb.NIVEAU_DEBUG, "info": _pb.NIVEAU_INFO,
-              "warning": _pb.NIVEAU_AVERTISSEMENT, "error": _pb.NIVEAU_ERREUR,
-              "critical": _pb.NIVEAU_CRITIQUE}
-    client.appeler("Journal", _pb.JournalDemande(
-        contexte=client.contexte(), niveau=levels[niveau], composant=str(composant) or "application",
+    levels = {"debug": _problem.LEVEL_DEBUG, "info": _problem.LEVEL_INFO,
+              "warning": _problem.LEVEL_WARNING, "error": _problem.LEVEL_ERROR,
+              "critical": _problem.LEVEL_CRITICAL}
+    client.call("Log", _problem.JournalDemande(
+        context=client.context(), level=levels[level], component=str(component) or "application",
         message=str(message)))
 
 
 class _JournalApplication:
-    """Adaptateur de journal associé à un composant ou à un rappel."""
+    """Log adapter associated with a component or a callback."""
 
-    def __init__(self, nom):
-        self._nom = nom or "application"
+    def __init__(self, name):
+        self._name = name or "application"
 
-    def _ecrire(self, niveau, args):
-        _journal("".join(str(arg) for arg in args), niveau, self._nom)
+    def _write(self, level, args):
+        _log("".join(str(arg) for arg in args), level, self._name)
 
-    def debug(self, *args): self._ecrire("debug", args)
-    def info(self, *args): self._ecrire("info", args)
-    def warning(self, *args): self._ecrire("warning", args)
-    def error(self, *args): self._ecrire("error", args)
-    def critical(self, *args): self._ecrire("critical", args)
+    def debug(self, *args): self._write("debug", args)
+    def info(self, *args): self._write("info", args)
+    def warning(self, *args): self._write("warning", args)
+    def error(self, *args): self._write("error", args)
+    def critical(self, *args): self._write("critical", args)
     def exception(self, *args):
         import sys
         exc = sys.exc_info()[1]
-        self._ecrire("error", (*args, " " + str(exc) if exc is not None else ""))
+        self._write("error", (*args, " " + str(exc) if exc is not None else ""))
 
 
 def _service_callback(kind):
@@ -78,190 +77,189 @@ def _service_callback(kind):
 def _safe_class_name(name):
     if not isinstance(name, str) or len(name) > _MAX_NAME:
         raise ValueError("nom de classe de composant invalide ou trop long")
-    pieces = name.split(".")
-    if len(pieces) < 2 or any(not p.isidentifier() for p in pieces):
+    parts = name.split(".")
+    if len(parts) < 2 or any(not p.isidentifier() for p in parts):
         raise ValueError("nom de classe de composant invalide")
-    return pieces
+    return parts
 
 
-def _demarrer_vm():
-    """Point d'entree de la VM : `python3 -s -B -c "import ncs.application as a; a._demarrer_vm()"`.
+def _start_vm():
+    """Entry point of the VM: `python3 -s -B -c "import ncs.application as a; a._demarrer_vm()"`.
 
-    Ordre : (1) lit `NOS_PONT_ADRESSE` et `NOS_VM_NOM`, lit le jeton `NOS_PONT_JETON` et le
-    retire de `os.environ` (`ncs._pont.lire_jeton`), avant tout import de code de paquet ;
-    (2) appelle `Bonjour` ; (3) lance la surveillance du parent avec la periode donnee par
-    `BonjourReponse.periode_surveillance_parent_ms` ; (4) ouvre le flux `Rappels` (premier message
-    `OuvertureFlux`) dans le delai `delai_ouverture_flux_ms` ; (5) importe et instancie les
-    composants de `BonjourReponse.composants` dans l'ordre recu (paquet, composant, classe, phase),
-    appelle `setup()`, signale l'etat de chaque composant ; (6) sert le flux jusqu'a la demande
-    d'arret (`teardown()`, sortie propre). Le modele de rappel demande (`modele_rappel_demande`)
-    est journalise ; seul le modele effectif (`threading` en J6) est applique. Une exception dans
-    un rappel devient une reponse d'erreur : la VM continue. La VM SORT d'elle-meme (`teardown()`
-    dans `delai_arret_ms`, puis `os._exit(0)`) quand le flux `Rappels` se ferme ou que
-    `os.getppid()` change : sans cela, la mort brutale du serveur laisserait une VM orpheline.
-    Pas de `-I` (le mode isole ignorerait `PYTHONPATH`) ; pas de `python3 -m ncs.application`.
+    Order: (1) reads `NOS_PONT_ADRESSE` and `NOS_VM_NOM`, reads the token `NOS_PONT_JETON` and
+    removes it from `os.environ` (`ncs._pont.lire_jeton`), before any import of package code;
+    (2) calls `Bonjour`; (3) starts the parent watch with the period given by
+    `BonjourReponse.periode_surveillance_parent_ms`; (4) opens the `Rappels` stream (first message
+    `OuvertureFlux`) within the timeout `delai_ouverture_flux_ms`; (5) imports and instantiates the
+    components of `BonjourReponse.composants` in the order received (package, component, class, phase),
+    calls `setup()`, reports the state of each component; (6) serves the stream until the
+    stop request (`teardown()`, clean exit). The requested callback model (`modele_rappel_demande`)
+    is logged; only the effective model (`threading` in J6) is applied. An exception in
+    a callback becomes an error response: the VM continues. The VM EXITS on its own (`teardown()`
+    in `delai_arret_ms`, then `os._exit(0)`) when the `Rappels` stream closes or
+    `os.getppid()` changes: without this, the abrupt death of the server would leave an orphan VM.
+    No `-I` (isolated mode would ignore `PYTHONPATH`); no `python3 -m ncs.application`.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-VM-06. Voir fiche `ncs.application`, classe `Application`.
-    """
-    from ncs._proto import pont_python_pb2 as _pb
-    from ncs import log as _log
+    Status: J6 (WP615). Requirement: NSO-PYAPI-VM-04, NSO-PYAPI-VM-07, NSO-PYAPI-VM-06. See sheet `ncs.application`, class `Application`."""
+    from ncs._proto import pont_python_pb2 as _problem
+    from ncs import log as _log_mod
     from ncs.maapi import Maapi, Transaction
     from ncs.maagic import get_node, get_root
 
     client = _pont.client()
     vm = _os.environ.get(_pont.VARIABLE_VM, "")
-    _pont.lire_jeton()
-    hello = client.appeler("Bonjour", _pb.BonjourDemande(version_protocole=1, vm=vm))
-    if hello.modele_rappel_demande == _pb.MODELE_RAPPEL_MULTIPROCESSING:
-        _journal("callpoint-model multiprocessing exécuté en fils d'exécution", "warning", "ncs.application")
-    if len(hello.composants) > _MAX_COMPONENTS:
+    _pont.read_token()
+    hello = client.call("Hello", _problem.BonjourDemande(version_protocole=1, vm=vm))
+    if hello.modele_rappel_demande == _problem.CALLBACK_MODEL_MULTIPROCESSING:
+        _log("callpoint-model multiprocessing exécuté en fils d'exécution", "warning", "ncs.application")
+    if len(hello.components) > _MAX_COMPONENTS:
         raise ValueError("Bonjour : trop de composants à démarrer")
 
     _VM_SERVICES.clear()
     services = _VM_SERVICES
-    actifs = []
-    erreur_setup = None
-    for description in hello.composants:
+    active_items = []
+    setup_error = None
+    for description in hello.components:
         try:
-            pieces = _safe_class_name(description.classe)
-            module = _importlib.import_module(".".join(pieces[:-1]))
-            classe = getattr(module, pieces[-1])
-            instance = classe()
+            parts = _safe_class_name(description.class_name)
+            module = _importlib.import_module(".".join(parts[:-1]))
+            class_name = getattr(module, parts[-1])
+            instance = class_name()
             if not isinstance(instance, Application):
                 raise TypeError("la classe annoncée ne dérive pas de Application")
-            instance._vm_component = description.composant
-            instance.log = _log.Log(_JournalApplication(description.composant))
+            instance._vm_component = description.component
+            instance.log = _log_mod.Log(_JournalApplication(description.component))
             try:
                 instance.setup()
             except BaseException as exc:
                 try:
                     instance.teardown()
                 finally:
-                    _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_EN_ECHEC, exc)
+                    _component_state(client, _problem, description, _problem.COMPONENT_STATUS_IN_FAILURE, exc)
                 continue
-            actifs.append((description, instance))
-            _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_DEMARRE)
+            active_items.append((description, instance))
+            _component_state(client, _problem, description, _problem.COMPONENT_STATUS_STARTS)
         except BaseException as exc:
-            erreur_setup = exc
-            _etat_composant(client, _pb, description, _pb.STATUT_COMPOSANT_EN_ECHEC, exc)
+            setup_error = exc
+            _component_state(client, _problem, description, _problem.COMPONENT_STATUS_IN_FAILURE, exc)
 
-    sortants = _queue.Queue()
-    arret_flux = object()
-    parent_arrete = _threading.Event()
-    flux_reference = []
+    outgoing = _queue.Queue()
+    stop_flow = object()
+    parent_stopped = _threading.Event()
+    reference_flow = []
 
-    def parent_perdu():
-        parent_arrete.set()
-        if flux_reference:
-            flux_reference[0].cancel()
+    def parent_lost():
+        parent_stopped.set()
+        if reference_flow:
+            reference_flow[0].cancel()
 
-    surveillance_parent = _pont.surveiller_parent(hello.periode_surveillance_parent_ms, parent_perdu)
+    parent_watch = _pont.watch_parent(hello.periode_surveillance_parent_ms, parent_lost)
     def messages_vm():
-        yield _pb.MessageVm(ouverture=_pb.OuvertureFlux(vm=vm))
+        yield _problem.MessageVm(opening=_problem.OuvertureFlux(vm=vm))
         while True:
-            message = sortants.get()
-            if message is arret_flux:
+            message = outgoing.get()
+            if message is stop_flow:
                 return
             yield message
 
-    pool = _futures.ThreadPoolExecutor(max_workers=max(1, min(int(hello.rappels_simultanes_max or 8), 64)),
+    pool = _futures.ThreadPoolExecutor(max_workers=max(1, min(int(hello.max_simultaneous_callbacks or 8), 64)),
                                        thread_name_prefix="ncs-rappel")
-    rappels_en_cours = []
-    fermer = _threading.Event()
+    callbacks_in_progress = []
+    close = _threading.Event()
     services_lock = _threading.RLock()
 
-    def traiter(message):
-        request = message.create if message.WhichOneof("corps") == "create" else message.modification
+    def process(message):
+        request = message.create if message.WhichOneof("body") == "create" else message.modification
         try:
             point = request.point
             with services_lock:
                 service = services.get(point)
             if service is None:
                 raise KeyError("aucun service enregistré pour le point %s" % point)
-            context = request.contexte
-            _pont.poser_traceparent(context.traceparent or None)
+            context = request.context
+            _pont.set_traceparent(context.traceparent or None)
             transaction = Transaction(service._maapi_owner, th=context.transaction)
             service._current_trans = transaction
             service._current_maapi = transaction.maapi
-            service.log = _log.Log(_JournalApplication(service._servicepoint))
+            service.log = _log_mod.Log(_JournalApplication(service._servicepoint))
             root = get_root(transaction, shared=True)
-            proprietes = [(p.nom, p.valeur) for p in request.proprietes]
-            kind = message.WhichOneof("corps")
+            properties = [(p.name, p.value) for p in request.properties]
+            kind = message.WhichOneof("body")
             if kind == "create":
-                node = get_node(transaction, request.chemin_service, shared=True)
+                node = get_node(transaction, request.service_path, shared=True)
                 callback = getattr(service, "_ncs_create", None)
                 if callback is None:
                     raise NotImplementedError("cb_create absent pour %s" % point)
-                result = callback(context, root, node, proprietes)
+                result = callback(context, root, node, properties)
             else:
-                is_pre = request.phase == _pb.PHASE_PRE_MODIFICATION
+                is_pre = request.phase == _problem.PHASE_PRE_MODIFICATION
                 callback = getattr(service, "_ncs_pre" if is_pre else "_ncs_post", None)
                 if callback is None:
                     result = None
                 else:
-                    op = { _pb.OPERATION_CREATION: 0, _pb.OPERATION_MODIFICATION: 1,
-                           _pb.OPERATION_SUPPRESSION: 2}.get(request.operation, 0)
-                    result = callback(context, op, request.chemin_service, root, proprietes)
+                    op = { _problem.OPERATION_CREATION: 0, _problem.OPERATION_MODIFICATION: 1,
+                           _problem.OPERATION_DELETION: 2}.get(request.operation, 0)
+                    result = callback(context, op, request.service_path, root, properties)
             if result is not None:
-                proprietes = result
-            success = _pb.SuccesRappel()
-            for name, value in proprietes:
-                success.proprietes.add(nom=str(name), valeur=str(value))
-            reply = _pb.ReponseRappel(id_demande=message.id_demande, succes=success)
+                properties = result
+            success = _problem.SuccesRappel()
+            for name, value in properties:
+                success.properties.add(name=str(name), value=str(value))
+            reply = _problem.ReponseRappel(id_demande=message.id_demande, success=success)
         except BaseException as exc:
-            reply = _pb.ReponseRappel(id_demande=message.id_demande,
-                erreur=_pb.ErreurPont(code=_pb.CODE_ERREUR_EXCEPTION,
-                    classe=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+            reply = _problem.ReponseRappel(id_demande=message.id_demande,
+                error=_problem.ErreurPont(code=_problem.CODE_ERREUR_EXCEPTION,
+                    class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
                     message=str(exc), trace=_traceback.format_exc()))
         finally:
-            _pont.poser_traceparent(None)
+            _pont.set_traceparent(None)
             if 'service' in locals():
                 service._current_trans = None
                 service._current_maapi = None
-        sortants.put(_pb.MessageVm(reponse=reply))
+        outgoing.put(_problem.MessageVm(response=reply))
 
     try:
-        stream = client.ouvrir_rappels(messages_vm())
-        flux_reference.append(stream)
+        stream = client.open_callbacks(messages_vm())
+        reference_flow.append(stream)
         for message in stream:
-            kind = message.WhichOneof("corps")
-            if kind == "arret":
-                fermer.set()
+            kind = message.WhichOneof("body")
+            if kind == "stop":
+                close.set()
                 break
             if kind in ("create", "modification"):
-                rappels_en_cours.append(pool.submit(traiter, message))
+                callbacks_in_progress.append(pool.submit(process, message))
     except BaseException as exc:
-        erreur_setup = exc
+        setup_error = exc
     finally:
-        fermer.set()
-        if parent_arrete.is_set() and flux_reference:
-            flux_reference[0].cancel()
-        _futures.wait(rappels_en_cours, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
+        close.set()
+        if parent_stopped.is_set() and reference_flow:
+            reference_flow[0].cancel()
+        _futures.wait(callbacks_in_progress, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
         pool.shutdown(wait=False, cancel_futures=True)
         _stop_services(services)
-        _teardown_components(actifs, hello.delai_arret_ms)
-        sortants.put(arret_flux)
-        surveillance_parent.set()
+        _teardown_components(active_items, hello.delai_arret_ms)
+        outgoing.put(stop_flow)
+        parent_watch.set()
     return None
 
 
-def _etat_composant(client, pb, description, statut, exception=None):
-    erreur = None
+def _component_state(client, problem, description, status, exception=None):
+    error = None
     if exception is not None:
-        erreur = pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION,
-            classe=exception.__class__.__module__ + "." + exception.__class__.__qualname__,
+        error = problem.ErreurPont(code=problem.CODE_ERREUR_EXCEPTION,
+            class_name=exception.__class__.__module__ + "." + exception.__class__.__qualname__,
             message=str(exception), trace="".join(_traceback.format_exception(type(exception), exception,
                                                               exception.__traceback__)))
-    client.appeler("EtatComposant", pb.EtatComposantDemande(
-        contexte=client.contexte(), paquet=description.paquet, composant=description.composant,
-        classe=description.classe, statut=statut, derniere_erreur=erreur))
+    client.call("ComponentState", problem.EtatComposantDemande(
+        context=client.context(), package=description.package, component=description.component,
+        class_name=description.class_name, status=status, last_error=error))
 
 
 def _stop_services(services):
-    deja = set()
+    already = set()
     for service in services.values():
-        if id(service) not in deja:
-            deja.add(id(service))
+        if id(service) not in already:
+            already.add(id(service))
             try:
                 service.stop()
             except BaseException:
@@ -284,15 +282,14 @@ def _quiet_teardown(component):
 
 
 class Application(_threading.Thread):
-    """Classe de base d'un composant d'application : on la derive, NOS l'instancie.
+    """Base class of an application component: you derive from it, NOS instantiates it.
 
-    Elle ne s'instancie pas directement. Le composant tourne dans un fil d'execution (le « fil de
-    composant »). La classe de base ouvre la communication avec le serveur (le pont), appelle
-    `setup()` au demarrage et `teardown()` a l'arret. L'attribut `log` est un `ncs.log.Log`.
-    `APP_WORKER_STOP_TIMEOUT_S` : delai, en secondes, accorde a l'arret d'un travailleur.
+    It is not instantiated directly. The component runs in a thread (the "component
+    thread"). The base class opens the communication with the server (the bridge), calls
+    `setup()` at startup and `teardown()` at shutdown. The attribute `log` is a `ncs.log.Log`.
+    `APP_WORKER_STOP_TIMEOUT_S`: timeout, in seconds, granted to a worker at shutdown.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-01, NSO-PYAPI-VM-04, NSO-PYAPI-DELAI-04. Voir fiche `ncs.application`, classe `Application`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-01, NSO-PYAPI-VM-04, NSO-PYAPI-DELAI-04. See sheet `ncs.application`, class `Application`."""
 
     APP_WORKER_STOP_TIMEOUT_S = 1
 
@@ -305,30 +302,27 @@ class Application(_threading.Thread):
         self._vm_component = self.__class__.__name__
 
     def setup(self):
-        """A surcharger : enregistre les rappels (`register_service`) et fait l'initialisation.
+        """To override: registers the callbacks (`register_service`) and does the initialization.
 
-        Si elle leve une exception, `teardown()` est appelee aussitot et l'erreur est signalee au
-        serveur. La version de base ne fait rien.
+        If it raises an exception, `teardown()` is called immediately and the error is reported to the
+        server. The base version does nothing.
 
-        Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-APPLICATION-02. Voir fiche `ncs.application`, methode `Application.setup`.
-        """
+        Status: J6 (WP602, complete). Requirement: NSO-PYAPI-APPLICATION-02. See sheet `ncs.application`, method `Application.setup`."""
 
     def teardown(self):
-        """A surcharger : libere les ressources prises dans `setup()`. La version de base ne fait rien.
+        """To override: releases the resources taken in `setup()`. The base version does nothing.
 
-        Appelee a l'arret du serveur, au rechargement des paquets et apres une erreur.
+        Called at server shutdown, at package reload and after an error.
 
-        Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-APPLICATION-03. Voir fiche `ncs.application`, methode `Application.teardown`.
-        """
+        Status: J6 (WP602, complete). Requirement: NSO-PYAPI-APPLICATION-03. See sheet `ncs.application`, method `Application.teardown`."""
 
     def register_service(self, servicepoint, service_cls, init_args=None):
-        """Enregistre une classe derivee de `Service` pour un point de service.
+        """Registers a class derived from `Service` for a service point.
 
-        `init_args`, s'il est fourni, est passe a `init()` de la classe a sa construction.
-        Appel `EnregistrerPoint` du pont.
+        `init_args`, if provided, is passed to `init()` of the class at its construction.
+        Call `EnregistrerPoint` of the bridge.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-04, NSO-PYAPI-APPLICATION-09. Voir fiche `ncs.application`, methode `Application.register_service`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-04, NSO-PYAPI-APPLICATION-09. See sheet `ncs.application`, method `Application.register_service`."""
         if not isinstance(servicepoint, str) or not servicepoint or len(servicepoint) > 512:
             raise ValueError("register_service : point de service invalide")
         if not isinstance(service_cls, type) or not issubclass(service_cls, Service):
@@ -341,145 +335,127 @@ class Application(_threading.Thread):
         instance._ncs_create = _callback(instance, "create")
         instance._ncs_pre = _callback(instance, "pre_modification")
         instance._ncs_post = _callback(instance, "post_modification")
-        from ncs._proto import pont_python_pb2 as _pb
+        from ncs._proto import pont_python_pb2 as _problem
         client = _pont.client()
-        client.appeler("EnregistrerPoint", _pb.EnregistrerPointDemande(
-            contexte=client.contexte(), point=servicepoint,
-            classe=service_cls.__module__ + "." + service_cls.__qualname__,
+        client.call("RecordPoint", _problem.EnregistrerPointDemande(
+            context=client.context(), point=servicepoint,
+            class_name=service_cls.__module__ + "." + service_cls.__qualname__,
             pre_modification=instance._ncs_pre is not None,
             post_modification=instance._ncs_post is not None))
         self._services[servicepoint] = instance
         _VM_SERVICES[servicepoint] = instance
 
     def debug(self, line):
-        """Journalise une ligne de niveau debug (via `self.log`).
+        """Logs a line at debug level (via `self.log`).
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.debug`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.debug`."""
         self.log.debug(line)
 
     def info(self, line):
-        """Journalise une ligne de niveau info.
+        """Logs a line at info level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.info`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.info`."""
         self.log.info(line)
 
     def warning(self, line):
-        """Journalise une ligne de niveau avertissement.
+        """Logs a line at warning level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.warning`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.warning`."""
         self.log.warning(line)
 
     def error(self, line):
-        """Journalise une ligne de niveau erreur.
+        """Logs a line at error level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.error`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.error`."""
         self.log.error(line)
 
     def critical(self, line):
-        """Journalise une ligne de niveau critique.
+        """Logs a line at critical level.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.critical`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.critical`."""
         self.log.critical(line)
 
     def exception(self, line):
-        """Journalise une ligne avec l'exception en cours.
+        """Logs a line with the current exception.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. Voir fiche `ncs.application`, methode `Application.exception`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.exception`."""
         self.log.exception(line)
 
     def register_nano_service(self, servicepoint, componenttype, state, nano_service_cls, init_args=None):
-        """Enregistrer un nano-service.
+        """Register a nano-service.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-05. Voir fiche `ncs.application`, methode `Application.register_nano_service`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.register_nano_service")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-05. See sheet `ncs.application`, method `Application.register_nano_service`."""
+        raise _pont.unsupported("ncs.application.Application.register_nano_service")
 
     def register_action(self, actionpoint, action_cls, init_args=None):
-        """Enregistrer une action.
+        """Register an action.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-06. Voir fiche `ncs.application`, methode `Application.register_action`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.register_action")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-06. See sheet `ncs.application`, method `Application.register_action`."""
+        raise _pont.unsupported("ncs.application.Application.register_action")
 
     def register_validation(self, validationpoint, validation_cls, init_args=None):
-        """Enregistrer une validation.
+        """Register a validation.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-06. Voir fiche `ncs.application`, methode `Application.register_validation`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.register_validation")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-06. See sheet `ncs.application`, method `Application.register_validation`."""
+        raise _pont.unsupported("ncs.application.Application.register_validation")
 
     def register_trans_cb(self, trans_cb_cls):
-        """Enregistrer des rappels de transaction.
+        """Register transaction callbacks.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-07. Voir fiche `ncs.application`, methode `Application.register_trans_cb`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.register_trans_cb")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-07. See sheet `ncs.application`, method `Application.register_trans_cb`."""
+        raise _pont.unsupported("ncs.application.Application.register_trans_cb")
 
     def register_fun(self, start_fun, stop_fun):
-        """Enregistrer des fonctions de demarrage et d'arret.
+        """Register start and stop functions.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-07. Voir fiche `ncs.application`, methode `Application.register_fun`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.register_fun")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-07. See sheet `ncs.application`, method `Application.register_fun`."""
+        raise _pont.unsupported("ncs.application.Application.register_fun")
 
     def set_log_level(self, log_level):
-        """Regler le niveau de journalisation de tous les travailleurs.
+        """Set the log level of all workers.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-10. Voir fiche `ncs.application`, methode `Application.set_log_level`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.set_log_level")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-10. See sheet `ncs.application`, method `Application.set_log_level`."""
+        raise _pont.unsupported("ncs.application.Application.set_log_level")
 
     def set_self_assign_warning(self, warning):
-        """Regler l'alerte d'auto-affectation (a verifier sur 6.1.21).
+        """Set the self-assignment warning (to be checked on 6.1.21).
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-10. Voir fiche `ncs.application`, methode `Application.set_self_assign_warning`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.set_self_assign_warning")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-10. See sheet `ncs.application`, method `Application.set_self_assign_warning`."""
+        raise _pont.unsupported("ncs.application.Application.set_self_assign_warning")
 
     def create_daemon(self, name=None):
-        """Creer l'objet demon sous-jacent (deconseille).
+        """Create the underlying daemon object (discouraged).
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-11. Voir fiche `ncs.application`, methode `Application.create_daemon`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.create_daemon")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-11. See sheet `ncs.application`, method `Application.create_daemon`."""
+        raise _pont.unsupported("ncs.application.Application.create_daemon")
 
     def add_running_thread(self, class_name):
-        """Suivre un fil d'execution.
+        """Track a thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-11. Voir fiche `ncs.application`, methode `Application.add_running_thread`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.add_running_thread")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-11. See sheet `ncs.application`, method `Application.add_running_thread`."""
+        raise _pont.unsupported("ncs.application.Application.add_running_thread")
 
     def del_running_thread(self, class_name):
-        """Ne plus suivre un fil d'execution.
+        """Stop tracking a thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-11. Voir fiche `ncs.application`, methode `Application.del_running_thread`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.del_running_thread")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-11. See sheet `ncs.application`, method `Application.del_running_thread`."""
+        raise _pont.unsupported("ncs.application.Application.del_running_thread")
 
     def reg_finish(self, cbfun):
-        """Enregistrer une fonction de fin.
+        """Register a finish function.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-11. Voir fiche `ncs.application`, methode `Application.reg_finish`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.reg_finish")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-11. See sheet `ncs.application`, method `Application.reg_finish`."""
+        raise _pont.unsupported("ncs.application.Application.reg_finish")
 
     def unreg_finish(self, cbfun):
-        """Retirer une fonction de fin.
+        """Remove a finish function.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-11. Voir fiche `ncs.application`, methode `Application.unreg_finish`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.Application.unreg_finish")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-11. See sheet `ncs.application`, method `Application.unreg_finish`."""
+        raise _pont.unsupported("ncs.application.Application.unreg_finish")
 
 
 class Service(object):
-    """Classe de base d'un service : on la derive et on decore ses rappels.
+    """Base class of a service: you derive from it and decorate its callbacks.
 
     ```
     class MonService(Service):
@@ -487,11 +463,10 @@ class Service(object):
         def cb_create(self, tctx, root, service, proplist): ...
     ```
 
-    Une instance par point de service enregistre ; `init(init_args)` est appelee a la
-    construction. La propriete `maapi` (lecture seule) rend l'objet de la transaction courante.
+    One instance per registered service point; `init(init_args)` is called at
+    construction. The read-only property `maapi` returns the object of the current transaction.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-01, NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, classe `Service`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-CBCREATE-01, NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, class `Service`."""
 
     def __init__(self, daemon, servicepoint, log=None, init_args=None):
         self.daemon = daemon
@@ -503,157 +478,137 @@ class Service(object):
 
     @staticmethod
     def create(fn):
-        """Decorateur du rappel de creation : `cb_create(self, tctx, root, service, proplist)`.
+        """Decorator of the create callback: `cb_create(self, tctx, root, service, proplist)`.
 
-        `root` et `service` sont des noeuds `maagic` attaches a la transaction du service ;
-        rendre `proplist` modifiee la met a jour.
+        `root` and `service` are `maagic` nodes attached to the transaction of the service;
+        returning `proplist` modified updates it.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-01, NSO-PYAPI-CBCREATE-02. Voir fiche `ncs.application`, methode `Service.create`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-CBCREATE-01, NSO-PYAPI-CBCREATE-02. See sheet `ncs.application`, method `Service.create`."""
         return _service_callback("create")(fn)
 
     @staticmethod
     def pre_modification(fn):
-        """Decorateur de `cb_pre_modification(self, tctx, op, kp, root, proplist)`, hors cycle de service.
+        """Decorator of `cb_pre_modification(self, tctx, op, kp, root, proplist)`, outside the service cycle.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-03. Voir fiche `ncs.application`, methode `Service.pre_modification`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-CBCREATE-03. See sheet `ncs.application`, method `Service.pre_modification`."""
         return _service_callback("pre_modification")(fn)
 
     @staticmethod
     def post_modification(fn):
-        """Decorateur de `cb_post_modification(self, tctx, op, kp, root, proplist)`, hors cycle de service.
+        """Decorator of `cb_post_modification(self, tctx, op, kp, root, proplist)`, outside the service cycle.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-03. Voir fiche `ncs.application`, methode `Service.post_modification`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-CBCREATE-03. See sheet `ncs.application`, method `Service.post_modification`."""
         return _service_callback("post_modification")(fn)
 
     def init(self, init_args):
-        """A surcharger : recoit les `init_args` de `register_service`. La version de base ne fait rien.
+        """To override: receives the `init_args` of `register_service`. The base version does nothing.
 
-        Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-APPLICATION-09. Voir fiche `ncs.application`, methode `Service.init`.
-        """
+        Status: J6 (WP602, complete). Requirement: NSO-PYAPI-APPLICATION-09. See sheet `ncs.application`, method `Service.init`."""
 
     def start(self):
-        """A surcharger : appelee au demarrage de la VM. La version de base ne fait rien.
+        """To override: called at VM startup. The base version does nothing.
 
-        Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, methode `Service.start`.
-        """
+        Status: J6 (WP602, complete). Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `Service.start`."""
 
     def stop(self):
-        """A surcharger : appelee a l'arret de la VM. La version de base ne fait rien.
+        """To override: called at VM shutdown. The base version does nothing.
 
-        Statut : J6 (WP602, complet). Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, methode `Service.stop`.
-        """
+        Status: J6 (WP602, complete). Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `Service.stop`."""
 
     @property
     def maapi(self):
-        """Objet `Maapi` de la transaction courante du rappel ; lecture seule.
+        """Object `Maapi` of the current callback transaction; read-only.
 
-        Statut : J6 (WP615). Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, classe `Service`.
-        """
+        Status: J6 (WP615). Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, class `Service`."""
         return self._current_maapi
 
 
 class NanoService(object):
-    """Classe de base d'un nano-service. Les decorateurs rendent la fonction telle quelle (le
-    module du client s'importe) ; l'instanciation et l'enregistrement echouent.
+    """Base class of a nano-service. The decorators return the function as is (the
+    client module can be imported); instantiation and registration fail.
 
-    Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-04. Voir fiche `ncs.application`, classe `NanoService`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, class `NanoService`."""
 
     def __init__(self, daemon=None, servicepoint=None, componenttype=None, state=None, log=None, init_args=None):
-        raise _pont.non_pris_en_charge("ncs.application.NanoService")
+        raise _pont.unsupported("ncs.application.NanoService")
 
     @staticmethod
     def create(fn):
-        """Decorateur de `cb_nano_create` : rend `fn` inchangee (squelette).
+        """Decorator of `cb_nano_create`: returns `fn` unchanged (skeleton).
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-04. Voir fiche `ncs.application`, methode `NanoService.create`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, method `NanoService.create`."""
         return fn
 
     @staticmethod
     def delete(fn):
-        """Decorateur de `cb_nano_delete` : rend `fn` inchangee (squelette).
+        """Decorator of `cb_nano_delete`: returns `fn` unchanged (skeleton).
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-04. Voir fiche `ncs.application`, methode `NanoService.delete`.
-        """
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, method `NanoService.delete`."""
         return fn
 
     def init(self, init_args):
-        """Recevoir les arguments d'enregistrement.
+        """Receive the registration arguments.
 
-        Statut : squelette. Exigence : NSO-PYAPI-APPLICATION-09. Voir fiche `ncs.application`, methode `NanoService.init`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.NanoService.init")
+        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-09. See sheet `ncs.application`, method `NanoService.init`."""
+        raise _pont.unsupported("ncs.application.NanoService.init")
 
     def start(self):
-        """Demarrage.
+        """Start.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, methode `NanoService.start`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.NanoService.start")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `NanoService.start`."""
+        raise _pont.unsupported("ncs.application.NanoService.start")
 
     def stop(self):
-        """Arret.
+        """Stop.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, methode `NanoService.stop`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.NanoService.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `NanoService.stop`."""
+        raise _pont.unsupported("ncs.application.NanoService.stop")
 
     @property
     def maapi(self):
-        """Objet `Maapi` du rappel.
+        """Object `Maapi` of the callback.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-05. Voir fiche `ncs.application`, classe `NanoService`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.NanoService.maapi")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, class `NanoService`."""
+        raise _pont.unsupported("ncs.application.NanoService.maapi")
 
 
 class PlanComponent(object):
-    """Composant du plan d'un service reactif.
+    """Component of the plan of a reactive service.
 
-    Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-06. Voir fiche `ncs.application`, classe `PlanComponent`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, class `PlanComponent`."""
 
     def __init__(self, planpath=None, name=None, component_type=None):
-        raise _pont.non_pris_en_charge("ncs.application.PlanComponent")
+        raise _pont.unsupported("ncs.application.PlanComponent")
 
     def append_state(self, state_name):
-        """Ajouter un etat.
+        """Add a state.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-06. Voir fiche `ncs.application`, methode `PlanComponent.append_state`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.PlanComponent.append_state")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.append_state`."""
+        raise _pont.unsupported("ncs.application.PlanComponent.append_state")
 
     def set_failed(self, state_name):
-        """Marquer un etat en echec.
+        """Mark a state as failed.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-06. Voir fiche `ncs.application`, methode `PlanComponent.set_failed`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.PlanComponent.set_failed")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_failed`."""
+        raise _pont.unsupported("ncs.application.PlanComponent.set_failed")
 
     def set_reached(self, state_name):
-        """Marquer un etat atteint.
+        """Mark a state as reached.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-06. Voir fiche `ncs.application`, methode `PlanComponent.set_reached`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.PlanComponent.set_reached")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_reached`."""
+        raise _pont.unsupported("ncs.application.PlanComponent.set_reached")
 
     def set_status(self, state_name, status):
-        """Fixer le statut d'un etat.
+        """Set the status of a state.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CBCREATE-06. Voir fiche `ncs.application`, methode `PlanComponent.set_status`.
-        """
-        raise _pont.non_pris_en_charge("ncs.application.PlanComponent.set_status")
+        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_status`."""
+        raise _pont.unsupported("ncs.application.PlanComponent.set_status")
 
 
 def get_device(node, name):
-    """Rend le noeud `maagic` de l'equipement `name`, depuis un noeud ou une transaction.
+    """Returns the node `maagic` of the device `name`, from a node or a transaction.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-08. Voir fiche `ncs.application`, fonction `get_device`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-08. See sheet `ncs.application`, function `get_device`."""
     from ncs.maagic import Node, get_node, get_root
     from ncs.maapi import Transaction
 
@@ -668,10 +623,9 @@ def get_device(node, name):
 
 
 def get_ned_id(device):
-    """Rend l'identifiant de NED de l'equipement (texte), ou `None` s'il est introuvable.
+    """Returns the NED identifier of the device (text), or `None` if it is not found.
 
-    Statut : J6 (WP615). Exigence : NSO-PYAPI-APPLICATION-08. Voir fiche `ncs.application`, fonction `get_ned_id`.
-    """
+    Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-08. See sheet `ncs.application`, function `get_ned_id`."""
     from ncs.maagic import Node
 
     if not isinstance(device, Node):
@@ -691,7 +645,7 @@ def get_ned_id(device):
 
 
 def _invalidate_schema_generation(backend):
-    """Isole les caches de schéma lorsqu'un appel passe d'un client à l'autre."""
+    """Isolates the schema caches when a call switches from one client to another."""
     maapi = backend.maapi if hasattr(backend, "th") else backend
     client = getattr(maapi, "_client", None)
     if client is None:

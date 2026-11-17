@@ -1,11 +1,11 @@
-//! Tests verrouillés de WP612T : supervision du processus Python, une panne par test.
+//! Locked tests of WP612T: supervision of the Python process, one failure per test.
 //!
-//! Contrat : proposition WP601 § 6 (`agentwork/propositions/contrats/WP601-contrat-j6-compat.md`). Pour chaque
-//! panne, en plus du résultat propre, le test vérifie que le serveur répond toujours (un `create` sur une VM
-//! témoin réussit) et que la mémoire du serveur reste bornée (`VmRSS` de `/proc/self/status` avant et après).
-//! Les VM de test sont des scripts Python écrits par les tests (talons `ncs._proto` seulement) ; les signaux
-//! sont envoyés par le script lui-même. Le banc (script, capture du journal, espion) est le même que celui de
-//! `python_pont.rs`, recopié ici car chaque fichier de tests est autonome.
+//! Contract: proposal WP601 § 6 (`agentwork/proposals/contrats/WP601-contrat-j6-compat.md`). For each failure, in addition to the clean
+//! result, the test checks that the server still responds (a `create` on a control VM
+//! succeeds) and that the server's memory stays bounded (`VmRSS` of `/proc/self/status` before and after).
+//! The test VMs are Python scripts written by the tests (`ncs._proto` stubs only); the signals
+//! are sent by the script itself. The testbed (script, log capture, spy) is the same
+//! as that of `python_bridge.rs`, copied here because each test file is self-contained.
 
 use std::fs;
 use std::io::Write;
@@ -15,22 +15,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nos_compat::erreurs::ErreurCompat;
-use nos_compat::meta_paquet::ModeleRappel;
-use nos_compat::python_pont::{
-    ConfigPont, DefinitionVm, ErreurVm, EtatVm, IdVm, PontPython, StatutVm,
+use nos_compat::errors::CompatError;
+use nos_compat::meta_package::CallbackModel;
+use nos_compat::python_bridge::{
+    ConfigBridge, DefinitionVm, IdVm, PythonBridge, VmError, VmState, VmStatus,
 };
-use nos_services::erreurs::ErreurService;
+use nos_services::errors::ServiceError;
 use nos_services::servicepoint::{
-    AccesTransactionService, ContexteRappel, DescriptionNoeud, ErreurRappelExterne, FuturRappel,
-    GenreNoeud, LotCles, ParametresTemplate, Proprietes, ResultatRappel,
+    CallbackContext, CallbackResult, ExternalCallbackError, FutureCallback, KeyBatch,
+    NodeDescription, NodeKind, Properties, ServiceTransactionAccess, TemplateParameters,
 };
 
-// ================================================================== script de la VM de test
+// ================================================================== test VM script
 
-/// VM de test : parle au pont par les talons gRPC de `ncs._proto` ; aucun code NSO. Arguments : le fichier
-/// de notes, puis des options `clé=valeur` (`clé@<n>=valeur` : seulement pour le n-ième lancement, à partir
-/// de 0). Le comportement d'un `create` vient de l'option `create`, ou du chemin du service `/m-<mode>/...`.
+/// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
+/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
+/// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os
 import queue
@@ -133,11 +133,11 @@ canal = grpc.insecure_channel(
         ("grpc.max_receive_message_length", 64 << 20),
     ],
 )
-stub = pbg.ServeurStub(canal)
+stub = pbg.ServerStub(canal)
 
 
 def ctx(tx=0, tp=""):
-    return pb.Contexte(vm=VM, transaction=tx, traceparent=tp)
+    return pb.Context(vm=VM, transaction=tx, traceparent=tp)
 
 
 def appeler(nom, demande, delai=60):
@@ -145,17 +145,17 @@ def appeler(nom, demande, delai=60):
         r = getattr(stub, nom)(demande, metadata=META, timeout=delai)
     except grpc.RpcError as e:
         return None, "grpc:" + e.code().name
-    if "erreur" in r.DESCRIPTOR.fields_by_name:
-        return r, str(r.erreur.code)
+    if "error" in r.DESCRIPTOR.fields_by_name:
+        return r, str(r.error.code)
     return r, "0"
 
 
 _rep, _code = appeler(
-    "Bonjour",
+    "Hello",
     pb.BonjourDemande(
         version_protocole=int(opt("version", "1")),
         vm=VM,
-        paquets=[p for p in opt("paquets").split(",") if p],
+        packages=[p for p in opt("paquets").split(",") if p],
     ),
     delai=30,
 )
@@ -164,12 +164,12 @@ if _rep is None:
     dormir_toujours()
 noter(
     "bonjour", _code, _rep.delai_nouvelle_session_ms, _rep.delai_requete_ms, _rep.delai_arret_ms,
-    _rep.rappels_simultanes_max, _rep.modele_rappel_demande, _rep.modele_rappel_effectif,
-    _rep.taille_max_ligne_journal, _rep.delai_ouverture_flux_ms, _rep.periode_surveillance_parent_ms,
-    _rep.version_ncs_emulee,
+    _rep.max_simultaneous_callbacks, _rep.modele_rappel_demande, _rep.modele_rappel_effectif,
+    _rep.max_log_line_size, _rep.delai_ouverture_flux_ms, _rep.periode_surveillance_parent_ms,
+    _rep.emulated_ncs_version,
 )
-for _c in _rep.composants:
-    noter("composant", _c.paquet, _c.composant, _c.classe, _c.phase_demarrage)
+for _c in _rep.components:
+    noter("composant", _c.package, _c.component, _c.class_name, _c.startup_phase)
 if _code != "0":
     dormir_toujours()
 if opt("apres_bonjour") == "crash":
@@ -179,33 +179,33 @@ if opt("apres_bonjour") == "crash":
 for _spec in [s for s in opt("points", "pt-%s:paquet.Service:0:0" % VM).split(";") if s]:
     _point, _classe, _pre, _post = _spec.split(":")
     _r, _c = appeler(
-        "EnregistrerPoint",
+        "RecordPoint",
         pb.EnregistrerPointDemande(
-            contexte=ctx(), point=_point, classe=_classe,
+            context=ctx(), point=_point, class_name=_classe,
             pre_modification=(_pre == "1"), post_modification=(_post == "1"),
         ),
     )
     noter("point", _point, _c)
 
-_STATUTS = {"ok": pb.STATUT_COMPOSANT_DEMARRE, "echec": pb.STATUT_COMPOSANT_EN_ECHEC}
+_STATUTS = {"ok": pb.COMPONENT_STATUS_STARTS, "echec": pb.COMPONENT_STATUS_IN_FAILURE}
 for _spec in [s for s in opt("composants").split(";") if s]:
     _paquet, _composant, _classe, _statut = _spec.split(":")
     _d = pb.EtatComposantDemande(
-        contexte=ctx(), paquet=_paquet, composant=_composant, classe=_classe, statut=_STATUTS[_statut]
+        context=ctx(), package=_paquet, component=_composant, class_name=_classe, status=_STATUTS[_statut]
     )
     if _statut == "echec":
-        _d.derniere_erreur.CopyFrom(pb.ErreurPont(
-            code=pb.CODE_ERREUR_EXCEPTION, classe="RuntimeError", message="setup a echoue",
+        _d.last_error.CopyFrom(pb.ErreurPont(
+            code=pb.CODE_ERREUR_EXCEPTION, class_name="RuntimeError", message="setup a echoue",
             trace='Traceback (most recent call last):\n  File "main.py", line 2, in setup\nRuntimeError: setup a echoue',
         ))
-    _r, _c = appeler("EtatComposant", _d)
+    _r, _c = appeler("ComponentState", _d)
     noter("etat_composant", _composant, _c)
 
 if opt("session") == "1":
     _t0 = time.time()
     _r, _c = appeler(
-        "OuvrirSession",
-        pb.OuvrirSessionDemande(contexte=ctx(), utilisateur="admin", nom_contexte="system", groupes=["admin"]),
+        "OpenSession",
+        pb.OuvrirSessionDemande(context=ctx(), user="admin", nom_contexte="system", groups=["admin"]),
     )
     noter("session", _c, _r.session if _r is not None else 0, int((time.time() - _t0) * 1000))
 
@@ -217,7 +217,7 @@ VERROU_VOL = threading.Lock()
 
 
 def _requetes():
-    yield pb.MessageVm(ouverture=pb.OuvertureFlux(vm=VM)).SerializeToString()
+    yield pb.MessageVm(opening=pb.OuvertureFlux(vm=VM)).SerializeToString()
     while True:
         m = ENVOI.get()
         if m is FIN:
@@ -226,81 +226,81 @@ def _requetes():
 
 
 def repondre_ok(idd, props):
-    ENVOI.put(pb.MessageVm(reponse=pb.ReponseRappel(
+    ENVOI.put(pb.MessageVm(response=pb.ReponseRappel(
         id_demande=idd,
-        succes=pb.SuccesRappel(proprietes=[pb.Propriete(nom=n, valeur=v) for n, v in props]),
+        success=pb.SuccesRappel(properties=[pb.Propriete(name=n, value=v) for n, v in props]),
     )).SerializeToString())
 
 
 def repondre_erreur(idd, classe, message, trace):
-    ENVOI.put(pb.MessageVm(reponse=pb.ReponseRappel(
+    ENVOI.put(pb.MessageVm(response=pb.ReponseRappel(
         id_demande=idd,
-        erreur=pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION, classe=classe, message=message, trace=trace),
+        error=pb.ErreurPont(code=pb.CODE_ERREUR_EXCEPTION, class_name=classe, message=message, trace=trace),
     )).SerializeToString())
 
 
 def appels(idd, d, tx, tp):
-    r, c = appeler("OuvrirSession", pb.OuvrirSessionDemande(contexte=ctx(0, tp), utilisateur="admin", nom_contexte="system"))
+    r, c = appeler("OpenSession", pb.OuvrirSessionDemande(context=ctx(0, tp), user="admin", nom_contexte="system"))
     session = r.session if r is not None else 0
     noter("session", c, session)
     r, c = appeler(
-        "OuvrirTransaction",
-        pb.OuvrirTransactionDemande(contexte=ctx(tx, tp), session=session, rattachee_a=tx, mode=pb.MODE_ECRITURE),
+        "OpenTransaction",
+        pb.OuvrirTransactionDemande(context=ctx(tx, tp), session=session, rattachee_a=tx, mode=pb.MODE_ECRITURE),
     )
     t = r.transaction if (r is not None and r.transaction != 0) else tx
     noter("attache", c, t)
-    r, c = appeler("Lire", pb.LireDemande(contexte=ctx(t, tp), chemin="/ex:l"))
-    noter("lire", c, r.present if r is not None else "", r.valeur if r is not None else "")
-    _r, c = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(t, tp), chemin="/ex:w", valeur="9"))
+    r, c = appeler("Read", pb.LireDemande(context=ctx(t, tp), path="/ex:l"))
+    noter("lire", c, r.present if r is not None else "", r.value if r is not None else "")
+    _r, c = appeler("Write", pb.EcrireDemande(context=ctx(t, tp), path="/ex:w", value="9"))
     noter("ecrire", c)
-    r, c = appeler("Existe", pb.ExisteDemande(contexte=ctx(t, tp), chemin="/ex:e"))
-    noter("existe", c, r.existe if r is not None else "")
-    r, c = appeler("ListerCles", pb.ListerClesDemande(contexte=ctx(t, tp), chemin="/ex:liste", taille_lot=10))
-    noter("cles", c, r.suite if r is not None else "", *(["|".join(k.valeurs) for k in r.cles] if r is not None else []))
-    r, c = appeler("Schema", pb.SchemaDemande(contexte=ctx(t, tp), chemin="/ex:liste"))
-    noter("schema", c, r.noeud.nom if r is not None else "", r.noeud.genre if r is not None else "",
-          *(list(r.noeud.cles) if r is not None else []))
+    r, c = appeler("Exists", pb.ExisteDemande(context=ctx(t, tp), path="/ex:e"))
+    noter("existe", c, r.exists if r is not None else "")
+    r, c = appeler("ListKeys", pb.ListerClesDemande(context=ctx(t, tp), path="/ex:liste", batch_size=10))
+    noter("cles", c, r.sequence if r is not None else "", *(["|".join(k.values) for k in r.keys] if r is not None else []))
+    r, c = appeler("Schema", pb.SchemaDemande(context=ctx(t, tp), path="/ex:liste"))
+    noter("schema", c, r.node.name if r is not None else "", r.node.kind if r is not None else "",
+          *(list(r.node.keys) if r is not None else []))
     _r, c = appeler(
-        "AppliquerTemplate",
-        pb.AppliquerTemplateDemande(contexte=ctx(t, tp), nom="tpl-1", variables=[pb.Propriete(nom="V", valeur="'x'")], drapeaux=3),
+        "ApplyTemplate",
+        pb.AppliquerTemplateDemande(context=ctx(t, tp), name="tpl-1", variables=[pb.Propriete(name="V", value="'x'")], flags=3),
     )
     noter("template", c)
     _r, c = appeler(
-        "Journal",
-        pb.JournalDemande(contexte=ctx(t, tp), niveau=pb.NIVEAU_INFO, composant="paquet-appels", message="journal-pendant-create"),
+        "Log",
+        pb.JournalDemande(context=ctx(t, tp), level=pb.LEVEL_INFO, component="paquet-appels", message="journal-pendant-create"),
     )
     noter("journal", c)
-    _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx + 7777, tp), chemin="/ex:interdit"))
+    _r, c = appeler("Read", pb.LireDemande(context=ctx(tx + 7777, tp), path="/ex:interdit"))
     noter("tx_faux", c)
-    _r, c = appeler("FermerTransaction", pb.FermerTransactionDemande(contexte=ctx(t, tp)))
+    _r, c = appeler("CloseTransaction", pb.FermerTransactionDemande(context=ctx(t, tp)))
     noter("fermer_tx", c)
     repondre_ok(idd, [("fini", "oui")])
     time.sleep(0.5)
-    _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx, tp), chemin="/ex:apres"))
+    _r, c = appeler("Read", pb.LireDemande(context=ctx(tx, tp), path="/ex:apres"))
     noter("tx_finie", c)
 
 
 def traiter(msg):
     idd = msg.id_demande
-    if msg.WhichOneof("corps") != "create":
+    if msg.WhichOneof("body") != "create":
         repondre_ok(idd, [])
         return
     d = msg.create
-    tx = d.contexte.transaction
-    tp = d.contexte.traceparent
+    tx = d.context.transaction
+    tp = d.context.traceparent
     champs = []
-    for p in d.proprietes:
-        champs += [p.nom, p.valeur]
-    noter("create", idd, d.point, d.chemin_service, tx, tp, d.delai_ms, *champs)
+    for p in d.properties:
+        champs += [p.name, p.value]
+    noter("create", idd, d.point, d.service_path, tx, tp, d.timeout_ms, *champs)
     mode = opt("create", "ok")
-    if d.chemin_service.startswith("/m-"):
-        mode = d.chemin_service[3:].split("/")[0]
-    entree = [(p.nom, p.valeur) for p in d.proprietes]
+    if d.service_path.startswith("/m-"):
+        mode = d.service_path[3:].split("/")[0]
+    entree = [(p.name, p.value) for p in d.properties]
     if mode == "ok":
-        repondre_ok(idd, entree + [("vm", VM), ("chemin", d.chemin_service)])
+        repondre_ok(idd, entree + [("vm", VM), ("chemin", d.service_path)])
     elif mode == "ecritures":
-        _r, c1 = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/ex:a{1}/b", valeur="un"))
-        _r, c2 = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/ex:a{1}/c", valeur="deux"))
+        _r, c1 = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/ex:a{1}/b", value="un"))
+        _r, c2 = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/ex:a{1}/c", value="deux"))
         noter("ecritures", c1, c2)
         repondre_ok(idd, [("cle-1", "valeur 1"), ("cle-2", "\u00e9=2"), ("vide", "")])
     elif mode == "appels":
@@ -310,10 +310,10 @@ def traiter(msg):
             EN_VOL[0] += 1
             noter("en_vol", EN_VOL[0])
         time.sleep(0.15)
-        _r, c = appeler("Ecrire", pb.EcrireDemande(contexte=ctx(tx, tp), chemin="/r", valeur=d.chemin_service))
+        _r, c = appeler("Write", pb.EcrireDemande(context=ctx(tx, tp), path="/r", value=d.service_path))
         with VERROU_VOL:
             EN_VOL[0] -= 1
-        repondre_ok(idd, entree + [("chemin", d.chemin_service), ("ecrire", c)])
+        repondre_ok(idd, entree + [("chemin", d.service_path), ("ecrire", c)])
     elif mode == "exception":
         repondre_erreur(
             idd, "ValueError\x1b[0m", "valeur refusee \x1b[31m\x00\r\n" + "m" * 3000,
@@ -332,7 +332,7 @@ def traiter(msg):
         time.sleep(25)
         repondre_ok(idd, entree)
     elif mode == "lire_lent":
-        _r, c = appeler("Lire", pb.LireDemande(contexte=ctx(tx, tp), chemin="/ex:lent"))
+        _r, c = appeler("Read", pb.LireDemande(context=ctx(tx, tp), path="/ex:lent"))
         noter("lire_lent", c)
         time.sleep(60)
     elif mode == "memoire":
@@ -370,7 +370,7 @@ def traiter(msg):
 
 
 def traiter_arret(msg):
-    noter("arret", msg.id_demande, msg.arret.delai_ms)
+    noter("arret", msg.id_demande, msg.stop.timeout_ms)
     if opt("arret") == "ignorer":
         return
 
@@ -387,9 +387,9 @@ def sortie_journal():
     print("JETON-AFFICHE=" + JETON, flush=True)
     sys.stderr.write("STDERR-LONGUE-" + "x" * 5000 + "\n")
     sys.stderr.flush()
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_AVERTISSEMENT, composant="paquet-journal", message="JOURNAL-RPC-MARQUE"))
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_INFO, composant="paquet-journal", message="JOURNAL-LONG-" + "y" * 5000))
-    appeler("Journal", pb.JournalDemande(contexte=ctx(), niveau=pb.NIVEAU_INFO, composant="paquet-journal", message="CTL-\x1b[31m\x00\r-MARQUE"))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_WARNING, component="paquet-journal", message="JOURNAL-RPC-MARQUE"))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_INFO, component="paquet-journal", message="JOURNAL-LONG-" + "y" * 5000))
+    appeler("Log", pb.JournalDemande(context=ctx(), level=pb.LEVEL_INFO, component="paquet-journal", message="CTL-\x1b[31m\x00\r-MARQUE"))
     time.sleep(1.5)
     sys.stdout.write("".join("RAFALE-%d\n" % i for i in range(2000)))
     sys.stdout.flush()
@@ -423,7 +423,7 @@ def sortie_inonder():
 
 
 _flux = canal.stream_stream(
-    "/nos.pont.v1.Serveur/Rappels",
+    "/nos.pont.v1.Server/Callbacks",
     request_serializer=lambda b: b,
     response_deserializer=pb.MessageServeur.FromString,
 )
@@ -435,7 +435,7 @@ elif opt("sortie") == "inonder":
     threading.Thread(target=sortie_inonder, daemon=True).start()
 try:
     for _msg in APPEL:
-        if _msg.WhichOneof("corps") == "arret":
+        if _msg.WhichOneof("body") == "stop":
             traiter_arret(_msg)
         else:
             threading.Thread(target=traiter, args=(_msg,), daemon=True).start()
@@ -447,15 +447,15 @@ if RESTER[0]:
 os._exit(0)
 "##;
 
-// ================================================================== environnement Python
+// ================================================================== Python environment
 
-/// Le Python des tests : programme absolu et dossiers à mettre dans `chemins_python_pont`.
+/// The test Python: absolute program and folders to put in `python_bridge_paths`.
 struct EnvPython {
-    programme: String,
-    chemins: Vec<PathBuf>,
+    program: String,
+    paths: Vec<PathBuf>,
 }
 
-/// Trouve `python3` avec `grpcio` et `protobuf` ; échoue avec un message explicite sinon (jamais d'`ignore`).
+/// Finds `python3` with `grpcio` and `protobuf`; fails with an explicit message otherwise (never `ignore`).
 fn env_python() -> &'static EnvPython {
     static E: OnceLock<EnvPython> = OnceLock::new();
     E.get_or_init(|| {
@@ -464,35 +464,35 @@ fn env_python() -> &'static EnvPython {
                     print(os.path.dirname(os.path.dirname(os.path.abspath(grpc.__file__))))\n\
                     print(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(google.protobuf.__file__)))))\n\
                     print(site.getusersitepackages())\n";
-        let sortie = std::process::Command::new("python3")
+        let output = std::process::Command::new("python3")
             .args(["-c", code])
             .output()
             .unwrap_or_else(|e| {
                 panic!("python3 est requis par les tests du pont (environnement de test documenté) : {e}")
             });
         assert!(
-            sortie.status.success(),
+            output.status.success(),
             "python3 doit pouvoir importer grpcio et protobuf (action humaine : pip install --user grpcio protobuf) : {}",
-            String::from_utf8_lossy(&sortie.stderr)
+            String::from_utf8_lossy(&output.stderr)
         );
-        let texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
-        let lignes: Vec<&str> = texte.lines().map(str::trim).collect();
-        assert!(lignes.len() >= 4, "sortie inattendue de python3 : {texte}");
-        let mut chemins = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("python")];
-        for l in &lignes[1..] {
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        assert!(lines.len() >= 4, "sortie inattendue de python3 : {text}");
+        let mut paths = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("python")];
+        for l in &lines[1..] {
             let p = PathBuf::from(l);
-            if p.is_absolute() && p.is_dir() && !l.contains(':') && !chemins.contains(&p) {
-                chemins.push(p);
+            if p.is_absolute() && p.is_dir() && !l.contains(':') && !paths.contains(&p) {
+                paths.push(p);
             }
         }
         EnvPython {
-            programme: lignes[0].to_owned(),
-            chemins,
+            program: lines[0].to_owned(),
+            paths,
         }
     })
 }
 
-// ================================================================== capture du journal du serveur
+// ================================================================== server log capture
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -500,9 +500,9 @@ struct Capture(Arc<Mutex<Vec<u8>>>);
 const CAPTURE_MAX: usize = 64 << 20;
 
 impl Write for Capture {
-    fn write(&mut self, tampon: &[u8]) -> std::io::Result<usize> {
-        let texte = String::from_utf8_lossy(tampon);
-        let bruit = [
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(buffer);
+        let noise = [
             " h2::",
             " hyper",
             " tonic::",
@@ -511,14 +511,14 @@ impl Write for Capture {
             " tokio_util",
         ]
         .iter()
-        .any(|b| texte.contains(b));
-        if !bruit
+        .any(|b| text.contains(b));
+        if !noise
             && let Ok(mut v) = self.0.lock()
-            && v.len() + tampon.len() <= CAPTURE_MAX
+            && v.len() + buffer.len() <= CAPTURE_MAX
         {
-            v.extend_from_slice(tampon);
+            v.extend_from_slice(buffer);
         }
-        Ok(tampon.len())
+        Ok(buffer.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -534,160 +534,159 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 
-/// Abonné global (une fois par processus) : le pont journalise depuis ses propres tâches.
+/// Global subscriber (once per process): the bridge logs from its own tasks.
 fn capture() -> &'static Capture {
     static C: OnceLock<Capture> = OnceLock::new();
     C.get_or_init(|| {
         let c = Capture::default();
-        let abonne = tracing_subscriber::fmt()
+        let subscriber = tracing_subscriber::fmt()
             .with_writer(c.clone())
             .with_max_level(tracing::Level::DEBUG)
             .with_ansi(false)
             .finish();
-        let _ = tracing::subscriber::set_global_default(abonne);
+        let _ = tracing::subscriber::set_global_default(subscriber);
         c
     })
 }
 
-fn journal() -> String {
-    let octets = capture().0.lock().map(|t| t.clone()).unwrap_or_default();
-    String::from_utf8_lossy(&octets).into_owned()
+fn log() -> String {
+    let bytes = capture().0.lock().map(|t| t.clone()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ================================================================== dossier temporaire et banc
+// ================================================================== temporary folder and testbed
 
-struct Dossier(PathBuf);
+struct Folder(PathBuf);
 
-impl Dossier {
-    fn nouveau(etiquette: &str) -> Dossier {
+impl Folder {
+    fn new(label: &str) -> Folder {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("nos612-{}-{n}-{etiquette}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("nos612-{}-{n}-{label}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p)
             .unwrap_or_else(|e| panic!("dossier temporaire {} : {e}", p.display()));
-        Dossier(p)
+        Folder(p)
     }
 }
 
-impl Drop for Dossier {
+impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::set_permissions(self.0.join("etat"), fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-struct Banc {
-    dossier: Dossier,
+struct Bench {
+    folder: Folder,
     script: PathBuf,
 }
 
-impl Banc {
-    fn nouveau(etiquette: &str) -> Banc {
+impl Bench {
+    fn new(label: &str) -> Bench {
         let _ = env_python();
         let _ = capture();
-        let dossier = Dossier::nouveau(etiquette);
-        let script = dossier.0.join("vm_test.py");
+        let folder = Folder::new(label);
+        let script = folder.0.join("vm_test.py");
         fs::write(&script, SCRIPT_VM).unwrap_or_else(|e| panic!("écriture du script : {e}"));
-        fs::create_dir_all(dossier.0.join("etat"))
+        fs::create_dir_all(folder.0.join("etat"))
             .unwrap_or_else(|e| panic!("dossier d'état : {e}"));
-        Banc { dossier, script }
+        Bench { folder, script }
     }
 
-    fn racine(&self) -> &Path {
-        &self.dossier.0
+    fn root(&self) -> &Path {
+        &self.folder.0
     }
 
-    /// Réglages courts pour les tests (jamais les défauts).
-    fn config(&self) -> ConfigPont {
+    /// Short settings for the tests (never the defaults).
+    fn config(&self) -> ConfigBridge {
         let py = env_python();
-        ConfigPont {
-            repertoire_etat: self.racine().join("etat"),
-            programme_python: py.programme.clone(),
-            version_ncs_emulee: "6.1.21".to_owned(),
-            delai_connexion: Duration::from_secs(10),
-            delai_nouvelle_session: Duration::from_secs(10),
-            delai_requete: Duration::from_secs(20),
-            delai_action: Duration::from_secs(20),
-            delai_arret: Duration::from_secs(1),
-            delai_ouverture_flux: Duration::from_secs(15),
-            periode_surveillance_parent: Duration::from_secs(1),
-            attente_relance_initiale: Duration::from_millis(50),
-            attente_relance_max: Duration::from_millis(400),
-            echecs_avant_en_echec: 5,
-            memoire_max_mio: None,
-            chemins_python_pont: py.chemins.clone(),
-            rappels_simultanes_max: 8,
-            taille_max_message: 4 << 20,
-            taille_max_ligne_journal: 1024,
-            debit_journal_max: 200,
+        ConfigBridge {
+            state_directory: self.root().join("etat"),
+            program_python: py.program.clone(),
+            emulated_ncs_version: "6.1.21".to_owned(),
+            connection_timeout: Duration::from_secs(10),
+            new_session_timeout: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(20),
+            action_timeout: Duration::from_secs(20),
+            stop_timeout: Duration::from_secs(1),
+            flow_open_timeout: Duration::from_secs(15),
+            period_monitoring_parent: Duration::from_secs(1),
+            waiting_relaunch_initial: Duration::from_millis(50),
+            waiting_relaunch_max: Duration::from_millis(400),
+            failures_before_failed: 5,
+            max_memory_mib: None,
+            python_bridge_paths: py.paths.clone(),
+            max_simultaneous_callbacks: 8,
+            max_message_size: 4 << 20,
+            max_log_line_size: 1024,
+            max_log_throughput: 200,
         }
     }
 
-    fn fichier_notes(&self, vm: &str) -> PathBuf {
-        self.racine().join(format!("notes-{vm}.txt"))
+    fn notes_file(&self, vm: &str) -> PathBuf {
+        self.root().join(format!("notes-{vm}.txt"))
     }
 
-    /// Une VM de test : paquet `paquet-<vm>`, point `pt-<vm>` (sauf option `points`).
+    /// A test VM: package `package-<vm>`, point `point-<vm>` (unless option `points`).
     fn definition(&self, vm: &str, options: &[&str]) -> DefinitionVm {
-        self.definition_paquets(vm, &[&format!("paquet-{vm}")], options)
+        self.definition_packages(vm, &[&format!("paquet-{vm}")], options)
     }
 
-    fn definition_paquets(&self, vm: &str, paquets: &[&str], options: &[&str]) -> DefinitionVm {
+    fn definition_packages(&self, vm: &str, packages: &[&str], options: &[&str]) -> DefinitionVm {
         let py = env_python();
-        let mut commande = vec![
-            py.programme.clone(),
+        let mut command = vec![
+            py.program.clone(),
             "-B".to_owned(),
             self.script.display().to_string(),
-            self.fichier_notes(vm).display().to_string(),
-            format!("paquets={}", paquets.join(",")),
+            self.notes_file(vm).display().to_string(),
+            format!("paquets={}", packages.join(",")),
         ];
-        commande.extend(options.iter().map(|o| (*o).to_owned()));
+        command.extend(options.iter().map(|o| (*o).to_owned()));
         DefinitionVm {
-            nom: vm.to_owned(),
-            paquets: paquets.iter().map(|p| (*p).to_owned()).collect(),
+            name: vm.to_owned(),
+            packages: packages.iter().map(|p| (*p).to_owned()).collect(),
             python_path: Vec::new(),
-            modele_rappel: ModeleRappel::Threading,
-            composants: Vec::new(),
-            commande: Some(commande),
+            callback_model: CallbackModel::Threading,
+            components: Vec::new(),
+            command: Some(command),
         }
     }
 
     fn notes(&self, vm: &str) -> Vec<Vec<String>> {
-        let texte = fs::read_to_string(self.fichier_notes(vm)).unwrap_or_default();
-        texte
-            .lines()
-            .map(|l| l.split('\t').map(deseschapper).collect())
+        let text = fs::read_to_string(self.notes_file(vm)).unwrap_or_default();
+        text.lines()
+            .map(|l| l.split('\t').map(unescape).collect())
             .collect()
     }
 
-    /// Les champs (après la clé) de chaque note `cle` de la VM, dans l'ordre.
-    fn notes_de(&self, vm: &str, cle: &str) -> Vec<Vec<String>> {
+    /// The fields (after the key) of each `key` note of the VM, in order.
+    fn notes_of(&self, vm: &str, key: &str) -> Vec<Vec<String>> {
         self.notes(vm)
             .into_iter()
-            .filter(|n| n.first().map(String::as_str) == Some(cle))
+            .filter(|n| n.first().map(String::as_str) == Some(key))
             .map(|n| n[1..].to_vec())
             .collect()
     }
 
     fn pids(&self, vm: &str) -> Vec<u32> {
-        self.notes_de(vm, "pid")
+        self.notes_of(vm, "pid")
             .iter()
             .filter_map(|n| n.first().and_then(|p| p.parse().ok()))
             .collect()
     }
 
-    /// Attend au moins `n` notes `cle` (30 s au plus).
-    async fn attendre_notes(&self, vm: &str, cle: &str, n: usize) -> Vec<Vec<String>> {
-        let debut = Instant::now();
+    /// Waits for at least `n` `key` notes (30 s at most).
+    async fn wait_notes(&self, vm: &str, key: &str, n: usize) -> Vec<Vec<String>> {
+        let start = Instant::now();
         loop {
-            let v = self.notes_de(vm, cle);
+            let v = self.notes_of(vm, key);
             if v.len() >= n {
                 return v;
             }
             assert!(
-                debut.elapsed() < Duration::from_secs(30),
-                "la VM {vm} n'a pas écrit {n} note(s) « {cle} » en 30 s ; notes : {:?}",
+                start.elapsed() < Duration::from_secs(30),
+                "la VM {vm} n'a pas écrit {n} note(s) « {key} » en 30 s ; notes : {:?}",
                 self.notes(vm)
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -695,7 +694,7 @@ impl Banc {
     }
 }
 
-fn deseschapper(s: &str) -> String {
+fn unescape(s: &str) -> String {
     let mut r = String::new();
     let mut it = s.chars();
     while let Some(c) = it.next() {
@@ -714,30 +713,30 @@ fn deseschapper(s: &str) -> String {
     r
 }
 
-// ================================================================== espion de la transaction
+// ================================================================== transaction spy
 
-/// Transaction du service vue par le pont : enregistre chaque appel relayé.
+/// Service transaction as seen by the bridge: records each relayed call.
 #[derive(Default)]
-struct Espion {
-    appels: Mutex<Vec<String>>,
-    ecritures: Mutex<Vec<(String, String)>>,
-    templates: Mutex<Vec<ParametresTemplate>>,
-    lenteur_lire: Option<Duration>,
-    lire_abandonne: Mutex<Option<Instant>>,
+struct Spy {
+    calls: Mutex<Vec<String>>,
+    writes: Mutex<Vec<(String, String)>>,
+    templates: Mutex<Vec<TemplateParameters>>,
+    slowness_read: Option<Duration>,
+    read_abandoned: Mutex<Option<Instant>>,
 }
 
-impl Espion {
-    fn noter(&self, appel: String) {
-        if let Ok(mut a) = self.appels.lock() {
-            a.push(appel);
+impl Spy {
+    fn note(&self, call: String) {
+        if let Ok(mut a) = self.calls.lock() {
+            a.push(call);
         }
     }
 }
 
-/// Note l'instant où le `lire` lent est abandonné (futur détruit).
-struct Garde<'a>(&'a Mutex<Option<Instant>>);
+/// Notes the moment the slow `read` is abandoned (future dropped).
+struct Guard<'a>(&'a Mutex<Option<Instant>>);
 
-impl Drop for Garde<'_> {
+impl Drop for Guard<'_> {
     fn drop(&mut self) {
         if let Ok(mut g) = self.0.lock() {
             *g = Some(Instant::now());
@@ -745,187 +744,187 @@ impl Drop for Garde<'_> {
     }
 }
 
-impl AccesTransactionService for Espion {
-    fn lire<'a>(
+impl ServiceTransactionAccess for Spy {
+    fn read<'a>(
         &'a self,
-        chemin: &'a str,
-    ) -> FuturRappel<'a, Result<Option<String>, ErreurService>> {
+        path: &'a str,
+    ) -> FutureCallback<'a, Result<Option<String>, ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("lire {chemin}"));
-            if let Some(d) = self.lenteur_lire {
-                let _garde = Garde(&self.lire_abandonne);
+            self.note(format!("lire {path}"));
+            if let Some(d) = self.slowness_read {
+                let _guard = Guard(&self.read_abandoned);
                 tokio::time::sleep(d).await;
             }
             Ok(Some("v-lu".to_owned()))
         })
     }
 
-    fn ecrire<'a>(
+    fn write<'a>(
         &'a self,
-        chemin: &'a str,
-        valeur: &'a str,
-    ) -> FuturRappel<'a, Result<(), ErreurService>> {
+        path: &'a str,
+        value: &'a str,
+    ) -> FutureCallback<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("ecrire {chemin}={valeur}"));
-            if let Ok(mut e) = self.ecritures.lock() {
-                e.push((chemin.to_owned(), valeur.to_owned()));
+            self.note(format!("ecrire {path}={value}"));
+            if let Ok(mut e) = self.writes.lock() {
+                e.push((path.to_owned(), value.to_owned()));
             }
             Ok(())
         })
     }
 
-    fn creer<'a>(&'a self, chemin: &'a str) -> FuturRappel<'a, Result<(), ErreurService>> {
+    fn create<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("creer {chemin}"));
+            self.note(format!("creer {path}"));
             Ok(())
         })
     }
 
-    fn supprimer<'a>(&'a self, chemin: &'a str) -> FuturRappel<'a, Result<(), ErreurService>> {
+    fn delete<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("supprimer {chemin}"));
+            self.note(format!("delete {path}"));
             Ok(())
         })
     }
 
-    fn existe<'a>(&'a self, chemin: &'a str) -> FuturRappel<'a, Result<bool, ErreurService>> {
+    fn exists<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("existe {chemin}"));
+            self.note(format!("existe {path}"));
             Ok(true)
         })
     }
 
-    fn lister_cles<'a>(
+    fn list_keys<'a>(
         &'a self,
-        chemin: &'a str,
-        _depuis: Option<&'a [String]>,
-        _taille_lot: u32,
-    ) -> FuturRappel<'a, Result<LotCles, ErreurService>> {
+        path: &'a str,
+        _since: Option<&'a [String]>,
+        _batch_size: u32,
+    ) -> FutureCallback<'a, Result<KeyBatch, ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("lister {chemin}"));
-            Ok(LotCles {
-                cles: vec![vec!["a".to_owned()], vec!["b".to_owned()]],
-                reprise: None,
+            self.note(format!("lister {path}"));
+            Ok(KeyBatch {
+                keys: vec![vec!["a".to_owned()], vec!["b".to_owned()]],
+                resumption: None,
             })
         })
     }
 
     fn schema<'a>(
         &'a self,
-        chemin: &'a str,
-    ) -> FuturRappel<'a, Result<DescriptionNoeud, ErreurService>> {
+        path: &'a str,
+    ) -> FutureCallback<'a, Result<NodeDescription, ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("schema {chemin}"));
-            Ok(DescriptionNoeud {
-                nom: "liste".to_owned(),
-                espace_de_noms: "urn:exemple".to_owned(),
-                genre: GenreNoeud::Liste,
+            self.note(format!("schema {path}"));
+            Ok(NodeDescription {
+                name: "liste".to_owned(),
+                namespace: "urn:exemple".to_owned(),
+                kind: NodeKind::List,
                 type_yang: None,
-                cles: vec!["nom".to_owned()],
-                enfants: vec!["nom".to_owned(), "valeur".to_owned()],
+                keys: vec!["nom".to_owned()],
+                children: vec!["nom".to_owned(), "valeur".to_owned()],
                 presence: false,
                 config: true,
             })
         })
     }
 
-    fn appliquer_template<'a>(
+    fn apply_template<'a>(
         &'a self,
-        parametres: &'a ParametresTemplate,
-    ) -> FuturRappel<'a, Result<(), ErreurService>> {
+        parameters: &'a TemplateParameters,
+    ) -> FutureCallback<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            self.noter(format!("template {}", parametres.nom));
+            self.note(format!("template {}", parameters.name));
             if let Ok(mut t) = self.templates.lock() {
-                t.push(parametres.clone());
+                t.push(parameters.clone());
             }
             Ok(())
         })
     }
 
-    fn valider<'a>(&'a self) -> FuturRappel<'a, Result<Vec<String>, ErreurService>> {
+    fn validate<'a>(&'a self) -> FutureCallback<'a, Result<Vec<String>, ServiceError>> {
         Box::pin(async move {
-            self.noter("valider".to_owned());
+            self.note("valider".to_owned());
             Ok(Vec::new())
         })
     }
 }
 
-// ================================================================== outils
+// ================================================================== helpers
 
-const LIMITE: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(30);
 
-fn contexte(point: &str, chemin: &str, props: Proprietes, acces: Arc<Espion>) -> ContexteRappel {
-    ContexteRappel {
+fn context(point: &str, path: &str, props: Properties, access: Arc<Spy>) -> CallbackContext {
+    CallbackContext {
         point: point.to_owned(),
-        chemin_service: chemin.to_owned(),
-        proprietes: props,
-        acces,
+        service_path: path.to_owned(),
+        properties: props,
+        access,
         traceparent: None,
-        delai: None,
+        timeout: None,
     }
 }
 
-async fn demarrer(config: ConfigPont) -> PontPython {
-    match tokio::time::timeout(LIMITE, PontPython::demarrer(config)).await {
+async fn start(config: ConfigBridge) -> PythonBridge {
+    match tokio::time::timeout(LIMIT, PythonBridge::start(config)).await {
         Ok(Ok(p)) => p,
-        Ok(Err(e)) => panic!("demarrer a échoué : {e:?}"),
-        Err(_) => panic!("demarrer bloqué plus de 30 s"),
+        Ok(Err(e)) => panic!("start a échoué : {e:?}"),
+        Err(_) => panic!("start bloqué plus de 30 s"),
     }
 }
 
-async fn lancer(pont: &PontPython, definition: DefinitionVm) -> IdVm {
-    let nom = definition.nom.clone();
-    match tokio::time::timeout(LIMITE, pont.lancer_vm(definition)).await {
+async fn launch(bridge: &PythonBridge, definition: DefinitionVm) -> IdVm {
+    let name = definition.name.clone();
+    match tokio::time::timeout(LIMIT, bridge.launch_vm(definition)).await {
         Ok(Ok(id)) => id,
-        Ok(Err(e)) => panic!("lancer_vm({nom}) a échoué : {e:?}"),
-        Err(_) => panic!("lancer_vm({nom}) bloqué plus de 30 s"),
+        Ok(Err(e)) => panic!("launch_vm({name}) a échoué : {e:?}"),
+        Err(_) => panic!("launch_vm({name}) bloqué plus de 30 s"),
     }
 }
 
-async fn creer(
-    pont: &PontPython,
-    ctx: ContexteRappel,
-) -> Result<ResultatRappel, ErreurRappelExterne> {
-    let rappel = pont.rappel_pour(&ctx.point);
-    match tokio::time::timeout(LIMITE, rappel.creer(ctx)).await {
+async fn create(
+    bridge: &PythonBridge,
+    ctx: CallbackContext,
+) -> Result<CallbackResult, ExternalCallbackError> {
+    let callback = bridge.callback_for(&ctx.point);
+    match tokio::time::timeout(LIMIT, callback.create(ctx)).await {
         Ok(r) => r,
         Err(_) => panic!("create bloqué plus de 30 s"),
     }
 }
 
-fn etat_de(pont: &PontPython, vm: &str) -> Option<EtatVm> {
-    pont.etat_vms().into_iter().find(|e| e.id.nom() == vm)
+fn state_of(bridge: &PythonBridge, vm: &str) -> Option<VmState> {
+    bridge.vms_state().into_iter().find(|e| e.id.name() == vm)
 }
 
-/// Attend que la VM ait le statut voulu (au plus `limite`).
-async fn attendre_statut(
-    pont: &PontPython,
+/// Waits for the VM to reach the wanted status (at most `limit`).
+async fn wait_status(
+    bridge: &PythonBridge,
     vm: &str,
-    statut: StatutVm,
-    limite: Duration,
-) -> EtatVm {
-    let debut = Instant::now();
+    status: VmStatus,
+    limit: Duration,
+) -> VmState {
+    let start = Instant::now();
     loop {
-        if let Some(e) = etat_de(pont, vm)
-            && e.statut == statut
+        if let Some(e) = state_of(bridge, vm)
+            && e.status == status
         {
             return e;
         }
         assert!(
-            debut.elapsed() < limite,
-            "la VM {vm} n'est pas {statut:?} après {limite:?} : {:?}",
-            etat_de(pont, vm)
+            start.elapsed() < limit,
+            "la VM {vm} n'est pas {status:?} après {limit:?} : {:?}",
+            state_of(bridge, vm)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-async fn attendre_prete(pont: &PontPython, vm: &str) -> EtatVm {
-    attendre_statut(pont, vm, StatutVm::Prete, Duration::from_secs(20)).await
+async fn wait_ready(bridge: &PythonBridge, vm: &str) -> VmState {
+    wait_status(bridge, vm, VmStatus::Ready, Duration::from_secs(20)).await
 }
 
-/// Vrai tant que le processus existe et n'est pas un zombie.
-fn vivant(pid: u32) -> bool {
+/// True as long as the process exists and is not a zombie.
+fn alive(pid: u32) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(s) => match s.rfind(')') {
             Some(i) => !matches!(
@@ -938,24 +937,24 @@ fn vivant(pid: u32) -> bool {
     }
 }
 
-async fn attendre_morts(pids: &[u32], limite: Duration) {
-    let debut = Instant::now();
-    while pids.iter().any(|p| vivant(*p)) {
+async fn wait_dead(pids: &[u32], limit: Duration) {
+    let start = Instant::now();
+    while pids.iter().any(|p| alive(*p)) {
         assert!(
-            debut.elapsed() < limite,
-            "processus encore vivants après {limite:?} : {:?}",
-            pids.iter().filter(|p| vivant(**p)).collect::<Vec<_>>()
+            start.elapsed() < limit,
+            "processus encore vivants après {limit:?} : {:?}",
+            pids.iter().filter(|p| alive(**p)).collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-// ================================================================== outils des pannes
+// ================================================================== failure helpers
 
-/// Croissance maximale admise de la mémoire du serveur pendant une panne : 256 Mio.
-const BUDGET_MEMOIRE_KIO: u64 = 256 * 1024;
+/// Maximum allowed growth of server memory during a failure: 256 MiB.
+const MEMORY_BUDGET_KIO: u64 = 256 * 1024;
 
-/// Mémoire résidente du processus des tests (le serveur), en Kio.
+/// Resident memory of the test process (the server), in KiB.
 fn rss_kio() -> u64 {
     fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
@@ -967,57 +966,57 @@ fn rss_kio() -> u64 {
         .unwrap_or_else(|| panic!("VmRSS illisible dans /proc/self/status"))
 }
 
-fn memoire_bornee(avant: u64) {
-    let apres = rss_kio();
+fn memory_bounded(prior: u64) {
+    let after = rss_kio();
     assert!(
-        apres.saturating_sub(avant) < BUDGET_MEMOIRE_KIO,
-        "mémoire du serveur hors budget : {avant} Kio -> {apres} Kio"
+        after.saturating_sub(prior) < MEMORY_BUDGET_KIO,
+        "mémoire du serveur hors budget : {prior} Kio -> {after} Kio"
     );
 }
 
-/// Lance la VM témoin (saine) et attend qu'elle soit prête.
-async fn lancer_temoin(banc: &Banc, pont: &PontPython, vm: &str) {
-    lancer(pont, banc.definition(vm, &[])).await;
-    attendre_prete(pont, vm).await;
+/// Starts the control VM (healthy) and waits for it to be ready.
+async fn launch_probe(bench: &Bench, bridge: &PythonBridge, vm: &str) {
+    launch(bridge, bench.definition(vm, &[])).await;
+    wait_ready(bridge, vm).await;
 }
 
-/// Le serveur répond toujours : un `create` sur la VM témoin réussit.
-async fn serveur_repond(pont: &PontPython, temoin: &str) {
-    let r = creer(
-        pont,
-        contexte(
-            &format!("pt-{temoin}"),
+/// The server still responds: a `create` on the control VM succeeds.
+async fn server_responds(bridge: &PythonBridge, probe: &str) {
+    let r = create(
+        bridge,
+        context(
+            &format!("pt-{probe}"),
             "/temoin{1}",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
     match r {
-        Ok(r) => assert!(r.proprietes.contains(&("vm".to_owned(), temoin.to_owned()))),
-        Err(e) => panic!("le serveur ne répond plus (VM témoin {temoin}) : {e:?}"),
+        Ok(r) => assert!(r.properties.contains(&("vm".to_owned(), probe.to_owned()))),
+        Err(e) => panic!("le serveur ne répond plus (VM témoin {probe}) : {e:?}"),
     }
 }
 
-fn est_vm_morte(r: &Result<ResultatRappel, ErreurRappelExterne>, vm: &str) -> bool {
-    matches!(r, Err(ErreurRappelExterne::VmMorte { vm: v }) if v == vm)
+fn is_dead_vm(r: &Result<CallbackResult, ExternalCallbackError>, vm: &str) -> bool {
+    matches!(r, Err(ExternalCallbackError::VmDead { vm: v }) if v == vm)
 }
 
-/// Attend un lancement de plus que `n` puis le statut `Prete`.
-async fn attendre_relance(banc: &Banc, pont: &PontPython, vm: &str, n: usize) -> EtatVm {
-    banc.attendre_notes(vm, "pid", n + 1).await;
-    attendre_prete(pont, vm).await
+/// Waits for one more launch than `n`, then status `Ready`.
+async fn wait_relaunch(bench: &Bench, bridge: &PythonBridge, vm: &str, n: usize) -> VmState {
+    bench.wait_notes(vm, "pid", n + 1).await;
+    wait_ready(bridge, vm).await
 }
 
-fn derniere_erreur(pont: &PontPython, vm: &str) -> ErreurVm {
-    etat_de(pont, vm)
-        .and_then(|e| e.derniere_erreur)
+fn last_error(bridge: &PythonBridge, vm: &str) -> VmError {
+    state_of(bridge, vm)
+        .and_then(|e| e.last_error)
         .unwrap_or_else(|| panic!("dernière erreur attendue pour {vm}"))
 }
 
-fn sans_controle(s: &str, garder_saut: bool) -> bool {
+fn without_control(s: &str, keep_hop: bool) -> bool {
     s.chars().all(|c| {
-        (garder_saut && (c == '\n' || c == '\t'))
+        (keep_hop && (c == '\n' || c == '\t'))
             || !(c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'))
     })
 }
@@ -1026,35 +1025,38 @@ fn sans_controle(s: &str, garder_saut: bool) -> bool {
 
 // exigence: BRIEF-PROD-1, NSO-PYAPI-VM-06
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_exception_python_dans_create() {
-    let banc = Banc::nouveau("exc");
-    let pont = demarrer(banc.config()).await;
-    lancer_temoin(&banc, &pont, "exc-temoin").await;
-    lancer(&pont, banc.definition("exc", &[])).await;
-    attendre_prete(&pont, "exc").await;
-    let avant = rss_kio();
-    let r = creer(
-        &pont,
-        contexte(
+async fn failure_python_exception_in_create() {
+    let bench = Bench::new("exc");
+    let bridge = start(bench.config()).await;
+    launch_probe(&bench, &bridge, "exc-temoin").await;
+    launch(&bridge, bench.definition("exc", &[])).await;
+    wait_ready(&bridge, "exc").await;
+    let prior = rss_kio();
+    let r = create(
+        &bridge,
+        context(
             "pt-exc",
             "/m-exception/1",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
     match r {
-        Err(ErreurRappelExterne::Exception {
-            classe,
+        Err(ExternalCallbackError::Exception {
+            class_name,
             message,
             trace,
         }) => {
-            assert!(classe.starts_with("ValueError"), "classe : {classe:?}");
-            assert!(classe.len() <= 256 && sans_controle(&classe, false));
+            assert!(
+                class_name.starts_with("ValueError"),
+                "classe : {class_name:?}"
+            );
+            assert!(class_name.len() <= 256 && without_control(&class_name, false));
             assert!(message.contains("valeur refusee"), "message : {message:?}");
             assert!(message.len() <= 1024, "message borné à 1 024 octets");
             assert!(
-                sans_controle(&message, false),
+                without_control(&message, false),
                 "message assaini : {message:?}"
             );
             assert!(message.ends_with('\u{2026}'), "troncature marquée");
@@ -1063,302 +1065,289 @@ async fn panne_exception_python_dans_create() {
                 "trace : {trace:?}"
             );
             assert!(trace.len() <= 8192, "trace bornée à 8 192 octets");
-            assert!(sans_controle(&trace, true), "trace assainie");
+            assert!(without_control(&trace, true), "trace assainie");
         }
-        autre => panic!("ExceptionPython attendue : {autre:?}"),
+        other => panic!("ExceptionPython attendue : {other:?}"),
     }
-    let r = creer(
-        &pont,
-        contexte("pt-exc", "/ok{2}", Vec::new(), Arc::new(Espion::default())),
+    let r = create(
+        &bridge,
+        context("pt-exc", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "la VM sert la demande suivante : {r:?}");
     assert_eq!(
-        banc.pids("exc").len(),
+        bench.pids("exc").len(),
         1,
         "VM toujours vivante, jamais relancée"
     );
-    assert!(vivant(banc.pids("exc")[0]));
-    serveur_repond(&pont, "exc-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    assert!(alive(bench.pids("exc")[0]));
+    server_responds(&bridge, "exc-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-PROD-1, BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_sortie_brutale_exit_3() {
-    let banc = Banc::nouveau("exit");
-    let pont = demarrer(banc.config()).await;
-    lancer_temoin(&banc, &pont, "exit-temoin").await;
-    lancer(&pont, banc.definition("sortie", &[])).await;
-    attendre_prete(&pont, "sortie").await;
-    let avant = rss_kio();
-    let premier = banc.pids("sortie")[0];
-    let r = creer(
-        &pont,
-        contexte(
+async fn failure_abrupt_exit_3() {
+    let bench = Bench::new("exit");
+    let bridge = start(bench.config()).await;
+    launch_probe(&bench, &bridge, "exit-temoin").await;
+    launch(&bridge, bench.definition("sortie", &[])).await;
+    wait_ready(&bridge, "sortie").await;
+    let prior = rss_kio();
+    let first = bench.pids("sortie")[0];
+    let r = create(
+        &bridge,
+        context(
             "pt-sortie",
             "/m-exit3/1",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
-    assert!(est_vm_morte(&r, "sortie"), "VmMorte attendue : {r:?}");
-    let erreur = derniere_erreur(&pont, "sortie");
-    assert!(erreur.classe.contains("VmMorte"), "{erreur:?}");
+    assert!(is_dead_vm(&r, "sortie"), "VmMorte attendue : {r:?}");
+    let error = last_error(&bridge, "sortie");
+    assert!(error.class_name.contains("VmMorte"), "{error:?}");
     assert!(
-        erreur.message.contains("code 3"),
-        "code de sortie 3 : {erreur:?}"
+        error.message.contains("code 3"),
+        "code de sortie 3 : {error:?}"
     );
-    let etat = attendre_relance(&banc, &pont, "sortie", 1).await;
-    assert!(etat.relances >= 1);
-    assert!(!vivant(premier));
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-sortie",
-            "/ok{2}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    let state = wait_relaunch(&bench, &bridge, "sortie", 1).await;
+    assert!(state.relaunches >= 1);
+    assert!(!alive(first));
+    let r = create(
+        &bridge,
+        context("pt-sortie", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "VM relancée et servie : {r:?}");
-    assert!(pont.compteurs().relances >= 1);
-    serveur_repond(&pont, "exit-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    assert!(bridge.counters().relaunches >= 1);
+    server_responds(&bridge, "exit-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_signal_kill_et_abort() {
-    let banc = Banc::nouveau("signal");
-    let pont = demarrer(banc.config()).await;
-    lancer_temoin(&banc, &pont, "signal-temoin").await;
-    lancer(&pont, banc.definition("signaux", &[])).await;
-    attendre_prete(&pont, "signaux").await;
-    let avant = rss_kio();
+async fn failure_signal_kill_and_abort() {
+    let bench = Bench::new("signal");
+    let bridge = start(bench.config()).await;
+    launch_probe(&bench, &bridge, "signal-temoin").await;
+    launch(&bridge, bench.definition("signaux", &[])).await;
+    wait_ready(&bridge, "signaux").await;
+    let prior = rss_kio();
     for (n, (mode, signal)) in [("kill", "signal 9"), ("abort", "signal 6")]
         .iter()
         .enumerate()
     {
-        let r = creer(
-            &pont,
-            contexte(
+        let r = create(
+            &bridge,
+            context(
                 "pt-signaux",
                 &format!("/m-{mode}/{n}"),
                 Vec::new(),
-                Arc::new(Espion::default()),
+                Arc::new(Spy::default()),
             ),
         )
         .await;
         assert!(
-            est_vm_morte(&r, "signaux"),
+            is_dead_vm(&r, "signaux"),
             "{mode} : VmMorte attendue : {r:?}"
         );
-        let erreur = derniere_erreur(&pont, "signaux");
-        assert!(erreur.classe.contains("VmMorte"), "{erreur:?}");
+        let error = last_error(&bridge, "signaux");
+        assert!(error.class_name.contains("VmMorte"), "{error:?}");
         assert!(
-            erreur.message.contains(signal),
-            "{mode} : {signal} : {erreur:?}"
+            error.message.contains(signal),
+            "{mode} : {signal} : {error:?}"
         );
-        attendre_relance(&banc, &pont, "signaux", n + 1).await;
+        wait_relaunch(&bench, &bridge, "signaux", n + 1).await;
     }
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-signaux",
-            "/ok{3}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    let r = create(
+        &bridge,
+        context("pt-signaux", "/ok{3}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
-    serveur_repond(&pont, "signal-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    server_responds(&bridge, "signal-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: NSO-PYAPI-DELAI-02, BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_boucle_sans_fin_delai_de_requete() {
-    let banc = Banc::nouveau("boucle");
-    let mut config = banc.config();
-    config.delai_requete = Duration::from_secs(10);
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "boucle-temoin").await;
-    lancer(&pont, banc.definition("boucle", &[])).await;
-    attendre_prete(&pont, "boucle").await;
-    let avant = rss_kio();
-    let premier = banc.pids("boucle")[0];
-    let rappel = pont.rappel_pour("pt-boucle");
-    let mut autres = Vec::new();
+async fn failure_endless_loop_request_timeout() {
+    let bench = Bench::new("boucle");
+    let mut config = bench.config();
+    config.request_timeout = Duration::from_secs(10);
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "boucle-temoin").await;
+    launch(&bridge, bench.definition("boucle", &[])).await;
+    wait_ready(&bridge, "boucle").await;
+    let prior = rss_kio();
+    let first = bench.pids("boucle")[0];
+    let callback = bridge.callback_for("pt-boucle");
+    let mut others = Vec::new();
     for i in 0..2 {
-        let rappel = rappel.clone();
-        let ctx = contexte(
+        let callback = callback.clone();
+        let ctx = context(
             "pt-boucle",
             &format!("/m-lent/{i}"),
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         );
-        autres.push(tokio::spawn(async move { rappel.creer(ctx).await }));
+        others.push(tokio::spawn(async move { callback.create(ctx).await }));
     }
-    banc.attendre_notes("boucle", "create", 2).await;
-    let mut ctx = contexte(
+    bench.wait_notes("boucle", "create", 2).await;
+    let mut ctx = context(
         "pt-boucle",
         "/m-boucle/9",
         Vec::new(),
-        Arc::new(Espion::default()),
+        Arc::new(Spy::default()),
     );
-    ctx.delai = Some(Duration::from_secs(1));
-    let debut = Instant::now();
-    let r = creer(&pont, ctx).await;
-    let duree = debut.elapsed();
+    ctx.timeout = Some(Duration::from_secs(1));
+    let start = Instant::now();
+    let r = create(&bridge, ctx).await;
+    let duration = start.elapsed();
     match r {
-        Err(ErreurRappelExterne::DelaiDepasse { delai_ms }) => {
-            assert_eq!(delai_ms, 1000, "le plus court des deux délais l'emporte")
+        Err(ExternalCallbackError::TimeoutExceeded { timeout_ms }) => {
+            assert_eq!(timeout_ms, 1000, "le plus court des deux délais l'emporte")
         }
-        autre => panic!("DelaiDepasse attendu : {autre:?}"),
+        other => panic!("DelaiDepasse attendu : {other:?}"),
     }
     assert!(
-        duree >= Duration::from_millis(900) && duree < Duration::from_secs(5),
-        "délai de requête appliqué : {duree:?}"
+        duration >= Duration::from_millis(900) && duration < Duration::from_secs(5),
+        "délai de requête appliqué : {duration:?}"
     );
-    for (i, t) in autres.into_iter().enumerate() {
+    for (i, t) in others.into_iter().enumerate() {
         let r = match tokio::time::timeout(Duration::from_secs(8), t).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => panic!("tâche {i} : {e}"),
             Err(_) => panic!("demande en attente {i} bloquée"),
         };
         assert!(
-            est_vm_morte(&r, "boucle"),
+            is_dead_vm(&r, "boucle"),
             "les autres demandes reçoivent VmMorte : {r:?}"
         );
     }
-    assert!(debut.elapsed() < Duration::from_secs(9), "aucun blocage");
-    attendre_morts(&[premier], Duration::from_secs(5)).await;
-    attendre_relance(&banc, &pont, "boucle", 1).await;
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-boucle",
-            "/ok{3}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    assert!(start.elapsed() < Duration::from_secs(9), "aucun blocage");
+    wait_dead(&[first], Duration::from_secs(5)).await;
+    wait_relaunch(&bench, &bridge, "boucle", 1).await;
+    let r = create(
+        &bridge,
+        context("pt-boucle", "/ok{3}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
-    let c = pont.compteurs();
-    assert!(c.delais_depasses >= 1 && c.relances >= 1, "{c:?}");
-    serveur_repond(&pont, "boucle-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    let c = bridge.counters();
+    assert!(c.exceeded_timeouts >= 1 && c.relaunches >= 1, "{c:?}");
+    server_responds(&bridge, "boucle-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: NSO-PYAPI-DELAI-01
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_vm_ne_dit_jamais_bonjour() {
-    let banc = Banc::nouveau("muet");
-    let mut config = banc.config();
-    config.delai_connexion = Duration::from_secs(1);
-    config.echecs_avant_en_echec = 1;
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "muet-temoin").await;
-    let avant = rss_kio();
-    let debut = Instant::now();
+async fn failure_vm_never_says_hello() {
+    let bench = Bench::new("muet");
+    let mut config = bench.config();
+    config.connection_timeout = Duration::from_secs(1);
+    config.failures_before_failed = 1;
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "muet-temoin").await;
+    let prior = rss_kio();
+    let start = Instant::now();
     let r = tokio::time::timeout(
-        LIMITE,
-        pont.lancer_vm(banc.definition("muet", &["demarrage=muet"])),
+        LIMIT,
+        bridge.launch_vm(bench.definition("muet", &["demarrage=muet"])),
     )
     .await
-    .unwrap_or_else(|_| panic!("lancer_vm bloqué"));
-    let duree = debut.elapsed();
+    .unwrap_or_else(|_| panic!("launch_vm bloqué"));
+    let duration = start.elapsed();
     match r {
-        Err(ErreurCompat::VmDemarrage { vm, .. }) => assert_eq!(vm, "muet"),
-        autre => panic!("VmDemarrage attendu : {autre:?}"),
+        Err(CompatError::VmStartup { vm, .. }) => assert_eq!(vm, "muet"),
+        other => panic!("VmDemarrage attendu : {other:?}"),
     }
     assert!(
-        duree >= Duration::from_millis(900) && duree < Duration::from_secs(8),
-        "délai de connexion appliqué : {duree:?}"
+        duration >= Duration::from_millis(900) && duration < Duration::from_secs(8),
+        "délai de connexion appliqué : {duration:?}"
     );
-    let pids = banc.pids("muet");
+    let pids = bench.pids("muet");
     assert_eq!(pids.len(), 1);
-    attendre_morts(&pids, Duration::from_secs(5)).await;
+    wait_dead(&pids, Duration::from_secs(5)).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(banc.pids("muet").len(), 1, "aucune relance après EnEchec");
-    serveur_repond(&pont, "muet-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    assert_eq!(bench.pids("muet").len(), 1, "aucune relance après EnEchec");
+    server_responds(&bridge, "muet-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-PERF-8, BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_memoire_sans_fin_limite_de_la_vm() {
-    let banc = Banc::nouveau("memoire");
+async fn failure_memory_endless_vm_limit() {
+    let bench = Bench::new("memoire");
 
-    // En dessous du minimum (512 Mio) : refus net, aucune VM lancée.
-    let mut trop_petit = banc.config();
-    trop_petit.memoire_max_mio = Some(256);
-    if let Ok(pont) = PontPython::demarrer(trop_petit).await {
-        let r = pont.lancer_vm(banc.definition("mem-petit", &[])).await;
+    // Below the minimum (512 MiB): clear refusal, no VM launched.
+    let mut too_small = bench.config();
+    too_small.max_memory_mib = Some(256);
+    if let Ok(bridge) = PythonBridge::start(too_small).await {
+        let r = bridge.launch_vm(bench.definition("mem-petit", &[])).await;
         assert!(
-            matches!(r, Err(ErreurCompat::VmDemarrage { .. })),
+            matches!(r, Err(CompatError::VmStartup { .. })),
             "256 Mio refusés : {r:?}"
         );
-        assert!(banc.pids("mem-petit").is_empty());
-        pont.arreter().await;
+        assert!(bench.pids("mem-petit").is_empty());
+        bridge.stop().await;
     }
 
-    let mut config = banc.config();
-    config.memoire_max_mio = Some(512);
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "mem-temoin").await;
-    lancer(&pont, banc.definition("memoire", &[])).await;
-    attendre_prete(&pont, "memoire").await;
-    let avant = rss_kio();
-    let r = creer(
-        &pont,
-        contexte(
+    let mut config = bench.config();
+    config.max_memory_mib = Some(512);
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "mem-temoin").await;
+    launch(&bridge, bench.definition("memoire", &[])).await;
+    wait_ready(&bridge, "memoire").await;
+    let prior = rss_kio();
+    let r = create(
+        &bridge,
+        context(
             "pt-memoire",
             "/m-memoire/1",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
     match &r {
-        Err(ErreurRappelExterne::Exception { classe, .. }) => assert_eq!(classe, "MemoryError"),
-        Err(ErreurRappelExterne::VmMorte { vm }) => assert_eq!(vm, "memoire"),
-        autre => panic!("MemoryError ou VmMorte attendu : {autre:?}"),
+        Err(ExternalCallbackError::Exception { class_name, .. }) => {
+            assert_eq!(class_name, "MemoryError")
+        }
+        Err(ExternalCallbackError::VmDead { vm }) => assert_eq!(vm, "memoire"),
+        other => panic!("MemoryError ou VmMorte attendu : {other:?}"),
     }
     assert!(
-        banc.notes_de("memoire", "memoire_sans_limite").is_empty(),
+        bench.notes_of("memoire", "memoire_sans_limite").is_empty(),
         "la VM a pu dépasser sa limite de 512 Mio"
     );
-    for n in banc.notes_de("memoire", "memoire_erreur") {
-        let mio: u64 = n[0].parse().unwrap_or(u64::MAX);
-        assert!(mio <= 512, "allocation arrêtée sous la limite : {mio} Mio");
+    for n in bench.notes_of("memoire", "memoire_erreur") {
+        let mib: u64 = n[0].parse().unwrap_or(u64::MAX);
+        assert!(mib <= 512, "allocation arrêtée sous la limite : {mib} Mio");
     }
-    serveur_repond(&pont, "mem-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    server_responds(&bridge, "mem-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-7, BRIEF-PROD-1
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_message_mal_forme_ou_reponse_inconnue() {
-    let banc = Banc::nouveau("malforme");
-    let mut config = banc.config();
-    config.taille_max_message = 1 << 20;
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "mal-temoin").await;
-    lancer(
-        &pont,
-        banc.definition(
+async fn failure_malformed_message_or_unknown_response() {
+    let bench = Bench::new("malforme");
+    let mut config = bench.config();
+    config.max_message_size = 1 << 20;
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "mal-temoin").await;
+    launch(
+        &bridge,
+        bench.definition(
             "malforme",
             &[
                 "create@0=id_inconnu",
@@ -1369,22 +1358,22 @@ async fn panne_message_mal_forme_ou_reponse_inconnue() {
         ),
     )
     .await;
-    attendre_prete(&pont, "malforme").await;
-    let avant = rss_kio();
-    let cas = [
+    wait_ready(&bridge, "malforme").await;
+    let prior = rss_kio();
+    let case = [
         "réponse à une demande inconnue",
         "réponse en double",
         "octets mal formés",
         "message énorme",
     ];
-    for (n, quoi) in cas.iter().enumerate() {
-        let r = creer(
-            &pont,
-            contexte(
+    for (n, what) in case.iter().enumerate() {
+        let r = create(
+            &bridge,
+            context(
                 "pt-malforme",
                 &format!("/cas{{{n}}}"),
                 Vec::new(),
-                Arc::new(Espion::default()),
+                Arc::new(Spy::default()),
             ),
         )
         .await;
@@ -1392,115 +1381,117 @@ async fn panne_message_mal_forme_ou_reponse_inconnue() {
             assert!(
                 matches!(
                     r,
-                    Err(ErreurRappelExterne::Protocole { .. } | ErreurRappelExterne::VmMorte { .. })
+                    Err(ExternalCallbackError::Protocol { .. }
+                        | ExternalCallbackError::VmDead { .. })
                 ),
-                "{quoi} : ProtocolePont attendu : {r:?}"
+                "{what} : ProtocolePont attendu : {r:?}"
             );
         }
-        let ancien = banc.pids("malforme")[n];
-        banc.attendre_notes("malforme", "pid", n + 2).await;
-        attendre_morts(&[ancien], Duration::from_secs(5)).await;
+        let old = bench.pids("malforme")[n];
+        bench.wait_notes("malforme", "pid", n + 2).await;
+        wait_dead(&[old], Duration::from_secs(5)).await;
         if n <= 1 {
-            let erreur = derniere_erreur(&pont, "malforme");
-            assert!(erreur.classe.contains("Protocole"), "{quoi} : {erreur:?}");
+            let error = last_error(&bridge, "malforme");
+            assert!(error.class_name.contains("Protocole"), "{what} : {error:?}");
         }
-        attendre_prete(&pont, "malforme").await;
+        wait_ready(&bridge, "malforme").await;
     }
-    let r = creer(
-        &pont,
-        contexte(
+    let r = create(
+        &bridge,
+        context(
             "pt-malforme",
             "/cas{4}",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
     assert!(r.is_ok(), "VM relancée et saine : {r:?}");
-    assert!(pont.compteurs().relances >= 4);
-    serveur_repond(&pont, "mal-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    assert!(bridge.counters().relaunches >= 4);
+    server_responds(&bridge, "mal-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: NSO-PYAPI-LOG-05, BRIEF-PERF-8
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_sortie_standard_inondee() {
-    let banc = Banc::nouveau("inonde");
-    let mut config = banc.config();
-    config.taille_max_ligne_journal = 256;
-    config.debit_journal_max = 50;
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "inonde-temoin").await;
-    let avant = rss_kio();
-    let debut = Instant::now();
-    lancer(&pont, banc.definition("inonde", &["sortie=inonder"])).await;
-    attendre_prete(&pont, "inonde").await;
+async fn failure_standard_output_flooded() {
+    let bench = Bench::new("inonde");
+    let mut config = bench.config();
+    config.max_log_line_size = 256;
+    config.max_log_throughput = 50;
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "inonde-temoin").await;
+    let prior = rss_kio();
+    let start = Instant::now();
+    launch(&bridge, bench.definition("inonde", &["sortie=inonder"])).await;
+    wait_ready(&bridge, "inonde").await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-inonde",
-            "/i{1}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    let r = create(
+        &bridge,
+        context("pt-inonde", "/i{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "la VM inondée répond toujours : {r:?}");
-    serveur_repond(&pont, "inonde-temoin").await;
-    banc.attendre_notes("inonde", "inondation_finie", 1).await;
-    let secondes = debut.elapsed().as_secs() + 2;
-    let j = journal();
-    let lignes: Vec<&str> = j.lines().filter(|l| l.contains("vm:inonde:")).collect();
+    server_responds(&bridge, "inonde-temoin").await;
+    bench.wait_notes("inonde", "inondation_finie", 1).await;
+    let seconds = start.elapsed().as_secs() + 2;
+    let j = log();
+    let lines: Vec<&str> = j.lines().filter(|l| l.contains("vm:inonde:")).collect();
     assert!(
-        (lignes.len() as u64) <= 50 * secondes * 2,
-        "débit du journal borné : {} lignes en {secondes} s",
-        lignes.len()
+        (lines.len() as u64) <= 50 * seconds * 2,
+        "débit du journal borné : {} lignes en {seconds} s",
+        lines.len()
     );
-    let longue = lignes
+    let long = lines
         .iter()
         .find(|l| l.contains("LONGUE-AVANT-"))
         .unwrap_or_else(|| panic!("ligne longue absente du journal"));
     assert!(
-        longue.contains('\u{2026}'),
-        "ligne tronquée et marquée : {longue}"
+        long.contains('\u{2026}'),
+        "ligne tronquée et marquée : {long}"
     );
     assert!(!j.contains(&"z".repeat(257)), "ligne bornée à 256 octets");
     assert!(!j.contains(&"G".repeat(257)), "ligne géante bornée");
     assert_eq!(
-        banc.pids("inonde").len(),
+        bench.pids("inonde").len(),
         1,
         "ni la VM ni le serveur ne se bloquent"
     );
-    memoire_bornee(avant);
-    pont.arreter().await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6, NSO-PYAPI-VM-08
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_plantage_en_boucle_au_demarrage() {
-    let banc = Banc::nouveau("crash");
-    let mut config = banc.config();
-    config.attente_relance_initiale = Duration::from_millis(300);
-    config.attente_relance_max = Duration::from_secs(2);
-    config.echecs_avant_en_echec = 5;
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "crash-temoin").await;
-    let avant = rss_kio();
+async fn failure_crash_loop_at_startup() {
+    let bench = Bench::new("crash");
+    let mut config = bench.config();
+    config.waiting_relaunch_initial = Duration::from_millis(300);
+    config.waiting_relaunch_max = Duration::from_secs(2);
+    config.failures_before_failed = 5;
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "crash-temoin").await;
+    let prior = rss_kio();
     let r = tokio::time::timeout(
-        LIMITE,
-        pont.lancer_vm(banc.definition("crash", &["demarrage=crash"])),
+        LIMIT,
+        bridge.launch_vm(bench.definition("crash", &["demarrage=crash"])),
     )
     .await
-    .unwrap_or_else(|_| panic!("lancer_vm bloqué"));
-    assert!(matches!(r, Err(ErreurCompat::VmDemarrage { .. })), "{r:?}");
-    let etat = attendre_statut(&pont, "crash", StatutVm::EnEchec, Duration::from_secs(25)).await;
-    assert!(etat.derniere_erreur.is_some());
-    let n = banc.pids("crash").len();
+    .unwrap_or_else(|_| panic!("launch_vm bloqué"));
+    assert!(matches!(r, Err(CompatError::VmStartup { .. })), "{r:?}");
+    let state = wait_status(
+        &bridge,
+        "crash",
+        VmStatus::InFailure,
+        Duration::from_secs(25),
+    )
+    .await;
+    assert!(state.last_error.is_some());
+    let n = bench.pids("crash").len();
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    let instants: Vec<f64> = banc
-        .notes_de("crash", "pid")
+    let instants: Vec<f64> = bench
+        .notes_of("crash", "pid")
         .iter()
         .filter_map(|p| p.get(2).and_then(|t| t.parse().ok()))
         .collect();
@@ -1514,52 +1505,52 @@ async fn panne_plantage_en_boucle_au_demarrage() {
         total >= 3.5,
         "relances avec attente croissante (300, 600, 1 200, 2 000 ms) : {total:.2} s"
     );
-    let en_5_s = instants.iter().filter(|t| **t - instants[0] <= 5.0).count();
+    let in_5_s = instants.iter().filter(|t| **t - instants[0] <= 5.0).count();
     assert!(
-        en_5_s <= 6,
-        "aucune boucle folle : {en_5_s} lancements en 5 s"
+        in_5_s <= 6,
+        "aucune boucle folle : {in_5_s} lancements en 5 s"
     );
     assert_eq!(
-        etat_de(&pont, "crash").map(|e| e.statut),
-        Some(StatutVm::EnEchec)
+        state_of(&bridge, "crash").map(|e| e.status),
+        Some(VmStatus::InFailure)
     );
-    serveur_repond(&pont, "crash-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    server_responds(&bridge, "crash-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6, NSO-PYAPI-DELAI-04
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_arret_du_pont_sans_vm_orpheline() {
-    let banc = Banc::nouveau("abandon");
-    let pont = demarrer(banc.config()).await;
-    lancer(&pont, banc.definition("abandon-a", &[])).await;
-    lancer(&pont, banc.definition("abandon-b", &[])).await;
-    attendre_prete(&pont, "abandon-a").await;
-    attendre_prete(&pont, "abandon-b").await;
-    let avant = rss_kio();
-    let mut taches = Vec::new();
+async fn failure_bridge_stop_without_orphaned_vm() {
+    let bench = Bench::new("abandon");
+    let bridge = start(bench.config()).await;
+    launch(&bridge, bench.definition("abandon-a", &[])).await;
+    launch(&bridge, bench.definition("abandon-b", &[])).await;
+    wait_ready(&bridge, "abandon-a").await;
+    wait_ready(&bridge, "abandon-b").await;
+    let prior = rss_kio();
+    let mut tasks = Vec::new();
     for vm in ["abandon-a", "abandon-b"] {
         for i in 0..2 {
-            let rappel = pont.rappel_pour(&format!("pt-{vm}"));
-            let ctx = contexte(
+            let callback = bridge.callback_for(&format!("pt-{vm}"));
+            let ctx = context(
                 &format!("pt-{vm}"),
                 &format!("/m-lent/{i}"),
                 Vec::new(),
-                Arc::new(Espion::default()),
+                Arc::new(Spy::default()),
             );
-            taches.push(tokio::spawn(async move { rappel.creer(ctx).await }));
+            tasks.push(tokio::spawn(async move { callback.create(ctx).await }));
         }
     }
-    banc.attendre_notes("abandon-a", "create", 2).await;
-    banc.attendre_notes("abandon-b", "create", 2).await;
+    bench.wait_notes("abandon-a", "create", 2).await;
+    bench.wait_notes("abandon-b", "create", 2).await;
     let pids: Vec<u32> = ["abandon-a", "abandon-b"]
         .iter()
-        .flat_map(|vm| banc.pids(vm))
+        .flat_map(|vm| bench.pids(vm))
         .collect();
-    let debut = Instant::now();
-    drop(pont);
-    for (i, t) in taches.into_iter().enumerate() {
+    let start = Instant::now();
+    drop(bridge);
+    for (i, t) in tasks.into_iter().enumerate() {
         let r = match tokio::time::timeout(Duration::from_secs(10), t).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => panic!("tâche {i} : {e}"),
@@ -1567,188 +1558,178 @@ async fn panne_arret_du_pont_sans_vm_orpheline() {
         };
         assert!(r.is_err(), "demande {i} close en erreur : {r:?}");
     }
-    assert!(debut.elapsed() < Duration::from_secs(10));
-    attendre_morts(&pids, Duration::from_secs(5)).await;
-    memoire_bornee(avant);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    wait_dead(&pids, Duration::from_secs(5)).await;
+    memory_bounded(prior);
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_processus_enfants_arretes_avec_la_vm() {
-    let banc = Banc::nouveau("enfants");
-    let pont = demarrer(banc.config()).await;
-    lancer_temoin(&banc, &pont, "enfants-temoin").await;
-    let id = lancer(&pont, banc.definition("parent", &["enfants=2"])).await;
-    attendre_prete(&pont, "parent").await;
-    let avant = rss_kio();
-    let enfants: Vec<u32> = banc
-        .notes_de("parent", "enfant")
+async fn failure_process_children_stopped_with_vm() {
+    let bench = Bench::new("enfants");
+    let bridge = start(bench.config()).await;
+    launch_probe(&bench, &bridge, "enfants-temoin").await;
+    let id = launch(&bridge, bench.definition("parent", &["enfants=2"])).await;
+    wait_ready(&bridge, "parent").await;
+    let prior = rss_kio();
+    let children: Vec<u32> = bench
+        .notes_of("parent", "enfant")
         .iter()
         .filter_map(|n| n[0].parse().ok())
         .collect();
-    assert_eq!(enfants.len(), 2);
-    assert!(enfants.iter().all(|p| vivant(*p)));
-    let r = creer(
-        &pont,
-        contexte(
+    assert_eq!(children.len(), 2);
+    assert!(children.iter().all(|p| alive(*p)));
+    let r = create(
+        &bridge,
+        context(
             "pt-parent",
             "/m-exit3/1",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
-    assert!(est_vm_morte(&r, "parent"), "{r:?}");
-    attendre_morts(&enfants, Duration::from_secs(5)).await;
+    assert!(is_dead_vm(&r, "parent"), "{r:?}");
+    wait_dead(&children, Duration::from_secs(5)).await;
 
-    attendre_relance(&banc, &pont, "parent", 1).await;
-    let seconds: Vec<u32> = banc
-        .notes_de("parent", "enfant")
+    wait_relaunch(&bench, &bridge, "parent", 1).await;
+    let seconds: Vec<u32> = bench
+        .notes_of("parent", "enfant")
         .iter()
         .skip(2)
         .filter_map(|n| n[0].parse().ok())
         .collect();
     assert_eq!(seconds.len(), 2);
-    tokio::time::timeout(LIMITE, pont.arreter_vm(&id))
+    tokio::time::timeout(LIMIT, bridge.stop_vm(&id))
         .await
         .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("{e:?}"));
-    let mut tous = seconds.clone();
-    tous.extend(banc.pids("parent"));
-    attendre_morts(&tous, Duration::from_secs(5)).await;
-    serveur_repond(&pont, "enfants-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    let mut all = seconds.clone();
+    all.extend(bench.pids("parent"));
+    wait_dead(&all, Duration::from_secs(5)).await;
+    server_responds(&bridge, "enfants-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6, NSO-PYAPI-VM-06
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_coupure_du_flux_rappels_en_plein_create() {
-    let banc = Banc::nouveau("coupure");
-    let pont = demarrer(banc.config()).await;
-    lancer_temoin(&banc, &pont, "coupure-temoin").await;
-    lancer(&pont, banc.definition("coupure", &[])).await;
-    attendre_prete(&pont, "coupure").await;
-    let avant = rss_kio();
-    let premier = banc.pids("coupure")[0];
-    let debut = Instant::now();
-    let r = creer(
-        &pont,
-        contexte(
+async fn failure_outage_callback_flow_during_create() {
+    let bench = Bench::new("coupure");
+    let bridge = start(bench.config()).await;
+    launch_probe(&bench, &bridge, "coupure-temoin").await;
+    launch(&bridge, bench.definition("coupure", &[])).await;
+    wait_ready(&bridge, "coupure").await;
+    let prior = rss_kio();
+    let first = bench.pids("coupure")[0];
+    let start = Instant::now();
+    let r = create(
+        &bridge,
+        context(
             "pt-coupure",
             "/m-couper/1",
             Vec::new(),
-            Arc::new(Espion::default()),
+            Arc::new(Spy::default()),
         ),
     )
     .await;
     assert!(
         matches!(
             r,
-            Err(ErreurRappelExterne::VmMorte { .. } | ErreurRappelExterne::Protocole { .. })
+            Err(ExternalCallbackError::VmDead { .. } | ExternalCallbackError::Protocol { .. })
         ),
         "VmMorte ou ProtocolePont : {r:?}"
     );
     assert!(
-        debut.elapsed() < Duration::from_secs(8),
-        "erreur sans attendre le délai de requête"
+        start.elapsed() < Duration::from_secs(8),
+        "erreur sans wait le délai de requête"
     );
-    attendre_morts(&[premier], Duration::from_secs(5)).await;
-    attendre_relance(&banc, &pont, "coupure", 1).await;
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-coupure",
-            "/ok{2}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    wait_dead(&[first], Duration::from_secs(5)).await;
+    wait_relaunch(&bench, &bridge, "coupure", 1).await;
+    let r = create(
+        &bridge,
+        context("pt-coupure", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
-    serveur_repond(&pont, "coupure-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    server_responds(&bridge, "coupure-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_repertoire_d_etat_non_inscriptible() {
-    let banc = Banc::nouveau("lecture");
-    let config = banc.config();
-    let etat = config.repertoire_etat.clone();
-    fs::set_permissions(&etat, fs::Permissions::from_mode(0o500)).unwrap_or_else(|e| panic!("{e}"));
-    let nom_etat = etat.display().to_string();
-    match PontPython::demarrer(config.clone()).await {
+async fn failure_state_directory_not_writable() {
+    let bench = Bench::new("lecture");
+    let config = bench.config();
+    let state = config.state_directory.clone();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let state_name = state.display().to_string();
+    match PythonBridge::start(config.clone()).await {
         Err(e) => assert!(
-            matches!(
-                e,
-                ErreurCompat::Io { .. } | ErreurCompat::VmDemarrage { .. }
-            ) && format!("{e} {e:?}").contains(&nom_etat),
+            matches!(e, CompatError::Io { .. } | CompatError::VmStartup { .. })
+                && format!("{e} {e:?}").contains(&state_name),
             "l'erreur nomme le répertoire : {e:?}"
         ),
-        Ok(pont) => {
-            match pont.lancer_vm(banc.definition("lecture", &[])).await {
-                Err(ErreurCompat::VmDemarrage { raison, .. }) => {
-                    assert!(raison.contains(&nom_etat), "raison : {raison}")
+        Ok(bridge) => {
+            match bridge.launch_vm(bench.definition("lecture", &[])).await {
+                Err(CompatError::VmStartup { reason, .. }) => {
+                    assert!(reason.contains(&state_name), "raison : {reason}")
                 }
-                autre => panic!("VmDemarrage attendu : {autre:?}"),
+                other => panic!("VmDemarrage attendu : {other:?}"),
             }
-            pont.arreter().await;
+            bridge.stop().await;
         }
     }
-    assert!(banc.pids("lecture").is_empty(), "aucune VM lancée");
-    assert!(!config.repertoire_pont().join("lecture.sock").exists());
+    assert!(bench.pids("lecture").is_empty(), "aucune VM lancée");
+    assert!(!config.directory_bridge().join("lecture.sock").exists());
 
-    fs::set_permissions(&etat, fs::Permissions::from_mode(0o700)).unwrap_or_else(|e| panic!("{e}"));
-    let pont = demarrer(config).await;
-    lancer(&pont, banc.definition("lecture", &[])).await;
-    attendre_prete(&pont, "lecture").await;
-    let r = creer(
-        &pont,
-        contexte(
-            "pt-lecture",
-            "/l{1}",
-            Vec::new(),
-            Arc::new(Espion::default()),
-        ),
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let bridge = start(config).await;
+    launch(&bridge, bench.definition("lecture", &[])).await;
+    wait_ready(&bridge, "lecture").await;
+    let r = create(
+        &bridge,
+        context("pt-lecture", "/l{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "le pont est utilisable après correction : {r:?}");
-    pont.arreter().await;
+    bridge.stop().await;
 }
 
 // exigence: BRIEF-TEST-6
 #[tokio::test(flavor = "multi_thread")]
-async fn panne_python_introuvable() {
-    let banc = Banc::nouveau("introuvable");
-    let mut config = banc.config();
-    config.echecs_avant_en_echec = 3;
-    let pont = demarrer(config).await;
-    lancer_temoin(&banc, &pont, "intr-temoin").await;
-    let avant = rss_kio();
-    let mut def = banc.definition("introuvable", &[]);
-    if let Some(c) = def.commande.as_mut() {
+async fn failure_python_missing() {
+    let bench = Bench::new("introuvable");
+    let mut config = bench.config();
+    config.failures_before_failed = 3;
+    let bridge = start(config).await;
+    launch_probe(&bench, &bridge, "intr-temoin").await;
+    let prior = rss_kio();
+    let mut def = bench.definition("introuvable", &[]);
+    if let Some(c) = def.command.as_mut() {
         c[0] = "/nexiste-pas-nos612/python3-nos-absent".to_owned();
     }
-    let r = tokio::time::timeout(LIMITE, pont.lancer_vm(def))
+    let r = tokio::time::timeout(LIMIT, bridge.launch_vm(def))
         .await
-        .unwrap_or_else(|_| panic!("lancer_vm bloqué"));
+        .unwrap_or_else(|_| panic!("launch_vm bloqué"));
     match r {
-        Err(ErreurCompat::VmDemarrage { vm, raison }) => {
+        Err(CompatError::VmStartup { vm, reason }) => {
             assert_eq!(vm, "introuvable");
-            assert!(raison.contains("python3-nos-absent"), "raison : {raison}");
+            assert!(reason.contains("python3-nos-absent"), "raison : {reason}");
         }
-        autre => panic!("VmDemarrage attendu : {autre:?}"),
+        other => panic!("VmDemarrage attendu : {other:?}"),
     }
-    attendre_statut(
-        &pont,
+    wait_status(
+        &bridge,
         "introuvable",
-        StatutVm::EnEchec,
+        VmStatus::InFailure,
         Duration::from_secs(20),
     )
     .await;
-    serveur_repond(&pont, "intr-temoin").await;
-    memoire_bornee(avant);
-    pont.arreter().await;
+    server_responds(&bridge, "intr-temoin").await;
+    memory_bounded(prior);
+    bridge.stop().await;
 }

@@ -1,55 +1,56 @@
-//! Tests d'acceptation verrouillés (WP414T) : RPC et actions RESTCONF (`operations::traiter`,
-//! `operations::executer_action`).
+//! Locked acceptance tests (WP414T): RPC and RESTCONF actions (`operations::process`,
+//! `operations::execute_action`).
 //!
-//! Écrits contre le CONTRAT FINAL de WP402 (`agentwork/propositions/contrats/WP402-contrat-j4-north.md`,
-//! §3 RESTCONF) et celui de WP401 (§5 : entrées et sorties d'opérations). Banc en mémoire : un `Coeur`
-//! de test (`CoeurTest`) **note chaque appel** à `executer_operation` (équipement, chemin de
-//! l'opération, nombre de nœuds d'entrée) et rend des résultats préparés ; les portes sont appelées
-//! directement, sans le routeur de WP427. Aucun réseau, aucun simulateur.
+//! Written against the FINAL CONTRACT of WP402 (`agentwork/proposals/contrats/WP402-contrat-j4-north.md`,
+//! §3 RESTCONF) and that of WP401 (§5: operation inputs and outputs). In-memory testbed: a test `Core`
+//! (`TestCore`) **records each call** to `execute_operation` (device, operation path,
+//! number of input nodes) and returns prepared results; the listeners are called
+//! directly, without the WP427 router. No network, no simulator.
 //!
-//! Modèles YANG d'exemple écrits par le projet (`ex-ops`, `ncs` réduit, `ex-dev`) : aucun contenu
-//! d'un constructeur ni de NSO.
+//! Example YANG models written by the project (`example-ops`, `ncs` reduced, `example-dev`): no content
+//! from a vendor or from NSO.
 //!
-//! Choix d'interprétation (détaillés dans `agentwork/reports/wp414t.md`) :
-//! - une action est appelée par `executer_action(contexte, requete, cible)` avec la cible
-//!   `CibleNord::Serveur(chemin de l'action avec les clés)` (contrat de `donnees::creer`) ;
-//! - une action sur une entrée de liste absente : le banc rend `None` à `lire_config` pour cette entrée
-//!   ET une erreur `invalid-value` à `executer_operation` ; le test exige `404` + `invalid-value` sans
-//!   imposer lequel des deux chemins la porte en prend l'initiative ;
-//! - la sortie XML est demandée par `Accept: application/yang-data+xml` avec une entrée JSON ;
-//! - le test de `sync-from` utilise l'équipement simulé **du banc** (valeur gardée par le `CoeurTest`),
-//!   pas `nos-testkit` : les portes ne parlent qu'à la façade `Coeur`.
+//! Interpretation choices (detailed in `agentwork/reports/wp414t.md`):
+//! - an action is called by `execute_action(context, request, target)` with the target
+//!   `NorthboundTarget::Server(path de l'action with les clusterés)` (contract of `data::create`);
+//! - an action on an absent list entry: the testbed returns `None` to `read_config` for that entry
+//!   AND a `invalid-value` error to `execute_operation`; the test requires `404` + `invalid-value` without
+//!   imposing which of the two paths the listener takes the initiative of;
+//! - the XML output is requested by `Accept: application/yang-data+xml` with a JSON input;
+//! - the `sync-from` test uses the simulated device **of the testbed** (value guarded by the `TestCore`),
+//!   not `nos-testkit`: the listeners only talk to the `Core` facade.
 
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex};
 
-    use nos_data::arbre::ArbreDonnees;
-    use nos_data::chemin::CheminDonnees;
     use nos_data::codec_json::{
-        ArbreOperation, ContexteDecodageJson, OptionsDecodageJson, decoder_operation_json,
+        JsonDecodingContext, JsonDecodingOptions, OperationTree, decoder_operation_json,
     };
-    use nos_data::codec_xml::{OptionsDecodage, decoder_xml};
-    use nos_north::erreurs::{ErreurNord, EtiquetteErreur, TypeErreur};
-    use nos_north::restconf::donnees::{self, ReponseRestconf, RequeteRestconf};
+    use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+    use nos_data::path::DataPath;
+    use nos_data::tree::DataTree;
+    use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
+    use nos_north::restconf::data::{self, RestconfRequest, RestconfResponse};
     use nos_north::restconf::operations;
-    use nos_north::restconf::requete::MethodeHttp;
+    use nos_north::restconf::request::HttpMethod;
     use nos_north::tls::{
-        Authentificateur, CibleNord, Coeur, ContextePortes, Datastore, EtatConfirmationNord,
-        FuturCoeur, Identite, LimitesPortes, Methode, ModificationNord, OptionsCommitNord,
-        PlanNord, Porte, ResultatCommitNord, VerrouNord, VersionLue,
+        Authenticator, Core, Datastore, FutureCore, Identity, Listener, ListenerLimits,
+        ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
+        NorthboundCommitResult, NorthboundLock, NorthboundModification, NorthboundTarget,
+        ReadVersion,
     };
-    use nos_store::historique::ResumeCommit;
-    use nos_store::moteur::IdEquipement;
-    use nos_yang::contexte::{ConstructeurContexte, ContexteYang, FormatSource};
+    use nos_store::engine::DeviceId;
+    use nos_store::history_log::CommitSummary;
+    use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, TestCaseError, any, prop_assert, prop_oneof,
     };
     use proptest::proptest;
     use serde_json::Value;
 
-    // ------------------------------------------------------------------ modèles YANG du banc
+    // ------------------------------------------------------------------ testbed YANG models
 
     const YANG_OPS: &str = r#"
 module ex-ops {
@@ -134,426 +135,404 @@ module ex-dev {
     const XML_OPS: &str = "<top xmlns=\"urn:nos:test:ex-ops\"><item><nom>a</nom><etat>actif</etat></item><item><nom>c</nom></item></top>";
     const XML_NCS: &str =
         "<devices xmlns=\"urn:nos:test:ncs\"><device><name>sim1</name></device></devices>";
-    const NOM_HOTE_SIMULE: &str = "routeur-sim1";
+    const SIMULATED_HOST_NAME: &str = "routeur-sim1";
 
     const JSON_JSON: &str = "application/yang-data+json";
     const JSON_XML: &str = "application/yang-data+xml";
 
-    fn compiler(textes: &[&str]) -> Arc<ContexteYang> {
-        let mut c = ConstructeurContexte::nouveau();
-        for t in textes {
+    fn compile(texts: &[&str]) -> Arc<YangContext> {
+        let mut c = ContextBuilder::new();
+        for t in texts {
             c = c
-                .ajouter_module_texte(t, FormatSource::Yang)
+                .add_module_text(t, FormatSource::Yang)
                 .expect("module YANG du banc valide");
         }
-        Arc::new(c.compiler().expect("contexte YANG du banc"))
+        Arc::new(c.compile().expect("contexte YANG du banc"))
     }
 
-    // ------------------------------------------------------------------ le cœur de test
+    // ------------------------------------------------------------------ the test core
 
-    /// Un appel noté de `executer_operation`.
+    /// A recorded call of `execute_operation`.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    struct AppelCoeur {
-        equipement: Option<String>,
+    struct CoreCall {
+        device: Option<String>,
         operation: String,
-        noeuds: usize,
+        nodes: usize,
     }
 
-    struct CoeurTest {
-        serveur: Arc<ContexteYang>,
-        equipement: Arc<ContexteYang>,
-        appels: Mutex<Vec<AppelCoeur>>,
-        /// Copie enregistrée de l'équipement `sim1` : `None` tant que `sync-from` n'a pas tourné.
-        copie_sim1: Mutex<Option<String>>,
+    struct TestCore {
+        server: Arc<YangContext>,
+        device: Arc<YangContext>,
+        calls: Mutex<Vec<CoreCall>>,
+        /// Recorded copy of device `sim1`: `None` until `sync-from` has run.
+        copy_sim1: Mutex<Option<String>>,
     }
 
-    fn pret<T: Send + 'static>(r: Result<T, ErreurNord>) -> FuturCoeur<'static, T> {
+    fn ready<T: Send + 'static>(r: Result<T, NorthError>) -> FutureCore<'static, T> {
         Box::pin(std::future::ready(r))
     }
 
-    fn non_prevu<T: Send + 'static>() -> FuturCoeur<'static, T> {
-        pret(Err(ErreurNord::Usage {
+    fn not_expected<T: Send + 'static>() -> FutureCore<'static, T> {
+        ready(Err(NorthError::Usage {
             message: "appel non prévu par ces tests".to_owned(),
         }))
     }
 
-    fn erreur_protocole(etiquette: EtiquetteErreur, message: &str) -> ErreurNord {
-        ErreurNord::Protocole {
-            type_erreur: TypeErreur::Application,
-            etiquette,
-            chemin: None,
+    fn protocol_error(label: ErrorLabel, message: &str) -> NorthError {
+        NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label,
+            path: None,
             message: message.to_owned(),
             app_tag: None,
             info: Vec::new(),
         }
     }
 
-    impl CoeurTest {
-        fn nouveau() -> Arc<CoeurTest> {
-            Arc::new(CoeurTest {
-                serveur: compiler(&[YANG_OPS, YANG_NCS]),
-                equipement: compiler(&[YANG_DEV]),
-                appels: Mutex::new(Vec::new()),
-                copie_sim1: Mutex::new(None),
+    impl TestCore {
+        fn new() -> Arc<TestCore> {
+            Arc::new(TestCore {
+                server: compile(&[YANG_OPS, YANG_NCS]),
+                device: compile(&[YANG_DEV]),
+                calls: Mutex::new(Vec::new()),
+                copy_sim1: Mutex::new(None),
             })
         }
 
-        fn appels(&self) -> Vec<AppelCoeur> {
-            self.appels.lock().map(|g| g.clone()).unwrap_or_default()
+        fn calls(&self) -> Vec<CoreCall> {
+            self.calls.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
-        fn sortie(
+        fn output(
             &self,
-            entree: &ArbreOperation,
+            entry: &OperationTree,
             json: &str,
-        ) -> Result<Option<ArbreOperation>, ErreurNord> {
+        ) -> Result<Option<OperationTree>, NorthError> {
             decoder_operation_json(
-                &self.serveur,
+                &self.server,
                 json.as_bytes(),
-                &ContexteDecodageJson::SortieOperation(entree.operation.clone()),
-                &OptionsDecodageJson::default(),
+                &JsonDecodingContext::OperationOutput(entry.operation.clone()),
+                &JsonDecodingOptions::default(),
             )
             .map(Some)
-            .map_err(|e| ErreurNord::Donnees(Box::new(e)))
+            .map_err(|e| NorthError::Data(Box::new(e)))
         }
 
-        fn arbre_serveur(
-            &self,
-            chemin: &CheminDonnees,
-        ) -> Result<Option<ArbreDonnees>, ErreurNord> {
-            let mut c = chemin.clone();
-            let est_action = c
-                .derniere_etape()
-                .is_some_and(|e| e.nom == "redemarrer" || e.nom == "sync-from");
-            if est_action {
-                c = c.parent().unwrap_or_else(CheminDonnees::racine);
+        fn tree_server(&self, path: &DataPath) -> Result<Option<DataTree>, NorthError> {
+            let mut c = path.clone();
+            let is_action = c
+                .last_step()
+                .is_some_and(|e| e.name == "redemarrer" || e.name == "sync-from");
+            if is_action {
+                c = c.parent().unwrap_or_else(DataPath::root);
             }
-            let premier = c.etapes().first().and_then(|e| e.module.clone());
-            let xml = if premier.as_deref() == Some("ncs") {
+            let first = c.steps().first().and_then(|e| e.module.clone());
+            let xml = if first.as_deref() == Some("ncs") {
                 XML_NCS
             } else {
                 XML_OPS
             };
-            let arbre = decoder_xml(&self.serveur, xml.as_bytes(), &OptionsDecodage::default())
-                .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
-            if c.est_racine() || arbre.obtenir(&c).is_some() {
-                Ok(Some(arbre))
+            let tree = decoder_xml(&self.server, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+            if c.is_root() || tree.obtain(&c).is_some() {
+                Ok(Some(tree))
             } else {
                 Ok(None)
             }
         }
 
-        fn arbre_equipement(
-            &self,
-            chemin: &CheminDonnees,
-        ) -> Result<Option<ArbreDonnees>, ErreurNord> {
-            let copie = self
-                .copie_sim1
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let Some(nom_hote) = copie else {
+        fn tree_device(&self, path: &DataPath) -> Result<Option<DataTree>, NorthError> {
+            let copy = self.copy_sim1.lock().map(|g| g.clone()).unwrap_or_default();
+            let Some(host_name) = copy else {
                 return Ok(None);
             };
             let xml = format!(
-                "<systeme xmlns=\"urn:nos:test:ex-dev\"><nom-hote>{nom_hote}</nom-hote></systeme>"
+                "<systeme xmlns=\"urn:nos:test:ex-dev\"><nom-hote>{host_name}</nom-hote></systeme>"
             );
-            let arbre = decoder_xml(
-                &self.equipement,
-                xml.as_bytes(),
-                &OptionsDecodage::default(),
-            )
-            .map_err(|e| ErreurNord::Donnees(Box::new(e)))?;
-            if chemin.est_racine() || arbre.obtenir(chemin).is_some() {
-                Ok(Some(arbre))
+            let tree = decoder_xml(&self.device, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+            if path.is_root() || tree.obtain(path).is_some() {
+                Ok(Some(tree))
             } else {
                 Ok(None)
             }
         }
     }
 
-    impl Coeur for CoeurTest {
-        fn schema_serveur(&self) -> Arc<ContexteYang> {
-            Arc::clone(&self.serveur)
+    impl Core for TestCore {
+        fn schema_server(&self) -> Arc<YangContext> {
+            Arc::clone(&self.server)
         }
 
-        fn schema_equipement(&self, _id: &IdEquipement) -> FuturCoeur<'_, Arc<ContexteYang>> {
-            pret(Ok(Arc::clone(&self.equipement)))
+        fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+            ready(Ok(Arc::clone(&self.device)))
         }
 
-        fn lister_equipements(&self) -> FuturCoeur<'_, Vec<IdEquipement>> {
-            pret(
-                IdEquipement::nouveau("sim1")
+        fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+            ready(
+                DeviceId::new("sim1")
                     .map(|i| vec![i])
-                    .map_err(|e| ErreurNord::Stockage(Box::new(e))),
+                    .map_err(|e| NorthError::Storage(Box::new(e))),
             )
         }
 
-        fn lire_config(
+        fn read_config(
             &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _datastore: Datastore,
-            cible: &CibleNord,
-            _version: VersionLue,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            let r = match cible {
-                CibleNord::Serveur(chemin) => self.arbre_serveur(chemin),
-                CibleNord::Equipement { chemin, .. } => self.arbre_equipement(chemin),
+            target: &NorthboundTarget,
+            _version: ReadVersion,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            let r = match target {
+                NorthboundTarget::Server(path) => self.tree_server(path),
+                NorthboundTarget::Device { path, .. } => self.tree_device(path),
             };
-            pret(r)
+            ready(r)
         }
 
-        fn lire_etat(
+        fn read_state(
             &self,
-            _identite: &Identite,
-            _cible: &CibleNord,
-        ) -> FuturCoeur<'_, Option<ArbreDonnees>> {
-            pret(Ok(None))
+            _identity: &Identity,
+            _target: &NorthboundTarget,
+        ) -> FutureCore<'_, Option<DataTree>> {
+            ready(Ok(None))
         }
 
-        fn preparer_plan(
+        fn prepare_plan(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, PlanNord> {
-            non_prevu()
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, NorthPlan> {
+            not_expected()
         }
 
-        fn preparer_plan_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, PlanNord> {
-            non_prevu()
+        fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+            not_expected()
         }
 
-        fn appliquer_plan(
+        fn apply_plan(
             &self,
-            _identite: &Identite,
-            _plan: &PlanNord,
-            _options: &OptionsCommitNord,
-        ) -> FuturCoeur<'_, ResultatCommitNord> {
-            non_prevu()
+            _identity: &Identity,
+            _plan: &NorthPlan,
+            _options: &NorthCommitOptions,
+        ) -> FutureCore<'_, NorthboundCommitResult> {
+            not_expected()
         }
 
-        fn modifier_candidate(
+        fn modify_candidate(
             &self,
-            _identite: &Identite,
-            _modifications: Vec<ModificationNord>,
-        ) -> FuturCoeur<'_, ()> {
-            non_prevu()
+            _identity: &Identity,
+            _modifications: Vec<NorthboundModification>,
+        ) -> FutureCore<'_, ()> {
+            not_expected()
         }
 
-        fn valider(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-            non_prevu()
+        fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+            not_expected()
         }
 
-        fn annuler_candidate(&self, _identite: &Identite) -> FuturCoeur<'_, ()> {
-            non_prevu()
+        fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+            not_expected()
         }
 
-        fn poser_verrou(&self, _identite: &Identite, _datastore: Datastore) -> FuturCoeur<'_, ()> {
-            non_prevu()
+        fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+            not_expected()
         }
 
-        fn liberer_verrou(
+        fn release_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+            not_expected()
+        }
+
+        fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
+            ready(Ok(()))
+        }
+
+        fn holding_lock(&self, _datastore: Datastore) -> FutureCore<'_, Option<NorthboundLock>> {
+            ready(Ok(None))
+        }
+
+        fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+            ready(Ok(None))
+        }
+
+        fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
+            not_expected()
+        }
+
+        fn cancel_confirmation(
             &self,
-            _identite: &Identite,
-            _datastore: Datastore,
-        ) -> FuturCoeur<'_, ()> {
-            non_prevu()
-        }
-
-        fn session_terminee(&self, _session: u32) -> FuturCoeur<'_, ()> {
-            pret(Ok(()))
-        }
-
-        fn tenant_verrou(&self, _datastore: Datastore) -> FuturCoeur<'_, Option<VerrouNord>> {
-            pret(Ok(None))
-        }
-
-        fn etat_confirmation(&self) -> FuturCoeur<'_, Option<EtatConfirmationNord>> {
-            pret(Ok(None))
-        }
-
-        fn confirmer(&self, _identite: &Identite, _persist_id: Option<&str>) -> FuturCoeur<'_, ()> {
-            non_prevu()
-        }
-
-        fn annuler_confirmation(
-            &self,
-            _identite: &Identite,
+            _identity: &Identity,
             _persist_id: Option<&str>,
-        ) -> FuturCoeur<'_, ()> {
-            non_prevu()
+        ) -> FutureCore<'_, ()> {
+            not_expected()
         }
 
-        fn executer_operation(
+        fn execute_operation(
             &self,
-            _identite: &Identite,
-            equipement: Option<&IdEquipement>,
-            entree: ArbreOperation,
-        ) -> FuturCoeur<'_, Option<ArbreOperation>> {
-            let operation = entree.operation.to_string();
-            if let Ok(mut g) = self.appels.lock() {
-                g.push(AppelCoeur {
-                    equipement: equipement.map(|e| format!("{e:?}")),
+            _identity: &Identity,
+            device: Option<&DeviceId>,
+            entry: OperationTree,
+        ) -> FutureCore<'_, Option<OperationTree>> {
+            let operation = entry.operation.to_string();
+            if let Ok(mut g) = self.calls.lock() {
+                g.push(CoreCall {
+                    device: device.map(|e| format!("{e:?}")),
                     operation: operation.clone(),
-                    noeuds: entree.noeuds.len(),
+                    nodes: entry.nodes.len(),
                 });
             }
             let r = match operation.as_str() {
                 "/ex-ops:reset" => Ok(None),
                 "/ex-ops:calculer" => {
-                    self.sortie(&entree, r#"{"ex-ops:output":{"resultat":42,"texte":"ok"}}"#)
+                    self.output(&entry, r#"{"ex-ops:output":{"resultat":42,"texte":"ok"}}"#)
                 }
-                "/ex-ops:echouer" => Err(erreur_protocole(
-                    EtiquetteErreur::OperationFailed,
-                    "panne simulée",
-                )),
-                "/ex-ops:occuper" => Err(erreur_protocole(
-                    EtiquetteErreur::InUse,
-                    "ressource occupée",
-                )),
+                "/ex-ops:echouer" => {
+                    Err(protocol_error(ErrorLabel::OperationFailed, "panne simulée"))
+                }
+                "/ex-ops:occuper" => Err(protocol_error(ErrorLabel::InUse, "ressource occupée")),
                 "/ncs:devices/device[name='sim1']/sync-from" => {
-                    if let Ok(mut g) = self.copie_sim1.lock() {
-                        *g = Some(NOM_HOTE_SIMULE.to_owned());
+                    if let Ok(mut g) = self.copy_sim1.lock() {
+                        *g = Some(SIMULATED_HOST_NAME.to_owned());
                     }
-                    self.sortie(&entree, r#"{"ncs:output":{"result":true}}"#)
+                    self.output(&entry, r#"{"ncs:output":{"result":true}}"#)
                 }
                 s if s.ends_with("/redemarrer")
                     && (s.contains("[nom='a']") || s.contains("[nom='c']")) =>
                 {
                     Ok(None)
                 }
-                _ => Err(erreur_protocole(
-                    EtiquetteErreur::InvalidValue,
+                _ => Err(protocol_error(
+                    ErrorLabel::InvalidValue,
                     "ressource cible absente",
                 )),
             };
-            pret(r)
+            ready(r)
         }
 
-        fn source_module(&self, _nom: &str, _revision: Option<&str>) -> FuturCoeur<'_, String> {
-            non_prevu()
+        fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
+            not_expected()
         }
 
-        fn historique(
+        fn history_log(
             &self,
-            _identite: &Identite,
-            _limite: usize,
-        ) -> FuturCoeur<'_, Vec<ResumeCommit>> {
-            non_prevu()
+            _identity: &Identity,
+            _limit: usize,
+        ) -> FutureCore<'_, Vec<CommitSummary>> {
+            not_expected()
         }
     }
 
-    struct AuthentificateurTest;
+    struct TestAuthenticator;
 
-    impl Authentificateur for AuthentificateurTest {
-        fn verifier_mot_de_passe(
+    impl Authenticator for TestAuthenticator {
+        fn verify_password(
             &self,
-            _nom: &str,
-            _mot_de_passe: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "non utilisé".to_owned(),
+            _name: &str,
+            _password: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "non utilisé".to_owned(),
             })
         }
 
-        fn verifier_cle_publique(
+        fn verify_public_key(
             &self,
-            _nom: &str,
-            _cle_openssh: &str,
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "non utilisé".to_owned(),
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "non utilisé".to_owned(),
             })
         }
 
-        fn identite_depuis_certificat(
+        fn identity_from_certificate(
             &self,
             _der: &[u8],
-            _adresse: IpAddr,
-            _porte: Porte,
-        ) -> Result<Identite, ErreurNord> {
-            Err(ErreurNord::Authentification {
-                raison: "non utilisé".to_owned(),
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "non utilisé".to_owned(),
             })
         }
     }
 
     // ------------------------------------------------------------------ aides
 
-    struct Banc {
-        coeur: Arc<CoeurTest>,
-        contexte: ContextePortes,
+    struct Bench {
+        core: Arc<TestCore>,
+        context: ListenersContext,
     }
 
-    fn banc() -> Banc {
-        let coeur = CoeurTest::nouveau();
-        let contexte = ContextePortes::nouveau(
-            Arc::clone(&coeur) as Arc<dyn Coeur>,
-            Arc::new(AuthentificateurTest),
-            LimitesPortes::default(),
+    fn bench() -> Bench {
+        let core = TestCore::new();
+        let context = ListenersContext::new(
+            Arc::clone(&core) as Arc<dyn Core>,
+            Arc::new(TestAuthenticator),
+            ListenerLimits::default(),
         );
-        Banc { coeur, contexte }
+        Bench { core, context }
     }
 
-    fn identite() -> Identite {
-        Identite::nouvelle(
+    fn identity() -> Identity {
+        Identity::new_value(
             "alice",
-            Methode::MotDePasse,
+            Method::Password,
             IpAddr::from([192, 0, 2, 7]),
-            Porte::Restconf,
+            Listener::Restconf,
         )
     }
 
-    fn requete(
-        methode: MethodeHttp,
+    fn request(
+        method: HttpMethod,
         uri: &str,
-        en_tetes: &[(&str, &str)],
-        corps: &[u8],
-    ) -> RequeteRestconf {
-        RequeteRestconf {
-            methode,
+        in_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> RestconfRequest {
+        RestconfRequest {
+            method,
             uri: uri.to_owned(),
-            en_tetes: en_tetes
+            in_headers: in_headers
                 .iter()
                 .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
                 .collect(),
-            corps: corps.to_vec(),
-            identite: identite(),
+            body: body.to_vec(),
+            identity: identity(),
         }
     }
 
-    /// `POST` avec un corps JSON, réponse JSON demandée.
-    fn post_json(uri: &str, corps: &str) -> RequeteRestconf {
-        requete(
-            MethodeHttp::Post,
+    /// `POST` with a JSON body, JSON response requested.
+    fn post_json(uri: &str, body: &str) -> RestconfRequest {
+        request(
+            HttpMethod::Post,
             uri,
             &[("Content-Type", JSON_JSON), ("Accept", JSON_JSON)],
-            corps.as_bytes(),
+            body.as_bytes(),
         )
     }
 
-    /// `POST` sans corps, réponse JSON demandée.
-    fn post_sans_corps(uri: &str) -> RequeteRestconf {
-        requete(MethodeHttp::Post, uri, &[("Accept", JSON_JSON)], b"")
+    /// `POST` without body, JSON response requested.
+    fn post_without_body(uri: &str) -> RestconfRequest {
+        request(HttpMethod::Post, uri, &[("Accept", JSON_JSON)], b"")
     }
 
-    fn en_tete<'a>(r: &'a ReponseRestconf, nom: &str) -> Option<&'a str> {
-        r.en_tetes
+    fn in_header<'a>(r: &'a RestconfResponse, name: &str) -> Option<&'a str> {
+        r.in_headers
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(nom))
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    fn json(r: &ReponseRestconf) -> Value {
-        serde_json::from_slice(&r.corps).unwrap_or(Value::Null)
+    fn json(r: &RestconfResponse) -> Value {
+        serde_json::from_slice(&r.body).unwrap_or(Value::Null)
     }
 
-    /// `(error-type, error-tag)` de la première erreur du corps `ietf-restconf:errors`.
-    fn erreur_de(r: &ReponseRestconf) -> Option<(String, String)> {
+    /// `(error-type, error-tag)` of the first error of the body `ietf-restconf:errors`.
+    fn error_of(r: &RestconfResponse) -> Option<(String, String)> {
         let v = json(r);
         let e = v.get("ietf-restconf:errors")?.get("error")?.get(0)?;
         Some((
@@ -562,158 +541,155 @@ module ex-dev {
         ))
     }
 
-    fn chemin(texte: &str) -> CheminDonnees {
-        CheminDonnees::analyser(texte).expect("chemin du banc valide")
+    fn path(text: &str) -> DataPath {
+        DataPath::parse(text).expect("chemin du banc valide")
     }
 
-    // ------------------------------------------------------------------ O-01 à O-03
+    // ------------------------------------------------------------------ O-01 to O-03
 
     // exigence: RFC8040-3.6-MUST-1
     // exigence: RFC8040-3.6-MUST-2
     #[tokio::test]
-    async fn operation_sans_entree_ni_sortie_204() {
-        let b = banc();
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_sans_corps("/restconf/operations/ex-ops:reset"),
+    async fn operation_without_entry_nor_output_204() {
+        let b = bench();
+        let rep = operations::process(
+            &b.context,
+            &post_without_body("/restconf/operations/ex-ops:reset"),
         )
         .await;
-        assert_eq!(rep.statut, 204, "RPC sans sortie : 204");
-        assert!(rep.corps.is_empty(), "RPC sans sortie : aucun corps");
-        let appels = b.coeur.appels();
-        assert_eq!(appels.len(), 1, "la RPC est exécutée une fois : {appels:?}");
-        assert_eq!(appels[0].operation, "/ex-ops:reset");
-        assert_eq!(
-            appels[0].equipement, None,
-            "RPC du serveur : aucun équipement"
-        );
+        assert_eq!(rep.status, 204, "RPC sans sortie : 204");
+        assert!(rep.body.is_empty(), "RPC sans sortie : aucun corps");
+        let calls = b.core.calls();
+        assert_eq!(calls.len(), 1, "la RPC est exécutée une fois : {calls:?}");
+        assert_eq!(calls[0].operation, "/ex-ops:reset");
+        assert_eq!(calls[0].device, None, "RPC du serveur : aucun équipement");
     }
 
     // exigence: RFC8040-3.6.1-MUST-2
     #[tokio::test]
-    async fn operation_corps_inutile_400() {
-        let b = banc();
-        let rep = operations::traiter(
-            &b.contexte,
+    async fn operation_body_unnecessary_400() {
+        let b = bench();
+        let rep = operations::process(
+            &b.context,
             &post_json(
                 "/restconf/operations/ex-ops:reset",
                 r#"{"ex-ops:input":{}}"#,
             ),
         )
         .await;
-        assert_eq!(rep.statut, 400, "RPC sans entrée avec un corps : 400");
-        assert!(erreur_de(&rep).is_some(), "corps d'erreur RESTCONF attendu");
+        assert_eq!(rep.status, 400, "RPC sans entrée avec un corps : 400");
+        assert!(error_of(&rep).is_some(), "corps d'erreur RESTCONF attendu");
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "la RPC ne doit pas être exécutée"
         );
     }
 
     // exigence: RFC8040-3.6.1-MUST-1
     #[tokio::test]
-    async fn operation_entree_obligatoire_absente_400() {
-        let b = banc();
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_sans_corps("/restconf/operations/ex-ops:calculer"),
+    async fn operation_mandatory_entry_absent_400() {
+        let b = bench();
+        let rep = operations::process(
+            &b.context,
+            &post_without_body("/restconf/operations/ex-ops:calculer"),
         )
         .await;
-        assert_eq!(rep.statut, 400, "entrée obligatoire absente : 400");
-        let (_, tag) = erreur_de(&rep).expect("corps d'erreur RESTCONF");
+        assert_eq!(rep.status, 400, "entrée obligatoire absente : 400");
+        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
         assert_eq!(tag, "missing-element");
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "la RPC ne doit pas être exécutée"
         );
 
-        // Un corps présent mais sans la feuille obligatoire : même refus.
-        let rep = operations::traiter(
-            &b.contexte,
+        // A body present but without the mandatory leaf: same refusal.
+        let rep = operations::process(
+            &b.context,
             &post_json(
                 "/restconf/operations/ex-ops:calculer",
                 r#"{"ex-ops:input":{"etiquette":"x"}}"#,
             ),
         )
         .await;
-        assert_eq!(rep.statut, 400);
-        assert!(b.coeur.appels().is_empty());
+        assert_eq!(rep.status, 400);
+        assert!(b.core.calls().is_empty());
     }
 
-    // ------------------------------------------------------------------ O-04 à O-06
+    // ------------------------------------------------------------------ O-04 to O-06
 
     // exigence: RFC8040-3.6.2-MUST-1
     #[tokio::test]
-    async fn operation_entree_sortie_json_et_xml() {
-        let b = banc();
-        let corps = r#"{"ex-ops:input":{"valeur":7,"etiquette":"t"}}"#;
+    async fn operation_entry_output_json_and_xml() {
+        let b = bench();
+        let body = r#"{"ex-ops:input":{"valeur":7,"etiquette":"t"}}"#;
 
-        // JSON : `200` et `{"ex-ops:output": {…}}`.
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_json("/restconf/operations/ex-ops:calculer", corps),
+        // JSON: `200` and `{"example-ops:output": {…}}`.
+        let rep = operations::process(
+            &b.context,
+            &post_json("/restconf/operations/ex-ops:calculer", body),
         )
         .await;
-        assert_eq!(rep.statut, 200, "RPC avec sortie : 200 (pas 204)");
+        assert_eq!(rep.status, 200, "RPC avec sortie : 200 (pas 204)");
         assert!(
-            en_tete(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
+            in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
             "type de contenu JSON : {:?}",
-            en_tete(&rep, "Content-Type")
+            in_header(&rep, "Content-Type")
         );
         let v = json(&rep);
-        let sortie = v.get("ex-ops:output").expect("membre ex-ops:output");
-        assert_eq!(sortie.get("resultat"), Some(&Value::from(42)));
-        assert_eq!(sortie.get("texte"), Some(&Value::from("ok")));
+        let output = v.get("ex-ops:output").expect("membre ex-ops:output");
+        assert_eq!(output.get("resultat"), Some(&Value::from(42)));
+        assert_eq!(output.get("texte"), Some(&Value::from("ok")));
 
         // XML : `<output xmlns="…">`.
-        let demande_xml = requete(
-            MethodeHttp::Post,
+        let request_xml = request(
+            HttpMethod::Post,
             "/restconf/operations/ex-ops:calculer",
             &[("Content-Type", JSON_JSON), ("Accept", JSON_XML)],
-            corps.as_bytes(),
+            body.as_bytes(),
         );
-        let rep = operations::traiter(&b.contexte, &demande_xml).await;
-        assert_eq!(rep.statut, 200);
+        let rep = operations::process(&b.context, &request_xml).await;
+        assert_eq!(rep.status, 200);
         assert!(
-            en_tete(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_XML)),
+            in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_XML)),
             "type de contenu XML : {:?}",
-            en_tete(&rep, "Content-Type")
+            in_header(&rep, "Content-Type")
         );
-        let texte = String::from_utf8_lossy(&rep.corps).into_owned();
+        let text = String::from_utf8_lossy(&rep.body).into_owned();
         assert!(
-            texte.contains("<output xmlns=\"urn:nos:test:ex-ops\""),
-            "élément output dans l'espace de noms du module : {texte}"
+            text.contains("<output xmlns=\"urn:nos:test:ex-ops\""),
+            "élément output dans l'espace de noms du module : {text}"
         );
-        assert!(texte.contains("<resultat>42</resultat>"), "{texte}");
-        assert!(texte.contains("<texte>ok</texte>"), "{texte}");
+        assert!(text.contains("<resultat>42</resultat>"), "{text}");
+        assert!(text.contains("<texte>ok</texte>"), "{text}");
 
-        // L'entrée a bien été décodée et transmise (un nœud : `valeur` ou `etiquette`, ici deux).
-        let appels = b.coeur.appels();
-        assert_eq!(appels.len(), 2);
+        // The input was indeed decoded and passed on (one node: `value` or `label`, here two).
+        let calls = b.core.calls();
+        assert_eq!(calls.len(), 2);
         assert!(
-            appels
+            calls
                 .iter()
-                .all(|a| a.operation == "/ex-ops:calculer" && a.noeuds == 2),
-            "{appels:?}"
+                .all(|a| a.operation == "/ex-ops:calculer" && a.nodes == 2),
+            "{calls:?}"
         );
     }
 
     // exigence: RFC8040-3.6.3-MUST-1
     #[tokio::test]
-    async fn operation_entree_membre_inconnu() {
-        let b = banc();
-        let rep = operations::traiter(
-            &b.contexte,
+    async fn operation_unknown_member_entry() {
+        let b = bench();
+        let rep = operations::process(
+            &b.context,
             &post_json(
                 "/restconf/operations/ex-ops:calculer",
                 r#"{"ex-ops:input":{"valeur":7,"inconnu":1}}"#,
             ),
         )
         .await;
-        assert_eq!(rep.statut, 400);
-        let (_, tag) = erreur_de(&rep).expect("corps d'erreur RESTCONF");
+        assert_eq!(rep.status, 400);
+        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
         assert_eq!(tag, "unknown-element");
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "entrée refusée : rien n'est exécuté"
         );
     }
@@ -721,23 +697,23 @@ module ex-dev {
     // exigence: RFC8040-3.6.3-MUST-1
     // exigence: RFC8040-7.1-MUST-1
     #[tokio::test]
-    async fn operation_echec_statut_depuis_error_tag() {
-        let b = banc();
+    async fn operation_failure_status_from_error_tag() {
+        let b = bench();
 
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_sans_corps("/restconf/operations/ex-ops:echouer"),
+        let rep = operations::process(
+            &b.context,
+            &post_without_body("/restconf/operations/ex-ops:echouer"),
         )
         .await;
-        assert_eq!(rep.statut, 500, "operation-failed : 500");
+        assert_eq!(rep.status, 500, "operation-failed : 500");
         assert!(
-            en_tete(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
+            in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
             "type de contenu de l'erreur : {:?}",
-            en_tete(&rep, "Content-Type")
+            in_header(&rep, "Content-Type")
         );
-        let (type_erreur, tag) = erreur_de(&rep).expect("corps ietf-restconf:errors");
+        let (error_type, tag) = error_of(&rep).expect("corps ietf-restconf:errors");
         assert_eq!(tag, "operation-failed");
-        assert_eq!(type_erreur, "application");
+        assert_eq!(error_type, "application");
         let message = json(&rep)["ietf-restconf:errors"]["error"][0]["error-message"].clone();
         assert_eq!(
             message,
@@ -745,111 +721,111 @@ module ex-dev {
             "le message du cœur est conservé"
         );
 
-        // Un autre `error-tag` donne un autre statut : la table est celle de `statut_http`.
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_sans_corps("/restconf/operations/ex-ops:occuper"),
+        // A different `error-tag` gives a different status: the table is that of `status_http`.
+        let rep = operations::process(
+            &b.context,
+            &post_without_body("/restconf/operations/ex-ops:occuper"),
         )
         .await;
-        assert_eq!(rep.statut, 409, "in-use : 409");
-        assert_eq!(erreur_de(&rep).map(|(_, t)| t).as_deref(), Some("in-use"));
+        assert_eq!(rep.status, 409, "in-use : 409");
+        assert_eq!(error_of(&rep).map(|(_, t)| t).as_deref(), Some("in-use"));
 
-        // Même erreur en XML : type de contenu XML.
-        let demande_xml = requete(
-            MethodeHttp::Post,
+        // Same error in XML: XML content type.
+        let request_xml = request(
+            HttpMethod::Post,
             "/restconf/operations/ex-ops:echouer",
             &[("Accept", JSON_XML)],
             b"",
         );
-        let rep = operations::traiter(&b.contexte, &demande_xml).await;
-        assert_eq!(rep.statut, 500);
+        let rep = operations::process(&b.context, &request_xml).await;
+        assert_eq!(rep.status, 500);
         assert!(
-            en_tete(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_XML)),
+            in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_XML)),
             "{:?}",
-            en_tete(&rep, "Content-Type")
+            in_header(&rep, "Content-Type")
         );
-        let texte = String::from_utf8_lossy(&rep.corps).into_owned();
-        assert!(texte.contains("<errors"), "{texte}");
-        assert!(texte.contains("operation-failed"), "{texte}");
+        let text = String::from_utf8_lossy(&rep.body).into_owned();
+        assert!(text.contains("<errors"), "{text}");
+        assert!(text.contains("operation-failed"), "{text}");
     }
 
-    // ------------------------------------------------------------------ O-07 et O-08
+    // ------------------------------------------------------------------ O-07 and O-08
 
     // exigence: RFC8040-3.6.1-MUST-1
     #[tokio::test]
-    async fn action_sur_la_bonne_entree() {
-        let b = banc();
-        let cible_a = CibleNord::Serveur(chemin("/ex-ops:top/item[nom='a']/redemarrer"));
-        let demande = post_json(
+    async fn action_on_correct_entry() {
+        let b = bench();
+        let target_a = NorthboundTarget::Server(path("/ex-ops:top/item[nom='a']/redemarrer"));
+        let request = post_json(
             "/restconf/data/ex-ops:top/item=a/redemarrer",
             r#"{"ex-ops:input":{"delai":5}}"#,
         );
-        let rep = operations::executer_action(&b.contexte, &demande, &cible_a).await;
-        assert_eq!(rep.statut, 204, "action sans sortie : 204");
-        assert!(rep.corps.is_empty());
-        let appels = b.coeur.appels();
-        assert_eq!(appels.len(), 1, "{appels:?}");
-        assert_eq!(appels[0].operation, "/ex-ops:top/item[nom='a']/redemarrer");
-        assert_eq!(appels[0].noeuds, 1, "l'entrée `delai` est transmise");
+        let rep = operations::execute_action(&b.context, &request, &target_a).await;
+        assert_eq!(rep.status, 204, "action sans sortie : 204");
+        assert!(rep.body.is_empty());
+        let calls = b.core.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].operation, "/ex-ops:top/item[nom='a']/redemarrer");
+        assert_eq!(calls[0].nodes, 1, "l'entrée `delai` est transmise");
 
-        // Une autre entrée : l'action est exécutée sur celle-là, pas sur la précédente.
-        let cible_c = CibleNord::Serveur(chemin("/ex-ops:top/item[nom='c']/redemarrer"));
-        let demande = post_json(
+        // Another entry: the action is executed on that one, not on the previous one.
+        let target_c = NorthboundTarget::Server(path("/ex-ops:top/item[nom='c']/redemarrer"));
+        let request = post_json(
             "/restconf/data/ex-ops:top/item=c/redemarrer",
             r#"{"ex-ops:input":{"delai":9}}"#,
         );
-        let rep = operations::executer_action(&b.contexte, &demande, &cible_c).await;
-        assert_eq!(rep.statut, 204);
-        let appels = b.coeur.appels();
-        assert_eq!(appels.len(), 2, "{appels:?}");
-        assert_eq!(appels[1].operation, "/ex-ops:top/item[nom='c']/redemarrer");
+        let rep = operations::execute_action(&b.context, &request, &target_c).await;
+        assert_eq!(rep.status, 204);
+        let calls = b.core.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1].operation, "/ex-ops:top/item[nom='c']/redemarrer");
 
-        // L'entrée obligatoire `delai` manque : 400, rien n'est exécuté de plus.
-        let sans_entree = post_sans_corps("/restconf/data/ex-ops:top/item=a/redemarrer");
-        let rep = operations::executer_action(&b.contexte, &sans_entree, &cible_a).await;
-        assert_eq!(rep.statut, 400);
-        assert_eq!(b.coeur.appels().len(), 2);
+        // The mandatory entry `timeout` is missing: 400, nothing more is executed.
+        let without_entry = post_without_body("/restconf/data/ex-ops:top/item=a/redemarrer");
+        let rep = operations::execute_action(&b.context, &without_entry, &target_a).await;
+        assert_eq!(rep.status, 400);
+        assert_eq!(b.core.calls().len(), 2);
     }
 
     // exigence: BRIEF-TEST-1
     #[tokio::test]
-    async fn action_entree_absente_404() {
-        let b = banc();
-        let cible = CibleNord::Serveur(chemin("/ex-ops:top/item[nom='zz']/redemarrer"));
-        let demande = post_json(
+    async fn action_entry_absent_404() {
+        let b = bench();
+        let target = NorthboundTarget::Server(path("/ex-ops:top/item[nom='zz']/redemarrer"));
+        let request = post_json(
             "/restconf/data/ex-ops:top/item=zz/redemarrer",
             r#"{"ex-ops:input":{"delai":5}}"#,
         );
-        let rep = operations::executer_action(&b.contexte, &demande, &cible).await;
-        assert_eq!(rep.statut, 404, "entrée de liste absente : 404");
-        let (_, tag) = erreur_de(&rep).expect("corps d'erreur RESTCONF");
+        let rep = operations::execute_action(&b.context, &request, &target).await;
+        assert_eq!(rep.status, 404, "entrée de liste absente : 404");
+        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
         assert_eq!(tag, "invalid-value");
         assert!(
-            b.coeur
-                .appels()
+            b.core
+                .calls()
                 .iter()
                 .all(|a| !a.operation.contains("[nom='a']") && !a.operation.contains("[nom='c']")),
             "aucune action ne doit toucher une entrée existante"
         );
     }
 
-    // ------------------------------------------------------------------ O-09 à O-11
+    // ------------------------------------------------------------------ O-09 to O-11
 
     // exigence: RFC8040-3.3.2-MUST-1
     #[tokio::test]
-    async fn operation_inconnue_404() {
-        let b = banc();
+    async fn operation_unknown_404() {
+        let b = bench();
         for uri in [
             "/restconf/operations/ex-ops:nexiste-pas",
             "/restconf/operations/zz-inconnu:reset",
         ] {
-            let rep = operations::traiter(&b.contexte, &post_sans_corps(uri)).await;
-            assert_eq!(rep.statut, 404, "{uri} : RPC inconnue");
-            let (_, tag) = erreur_de(&rep).expect("corps d'erreur RESTCONF");
+            let rep = operations::process(&b.context, &post_without_body(uri)).await;
+            assert_eq!(rep.status, 404, "{uri} : RPC inconnue");
+            let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
             assert_eq!(tag, "invalid-value", "{uri}");
         }
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "une RPC inconnue n'atteint pas le cœur"
         );
     }
@@ -857,16 +833,16 @@ module ex-dev {
     // exigence: RFC8040-3.3.2-MUST-1
     // exigence: RFC8040-3.6-MUST-3
     #[tokio::test]
-    async fn operations_liste_complete() {
-        let b = banc();
-        let demande = requete(
-            MethodeHttp::Get,
+    async fn complete_operation_list() {
+        let b = bench();
+        let request = request(
+            HttpMethod::Get,
             "/restconf/operations",
             &[("Accept", JSON_JSON)],
             b"",
         );
-        let rep = operations::traiter(&b.contexte, &demande).await;
-        assert_eq!(rep.statut, 200);
+        let rep = operations::process(&b.context, &request).await;
+        assert_eq!(rep.status, 200);
         let v = json(&rep);
         let operations = v
             .get("ietf-restconf:operations")
@@ -883,42 +859,42 @@ module ex-dev {
                 "RPC {rpc} absente de /operations : {operations:?}"
             );
         }
-        // Les actions ne sont pas des opérations de premier niveau (RFC 8040 §3.3.2).
+        // Actions are not top-level operations (RFC 8040 §3.3.2).
         assert!(
             operations
                 .keys()
                 .all(|k| !k.ends_with("redemarrer") && !k.ends_with("sync-from")),
             "une action ne figure pas sous /operations : {operations:?}"
         );
-        assert!(b.coeur.appels().is_empty(), "lister n'exécute rien");
+        assert!(b.core.calls().is_empty(), "lister n'exécute rien");
     }
 
     // exigence: BRIEF-TEST-1
     #[tokio::test]
-    async fn operation_methode_interdite_405() {
-        let b = banc();
-        for methode in [MethodeHttp::Put, MethodeHttp::Delete, MethodeHttp::Patch] {
-            let demande = requete(
-                methode,
+    async fn operation_method_forbidden_405() {
+        let b = bench();
+        for method in [HttpMethod::Put, HttpMethod::Delete, HttpMethod::Patch] {
+            let request = request(
+                method,
                 "/restconf/operations/ex-ops:reset",
                 &[("Content-Type", JSON_JSON), ("Accept", JSON_JSON)],
                 br#"{"ex-ops:input":{}}"#,
             );
-            let rep = operations::traiter(&b.contexte, &demande).await;
-            assert_eq!(rep.statut, 405, "{methode:?} sur une opération : 405");
+            let rep = operations::process(&b.context, &request).await;
+            assert_eq!(rep.status, 405, "{method:?} sur une opération : 405");
             assert!(
-                en_tete(&rep, "Allow").is_some_and(|a| a.contains("POST")),
-                "{methode:?} : l'en-tête Allow annonce POST : {:?}",
-                en_tete(&rep, "Allow")
+                in_header(&rep, "Allow").is_some_and(|a| a.contains("POST")),
+                "{method:?} : l'en-tête Allow annonce POST : {:?}",
+                in_header(&rep, "Allow")
             );
             assert_eq!(
-                erreur_de(&rep).map(|(_, t)| t).as_deref(),
+                error_of(&rep).map(|(_, t)| t).as_deref(),
                 Some("operation-not-supported"),
-                "{methode:?}"
+                "{method:?}"
             );
         }
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "méthode refusée : rien n'est exécuté"
         );
     }
@@ -928,82 +904,82 @@ module ex-dev {
     // exigence: NSO-DEVICE-SYNCFROM-01
     // exigence: NSO-DEVICE-SYNCFROM-03
     #[tokio::test]
-    async fn action_sync_from_equipement() {
-        let b = banc();
-        let uri_copie = "/restconf/data/ncs:devices/device=sim1/config/ex-dev:systeme";
-        let lecture = requete(MethodeHttp::Get, uri_copie, &[("Accept", JSON_JSON)], b"");
+    async fn action_sync_from_device() {
+        let b = bench();
+        let uri_copy = "/restconf/data/ncs:devices/device=sim1/config/ex-dev:systeme";
+        let reading = request(HttpMethod::Get, uri_copy, &[("Accept", JSON_JSON)], b"");
 
-        // Avant : la copie enregistrée de l'équipement n'existe pas.
-        let avant = donnees::traiter(&b.contexte, &lecture).await;
-        assert_eq!(avant.statut, 404, "copie absente avant sync-from");
+        // Before: the recorded copy of the device does not exist.
+        let prior = data::process(&b.context, &reading).await;
+        assert_eq!(prior.status, 404, "copie absente avant sync-from");
 
-        // `sync-from` : l'action du modèle `ncs` s'exécute sur le serveur (équipement `None`).
-        let cible = CibleNord::Serveur(chemin("/ncs:devices/device[name='sim1']/sync-from"));
-        let demande = post_sans_corps("/restconf/data/ncs:devices/device=sim1/sync-from");
-        let rep = operations::executer_action(&b.contexte, &demande, &cible).await;
-        assert_eq!(rep.statut, 200, "sync-from rend une sortie : 200");
+        // `sync-from`: the action of the model `ncs` runs on the server (device `None`).
+        let target = NorthboundTarget::Server(path("/ncs:devices/device[name='sim1']/sync-from"));
+        let request = post_without_body("/restconf/data/ncs:devices/device=sim1/sync-from");
+        let rep = operations::execute_action(&b.context, &request, &target).await;
+        assert_eq!(rep.status, 200, "sync-from rend une sortie : 200");
         let v = json(&rep);
         assert_eq!(
             v["ncs:output"]["result"],
             Value::from(true),
             "résultat `true` : {v}"
         );
-        let appels = b.coeur.appels();
-        assert_eq!(appels.len(), 1, "{appels:?}");
+        let calls = b.core.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(
-            appels[0].operation,
+            calls[0].operation,
             "/ncs:devices/device[name='sim1']/sync-from"
         );
-        assert_eq!(appels[0].equipement, None);
+        assert_eq!(calls[0].device, None);
 
-        // Après : une relecture par GET montre la copie mise à jour.
-        let apres = donnees::traiter(&b.contexte, &lecture).await;
-        assert_eq!(apres.statut, 200, "copie présente après sync-from");
-        let texte = String::from_utf8_lossy(&apres.corps).into_owned();
-        assert!(texte.contains(NOM_HOTE_SIMULE), "{texte}");
+        // After: a re-read by GET shows the updated copy.
+        let after = data::process(&b.context, &reading).await;
+        assert_eq!(after.status, 200, "copie présente après sync-from");
+        let text = String::from_utf8_lossy(&after.body).into_owned();
+        assert!(text.contains(SIMULATED_HOST_NAME), "{text}");
     }
 
     // ------------------------------------------------------------------ O-14
 
     // exigence: NSO-NB-RCERREUR-01
     #[tokio::test]
-    async fn operation_parametre_de_requete_400() {
-        let b = banc();
-        let rep = operations::traiter(
-            &b.contexte,
-            &post_sans_corps("/restconf/operations/ex-ops:reset?depth=1"),
+    async fn operation_request_parameter_400() {
+        let b = bench();
+        let rep = operations::process(
+            &b.context,
+            &post_without_body("/restconf/operations/ex-ops:reset?depth=1"),
         )
         .await;
         assert_eq!(
-            rep.statut, 400,
+            rep.status, 400,
             "paramètre de requête sur une opération : 400"
         );
-        let (_, tag) = erreur_de(&rep).expect("corps d'erreur RESTCONF");
+        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
         assert_eq!(tag, "invalid-value");
 
-        // Même refus avec une entrée valide : l'opération n'est pas exécutée.
-        let rep = operations::traiter(
-            &b.contexte,
+        // Same refusal with a valid entry: the operation is not executed.
+        let rep = operations::process(
+            &b.context,
             &post_json(
                 "/restconf/operations/ex-ops:calculer?depth=1",
                 r#"{"ex-ops:input":{"valeur":7}}"#,
             ),
         )
         .await;
-        assert_eq!(rep.statut, 400);
+        assert_eq!(rep.status, 400);
         assert_eq!(
-            erreur_de(&rep).map(|(_, t)| t).as_deref(),
+            error_of(&rep).map(|(_, t)| t).as_deref(),
             Some("invalid-value")
         );
         assert!(
-            b.coeur.appels().is_empty(),
+            b.core.calls().is_empty(),
             "l'opération ne doit pas être exécutée"
         );
     }
 
     // ------------------------------------------------------------------ O-13
 
-    fn corps_quelconque() -> impl Strategy<Value = Vec<u8>> {
+    fn arbitrary_body() -> impl Strategy<Value = Vec<u8>> {
         prop_oneof![
             proptest::collection::vec(any::<u8>(), 0..64),
             any::<String>().prop_map(String::into_bytes),
@@ -1022,27 +998,27 @@ module ex-dev {
 
         // exigence: BRIEF-TEST-7
         #[test]
-        fn operation_corps_aleatoires_sans_panique(corps in corps_quelconque()) {
+        fn operation_corps_aleatoires_sans_panique(body in arbitrary_body()) {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => return Err(TestCaseError::fail(format!("runtime : {e}"))),
             };
-            let b = banc();
-            let demande = requete(
-                MethodeHttp::Post,
+            let b = bench();
+            let request = request(
+                HttpMethod::Post,
                 "/restconf/operations/ex-ops:calculer",
                 &[("Content-Type", JSON_JSON), ("Accept", JSON_JSON)],
-                &corps,
+                &body,
             );
-            let rep = rt.block_on(operations::traiter(&b.contexte, &demande));
+            let rep = rt.block_on(operations::process(&b.context, &request));
             prop_assert!(
-                rep.statut == 200 || rep.statut == 400,
+                rep.status == 200 || rep.status == 400,
                 "statut {} pour le corps {:?}",
-                rep.statut,
-                String::from_utf8_lossy(&corps)
+                rep.status,
+                String::from_utf8_lossy(&body)
             );
-            if rep.statut == 400 {
-                prop_assert!(erreur_de(&rep).is_some(), "un 400 porte un corps d'erreur RESTCONF");
+            if rep.status == 400 {
+                prop_assert!(error_of(&rep).is_some(), "un 400 porte un corps d'erreur RESTCONF");
             }
         }
     }

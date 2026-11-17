@@ -1,156 +1,137 @@
-"""Abonnements aux changements de CDB : squelette DEFINITIF (aucun WP de code n'y touche).
+"""CDB change subscriptions: FINAL skeleton (no code WP touches it).
 
-Reproduit les noms publics de `ncs.cdb` pour que `import ncs.cdb` reussisse (BRIEF-JUR-4, texte
-ecrit par le projet). Toute construction ou utilisation leve `NotImplementedError` avec un
-message se terminant par `non pris en charge par NOS`. Les abonnes sont des fils
-d'execution : la classe de base est `threading.Thread`, ce qui laisse un module client definir
-des sous-classes a l'import.
+Reproduces the public names of `ncs.cdb` so that `import ncs.cdb` succeeds (BRIEF-JUR-4, text
+written by the project). Any construction or use raises `NotImplementedError` with a
+message ending with `non pris en charge par NOS`. Subscribers are threads:
+the base class is `threading.Thread`, which lets a client module define
+subclasses at import.
 
-Statut : squelette. Exigence : NSO-PYAPI-CDB-01, NSO-PYAPI-CDB-02, NSO-PYAPI-CDB-03.
-"""
+Status: skeleton. Requirement: NSO-PYAPI-CDB-01, NSO-PYAPI-CDB-02, NSO-PYAPI-CDB-03."""
 
 import threading as _threading
 
 __all__ = ["OperSubscriber", "Subscriber", "TwoPhaseSubscriber"]
 
 
-def _non_pris_en_charge(nom):
-    return NotImplementedError("%s : non pris en charge par NOS" % nom)
+def _unsupported(name):
+    return NotImplementedError("%s : non pris en charge par NOS" % name)
 
 
 
 class Subscriber(_threading.Thread):
-    """Abonne aux changements de configuration.
+    """Subscriber to configuration changes.
 
-    Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, classe `Subscriber`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, class `Subscriber`."""
 
     def __init__(self, app=None, log=None, host="127.0.0.1", port=None, subtype=1, name="", path="/tmp/nso/nso-ipc"):
-        raise _non_pris_en_charge("ncs.cdb.Subscriber")
+        raise _unsupported("ncs.cdb.Subscriber")
 
     def init(self):
-        """Initialiser l'abonne.
+        """Initialize the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `Subscriber.init`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.Subscriber.init")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `Subscriber.init`."""
+        raise _unsupported("ncs.cdb.Subscriber.init")
 
-    def register(self, path, iter_obj=None, iter_flags=1, priority=0, flags=0, subtype=None):
-        """Enregistrer un point d'abonnement.
+    def register(self, path, iterate_object=None, iter_flags=1, priority=0, flags=0, subtype=None):
+        """Register a subscription point.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `Subscriber.register`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.Subscriber.register")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `Subscriber.register`."""
+        raise _unsupported("ncs.cdb.Subscriber.register")
 
     def run(self):
-        """Corps du fil de l'abonne.
+        """Body of the subscriber thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `Subscriber.run`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.Subscriber.run")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `Subscriber.run`."""
+        raise _unsupported("ncs.cdb.Subscriber.run")
 
     def start(self):
-        """Demarrer l'abonne.
+        """Start the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `Subscriber.start`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.Subscriber.start")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `Subscriber.start`."""
+        raise _unsupported("ncs.cdb.Subscriber.start")
 
     def stop(self):
-        """Arreter l'abonne.
+        """Stop the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `Subscriber.stop`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.Subscriber.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `Subscriber.stop`."""
+        raise _unsupported("ncs.cdb.Subscriber.stop")
 
 
 
 class OperSubscriber(_threading.Thread):
-    """Abonne aux donnees operationnelles.
+    """Subscriber to operational data.
 
-    Statut : squelette. Exigence : NSO-PYAPI-CDB-03. Voir fiche `ncs.cdb`, classe `OperSubscriber`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-CDB-03. See sheet `ncs.cdb`, class `OperSubscriber`."""
 
     def __init__(self, app=None, log=None, host="127.0.0.1", port=None, path="/tmp/nso/nso-ipc"):
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber")
+        raise _unsupported("ncs.cdb.OperSubscriber")
 
     def init(self):
-        """Initialiser l'abonne.
+        """Initialize the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `OperSubscriber.init`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber.init")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `OperSubscriber.init`."""
+        raise _unsupported("ncs.cdb.OperSubscriber.init")
 
-    def register(self, path, iter_obj=None, iter_flags=1, priority=0, flags=0, subtype=None):
-        """Enregistrer un point d'abonnement.
+    def register(self, path, iterate_object=None, iter_flags=1, priority=0, flags=0, subtype=None):
+        """Register a subscription point.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `OperSubscriber.register`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber.register")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `OperSubscriber.register`."""
+        raise _unsupported("ncs.cdb.OperSubscriber.register")
 
     def run(self):
-        """Corps du fil de l'abonne.
+        """Body of the subscriber thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `OperSubscriber.run`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber.run")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `OperSubscriber.run`."""
+        raise _unsupported("ncs.cdb.OperSubscriber.run")
 
     def start(self):
-        """Demarrer l'abonne.
+        """Start the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `OperSubscriber.start`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber.start")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `OperSubscriber.start`."""
+        raise _unsupported("ncs.cdb.OperSubscriber.start")
 
     def stop(self):
-        """Arreter l'abonne.
+        """Stop the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `OperSubscriber.stop`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.OperSubscriber.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `OperSubscriber.stop`."""
+        raise _unsupported("ncs.cdb.OperSubscriber.stop")
 
 
 
 class TwoPhaseSubscriber(_threading.Thread):
-    """Abonne en deux phases.
+    """Two-phase subscriber.
 
-    Statut : squelette. Exigence : NSO-PYAPI-CDB-03. Voir fiche `ncs.cdb`, classe `TwoPhaseSubscriber`.
-    """
+    Status: skeleton. Requirement: NSO-PYAPI-CDB-03. See sheet `ncs.cdb`, class `TwoPhaseSubscriber`."""
 
     def __init__(self, name=None, app=None, log=None, host="127.0.0.1", port=None, path="/tmp/nso/nso-ipc"):
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber")
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber")
 
     def init(self):
-        """Initialiser l'abonne.
+        """Initialize the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `TwoPhaseSubscriber.init`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber.init")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `TwoPhaseSubscriber.init`."""
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber.init")
 
-    def register(self, path, iter_obj=None, iter_flags=1, priority=0, flags=0, subtype=None):
-        """Enregistrer un point d'abonnement.
+    def register(self, path, iterate_object=None, iter_flags=1, priority=0, flags=0, subtype=None):
+        """Register a subscription point.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `TwoPhaseSubscriber.register`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber.register")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `TwoPhaseSubscriber.register`."""
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber.register")
 
     def run(self):
-        """Corps du fil de l'abonne.
+        """Body of the subscriber thread.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `TwoPhaseSubscriber.run`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber.run")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `TwoPhaseSubscriber.run`."""
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber.run")
 
     def start(self):
-        """Demarrer l'abonne.
+        """Start the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `TwoPhaseSubscriber.start`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber.start")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `TwoPhaseSubscriber.start`."""
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber.start")
 
     def stop(self):
-        """Arreter l'abonne.
+        """Stop the subscriber.
 
-        Statut : squelette. Exigence : NSO-PYAPI-CDB-01. Voir fiche `ncs.cdb`, methode `TwoPhaseSubscriber.stop`.
-        """
-        raise _non_pris_en_charge("ncs.cdb.TwoPhaseSubscriber.stop")
+        Status: skeleton. Requirement: NSO-PYAPI-CDB-01. See sheet `ncs.cdb`, method `TwoPhaseSubscriber.stop`."""
+        raise _unsupported("ncs.cdb.TwoPhaseSubscriber.stop")

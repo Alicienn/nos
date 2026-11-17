@@ -1,15 +1,15 @@
-// Mesure manuelle de la construction d'un fragment BGP à la limite de 10 000 voisins.
-// Ce fichier est inclus par un petit projet Cargo temporaire qui dépend de `nos-connect`,
-// `nos-data` et `nos-yang`. Il n'ajoute aucune dépendance au workspace.
+// Manual measurement of building a BGP fragment at the 10,000-neighbor limit.
+// This file is included by a small temporary Cargo project that depends on `nos-connect`,
+// `nos-data` and `nos-yang`. It adds no dependency to the workspace.
 
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use nos_connect::openconfig::{Intention, IntentionBgp, VoisinBgp, construire_fragment};
-use nos_connect::profil::{ParametresOpenconfig, ProfilEquipement};
-use nos_yang::contexte::{ConstructeurContexte, FormatSource};
+use nos_connect::openconfig::{Intention, IntentionBgp, BgpNeighbor, build_fragment};
+use nos_connect::profile::{OpenconfigParameters, DeviceProfile};
+use nos_yang::context::{ContextBuilder, FormatSource};
 
 const SCHEMA_BGP: &str = r#"
 module openconfig-network-instance {
@@ -46,36 +46,36 @@ module openconfig-network-instance {
 "#;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut builder = ConstructeurContexte::nouveau();
-    builder = builder.ajouter_module_texte(SCHEMA_BGP, FormatSource::Yang)?;
-    let context = Arc::new(builder.compiler()?);
-    let mut profile = ProfilEquipement::depuis_yaml(
+    let mut builder = ContextBuilder::new();
+    builder = builder.add_module_text(SCHEMA_BGP, FormatSource::Yang)?;
+    let context = Arc::new(builder.compile()?);
+    let mut profile = DeviceProfile::from_yaml(
         "nom: bench\nmarque: example\nmodele: test\nfamille: test\nniveau_support: simulateur\nreconnaissance: [\"urn:test\"]\nmodules: {depart: [\"test\"]}\ndatastore_cible: running\nfiltres_lecture: ['<x/>']\n",
     )?;
-    profile.extensions.openconfig = Some(ParametresOpenconfig {
+    profile.extensions.openconfig = Some(OpenconfigParameters {
         modules: vec!["openconfig-network-instance".into()],
         deviations: vec![],
     });
-    let voisins = (1..=10_000u32)
-        .map(|n| VoisinBgp {
-            adresse: IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + n)),
-            as_distant: 65002,
+    let neighbors = (1..=10_000u32)
+        .map(|n| BgpNeighbor {
+            address: IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + n)),
+            as_remote: 65002,
             description: None,
         })
         .collect();
     let intention = Intention::Bgp(IntentionBgp {
         as_local: 65001,
-        id_routeur: Ipv4Addr::new(1, 1, 1, 1),
-        voisins,
+        id_router: Ipv4Addr::new(1, 1, 1, 1),
+        neighbors,
     });
 
     for execution in 1..=2 {
-        let debut = Instant::now();
-        let arbre = construire_fragment(&context, &profile, &intention)?;
+        let start = Instant::now();
+        let tree = build_fragment(&context, &profile, &intention)?;
         println!(
             "run={execution} neighbors=10000 nodes={} elapsed_ms={}",
-            arbre.taille(),
-            debut.elapsed().as_millis()
+            tree.size(),
+            start.elapsed().as_millis()
         );
     }
     Ok(())

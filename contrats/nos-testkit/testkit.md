@@ -76,7 +76,7 @@ Toute clé absente prend la valeur neutre. `tag` utilise les textes de l'annexe 
 
 ## 6. `sim_flotte` — flotte
 
-`ConfigFlotte { prefixe_nom, nombre, gabarit, ip, port_base, surcharges }`. Noms : `<prefixe_nom><index sur 5 chiffres>`, index à partir de 1. `port_base` 0 : ports choisis par le système ; sinon `port_base + index - 1`. `surcharges` : comportements par index, remplaçant ceux du gabarit. `Flotte::demarrer` (`async`) → `PoigneeFlotte { nombre, equipements, simulateur, arreter }`. `memoire_residente_octets()` : Linux = mémoire résidente du processus, ailleurs `None`. Règle : une seule clé d'hôte et une seule config initiale partagée pour toute la flotte, copiée seulement quand un équipement la modifie.
+`ConfigFlotte { prefixe_nom, nombre, gabarit, ip, port_base, surcharges }`. Noms : `<prefixe_nom><index sur 5 chiffres>`, index à partir de 1. `port_base` 0 : ports choisis par le système ; sinon `port_base + index - 1`. `surcharges` : comportements par index, remplaçant ceux du gabarit. `Flotte::demarrer` (`async`) → `PoigneeFlotte { nombre, devices, simulateur, arreter }`. `memoire_residente_octets()` : Linux = mémoire résidente du processus, ailleurs `None`. Règle : une seule clé d'hôte et une seule config initiale partagée pour toute la flotte, copiée seulement quand un équipement la modifie.
 
 ## 7. `client_netconf` — client de test
 
