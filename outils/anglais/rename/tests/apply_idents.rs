@@ -182,6 +182,24 @@ fn nr_apply_dry_run_writes_nothing() {
 
 // exigence: BRIEF-PROD-9
 #[test]
+fn nr_apply_dry_run_writes_report_file_and_no_source() {
+    let fixture = copy_fixture("mini");
+    let path = fixture.path().join("src/lib.rs");
+    let before = fs::read(&path).expect("read before");
+    let report = fixture.path().join("report.tsv");
+    let output = apply(
+        fixture.path(),
+        "creer_equipement\tcreate_device\tfn\n",
+        &["--dry-run", "--report", "report.tsv"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(fs::read(path).expect("read after"), before);
+    let written = fs::read_to_string(report).expect("report file written");
+    assert!(!written.trim().is_empty(), "dry run report file is empty");
+}
+
+// exigence: BRIEF-PROD-9
+#[test]
 fn nr_apply_is_idempotent() {
     let fixture = copy_fixture("mini");
     let first = apply(fixture.path(), "creer_equipement\tcreate_device\tfn\n", &[]);

@@ -914,11 +914,12 @@ fn apply(a: &Args) -> Result<i32, (i32, String)> {
                 )
             })?;
         }
-        if let Some(out) = a.values.get("--report").and_then(|v| v.first()) {
-            fs::write(root_path(a, Path::new(out)), tsv(report.clone()))
-                .map_err(|e| (4, e.to_string()))?;
-        }
-    } else if a.values.get("--report").and_then(|v| v.first()).is_none() {
+    }
+    if let Some(out) = a.values.get("--report").and_then(|v| v.first()) {
+        // In dry-run mode the report lists what would be done.
+        fs::write(root_path(a, Path::new(out)), tsv(report.clone()))
+            .map_err(|e| (4, e.to_string()))?;
+    } else if dry {
         output(a, &tsv(report.clone()))?;
     }
     if !dry {
