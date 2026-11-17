@@ -7,4 +7,6 @@ pub mod errors;
 pub mod fleet;
 pub mod identifiers;
 pub mod inventory;
+pub mod lsa;
+pub mod lsa_sync;
 pub mod sync;

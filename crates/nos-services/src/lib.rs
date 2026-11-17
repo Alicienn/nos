@@ -2,6 +2,7 @@
 
 pub mod cycle;
 pub mod errors;
+pub mod lsa_dispatch;
 pub mod memory;
 pub mod preview;
 pub mod recalculation;
