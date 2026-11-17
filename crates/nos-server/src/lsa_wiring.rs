@@ -708,6 +708,8 @@ pub struct TopWiring {
     map: Arc<ReloadableLowerNodeMap>,
     top_cluster: Option<String>,
     client: Arc<NetconfLowerClient>,
+    /// What the queue talks to: the NETCONF client, unless an embedder or a test supplies another.
+    queue_client: Arc<dyn LowerQueueClient>,
     queue: LsaQueue,
     sync: LsaSync,
     handle: tokio::sync::Mutex<Option<LsaQueueHandle>>,
@@ -737,6 +739,24 @@ impl TopWiring {
         store: Arc<Store>,
         settings: LsaSettings,
         top_cluster: Option<&str>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_queue_client(config, targets, store, settings, top_cluster, None)
+    }
+
+    /// Like [`TopWiring::open`], with another client for the two-stage queue (submissions, status
+    /// polls and rollbacks of the lower items). `None` uses the NETCONF client. The synchronization
+    /// and the `device` actions keep using the NETCONF client.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TopWiring::open`].
+    pub fn open_with_queue_client(
+        config: &LsaConfig,
+        targets: Arc<dyn LowerTargets>,
+        store: Arc<Store>,
+        settings: LsaSettings,
+        top_cluster: Option<&str>,
+        queue_client: Option<Arc<dyn LowerQueueClient>>,
     ) -> Result<Arc<Self>> {
         if config.role != LsaRole::Top {
             bail!("lsa: the lower role has no top wiring");
@@ -779,6 +799,7 @@ impl TopWiring {
             map_path,
             map,
             top_cluster: top_cluster.map(str::to_owned),
+            queue_client: queue_client.unwrap_or_else(|| Arc::clone(&client) as _),
             client,
             queue,
             sync: LsaSync::new(store),
@@ -872,7 +893,19 @@ impl TopWiring {
         plan: LowerNodePlan,
         options: LsaOptions,
     ) -> Result<LsaDepositResult, LsaError> {
-        self.queue.deposit(&*self.client, plan, options).await
+        self.queue.deposit(&*self.queue_client, plan, options).await
+    }
+
+    /// Rolls back a completed element: each lower node that finished it is asked, through the
+    /// `queue-item-rollback` of the `nos-lsa` module, to undo its own item. Returns the number of the
+    /// new element that records the rollback.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LsaQueue::rollback_completed`]: unknown element, element still active, or
+    /// rollback refused by some lower nodes (all of them are named).
+    pub async fn rollback(&self, id: IdElement) -> Result<IdElement, LsaError> {
+        self.queue.rollback_completed(&*self.queue_client, id).await
     }
 
     /// Starts the scheduler of the queue and reconciles the elements left by a previous run. Safe
@@ -886,14 +919,14 @@ impl TopWiring {
         if slot.is_some() {
             return Ok(());
         }
-        let client: Arc<dyn LowerQueueClient> = Arc::clone(&self.client) as _;
+        let client = Arc::clone(&self.queue_client);
         *slot = Some(
             self.queue
                 .start(client)
                 .context("lsa: starting the two-stage queue")?,
         );
         drop(slot);
-        match self.queue.recover(&*self.client).await {
+        match self.queue.recover(&*self.queue_client).await {
             Ok(report) => tracing::info!(?report, "LSA queue reconciled after startup"),
             Err(error) => tracing::warn!(%error, "LSA queue reconciliation failed"),
         }
