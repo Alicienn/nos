@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let secrets = secrets_environment(&args);
-            eprintln!("nos-conformite : {}", mask_short(&e.to_string(), &secrets));
+            eprintln!("nos-conformance : {}", mask_short(&e.to_string(), &secrets));
             ExitCode::from(2)
         }
     }
@@ -230,13 +230,13 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     });
     if !matches!(capabilities, Ok(Ok(_))) {
         eprintln!(
-            "nos-conformite : configuration : sonde de la cible indisponible ; registre non modifié"
+            "nos-conformance : configuration : sonde de la cible indisponible ; registre non modifié"
         );
         return Ok(4);
     }
     if !runtime.block_on(driver.available())? {
         eprintln!(
-            "nos-conformite : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
+            "nos-conformance : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
         );
         return Ok(3);
     }
@@ -298,7 +298,7 @@ where
         sequence()
     } else {
         eprintln!(
-            "nos-conformite : sonde de la cible indisponible après audit ; registre non modifié"
+            "nos-conformance : sonde de la cible indisponible après audit ; registre non modifié"
         );
         Ok(4)
     }
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn probe_unreachable_does_not_modify_certified_registry_signed_byte_by_byte() {
         let dir = std::env::temp_dir().join(format!(
-            "nos-conformite-cli-{}-{}",
+            "nos-conformance-cli-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -386,7 +386,7 @@ mod tests {
         )
         .await;
         let dir = std::env::temp_dir().join(format!(
-            "nos-conformite-caps-apres-{}-{}",
+            "nos-conformance-caps-apres-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));

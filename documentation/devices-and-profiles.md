@@ -135,7 +135,7 @@ The full contract is in `contrats/nos-connect/connect.md`, section 6.
 4. Pass the **conformance kit**: every profile must pass it to be accepted.
 
 ```sh
-cargo run -p nos-testkit --bin nos-conformite -- --help
+cargo run -p nos-testkit --bin nos-conformance -- --help
 ```
 
 If the device speaks neither NETCONF nor gNMI, use an adapter instead of a profile alone
