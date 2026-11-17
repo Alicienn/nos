@@ -6,11 +6,11 @@
 # développement, et sont listés ici et dans agentwork/state/ORCHESTRATION.md. Comme les tests `banc_*`, ils sont
 # retirés de la série lancée à chaque paquet (tests_complets.sh) et lancés exprès, sur une machine Linux qui
 # convient, par la tâche de nuit de la CI (.github/workflows/nuit.yml, tâche `attente-machine`) et à la main :
-#   cargo nextest run -p nos-testkit --test sim_flotte -E 'test(=flotte_mille)'
+#   cargo nextest run -p nos-testkit --test sim_fleet -E 'test(=fleet_thousand)'
 #
-crates/nos-testkit/tests/sim_flotte.rs::flotte_mille   # WSL2 en réseau miroir : ~10 ms par bind(), 1000 simulateurs > 10 s
-crates/nos-devices/tests/flotte.rs::fl_croissance_lineaire_cinq_cents_puis_mille   # rapport de deux durées faussé par la charge (agents qui compilent) ; seul : 30 s, rapport < 2,2
-crates/nos-store/tests/migration.rs::mig_un_million_de_noeuds_machine   # test machine (une seconde pour un million de nœuds) lancé en debug par tests_complets ; à mesurer en release
-crates/nos-store/tests/replication_reseau.rs::rr_rattrapage_par_instantane_cent_mille_entrees_machine   # test machine (rattrapage de 100 000 entrées) : plus de 30 min en debug au portail
-crates/nos-devices/tests/flotte.rs::fl_ecarts_mille_equipements_inchanges_sous_douze_secondes   # seuil de 12 s faussé par la charge (3 échecs le 16/11 sous plusieurs builds)
-crates/nos-data/tests/xpath.rs::xpath_relecture2_axes_de_fratrie_grand_arbre   # seuil de 5 s faussé par la charge, 6,3 s le 16/11
+crates/nos-testkit/tests/sim_fleet.rs::fleet_thousand   # WSL2 en réseau miroir : ~10 ms par bind(), 1000 simulateurs > 10 s
+crates/nos-devices/tests/fleet.rs::fl_linear_growth_five_hundred_then_thousand   # rapport de deux durées faussé par la charge (agents qui compilent) ; seul : 30 s, rapport < 2,2
+crates/nos-store/tests/migration.rs::mig_million_machine_nodes   # test machine (une seconde pour un million de nœuds) lancé en debug par tests_complets ; à mesurer en release
+crates/nos-store/tests/replication_reseau.rs::rr_catch_up_by_snapshot_hundred_thousand_machine_entries   # test machine (rattrapage de 100 000 entrées) : plus de 30 min en debug au portail
+crates/nos-devices/tests/fleet.rs::fl_drifts_thousand_devices_unchanged_under_twelve_seconds   # seuil de 12 s faussé par la charge (3 échecs le 16/11 sous plusieurs builds)
+crates/nos-data/tests/xpath.rs::xpath_review2_sibling_axes_big_tree   # seuil de 5 s faussé par la charge, 6,3 s le 16/11
