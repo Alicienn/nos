@@ -347,7 +347,9 @@ after a crash.
 `notifications(devices)` is an async generator that yields `Notification` objects. `sequence` must
 increase for each device. `kind` is `EVENT`, `ALARM`, `CONFIG_CHANGE` or `STATE`. `severity` is
 `INDETERMINATE`, `WARNING`, `MINOR`, `MAJOR`, `CRITICAL` or `CLEARED`. `payload_json` must be JSON
-that fits your YANG model when it is not empty. Set `notifications=True` in `describe`. A
+that fits your YANG model when it is not empty: either a data document, or the body of a YANG
+`notification` of the model, `{"<module>:<name>": {...}}`, checked against the definition of the
+notification (the way NSO forwards the notifications of a device). Anything else is dropped. Set `notifications=True` in `describe`. A
 `CONFIG_CHANGE` notification tells NOS that someone changed the device outside NOS.
 
 ### 5.6 Actions
@@ -627,18 +629,22 @@ The adapter process writes `stdout` and `stderr` to the NOS log. Lines are cut a
 
 These are real limits of the current release. Plan around them.
 
-- **TL1 over plain TCP sends the password in clear.** The built-in `tl1` adapter has no opt-in flag
-  for it. Use `transport: ssh` (the default) whenever the device allows it. Plain TCP is for
-  isolated labs. See [security.md](security.md).
-- **TL1 has no automatic reconnection.** After a timeout, a cut or a bad frame the session is
-  dropped and the next call logs in again. A command that timed out is never sent again. The
-  keepalive and the notification stream do not reconnect by themselves.
-- **A write-only (sensitive) leaf that is never read back cannot be committed on an adapter device.**
-  After a commit NOS reads the configuration back and compares it with the wanted tree. A leaf that
-  the device never shows (a secret with no `show` rule, for example) makes the comparison fail, and
-  the transaction ends with the effect `Modified` and the stored copy unchanged. Make the secret
-  visible to the read path (for example a masked or hashed form that you map to the same value), or
-  keep it out of the model.
+- **TL1 over plain TCP sends the password in clear.** Use `transport: ssh` (the default) whenever
+  the device allows it. `allow_cleartext: false` refuses plain TCP; `allow_cleartext: true` accepts
+  it on purpose; without the key TCP is accepted with a warning in the log (so older profiles keep
+  working). Plain TCP is for isolated labs. See [security.md](security.md).
+- **TL1 reconnects by itself, with a growing wait.** After a timeout, a cut or a bad frame the
+  session is dropped. While a keepalive is set or a notification stream is open, the adapter logs
+  in again (`reconnect_initial_ms`, doubled after each failure up to `reconnect_max_ms`), so the
+  alarms resume. Without either, the next call logs in again. A command that timed out is never
+  sent again.
+- **A write-only leaf must be marked sensitive in the model.** After a commit NOS reads the
+  configuration back and compares it with the wanted tree. A leaf that the device never shows (a
+  secret with no `show` rule, for example) is ignored only when the model marks it as sensitive
+  (type `crypt-hash`, or the extension `nacm:default-deny-all`). An unmarked leaf makes the
+  comparison fail, and the transaction ends with the effect `Modified` and the stored copy
+  unchanged. The `sensitive` flag of a mapping only masks the plan display; it does not tell NOS to
+  skip the read-back.
 - **Recovery after a server crash is conservative.** When a transaction was interrupted, NOS reads
   the fingerprint of each adapter device and compares it with the stored one. If it is equal the
   device is closed as already copied. If it differs, or cannot be read, the device is left
