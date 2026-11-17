@@ -48,18 +48,18 @@ class Template(object):
 
         Status: J6 (WP615). Requirement: NSO-PYAPI-TEMPLATE-02, NSO-TEMPLATE-API-04. See sheet `ncs.template`, method `Template.apply`."""
         if not isinstance(name, str) or not name or ".xml" in name:
-            raise ValueError("Template.apply : nom de template invalide")
+            raise ValueError("Template.apply: invalid template name")
         if not isinstance(flags, int) or isinstance(flags, bool) or flags < 0:
-            raise ValueError("Template.apply : flags doit être un entier positif ou nul")
+            raise ValueError("Template.apply: flags must be a non-negative integer")
         from ncs import _pont
         from ncs import maapi
 
         variables = [] if vars is None else vars
         if not isinstance(variables, (list, tuple)):
-            raise TypeError("Template.apply : vars doit être une liste de couples")
+            raise TypeError("Template.apply: vars must be a list of pairs")
         transaction = self._transaction
         if transaction is None:
-            raise ValueError("Template.apply : transaction absente")
+            raise ValueError("Template.apply: transaction missing")
         transaction.maapi.apply_template(transaction.th, name, self._path, variables, flags)
 
 

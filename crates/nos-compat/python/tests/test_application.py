@@ -48,7 +48,7 @@ from ncs._proto import pont_python_pb2 as problem
 
 SUFFIX = "non pris en charge par NOS"
 PYTHON_ROOT = str(Path(__file__).resolve().parent.parent)
-TIMEOUT = 5  # secondes : attente la plus longue de chaque etape
+TIMEOUT = 5  # seconds: longest wait of each step
 TP_A = "00-0123456789abcdef0123456789abcdef-0011223344556677-01"
 TP_B = "00-fedcba9876543210fedcba9876543210-8899aabbccddeeff-01"
 
@@ -187,7 +187,7 @@ def _prepare(faux):
 
     def close(request, context):
         if request.context.transaction in faux.transactions_service:
-            return problem.FermerTransactionReponse()  # la transaction du service reste au serveur
+            return problem.FermerTransactionReponse()  # the transaction of the service stays with the server
         return close_base(request, context)
 
     faux._rpc_OpenTransaction = ouvrir
@@ -477,7 +477,7 @@ def test_start_vm_imports_and_instantiates_class(fake_server, launch_vm):
     assert hello["vm"] == fake_server.vm
     imports = vm.wait("import")
     assert len(imports) == 1
-    assert imports[0]["jeton_visible"] is False  # jeton retire avant l'import du code du paquet
+    assert imports[0]["jeton_visible"] is False  # token removed before the import of the package code
     assert len(vm.events("instance")) == 1
     setups = vm.events("setup")
     assert len(setups) == 1
@@ -542,8 +542,8 @@ def test_register_service_and_init_args(fake_server, launch_vm):
     r1 = _response(fake_server, _create(fake_server, "pt-1", "/sv:svc{b}", t1))
     assert "success" in r2 and "success" in r1
     creates = vm.wait("create", 2)
-    assert creates[0]["ident"] == with_arg[0]["ident"]  # meme instance que celle initialisee
-    assert creates[1]["ident"] != creates[0]["ident"]  # une instance par point
+    assert creates[0]["ident"] == with_arg[0]["ident"]  # same instance as the one initialized
+    assert creates[1]["ident"] != creates[0]["ident"]  # one instance per point
 
 
 # exigence: NSO-PYAPI-APPLICATION-02, NSO-PYAPI-APPLICATION-03
@@ -1081,7 +1081,7 @@ def test_get_device_and_get_ned_id(fake_server, bridge_environment):
         assert ncs.application.get_ned_id(pe2) == "exnc-2.1:exnc-2.1"
         pe3 = ncs.application.get_device(root.svc["a"], "pe3")
         assert _canonical(ncs.maagic.get_node_path(pe3)) == _canonical("/ncs:devices/device{pe3}")
-        assert ncs.application.get_ned_id(pe3) is None  # equipement sans ned-id
+        assert ncs.application.get_ned_id(pe3) is None  # device without ned-id
 
         with pytest.raises((KeyError, ncs.maagic.Error)):
             ncs.application.get_device(root, "inconnu")
@@ -1204,7 +1204,7 @@ def test_two_create_in_parallel_two_transactions(fake_server, launch_vm):
             @Service.create
             def cb_create(self, tctx, root, service, proplist):
                 nom = str(service.name)
-                _BARRIERE.wait()  # les deux rappels sont en cours en meme temps
+                _BARRIERE.wait()  # both callbacks are running at the same time
                 service.vlan = 100 if nom == "a" else 200
                 _BARRIERE.wait()
                 noter("create", nom=nom, th=ncs.maagic.get_trans(root).th)
@@ -1297,7 +1297,7 @@ def test_app_worker_stop_timeout_is_one_second(fake_server, launch_vm):
 
             def teardown(self):
                 noter("teardown")
-                _time.sleep(30)  # teardown bloque : la VM sort quand meme au bout du delai
+                _time.sleep(30)  # teardown blocked: the VM exits anyway after the timeout
     """}, [("p-essai", "principal", "essai.main.Main")])
     vm.ready()
     assert vm.wait("setup")[0]["delai"] == 1
@@ -1379,7 +1379,7 @@ def test_multiprocessing_received_in_hello_warns(fake_server, launch_vm):
         assert "success" in _response(fake_server, _create(fake_server, point, "/sv:svc{a}",
                                                           _transaction_service(fake_server, number_value)))
     pid = vm.wait("setup")[0]["pid"]
-    assert [e["pid"] for e in vm.wait("create", 2)] == [pid, pid]  # fils d'execution, pas de processus
+    assert [e["pid"] for e in vm.wait("create", 2)] == [pid, pid]  # threads, not processes
     assert pid == vm.processus.pid
 
 
