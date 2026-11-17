@@ -513,6 +513,29 @@ impl nos_north::tls::Core for ServerCore {
         })
     }
 
+    fn list_inventory(
+        &self,
+        _identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::tls::DeviceSummary>> {
+        Box::pin(async move {
+            let mut rows: Vec<nos_north::tls::DeviceSummary> = self
+                .server
+                .list_devices()
+                .await?
+                .into_iter()
+                .map(|device| nos_north::tls::DeviceSummary {
+                    id: device.id,
+                    address: Some(device.host),
+                    port: Some(device.port),
+                    profile: Some(device.profile),
+                    sync: None,
+                })
+                .collect();
+            rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+            Ok(rows)
+        })
+    }
+
     fn read_config(
         &self,
         identity: &nos_north::tls::Identity,
