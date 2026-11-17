@@ -14,15 +14,19 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
+use nos_data::codec_xml::{DecodingOptions, decoder_xml};
 use nos_data::defaults::DefaultMode;
-use nos_data::diff::DiffSummary;
-use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
+use nos_data::diff::{DiffSummary, Difference, diff};
+use nos_data::errors::DataError;
+use nos_data::tree::DataTree;
+use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, Store, Timestamp};
 use nos_store::errors::StorageError;
 use nos_yang::context::YangContext;
 use thiserror::Error;
 
-use crate::drifts::SyncState;
+use crate::drifts::{DriftReport, SyncState, compare};
 use crate::errors::DeviceError;
 use crate::lsa::{LowerNodeId, LsaError};
 
@@ -251,7 +255,24 @@ pub struct DeepCheckReport {
 impl DeepCheckReport {
     /// Formats node and `<node>/<device>` status lines deterministically.
     pub fn format_lines(&self) -> String {
-        unimplemented!("WP1017")
+        let mut out = String::new();
+        for node in &self.nodes {
+            push_status_line(
+                &mut out,
+                node.lower_node.as_str(),
+                node.status,
+                node.reason.as_deref(),
+            );
+        }
+        for device in &self.devices {
+            push_status_line(
+                &mut out,
+                &device.qualified_name,
+                device.status,
+                device.reason.as_deref(),
+            );
+        }
+        out
     }
 }
 
@@ -297,7 +318,26 @@ pub struct DeepCompareReport {
 impl DeepCompareReport {
     /// Formats node and `<node>/<device>` diff blocks deterministically.
     pub fn format_text(&self) -> String {
-        unimplemented!("WP1017")
+        let mut out = String::new();
+        for node in &self.nodes {
+            push_status_line(
+                &mut out,
+                node.lower_node.as_str(),
+                node.status,
+                node.reason.as_deref(),
+            );
+            push_diff_block(&mut out, &node.diff_text);
+        }
+        for device in &self.devices {
+            push_status_line(
+                &mut out,
+                &device.qualified_name,
+                device.status,
+                device.reason.as_deref(),
+            );
+            push_diff_block(&mut out, &device.diff_text);
+        }
+        out
     }
 }
 
@@ -344,11 +384,21 @@ impl LsaSync {
     /// failures.
     pub async fn sync_from(
         &self,
-        _client: &dyn LowerSyncClient,
-        _targets: &[LowerSyncTarget],
-        _options: &SyncOptions,
+        client: &dyn LowerSyncClient,
+        targets: &[LowerSyncTarget],
+        options: &SyncOptions,
     ) -> Result<DeepSyncReport, LsaSyncError> {
-        unimplemented!("WP1017")
+        let tasks: Vec<NodeTask<'_, (NodeSyncResult, Vec<DeepDeviceCheckEntry>)>> = targets
+            .iter()
+            .map(|target| Box::pin(self.sync_node(client, target, options)) as NodeTask<'_, _>)
+            .collect();
+        let mut report = DeepSyncReport::default();
+        for outcome in join_all(tasks).await {
+            let (node, devices) = outcome?;
+            report.nodes.push(node);
+            report.devices.extend(devices);
+        }
+        Ok(report)
     }
 
     /// Checks whether the top node's copy matches each lower node (and lower devices if `deep`).
@@ -359,11 +409,21 @@ impl LsaSync {
     /// mismatch failures.
     pub async fn check_sync(
         &self,
-        _client: &dyn LowerSyncClient,
-        _targets: &[LowerSyncTarget],
-        _options: &SyncOptions,
+        client: &dyn LowerSyncClient,
+        targets: &[LowerSyncTarget],
+        options: &SyncOptions,
     ) -> Result<DeepCheckReport, LsaSyncError> {
-        unimplemented!("WP1017")
+        let tasks: Vec<NodeTask<'_, (NodeSyncResult, Vec<DeepDeviceCheckEntry>)>> = targets
+            .iter()
+            .map(|target| Box::pin(self.check_node(client, target, options)) as NodeTask<'_, _>)
+            .collect();
+        let mut report = DeepCheckReport::default();
+        for outcome in join_all(tasks).await {
+            let (node, devices) = outcome?;
+            report.nodes.push(node);
+            report.devices.extend(devices);
+        }
+        Ok(report)
     }
 
     /// Computes `compare-config` diffs from the top copy toward each lower node (and lower devices
@@ -375,12 +435,451 @@ impl LsaSync {
     /// mismatch failures.
     pub async fn compare_config(
         &self,
-        _client: &dyn LowerSyncClient,
-        _targets: &[LowerSyncTarget],
-        _options: &SyncOptions,
+        client: &dyn LowerSyncClient,
+        targets: &[LowerSyncTarget],
+        options: &SyncOptions,
     ) -> Result<DeepCompareReport, LsaSyncError> {
-        unimplemented!("WP1017")
+        let tasks: Vec<NodeTask<'_, (NodeCompareResult, Vec<DeepDeviceCompareEntry>)>> = targets
+            .iter()
+            .map(|target| Box::pin(self.compare_node(client, target, options)) as NodeTask<'_, _>)
+            .collect();
+        let mut report = DeepCompareReport::default();
+        for outcome in join_all(tasks).await {
+            let (node, devices) = outcome?;
+            report.nodes.push(node);
+            report.devices.extend(devices);
+        }
+        Ok(report)
     }
+
+    /// `sync-from` of one lower node: devices below first (deep), then the top copy.
+    async fn sync_node(
+        &self,
+        client: &dyn LowerSyncClient,
+        target: &LowerSyncTarget,
+        options: &SyncOptions,
+    ) -> Result<(NodeSyncResult, Vec<DeepDeviceCheckEntry>), LsaSyncError> {
+        let node = &target.lower_node;
+        if let Some(reason) = lock_gate(target, options)? {
+            return Ok((
+                skipped_node(node, LowerSyncStatus::Locked, reason),
+                Vec::new(),
+            ));
+        }
+        let record = self
+            .store
+            .read_record(&target.device_id)
+            .map_err(|e| storage_error(node, e))?;
+        if record.is_none() {
+            return Err(LsaSyncError::UnknownLowerNode { node: node.clone() });
+        }
+
+        // Devices below first: the lower node's own state is read afterwards.
+        let mut devices = Vec::new();
+        if options.deep && !options.dry_run {
+            let reply = client
+                .devices_action(
+                    node,
+                    LowerDeviceActionKind::SyncFrom,
+                    device_subset(options, node),
+                )
+                .await;
+            match classify(reply)? {
+                Remote::Value(results) => devices = check_entries(node, results),
+                Remote::Skipped(status, reason) => {
+                    return Ok((skipped_node(node, status, reason), Vec::new()));
+                }
+            }
+        }
+
+        let kept = self
+            .store
+            .read_config(&target.device_id, &target.schema)
+            .map_err(|e| storage_error(node, e))?;
+        let lower_tree = match read_lower_tree(client, target).await? {
+            Remote::Value(tree) => tree,
+            Remote::Skipped(status, reason) => {
+                return Ok((skipped_node(node, status, reason), devices));
+            }
+        };
+
+        let empty;
+        let (base, reference) = match &kept {
+            Some(copy) => (Some(copy.version), &copy.tree),
+            None => {
+                empty = DataTree::new(Arc::clone(&target.schema));
+                (None, &empty)
+            }
+        };
+        let difference = diff(reference, &lower_tree).map_err(|e| data_error(node, &e))?;
+        let summary = difference.summary();
+        let unchanged = kept.is_some() && difference.is_empty();
+
+        let mut result = NodeSyncResult {
+            lower_node: node.clone(),
+            status: LowerSyncStatus::InSync,
+            commit: None,
+            unchanged,
+            summary,
+            reason: None,
+        };
+        if unchanged {
+            return Ok((result, devices));
+        }
+        if options.dry_run {
+            result.status = LowerSyncStatus::OutOfSync;
+            return Ok((result, devices));
+        }
+
+        // The transaction is held only for the commit itself, never across a network call.
+        let mut tx = self.store.writing().map_err(|e| storage_error(node, e))?;
+        tx.add(DeviceChange::Config {
+            device: target.device_id.clone(),
+            base,
+            difference,
+        })
+        .map_err(|e| storage_error(node, e))?;
+        let message = format!(
+            "sync-from {node}: {} created, {} deleted, {} modified, {} moved",
+            summary.created_items, summary.deleted_items, summary.modifies, summary.moved
+        );
+        let number = tx
+            .validate(options.author.clone(), message, options.timestamp)
+            .map_err(|e| storage_error(node, e))?;
+        result.commit = Some(number);
+        Ok((result, devices))
+    }
+
+    /// `check-sync` of one lower node (and of the devices below if deep).
+    async fn check_node(
+        &self,
+        client: &dyn LowerSyncClient,
+        target: &LowerSyncTarget,
+        options: &SyncOptions,
+    ) -> Result<(NodeSyncResult, Vec<DeepDeviceCheckEntry>), LsaSyncError> {
+        let node = &target.lower_node;
+        if let Some(reason) = lock_gate(target, options)? {
+            return Ok((
+                skipped_node(node, LowerSyncStatus::Locked, reason),
+                Vec::new(),
+            ));
+        }
+        let result = match self.drift_of(client, target).await? {
+            Drift::Compared {
+                state, difference, ..
+            } => NodeSyncResult {
+                lower_node: node.clone(),
+                status: state.into(),
+                commit: None,
+                unchanged: state == SyncState::InPhase,
+                summary: difference.summary(),
+                reason: None,
+            },
+            Drift::Skipped(status, reason) => skipped_node(node, status, reason),
+        };
+        let mut devices = Vec::new();
+        if options.deep {
+            let reply = client
+                .devices_action(
+                    node,
+                    LowerDeviceActionKind::CheckSync,
+                    device_subset(options, node),
+                )
+                .await;
+            if let Remote::Value(results) = classify(reply)? {
+                devices = check_entries(node, results);
+            }
+        }
+        Ok((result, devices))
+    }
+
+    /// `compare-config` of one lower node (and of the devices below if deep).
+    async fn compare_node(
+        &self,
+        client: &dyn LowerSyncClient,
+        target: &LowerSyncTarget,
+        options: &SyncOptions,
+    ) -> Result<(NodeCompareResult, Vec<DeepDeviceCompareEntry>), LsaSyncError> {
+        let node = &target.lower_node;
+        if let Some(reason) = lock_gate(target, options)? {
+            let result = NodeCompareResult {
+                lower_node: node.clone(),
+                status: LowerSyncStatus::Locked,
+                diff_text: String::new(),
+                reason: Some(reason),
+            };
+            return Ok((result, Vec::new()));
+        }
+        let result = match self.drift_of(client, target).await? {
+            Drift::Compared {
+                state,
+                difference,
+                version,
+            } => {
+                let report = DriftReport {
+                    state,
+                    difference,
+                    version_reference: Some(version),
+                };
+                NodeCompareResult {
+                    lower_node: node.clone(),
+                    status: state.into(),
+                    diff_text: report.text(),
+                    reason: None,
+                }
+            }
+            Drift::Skipped(status, reason) => NodeCompareResult {
+                lower_node: node.clone(),
+                status,
+                diff_text: String::new(),
+                reason: Some(reason),
+            },
+        };
+        let mut devices = Vec::new();
+        if options.deep {
+            let reply = client
+                .devices_action(
+                    node,
+                    LowerDeviceActionKind::CompareConfig,
+                    device_subset(options, node),
+                )
+                .await;
+            if let Remote::Value(results) = classify(reply)? {
+                devices = results
+                    .into_iter()
+                    .map(|r| DeepDeviceCompareEntry {
+                        qualified_name: format!("{node}/{}", r.device),
+                        lower_node: node.clone(),
+                        device: r.device,
+                        status: r.status,
+                        diff_text: r.diff_text.unwrap_or_default(),
+                        reason: r.reason.as_deref().map(sanitize_reason),
+                    })
+                    .collect();
+            }
+        }
+        Ok((result, devices))
+    }
+
+    /// Compares the kept top copy with the live service data of one lower node (read-only).
+    async fn drift_of(
+        &self,
+        client: &dyn LowerSyncClient,
+        target: &LowerSyncTarget,
+    ) -> Result<Drift, LsaSyncError> {
+        let node = &target.lower_node;
+        let kept = self
+            .store
+            .read_config(&target.device_id, &target.schema)
+            .map_err(|e| storage_error(node, e))?;
+        let Some(kept) = kept else {
+            return Ok(Drift::Skipped(
+                LowerSyncStatus::Unknown,
+                "never synchronized".to_owned(),
+            ));
+        };
+        let lower_tree = match read_lower_tree(client, target).await? {
+            Remote::Value(tree) => tree,
+            Remote::Skipped(status, reason) => return Ok(Drift::Skipped(status, reason)),
+        };
+        let difference = compare(&kept.tree, &lower_tree, target.default_mode)
+            .map_err(|e| data_error(node, &e))?;
+        let state = if difference.is_empty() {
+            SyncState::InPhase
+        } else {
+            SyncState::Drift
+        };
+        Ok(Drift::Compared {
+            state,
+            difference,
+            version: kept.version,
+        })
+    }
+}
+
+/// Boxed per-node future, polled concurrently by [`join_all`].
+type NodeTask<'a, T> = Pin<Box<dyn Future<Output = Result<T, LsaSyncError>> + Send + 'a>>;
+
+/// Outcome of a call to a lower node: a value, or a node left out with a status and reason.
+enum Remote<T> {
+    Value(T),
+    Skipped(LowerSyncStatus, String),
+}
+
+/// Result of comparing the kept copy with the live lower service data.
+enum Drift {
+    Compared {
+        state: SyncState,
+        difference: Difference,
+        version: CommitNumber,
+    },
+    Skipped(LowerSyncStatus, String),
+}
+
+/// Turns client failures that concern one node only into a `Skipped` outcome.
+fn classify<T>(reply: Result<T, LsaSyncError>) -> Result<Remote<T>, LsaSyncError> {
+    match reply {
+        Ok(value) => Ok(Remote::Value(value)),
+        Err(LsaSyncError::Unreachable { reason, .. }) => Ok(Remote::Skipped(
+            LowerSyncStatus::Unknown,
+            sanitize_reason(&reason),
+        )),
+        Err(LsaSyncError::Locked { .. }) => Ok(Remote::Skipped(
+            LowerSyncStatus::Locked,
+            "lower node is locked".to_owned(),
+        )),
+        Err(other) => Err(other),
+    }
+}
+
+/// Reads and decodes the lower node's service data against its own schema.
+async fn read_lower_tree(
+    client: &dyn LowerSyncClient,
+    target: &LowerSyncTarget,
+) -> Result<Remote<DataTree>, LsaSyncError> {
+    let node = &target.lower_node;
+    let reply = client
+        .read_lower_service_config(node, &target.service_filter_xml)
+        .await;
+    match classify(reply)? {
+        Remote::Value(bytes) => {
+            let tree = decoder_xml(&target.schema, &bytes, &DecodingOptions::default())
+                .map_err(|e| data_error(node, &e))?;
+            Ok(Remote::Value(tree))
+        }
+        Remote::Skipped(status, reason) => Ok(Remote::Skipped(status, reason)),
+    }
+}
+
+/// Locked targets: skipped by an `all` selection, rejected when named explicitly.
+fn lock_gate(
+    target: &LowerSyncTarget,
+    options: &SyncOptions,
+) -> Result<Option<String>, LsaSyncError> {
+    if !target.locked {
+        return Ok(None);
+    }
+    if options.selection_all {
+        return Ok(Some(
+            "lower node is locked; skipped by the all selection".to_owned(),
+        ));
+    }
+    Err(LsaSyncError::Locked {
+        node: target.lower_node.clone(),
+    })
+}
+
+/// Device subset requested for `node` (empty means all devices of the node).
+fn device_subset<'a>(options: &'a SyncOptions, node: &LowerNodeId) -> &'a [String] {
+    options.lower_devices.get(node).map_or(&[], Vec::as_slice)
+}
+
+/// Node result for a node that was not synchronized or compared.
+fn skipped_node(node: &LowerNodeId, status: LowerSyncStatus, reason: String) -> NodeSyncResult {
+    NodeSyncResult {
+        lower_node: node.clone(),
+        status,
+        commit: None,
+        unchanged: false,
+        summary: DiffSummary::default(),
+        reason: Some(reason),
+    }
+}
+
+/// Maps lower device results to `<lower_node>/<device>` entries.
+fn check_entries(
+    node: &LowerNodeId,
+    results: Vec<LowerDeviceActionResult>,
+) -> Vec<DeepDeviceCheckEntry> {
+    results
+        .into_iter()
+        .map(|r| DeepDeviceCheckEntry {
+            qualified_name: format!("{node}/{}", r.device),
+            lower_node: node.clone(),
+            device: r.device,
+            status: r.status,
+            reason: r.reason.as_deref().map(sanitize_reason),
+        })
+        .collect()
+}
+
+fn storage_error(node: &LowerNodeId, source: StorageError) -> LsaSyncError {
+    LsaSyncError::Storage {
+        node: node.clone(),
+        source,
+    }
+}
+
+fn data_error(node: &LowerNodeId, error: &DataError) -> LsaSyncError {
+    LsaSyncError::InvalidData {
+        node: node.clone(),
+        reason: sanitize_reason(&error.to_string()),
+    }
+}
+
+/// Replaces control characters and cuts the text to [`MAX_SYNC_REASON_BYTES`] bytes.
+fn sanitize_reason(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > MAX_SYNC_REASON_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Appends `<name>: <status>[ (<reason>)]` and a newline.
+fn push_status_line(out: &mut String, name: &str, status: LowerSyncStatus, reason: Option<&str>) {
+    out.push_str(name);
+    out.push_str(": ");
+    out.push_str(status.as_str());
+    if let Some(reason) = reason {
+        out.push_str(" (");
+        out.push_str(reason);
+        out.push(')');
+    }
+    out.push('\n');
+}
+
+/// Appends a diff block, making sure it ends with a newline.
+fn push_diff_block(out: &mut String, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    out.push_str(text);
+    if !text.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// Polls all futures concurrently on the current task and returns their outputs in input order.
+async fn join_all<T>(futures: Vec<Pin<Box<dyn Future<Output = T> + Send + '_>>>) -> Vec<T> {
+    let mut slots: Vec<Option<Pin<Box<dyn Future<Output = T> + Send + '_>>>> =
+        futures.into_iter().map(Some).collect();
+    let mut outputs: Vec<Option<T>> = slots.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (slot, output) in slots.iter_mut().zip(outputs.iter_mut()) {
+            if let Some(future) = slot {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => {
+                        *output = Some(value);
+                        *slot = None;
+                    }
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
 }
 
 /// Typed errors for cross-stage LSA synchronization operations.
@@ -443,4 +942,77 @@ pub enum LsaSyncError {
         #[source]
         source: LsaError,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lsa_sync_reason_is_cut_on_a_char_boundary_and_stripped_of_controls() {
+        let long = "\u{e9}\n".repeat(MAX_SYNC_REASON_BYTES);
+        let cleaned = sanitize_reason(&long);
+        assert!(cleaned.len() <= MAX_SYNC_REASON_BYTES);
+        assert!(!cleaned.contains('\n'));
+        assert!(cleaned.starts_with('\u{e9}'));
+    }
+
+    #[test]
+    fn lsa_sync_status_lines_show_reason_and_qualified_device() {
+        let node = LowerNodeId::new("low-1");
+        let Ok(node) = node else {
+            assert!(node.is_ok());
+            return;
+        };
+        let report = DeepCheckReport {
+            nodes: vec![skipped_node(
+                &node,
+                LowerSyncStatus::Unknown,
+                "down".to_owned(),
+            )],
+            devices: vec![DeepDeviceCheckEntry {
+                qualified_name: "low-1/dev".to_owned(),
+                lower_node: node,
+                device: "dev".to_owned(),
+                status: LowerSyncStatus::OutOfSync,
+                reason: None,
+            }],
+        };
+        assert_eq!(
+            report.format_lines(),
+            "low-1: unknown (down)\nlow-1/dev: out-of-sync\n"
+        );
+    }
+
+    #[test]
+    fn lsa_sync_diff_block_always_ends_with_a_newline() {
+        let mut out = String::new();
+        push_diff_block(&mut out, "");
+        push_diff_block(&mut out, "+ /a");
+        assert_eq!(out, "+ /a\n");
+    }
+
+    #[tokio::test]
+    async fn lsa_sync_join_all_keeps_the_input_order() {
+        let futures: Vec<Pin<Box<dyn Future<Output = u32> + Send>>> = vec![
+            Box::pin(async {
+                tokio::task::yield_now().await;
+                1
+            }),
+            Box::pin(async { 2 }),
+        ];
+        assert_eq!(join_all(futures).await, vec![1, 2]);
+    }
+
+    #[test]
+    fn lsa_sync_state_maps_to_the_node_status() {
+        assert_eq!(
+            LowerSyncStatus::from(SyncState::NeverSynced),
+            LowerSyncStatus::Unknown
+        );
+        assert_eq!(
+            LowerSyncStatus::from(SyncState::Drift),
+            LowerSyncStatus::OutOfSync
+        );
+    }
 }
