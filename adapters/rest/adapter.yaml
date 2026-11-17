@@ -24,3 +24,9 @@ settings_schema:
   token_url:
     type: string
     required: false
+  ca_file:
+    type: string
+    required: false
+  allow_insecure_http:
+    type: boolean
+    required: false
