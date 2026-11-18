@@ -35,6 +35,48 @@ pub(super) struct ServiceCommit {
     pub(super) candidate: bool,
 }
 
+/// A confirmed commit of service data that waits for its confirmation. The service data is applied at
+/// once; when the delay ends (or the commit is cancelled, or its session ends without a `persist`
+/// token) the instances are brought back with the inverse requests. The record lives in memory: a
+/// restart of the node confirms the commit.
+pub(super) struct ServiceConfirmation {
+    user: String,
+    /// The session that made the commit, when it gave no `persist` token.
+    session: Option<u32>,
+    until: std::time::Instant,
+    /// The requests that undo the commit, one batch per applied group, latest group first.
+    undo: Vec<Vec<ServiceRequest>>,
+    message: String,
+    timer: tokio::task::JoinHandle<()>,
+}
+
+pub(super) type ServiceConfirmations = Arc<Mutex<HashMap<String, ServiceConfirmation>>>;
+
+fn take_confirmation(
+    confirmations: &ServiceConfirmations,
+    token: &str,
+) -> Option<ServiceConfirmation> {
+    confirmations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(token)
+}
+
+/// Brings the instances of a commit back: the undo batches are applied one after the other.
+async fn undo_confirmation(
+    server: &Server,
+    entry: &ServiceConfirmation,
+    reason: &str,
+) -> Result<(), NorthError> {
+    let message = format!("{} ({reason})", entry.message);
+    for batch in &entry.undo {
+        server
+            .apply_plan_service_batch(batch, None, &message, &entry.user)
+            .await?;
+    }
+    Ok(())
+}
+
 struct Instance {
     point: String,
     key: Option<String>,
@@ -293,7 +335,7 @@ impl ServerCore {
     }
 
     /// Plans the requests with the service engine and registers them under a new plan identifier.
-    async fn register_service_plan(
+    pub(super) async fn register_service_plan(
         &self,
         pairs: Vec<(ServiceRequest, Option<ServiceRequest>)>,
         candidate: bool,
@@ -416,9 +458,6 @@ impl ServerCore {
                 plan_text: Some(commit.text),
             });
         }
-        if options.confirmed.is_some() {
-            return Err(unconnected_operation_error("commit confirmé d'un service"));
-        }
         let mut message = options.message.clone();
         if let Some(comment) = &options.comment {
             message.push_str(&format!(" commentaire {comment}"));
@@ -458,11 +497,344 @@ impl ServerCore {
         if commit.candidate {
             self.clear_service_candidate();
         }
+        if let Some(confirmed) = &options.confirmed {
+            self.wait_for_service_confirmation(
+                &commit, &applied, confirmed, id, &message, identity,
+            );
+        }
         Ok(NorthboundCommitResult {
             transaction: id,
             version,
             plan_text: None,
         })
+    }
+
+    /// `commit-queued` of the service candidate on a top node. The service is planned here, with the
+    /// LSA dispatcher, exactly as an ordinary commit plans it; the plan toward the lower nodes goes to
+    /// the two-stage queue instead of being sent. The memory and the data of the service instances are
+    /// kept with the element and written to the top store only when the lower nodes accepted it.
+    /// Returns the number of the element.
+    pub(super) async fn lsa_top_service_queued(
+        &self,
+        top: &Arc<crate::lsa_wiring::TopWiring>,
+        identity: &nos_north::tls::Identity,
+        request: &nos_north::tls::QueuedCommitRequest,
+        wanted: &DataTree,
+    ) -> Result<u64, NorthError> {
+        use nos_txn::lsa_queue::{LowerNodePayload, LowerNodePlan, LsaDepositResult};
+        let requests = self
+            .requests_towards(wanted)?
+            .into_iter()
+            .map(|(request, _)| request)
+            .collect::<Vec<_>>();
+        if self.service_groups(&requests)?.len() > 1 {
+            return Err(operation_failed(
+                "a queued service commit must stay within one service package: queue the packages one by one"
+                    .to_owned(),
+            ));
+        }
+        let mut nodes = BTreeMap::new();
+        let mut transaction = nos_txn::tracked::IdTransaction::new();
+        let mut annexes = Vec::new();
+        // The instance locks are held until the element is deposited.
+        let mut guard = None;
+        if !requests.is_empty() {
+            let (plan_service, _, _, _freshness, lock) =
+                self.server.compute_service_batch_plan(&requests).await?;
+            guard = Some(lock);
+            if plan_service.is_empty() && plan_service.memory_modified() {
+                return Err(operation_failed(
+                    "the service commit changes no device: use the ordinary commit".to_owned(),
+                ));
+            }
+            if !plan_service.is_empty() {
+                let stored = nos_services::memory::plan_annexes(&plan_service)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?;
+                let cycle = CycleServices::new(
+                    Arc::clone(&self.server.services_registry),
+                    Arc::clone(&self.server.schemas_services) as Arc<dyn FournisseurSchemasService>,
+                );
+                let options = OptionsTransaction::new_items(&identity.name, "commit-queued");
+                let planned = cycle
+                    .schedule(&plan_service, self.server.as_ref(), &options, &stored)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?;
+                transaction = planned.id;
+                annexes = planned.annexes.into_iter().collect();
+                for device in planned
+                    .devices
+                    .iter()
+                    .filter(|device| !device.plan.is_empty())
+                {
+                    let Some(entry) = top.lower_node_of(&device.sequence.device) else {
+                        return Err(operation_failed(format!(
+                            "device {} is not a lower node of the placement map",
+                            device.sequence.device
+                        )));
+                    };
+                    let payload_xml =
+                        String::from_utf8(device.plan.load.clone()).map_err(|_| {
+                            operation_failed("the payload of a lower node is not UTF-8".to_owned())
+                        })?;
+                    nodes.insert(
+                        entry.id,
+                        LowerNodePayload {
+                            base: Some(device.plan.version_base),
+                            encoded_diff: device.plan.load.clone(),
+                            payload_xml,
+                            plan_fingerprint: device.plan.fingerprint,
+                        },
+                    );
+                }
+            }
+        }
+        let mut message = "commit-queued".to_owned();
+        if let Some(label) = request.label.as_deref().filter(|label| !label.is_empty()) {
+            message.push_str(&format!(" label {label}"));
+        }
+        let options = nos_txn::lsa_queue::LsaOptions {
+            send: nos_txn::commit_queue::Dispatch::Asynchronous,
+            mode: Some(if request.atomic {
+                nos_txn::commit_queue::Mode::Atomic
+            } else {
+                nos_txn::commit_queue::Mode::NotAtomic
+            }),
+            error_option: Some(queue_error_option(request.error_option)),
+            sync_timeout: None,
+            author: identity.name.clone(),
+            message,
+            comment: request.comment.clone().unwrap_or_default(),
+        };
+        let touched = nodes.keys().cloned().collect::<Vec<_>>();
+        let plan = LowerNodePlan { transaction, nodes };
+        let deposited = top.deposit_with_annexes(plan, options, annexes).await;
+        drop(guard);
+        let id = match deposited {
+            Ok(LsaDepositResult::AsyncSubmitted { id, .. }) => id.0,
+            Ok(LsaDepositResult::Completed(element)) => element.id.0,
+            Err(error) => {
+                return Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    &describe_failure(&error),
+                ));
+            }
+        };
+        // The memory is read again from the store, which receives the new one with the element.
+        *self
+            .server
+            .memory_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        // The lower nodes change behind the kept copy: it is read again before the next plan.
+        let mut dirty = self
+            .server
+            .lsa_dirty
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for node in touched {
+            if let Ok(device) = node.to_device_id() {
+                dirty.insert(device, id);
+            }
+        }
+        Ok(id)
+    }
+
+    /// The devices a service candidate changes, with their wanted configuration, and the annexes
+    /// (memory and data of the instances) that go with them: what a lower node queues for a service
+    /// commit. A candidate that changes no device gives an empty list.
+    pub(super) async fn lsa_service_targets(
+        &self,
+        wanted: &DataTree,
+    ) -> Result<LowerPayload, NorthError> {
+        let requests = self
+            .requests_towards(wanted)?
+            .into_iter()
+            .map(|(request, _)| request)
+            .collect::<Vec<_>>();
+        if requests.is_empty() {
+            return Ok(LowerPayload::default());
+        }
+        if self.service_groups(&requests)?.len() > 1 {
+            return Err(operation_failed(
+                "a queued service commit must stay within one service package: queue the packages one by one"
+                    .to_owned(),
+            ));
+        }
+        let (plan_service, _, _, _freshness, _guard) =
+            self.server.compute_service_batch_plan(&requests).await?;
+        if plan_service.is_empty() && plan_service.memory_modified() {
+            return Err(operation_failed(
+                "the service commit changes no device: use the ordinary commit".to_owned(),
+            ));
+        }
+        let stored = nos_services::memory::plan_annexes(&plan_service)
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let mut targets = Vec::new();
+        for (name, tree) in plan_service.targets() {
+            let device = DeviceId::new(name).map_err(|e| NorthError::Usage {
+                message: e.to_string(),
+            })?;
+            targets.push((device, tree.clone()));
+        }
+        let mut annexes = stored
+            .writes
+            .into_iter()
+            .map(|annex| (annex.key, Some(annex.bytes)))
+            .collect::<Vec<_>>();
+        annexes.extend(stored.removals.into_iter().map(|key| (key, None)));
+        Ok(LowerPayload { targets, annexes })
+    }
+
+    /// Registers a confirmed commit of services and starts its timer.
+    fn wait_for_service_confirmation(
+        &self,
+        commit: &ServiceCommit,
+        applied: &[Vec<usize>],
+        confirmed: &nos_north::tls::ConfirmedNorthbound,
+        id: nos_txn::tracked::IdTransaction,
+        message: &str,
+        identity: &nos_north::tls::Identity,
+    ) {
+        let token = confirmed
+            .persist
+            .clone()
+            .unwrap_or_else(|| format!("nos-svc-{id}"));
+        let mut undo = Vec::new();
+        for group in applied.iter().rev() {
+            let batch = group
+                .iter()
+                .filter_map(|index| commit.undo.get(*index).cloned().flatten())
+                .collect::<Vec<_>>();
+            if batch.len() < group.len() {
+                tracing::warn!("a confirmed service commit has instances that cannot be undone");
+            }
+            if !batch.is_empty() {
+                undo.push(batch);
+            }
+        }
+        let server = Arc::clone(&self.server);
+        let confirmations = Arc::clone(&self.service_confirmations);
+        let timer_token = token.clone();
+        let timeout = confirmed.timeout;
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            if let Some(entry) = take_confirmation(&confirmations, &timer_token)
+                && let Err(error) = undo_confirmation(&server, &entry, "confirmation expired").await
+            {
+                tracing::warn!(error = %describe_failure(&error), "the service commit could not be undone at the end of its delay");
+            }
+        });
+        let entry = ServiceConfirmation {
+            user: identity.name.clone(),
+            session: if confirmed.persist.is_none() {
+                identity.session
+            } else {
+                None
+            },
+            until: std::time::Instant::now() + timeout,
+            undo,
+            message: message.to_owned(),
+            timer,
+        };
+        self.service_confirmations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(token, entry);
+    }
+
+    /// The confirmed commit of services that waits, as `confirmation_state` reports it.
+    pub(super) fn pending_service_confirmation(
+        &self,
+    ) -> Option<nos_north::tls::NorthConfirmationState> {
+        let confirmations = self
+            .service_confirmations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (token, entry) = confirmations.iter().next()?;
+        let remaining = entry
+            .until
+            .saturating_duration_since(std::time::Instant::now());
+        Some(nos_north::tls::NorthConfirmationState {
+            persist: Some(token.clone()),
+            seconds_remaining: remaining.as_secs().saturating_add(1),
+            user: entry.user.clone(),
+        })
+    }
+
+    pub(super) fn has_service_confirmation(&self) -> bool {
+        !self
+            .service_confirmations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// Removes the waiting commit named by `persist_id`, or else the one of this session.
+    fn take_service_confirmation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> Option<ServiceConfirmation> {
+        let mut confirmations = self
+            .service_confirmations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let token = match persist_id {
+            Some(token) => token.to_owned(),
+            None => confirmations
+                .iter()
+                .find(|(_, entry)| entry.session.is_some() && entry.session == identity.session)
+                .map(|(token, _)| token.clone())?,
+        };
+        confirmations.remove(&token)
+    }
+
+    /// `commit` that confirms a confirmed commit of services. `true`: it was one.
+    pub(super) fn confirm_service(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> bool {
+        match self.take_service_confirmation(identity, persist_id) {
+            Some(entry) => {
+                entry.timer.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `cancel-commit` of a confirmed commit of services: the instances are brought back at once.
+    /// `Ok(false)`: there was no such commit.
+    pub(super) async fn cancel_service_confirmation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> Result<bool, NorthError> {
+        let Some(entry) = self.take_service_confirmation(identity, persist_id) else {
+            return Ok(false);
+        };
+        entry.timer.abort();
+        undo_confirmation(&self.server, &entry, "cancelled").await?;
+        Ok(true)
+    }
+
+    /// The end of a session cancels the confirmed commits that it made without a `persist` token.
+    pub(super) async fn end_service_confirmations(&self, session: u32) -> Result<(), NorthError> {
+        let tokens = self
+            .service_confirmations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, entry)| entry.session == Some(session))
+            .map(|(token, _)| token.clone())
+            .collect::<Vec<_>>();
+        for token in tokens {
+            if let Some(entry) = take_confirmation(&self.service_confirmations, &token) {
+                entry.timer.abort();
+                undo_confirmation(&self.server, &entry, "session ended").await?;
+            }
+        }
+        Ok(())
     }
 
     /// Undoes the groups already applied, latest first. Returns the error to report: the original
