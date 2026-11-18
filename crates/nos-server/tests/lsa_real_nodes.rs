@@ -1006,6 +1006,325 @@ async fn a_refusal_of_the_second_device_of_a_lower_node_leaves_nothing_on_the_ot
     w.low_b.stop().await;
 }
 
+// exigence: NSO-TXN-COMMITQUEUE-19
+// D19: after the refusal of the bench scenario 04, no VLAN of the refused service is left on any
+// simulator of lower node 2 (the device that had accepted before the refusal is put back), the kept
+// copy of every device says the same as the device (`check-sync` is honest), and the next service on
+// that device goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_leaves_no_vlan_on_the_devices_that_had_accepted_and_the_next_service_passes() {
+    let mut w = world_with(
+        &[("sim-a1", false), ("sim-a2", false)],
+        &[("sim-b1", false), ("sim-b2", true)],
+    )
+    .await;
+    let top = &w.top;
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    assert_ok(
+        &top.edit(&cfs(
+            "rb3",
+            130,
+            &[
+                ("sim-a1", "eth1"),
+                ("sim-a2", "eth2"),
+                ("sim-b1", "eth3"),
+                ("sim-b2", "poison-port"),
+            ],
+        ))
+        .await,
+    );
+    let reply = top
+        .rpc(&format!(
+            "<commit-queued xmlns=\"{LSA_NS}\"><error-option>rollback</error-option><atomic>true</atomic></commit-queued>"
+        ))
+        .await;
+    assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+    let item = between(&reply, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no item id in {reply}"));
+    let mut last = String::new();
+    for _ in 0..400 {
+        last = top
+            .rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(last.contains(">failed<"), "{last}");
+
+    for (lower, devices) in [
+        (&w.low_a, ["sim-a1", "sim-a2"]),
+        (&w.low_b, ["sim-b1", "sim-b2"]),
+    ] {
+        let real = lower.running_all();
+        assert!(
+            !real.contains("eth") && !real.contains("poison"),
+            "{}: a device still holds the refused service: {real}",
+            lower.name
+        );
+        for device in devices {
+            let check = lower
+                .core
+                .manage_device(
+                    &session_identity(1),
+                    DeviceRequest::CheckSync(lower_id(device)),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("check-sync {device}: {e:?}"));
+            assert!(
+                check.succeeded && !check.text.contains("out-of-sync"),
+                "{} {device}: {}",
+                lower.name,
+                check.text
+            );
+            let compare = lower
+                .core
+                .manage_device(
+                    &session_identity(1),
+                    DeviceRequest::CompareConfig(lower_id(device)),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("compare-config {device}: {e:?}"));
+            assert!(
+                !compare.text.contains("130"),
+                "{} {device}: {}",
+                lower.name,
+                compare.text
+            );
+        }
+    }
+    let deep = top
+        .device_request_deep(DeviceRequest::CheckSync(lower_id("nos-low-2")))
+        .await;
+    assert!(deep.succeeded, "{}", deep.text);
+
+    // The next service, on the same devices, goes through.
+    assert_ok(
+        &top.edit(&cfs(
+            "next",
+            131,
+            &[("sim-a1", "5/1/1"), ("sim-b1", "5/1/2")],
+        ))
+        .await,
+    );
+    let (_, last) = top.commit_queued_and_wait().await;
+    assert!(last.contains(">completed<"), "{last}");
+    assert!(
+        w.low_b.running_all().contains("5/1/2"),
+        "{}",
+        w.low_b.running_all()
+    );
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-22
+// D19 (second part, bench scenario 04 after the `continue` item): the item with `error-option
+// continue` fails on `sim-b2` and keeps what `sim-b1` accepted. The lower node must remember the
+// service instance that `sim-b1` carries, so that deleting the service from the top node takes the
+// VLAN off `sim-b1`, `check-sync` stays honest, and the next service on `sim-b1` passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_kept_by_a_continue_item_is_deleted_from_the_device_that_accepted_it() {
+    let mut w = world_with(
+        &[("sim-a1", false), ("sim-a2", false)],
+        &[("sim-b1", false), ("sim-b2", true)],
+    )
+    .await;
+    let top = &w.top;
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    assert_ok(
+        &top.edit(&cfs(
+            "kept",
+            130,
+            &[
+                ("sim-a1", "eth1"),
+                ("sim-b1", "eth3"),
+                ("sim-b2", "poison-port"),
+            ],
+        ))
+        .await,
+    );
+    let reply = top
+        .rpc(&format!(
+            "<commit-queued xmlns=\"{LSA_NS}\"><error-option>continue</error-option><atomic>false</atomic></commit-queued>"
+        ))
+        .await;
+    assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+    let item = between(&reply, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no item id in {reply}"));
+    let mut last = String::new();
+    for _ in 0..400 {
+        last = top
+            .rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        last.contains(">failed<") && last.contains(">sim-b2<"),
+        "{last}"
+    );
+    assert!(
+        w.low_b.running_all().contains("eth3"),
+        "continue keeps sim-b1: {}",
+        w.low_b.running_all()
+    );
+
+    // The service is deleted from the top node.
+    assert_ok(&top.edit(&cfs_delete("kept")).await);
+    let (_, last) = top.commit_queued_and_wait().await;
+    assert!(last.contains(">completed<"), "{last}");
+    let real = w.low_b.running_all();
+    assert!(
+        !real.contains("eth3") && !real.contains("130"),
+        "the VLAN of the deleted service is off sim-b1: {real}"
+    );
+    let check = w
+        .low_b
+        .core
+        .manage_device(
+            &session_identity(1),
+            DeviceRequest::CheckSync(lower_id("sim-b1")),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("check-sync: {e:?}"));
+    assert!(
+        check.succeeded && !check.text.contains("out-of-sync"),
+        "{}",
+        check.text
+    );
+
+    // The next service on the same device goes through.
+    assert_ok(&top.edit(&cfs("next", 130, &[("sim-b1", "5/1/2")])).await);
+    let (_, last) = top.commit_queued_and_wait().await;
+    assert!(last.contains(">completed<"), "{last}");
+    assert!(w.low_b.running_all().contains("5/1/2"));
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-19
+// D20: a VLAN added out of band on a device below a lower node and synchronised (`sync-from`) is not
+// part of any service. A service commit on that device passes, the VLAN stays, and `check-sync` says
+// `in-sync` on the lower node and on the top node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_commit_passes_on_a_device_that_carries_synchronised_out_of_band_config() {
+    let mut w = world().await;
+    let top = &w.top;
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    // A service exists on the device before the out-of-band change (bench scenario 06).
+    assert_ok(&top.edit(&cfs("before", 142, &[("sim-b1", "8/1/1")])).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    // The VLAN is added next to what the simulator holds (the service of `before` stays on it).
+    let mut out_of_band = w.low_b.sim.config(Datastore::Running);
+    let vlan = NodeXml::parse(
+        "<vlan xmlns=\"urn:example:device-vlan\"><vlan-id>999</vlan-id><name>hors-bande</name><port>eth9</port></vlan>",
+    )
+    .unwrap_or_else(|e| panic!("out-of-band vlan: {e}"));
+    out_of_band
+        .children
+        .iter_mut()
+        .find(|node| node.name == "vlans")
+        .unwrap_or_else(|| panic!("no vlans container"))
+        .children
+        .push(vlan);
+    w.low_b
+        .sim
+        .replace_config(Datastore::Candidate, out_of_band.clone());
+    w.low_b.sim.replace_config(Datastore::Running, out_of_band);
+    let synced = w
+        .low_b
+        .core
+        .manage_device(
+            &session_identity(1),
+            DeviceRequest::SyncFrom(lower_id("sim-b1")),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("sync-from: {e:?}"));
+    assert!(synced.succeeded, "{}", synced.text);
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+
+    // A service committed directly on the lower node (its own CLI or NETCONF session).
+    let ops = w.low_b.operations(41);
+    let direct = "<vlan-rfs xmlns=\"urn:example:rfs-vlan\"><name>direct</name><vlan-id>141</vlan-id><member><device>sim-b1</device><port>7/1/1</port></member></vlan-rfs>";
+    assert_ok(
+        &rpc_on(
+            &ops,
+            &format!(
+                "<edit-config><target><candidate/></target><config>{direct}</config></edit-config>"
+            ),
+        )
+        .await,
+    );
+    assert_ok(&rpc_on(&ops, "<commit/>").await);
+    let real = w.low_b.running();
+    assert!(real.contains("7/1/1") && real.contains("999"), "{real}");
+
+    // The service that existed before is deleted, with the plain `commit` of the bench.
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    assert_ok(&top.edit(&cfs_delete("before")).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    let real = w.low_b.running();
+    assert!(!real.contains("8/1/1") && real.contains("999"), "{real}");
+
+    assert_ok(&top.edit(&cfs("svc", 140, &[("sim-b1", "6/1/1")])).await);
+    let (_, last) = top.commit_queued_and_wait().await;
+    assert!(last.contains(">completed<"), "{last}");
+
+    let real = w.low_b.running();
+    assert!(
+        real.contains("6/1/1"),
+        "the service is on the device: {real}"
+    );
+    assert!(real.contains("999"), "the VLAN 999 is still there: {real}");
+    let check = w
+        .low_b
+        .core
+        .manage_device(
+            &session_identity(1),
+            DeviceRequest::CheckSync(lower_id("sim-b1")),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("check-sync: {e:?}"));
+    assert!(
+        check.succeeded && !check.text.contains("out-of-sync"),
+        "{}",
+        check.text
+    );
+    // The top node reads the new instances of the lower node, then both agree.
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    let deep = top
+        .device_request_deep(DeviceRequest::CheckSync(lower_id("nos-low-2")))
+        .await;
+    let compare = top
+        .device_request_deep(DeviceRequest::CompareConfig(lower_id("nos-low-2")))
+        .await;
+    assert!(deep.succeeded, "{} / {}", deep.text, compare.text);
+
+    // The service is changed, then deleted, with the plain `commit`: the VLAN 999 is never touched.
+    assert_ok(&top.edit(&cfs("svc", 140, &[("sim-b1", "6/1/9")])).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    let real = w.low_b.running();
+    assert!(real.contains("6/1/9") && real.contains("999"), "{real}");
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+    assert_ok(&top.edit(&cfs_delete("svc")).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    let real = w.low_b.running();
+    assert!(!real.contains("6/1/9") && real.contains("999"), "{real}");
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
 // exigence: NSO-TXN-COMMITQUEUE-06
 // D16: the top queue is durable. The first top node runs on a runtime of its own that is dropped in
 // the middle of an element (the crash); the lower nodes go on. After the restart an element that
