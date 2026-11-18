@@ -63,8 +63,8 @@ pub const VERSION_KIT: &str = env!("CARGO_PKG_VERSION");
 /// oracle). There is no parallel enum: these are the same three values, exchanged as
 /// **text** (`text`, `from_text`); a test of WP515T reads **as text** the file of the
 /// repository `crates/nos-connect/src/profile.rs` (without importing it) and checks that the three texts
-/// appear there in the documentation of `SupportLevel` (J1 YAML values). The derived order is `Communautaire < Simulateur <
-/// Certifie`.
+/// appear there in the documentation of `SupportLevel` (J1 YAML values). The derived order is `Community < Simulator <
+/// Certified`.
 ///
 /// ```
 /// use nos_testkit::conformance::SupportLevel;
@@ -734,7 +734,7 @@ impl SeenProfile {
         let level_declared = match raw.support_level.as_deref() {
             Some(t) => Some(
                 SupportLevel::from_text(t)
-                    .ok_or_else(|| profile_error(&path, "niveau_support inconnu"))?,
+                    .ok_or_else(|| profile_error(&path, "unknown niveau_support"))?,
             ),
             None => None,
         };
@@ -803,7 +803,7 @@ impl SeenProfile {
         if let Some(ds) = raw.target_datastore.as_deref()
             && ds.is_empty()
         {
-            return Err(profile_error(&path, "datastore_cible vide"));
+            return Err(profile_error(&path, "datastore_cible empty"));
         }
         let profile_seen = SeenProfile {
             name: raw.name,
@@ -1197,7 +1197,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocol("attribut XML invalide"))?;
+                    .map_err(|_| protocol("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1234,7 +1234,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                     e.name().as_ref(),
                     spaces
                         .last()
-                        .ok_or_else(|| protocol("fermeture XML inattendue"))?,
+                        .ok_or_else(|| protocol("unexpected XML closing tag"))?,
                     false,
                 )?;
                 if names.pop().as_deref() != Some(name.as_str()) {
@@ -1251,7 +1251,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocol("attribut XML invalide"))?;
+                    .map_err(|_| protocol("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1608,7 +1608,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1621,7 +1621,7 @@ impl ServerDriver for RestconfDriver {
         let _ = (device, operations, origin);
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1634,7 +1634,7 @@ impl ServerDriver for RestconfDriver {
         let _ = (device, operations, origin);
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1642,7 +1642,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1650,7 +1650,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1863,7 +1863,7 @@ async fn connect_gnmi(
         .address
         .parse()
         .map_err(|_| TestkitError::Configuration {
-            reason: "adresse gNMI invalide".into(),
+            reason: "invalid gNMI address".into(),
         })?;
     let verification = if let Some(sim) = simulator {
         TlsControlVerification::Fingerprint(sim.fingerprint_certificate())
@@ -1918,7 +1918,7 @@ async fn connect_netconf(
     let port = port
         .parse::<u16>()
         .map_err(|_| TestkitError::Configuration {
-            reason: "port NETCONF invalide".into(),
+            reason: "invalid NETCONF port".into(),
         })?;
     let fingerprint =
         access
@@ -1944,7 +1944,7 @@ async fn connect_netconf(
     })
     .await
     .map_err(|e| TestkitError::Transport {
-        reason: format!("connexion NETCONF : {e}"),
+        reason: format!("NETCONF connection: {e}"),
     })
 }
 
@@ -2231,7 +2231,7 @@ impl DeviceProbe for NetconfProbe {
                 "trim" | "report-all" | "explicit" | "report-all-tagged"
             ) {
                 return Err(TestkitError::Configuration {
-                    reason: "mode with-defaults inconnu".into(),
+                    reason: "unknown with-defaults mode".into(),
                 });
             }
             let mut session = connect_netconf(&self.access).await?;
@@ -2485,7 +2485,7 @@ impl HumanSignature {
         }
         if text.len() > 8192 {
             return Err(TestkitError::Signature {
-                reason: "signature trop volumineuse".into(),
+                reason: "signature too large".into(),
             });
         }
         let b: Raw = yaml_serde::from_str(text).map_err(|_| TestkitError::Signature {
@@ -2580,7 +2580,7 @@ impl ConformanceReport {
             .any(|c| diagnostic_contains_sensitive_field_unmasked(&c.diagnostic))
         {
             return Err(TestkitError::Configuration {
-                reason: "un diagnostic contient un champ sensible".into(),
+                reason: "a diagnostic contains a sensitive field".into(),
             });
         }
         if entry.checks.len() > 14
@@ -3499,7 +3499,7 @@ pub async fn execute_control(
                             let r = limit(
                                 server.apply(&access.name, &combo, origin),
                                 options.control_timeout,
-                                "transaction invalide KIT-08",
+                                "invalid transaction KIT-08",
                             )
                             .await;
                             let j = limit(
@@ -3608,7 +3608,7 @@ pub async fn execute_control(
             } else {
                 let diagnostic = probe
                     .diagnostic_commit_confirmed()
-                    .map(|d| format!("; restauration manuelle: {d}"))
+                    .map(|d| format!("; manual restoration: {d}"))
                     .unwrap_or_default();
                 fail(format!(
                     "confirmed commit missing or not undone by the equipment{diagnostic}"
@@ -3680,7 +3680,7 @@ pub async fn execute_control(
             let restoration = limit(
                 probe.modify_out_of_band(&path, &valeur_initiale),
                 options.control_timeout,
-                "restauration KIT-10",
+                "restoration KIT-10",
             )
             .await;
             if restoration.is_err() {
@@ -3750,7 +3750,7 @@ pub async fn execute_control(
                 _ => false,
             };
             if conformant {
-                ok("mode with-defaults conforme".into())
+                ok("with-defaults mode compliant".into())
             } else {
                 fail("with-defaults mode declared differs from the behaviour".into())
             }
@@ -3996,7 +3996,7 @@ fn required_modules(profile: &ProfilePath) -> Result<Vec<String>, TestkitError> 
     let text = fs::read_to_string(profile.profile_file())
         .map_err(|e| profile_error(&profile.profile_file(), e.to_string()))?;
     let v: Value = yaml_serde::from_str(&text)
-        .map_err(|_| profile_error(&profile.profile_file(), "YAML invalide"))?;
+        .map_err(|_| profile_error(&profile.profile_file(), "invalid YAML"))?;
     Ok(v.get("modules")
         .and_then(|m| m.get("departure"))
         .and_then(Value::as_array)
@@ -4124,8 +4124,8 @@ fn present_path(v: &Value, path: &str) -> Option<String> {
 /// Rules, in this order:
 ///
 /// 1. **Partial** audit: `(Community, None, NoneEntry)`: the registry is not touched.
-/// 2. A **mandatory** check (`KIT-01` to `KIT-13`) `Failed`: `(Communautaire,
-///    Some(Communautaire), Aucune)` (`n04`).
+/// 2. A **mandatory** check (`KIT-01` to `KIT-13`) `Failed`: `(Community,
+///    Some(Community), NoneEntry)` (`n04`).
 /// 3. A mandatory check that is missing or `NotApplicable` for a reason other than
 ///    `UndeclaredFunction` (missing check): same result as in 2.
 /// 4. Everything passes. `TestkitSimulator`: `(Community, Some(Community), NoneEntry)` (`n01`).
@@ -4347,7 +4347,7 @@ pub fn apply_human_signature(
     }
     if !sha_valid(&signature.fingerprint_profile) || !sha_valid(&signature.fingerprint_report) {
         return Err(TestkitError::Signature {
-            reason: "empreinte invalide".into(),
+            reason: "invalid fingerprint".into(),
         });
     }
     let current = fingerprint_profile(profile).map_err(|_| TestkitError::Signature {
@@ -4774,9 +4774,9 @@ fn read_registry(path: &Path) -> Result<Value, TestkitError> {
     }
     let content = fs::read_to_string(path).map_err(|e| registry_error(path, e.to_string()))?;
     let v: Value =
-        yaml_serde::from_str(&content).map_err(|_| registry_error(path, "YAML illisible"))?;
+        yaml_serde::from_str(&content).map_err(|_| registry_error(path, "unreadable YAML"))?;
     if v.get("version_format").and_then(Value::as_u64) != Some(1) {
-        return Err(registry_error(path, "version_format inconnue"));
+        return Err(registry_error(path, "unknown version_format"));
     }
     if !v.get("profiles").is_some_and(Value::is_object) {
         return Err(registry_error(path, "profiles must be an object"));
@@ -4909,7 +4909,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         obj(x, k)?
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| protocol(format!("champ {k} invalide")))
+            .ok_or_else(|| protocol(format!("invalid field {k}")))
     };
     let p = obj(v, "profile")?;
     let c = obj(v, "target")?;
@@ -4918,11 +4918,11 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         path: strf(p, "path")?,
         fingerprint_sha256: strf(p, "empreinte_sha256")?,
     };
-    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocol("nature inconnue"))?;
+    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocol("unknown nature"))?;
     let transport = match strf(c, "transport")?.as_str() {
         "gnmi" => TargetTransport::Gnmi,
         "netconf" => TargetTransport::Netconf,
-        _ => return Err(protocol("transport inconnu")),
+        _ => return Err(protocol("unknown transport")),
     };
     let reference = c
         .get("reference")
@@ -4948,7 +4948,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
             "succeeded" => Verdict::Succeeded,
             "echoue" => Verdict::Failed,
             "non_applicable" => Verdict::NotApplicable,
-            _ => return Err(protocol("verdict inconnu")),
+            _ => return Err(protocol("unknown verdict")),
         };
         let enum_opt = |key: &str| x.get(key).and_then(Value::as_str);
         let reason = match enum_opt("raison_non_applicable") {
@@ -4985,7 +4985,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
                     let s = |k: &str| {
                         p.get(k)
                             .and_then(Value::as_str)
-                            .ok_or_else(|| protocol(format!("preuve {k} invalide")))
+                            .ok_or_else(|| protocol(format!("invalid proof {k}")))
                     };
                     let direction = match s("direction")? {
                         "envoye" => ProofDirection::Sent,
@@ -5035,7 +5035,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         partial: v
             .get("partiel")
             .and_then(Value::as_bool)
-            .ok_or_else(|| protocol("champ partiel invalide"))?,
+            .ok_or_else(|| protocol("invalid partial field"))?,
     })
 }
 
@@ -5250,7 +5250,7 @@ mod tests {
         fn confirmed_commit<'a>(&'a self, _: u32) -> FutureKit<'a, ConfirmedCommitResult> {
             Box::pin(async {
                 Err(TestkitError::Protocol {
-                    reason: "restauration NETCONF impossible".into(),
+                    reason: "NETCONF restoration impossible".into(),
                 })
             })
         }
@@ -5358,7 +5358,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("temporary folder");
@@ -5387,7 +5387,7 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit KIT-11 conforme");
+        .expect("audit KIT-11 compliant");
         assert_eq!(conformant.checks()[0].verdict, Verdict::Succeeded);
         let invalid = audit(
             &ProfilePath::new(&folder),
@@ -5399,7 +5399,7 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit KIT-11 invalide");
+        .expect("invalid audit KIT-11");
         assert_eq!(invalid.checks()[0].verdict, Verdict::Failed);
         std::fs::remove_dir_all(folder).expect("cleanup");
     }
@@ -5486,7 +5486,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -5500,7 +5500,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("profile folder");
@@ -5551,7 +5551,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
@@ -5638,7 +5638,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -5656,7 +5656,7 @@ mod tests {
         let copy = session
             .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
             .await
-            .expect("copie candidate");
+            .expect("candidate copy");
         assert!(copy.ok);
         let probe = rpc_edit_config_leaf(
             "/system/config/hostname",
@@ -5700,7 +5700,7 @@ mod tests {
             .expect("read after restore");
         assert_eq!(
             value_path(
-                &data_response_netconf(&after).expect("configuration relue"),
+                &data_response_netconf(&after).expect("configuration re-read"),
                 "/system/config/hostname"
             ),
             Some(&Value::String("router-original".into()))
@@ -5716,7 +5716,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
@@ -5738,7 +5738,7 @@ mod tests {
             &std::fs::read_to_string(folder.join("fragments/test.yaml")).expect("fragment"),
             "fragments/test.yaml",
         )
-        .expect("fragment valide");
+        .expect("valid fragment");
         SeenProfile::read(&profile).expect("valid profile fixture");
         let target = VerificationTarget::TestkitSimulator(DeviceAccess::new(
             "sim",
@@ -5791,7 +5791,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
@@ -5837,7 +5837,7 @@ mod tests {
             outcome
                 .diagnostic
                 .contains("return to empty KIT-08 impossible"),
-            "diagnostic inattendu: {}",
+            "unexpected diagnostic: {}",
             outcome.diagnostic
         );
         assert!(outcome.diagnostic.contains("return to empty refused"));
@@ -5900,7 +5900,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("profile folder");
@@ -5987,7 +5987,7 @@ mod tests {
                 std::process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .expect("horloge")
+                    .expect("clock")
                     .as_nanos(),
                 failure
             ));
@@ -6006,7 +6006,7 @@ mod tests {
             update_registry(&path, &report).expect("registry update");
             let registry: Value =
                 yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
-                    .expect("YAML valide");
+                    .expect("valid YAML");
             let entry = &registry["profiles"]["fixture"];
             assert_eq!(entry["level"], niveau_attendu);
             assert_eq!(entry.get("signature_humaine").is_some(), signature_attendue);
@@ -6021,7 +6021,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("temporary folder");
@@ -6038,7 +6038,7 @@ mod tests {
         update_registry(&path, &report).expect("proposal updated");
         let registry: Value =
             yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
-                .expect("YAML valide");
+                .expect("valid YAML");
         let entry = &registry["profiles"]["fixture"];
         assert_eq!(entry["level"], "communautaire");
         assert!(entry.get("signature_humaine").is_none());
@@ -6053,20 +6053,20 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("temporary folder");
         let path = folder.join("registre.yaml");
         std::fs::write(&path, "version_format: 1\nprofiles: {}\n").expect("empty registry");
         let report = report_with_nature_and_failure(TargetNature::RealHardware, false);
-        update_registry(&path, &report).expect("proposition inscrite");
+        update_registry(&path, &report).expect("proposal recorded");
         let registry: Value =
             yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
-                .expect("YAML valide");
+                .expect("valid YAML");
         assert_eq!(
             registry["profiles"]["fixture"]["proposition"]["rapport_sha256"],
-            report.fingerprint_proposed().expect("empreinte actuelle")
+            report.fingerprint_proposed().expect("current fingerprint")
         );
         std::fs::remove_dir_all(folder).expect("cleanup");
     }
@@ -6086,7 +6086,7 @@ mod tests {
                     vec![ExchangeProof {
                         direction: ProofDirection::Received,
                         protocol: ProofProtocol::Gnmi,
-                        summary: "preuve test".into(),
+                        summary: "test proof".into(),
                         sha256: "b".repeat(64),
                     }]
                 } else {
@@ -6166,7 +6166,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge monotone")
+                .expect("monotonic clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("profile folder");
@@ -6181,7 +6181,7 @@ mod tests {
         .expect("minimal profile");
         std::fs::write(
             folder.join("LISEZMOI.md"),
-            format!("secret temporaire: {SECRET_VALUE}"),
+            format!("temporary secret: {SECRET_VALUE}"),
         )
         .expect("file containing the environment secret");
         let mut options = OptionsAudit::by_default();
@@ -6202,7 +6202,7 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit partiel KIT-02");
+        .expect("partial audit KIT-02");
         let kit02 = report
             .checks()
             .iter()
@@ -6220,7 +6220,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge monotone")
+                .expect("monotonic clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(folder.join("fragments")).expect("fragments folder");
@@ -6302,7 +6302,7 @@ mod tests {
         let fixture =
             FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("TLS fixture generated");
         let config = ConfigGnmiSimulator::new_value("sonde-conformite", fixture.identity_server());
-        let sim = GnmiSimulator::start(config).await.expect("simulateur gNMI");
+        let sim = GnmiSimulator::start(config).await.expect("gNMI simulator");
         let mut access = DeviceAccess::new(
             "sonde-conformite",
             TargetTransport::Gnmi,
@@ -6362,7 +6362,7 @@ mod tests {
             )
             .expect("configuration with hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "sonde-conformite-netconf",
             TargetTransport::Netconf,
@@ -6376,7 +6376,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder_profile).expect("profile folder");
@@ -6454,7 +6454,7 @@ mod tests {
             )
             .expect("configuration with hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "hostname-restauration",
             TargetTransport::Netconf,
@@ -6468,7 +6468,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         ));
         std::fs::create_dir_all(&folder).expect("profile folder");
@@ -6595,8 +6595,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let server = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
-            .expect("serveur echo");
-        let server_address = server.local_addr().expect("adresse serveur");
+            .expect("echo server");
+        let server_address = server.local_addr().expect("server address");
         let server_task = tokio::spawn(async move {
             let Ok((mut flow, _)) = server.accept().await else {
                 return;
@@ -6648,7 +6648,7 @@ mod tests {
     #[test]
     fn xml_canonical_rejects_malformed_document() {
         assert_eq!(
-            canonical_xml("<a z=\"1\" a=\"2\">  <b/> </a>").expect("XML valide"),
+            canonical_xml("<a z=\"1\" a=\"2\">  <b/> </a>").expect("valid XML"),
             "<a a=\"2\" z=\"1\"><b/></a>"
         );
         assert!(canonical_xml("<a>").is_err());

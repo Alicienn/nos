@@ -28,8 +28,8 @@ mod help {
     use super::*;
 
     pub const INTERFACES_XML: &str = "<interfaces xmlns=\"urn:nosopensource:test:if\">\
-<interface><name>e1</name><mtu>1500</mtu><description>un</description></interface>\
-<interface><name>e2</name><mtu>9000</mtu><description>deux</description></interface>\
+<interface><name>e1</name><mtu>1500</mtu><description>one</description></interface>\
+<interface><name>e2</name><mtu>9000</mtu><description>two</description></interface>\
 </interfaces>";
 
     pub const SYSTEM_XML: &str =
@@ -137,8 +137,8 @@ mod help {
     /// The two starting entries.
     pub fn initial() -> Entries {
         expected(&[
-            ("e1", Some("1500"), Some("un")),
-            ("e2", Some("9000"), Some("deux")),
+            ("e1", Some("1500"), Some("one")),
+            ("e2", Some("9000"), Some("two")),
         ])
     }
 
@@ -185,7 +185,7 @@ mod help {
             session,
             ds,
             &interfaces_edit(
-                "<interface><name>e8</name><mtu>800</mtu><description>huit</description></interface>",
+                "<interface><name>e8</name><mtu>800</mtu><description>eight</description></interface>",
             ),
             OperationDefault::Merge,
             ErrorOption::StopOnError,
@@ -288,7 +288,7 @@ fn xml_attributes_and_entities() {
 #[test]
 fn xml_declaration_comments_cdata_and_blanks() {
     let a = NodeXml::parse(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- un commentaire -->\n<a>\n  <b> x </b>\n  <c><![CDATA[<y>]]></c>\n  <d/>\n</a>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- a comment -->\n<a>\n  <b> x </b>\n  <c><![CDATA[<y>]]></c>\n  <d/>\n</a>\n",
     )
     .unwrap();
     assert_eq!(a.name, "a");
@@ -693,7 +693,7 @@ fn rpc_error_invalid_field() {
     ));
     // Unknown error-type.
     let unknown_type = NodeXml::element(Some(NS_NETCONF_BASE), "rpc-error")
-        .with_child(element("error-type", "autre"))
+        .with_child(element("error-type", "other"))
         .with_child(element("error-tag", "in-use"))
         .with_child(element("error-severity", "error"));
     assert!(matches!(
@@ -846,7 +846,7 @@ fn filter_content() {
     let outcome = f.apply(&config_initial());
     assert_eq!(
         entries(&outcome),
-        expected(&[("e1", Some("1500"), Some("un"))])
+        expected(&[("e1", Some("1500"), Some("one"))])
     );
     // No match: no entry.
     let f =
@@ -880,7 +880,7 @@ fn filter_attribute() {
     let data = NodeXml::parse(&format!(
         "<data xmlns=\"{NS_NETCONF_BASE}\" xmlns:t=\"{NS_IF}\"><t:top>\
 <t:user t:groupe=\"admin\"><t:name>a</t:name></t:user>\
-<t:user t:groupe=\"invite\"><t:name>b</t:name></t:user>\
+<t:user t:groupe=\"guest\"><t:name>b</t:name></t:user>\
 </t:top></data>"
     ))
     .unwrap();
@@ -908,7 +908,7 @@ fn filter_attribute() {
             value: "admin".to_string()
         }]
     );
-    let unknown = request("inconnu");
+    let unknown = request("unknown");
     let mut found_all = Vec::new();
     descendants(&unknown, "user", &mut found_all);
     assert!(found_all.is_empty());
@@ -925,7 +925,7 @@ fn filter_multiple_subtrees() {
     let outcome = f.apply(&config_initial());
     assert_eq!(
         entries(&outcome),
-        expected(&[("e2", Some("9000"), Some("deux"))])
+        expected(&[("e2", Some("9000"), Some("two"))])
     );
     assert_eq!(dns(&outcome), vec!["1.1.1.1".to_string()]);
 }
@@ -1029,7 +1029,7 @@ fn edit_merge_created_and_merged() {
     )
     .unwrap();
     let mut expected_2 = expected_1;
-    expected_2.extend(expected(&[("e1", Some("1400"), Some("un"))]));
+    expected_2.extend(expected(&[("e1", Some("1400"), Some("one"))]));
     assert_eq!(entries(&running(&m)), expected_2);
     // The rest of the configuration did not change; candidate neither.
     assert_eq!(dns(&running(&m)), vec!["1.1.1.1".to_string()]);
@@ -1135,7 +1135,7 @@ fn edit_delete_and_remove_existing() {
     .unwrap();
     assert_eq!(
         entries(&running(&m)),
-        expected(&[("e2", Some("9000"), Some("deux"))])
+        expected(&[("e2", Some("9000"), Some("two"))])
     );
     m.edit(
         1,
@@ -1159,7 +1159,7 @@ fn edit_delete_and_remove_existing() {
     )
     .unwrap();
     let mut expected_1 = initial();
-    expected_1.extend(expected(&[("e1", None, Some("un"))]));
+    expected_1.extend(expected(&[("e1", None, Some("one"))]));
     assert_eq!(entries(&running(&m)), expected_1);
 }
 
@@ -1222,7 +1222,7 @@ fn edit_default_none() {
     )
     .unwrap();
     let mut expected_1 = initial();
-    expected_1.extend(expected(&[("e1", Some("1"), Some("un"))]));
+    expected_1.extend(expected(&[("e1", Some("1"), Some("one"))]));
     assert_eq!(entries(&running(&m)), expected_1);
 }
 

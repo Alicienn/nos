@@ -80,7 +80,7 @@ fn port_closed() -> u16 {
         std::net::TcpListener::bind(("127.0.0.1", 0)),
         "reservation of a port",
     );
-    ok(listen.local_addr(), "adresse locale").port()
+    ok(listen.local_addr(), "local address").port()
 }
 
 /// Temporary folder deleted at the end of the test.

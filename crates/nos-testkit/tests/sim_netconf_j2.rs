@@ -349,7 +349,7 @@ async fn commit_refused_if_lock_other_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let lock = ok(b.lock(Datastore::Running).await, "lock running");
-    assert!(lock.ok, "lock running par B : {}", lock.raw);
+    assert!(lock.ok, "lock running by B : {}", lock.raw);
     let r = ok(a.commit().await, "commit of A");
     assert!(!r.ok, "the commit should have been refused: {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InUse]);
@@ -540,14 +540,14 @@ async fn commit_confirmed_persist_other_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(
-        rpc(&mut a, &confirmed_commit(Some(600), Some("jeton")))
+        rpc(&mut a, &confirmed_commit(Some(600), Some("token")))
             .await
             .ok
     );
     let waiting = t.sim.confirmation_pending();
     assert_eq!(
         waiting.and_then(|c| c.persist),
-        Some("jeton".to_string()),
+        Some("token".to_string()),
         "the persist token must be kept"
     );
     let r = ok(a.close_session().await, "close-session");
@@ -561,7 +561,7 @@ async fn commit_confirmed_persist_other_session() {
     );
     assert_eq!(interfaces(&view), pairs(&[("e1", "1600")]));
     // Another session confirms with the right token.
-    let r = rpc(&mut b, &commit_persist_id("jeton")).await;
+    let r = rpc(&mut b, &commit_persist_id("token")).await;
     assert!(r.ok, "confirmation by persist-id: {}", r.raw);
     assert!(t.sim.confirmation_pending().is_none());
     t.sim.advance(seconds(1000));
@@ -577,18 +577,18 @@ async fn commit_confirmed_bad_token() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(
-        rpc(&mut a, &confirmed_commit(Some(30), Some("jeton")))
+        rpc(&mut a, &confirmed_commit(Some(30), Some("token")))
             .await
             .ok
     );
     assert!(ok(a.close_session().await, "close-session").ok);
     assert_eq!(t.wait_sessions(1).await, 1);
-    let r = rpc(&mut b, &commit_persist_id("faux")).await;
+    let r = rpc(&mut b, &commit_persist_id("wrong")).await;
     assert!(!r.ok, "wrong persist-id accepted: {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     // The pending confirmation remains, with its token.
     let waiting = t.sim.confirmation_pending();
-    assert_eq!(waiting.and_then(|c| c.persist), Some("jeton".to_string()));
+    assert_eq!(waiting.and_then(|c| c.persist), Some("token".to_string()));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     // A simple commit by B (without persist-id) does not confirm either: the token is missing.
     let r = ok(b.commit().await, "simple commit by B");
@@ -688,20 +688,20 @@ async fn cancel_commit_persist_id_other_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(
-        rpc(&mut a, &confirmed_commit(Some(600), Some("jeton")))
+        rpc(&mut a, &confirmed_commit(Some(600), Some("token")))
             .await
             .ok
     );
     assert!(ok(a.close_session().await, "close-session").ok);
     assert_eq!(t.wait_sessions(1).await, 1);
     // Wrong token: refused, nothing is undone.
-    let r = rpc(&mut b, &cancel_commit(Some("faux"))).await;
+    let r = rpc(&mut b, &cancel_commit(Some("wrong"))).await;
     assert!(!r.ok, "wrong persist-id accepted: {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
     // Right token: immediate return.
-    let r = rpc(&mut b, &cancel_commit(Some("jeton"))).await;
+    let r = rpc(&mut b, &cancel_commit(Some("token"))).await;
     assert!(r.ok, "cancel-commit with the right token: {}", r.raw);
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
@@ -720,7 +720,7 @@ async fn cancel_commit_without_pending_commit() {
         r.raw
     );
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
-    let r = rpc(&mut a, &cancel_commit(Some("jeton"))).await;
+    let r = rpc(&mut a, &cancel_commit(Some("token"))).await;
     assert!(!r.ok);
     assert_eq!(t.running(), initial());
     // The simulator did not panic: the session still responds.
@@ -758,7 +758,7 @@ async fn kill_session_restores() {
 // exigence: RFC6241-8.4.1-MUST-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn commit_confirmed_restart_restores() {
-    for persist in [None, Some("jeton")] {
+    for persist in [None, Some("token")] {
         let t = SimTest::j2().await;
         let mut a = t.session().await;
         // A holds a lock on `running`, then starts a confirmed commit.
@@ -936,7 +936,7 @@ async fn fallback_1_0_refuses_persist_persist_id_cancel_commit() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     // `<persist>` refused: nothing is applied.
-    let r = rpc(&mut a, &confirmed_commit(Some(30), Some("jeton"))).await;
+    let r = rpc(&mut a, &confirmed_commit(Some(30), Some("token"))).await;
     assert!(!r.ok, "persist accepted in 1.0: {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     assert_eq!(t.running(), initial());
@@ -944,11 +944,11 @@ async fn fallback_1_0_refuses_persist_persist_id_cancel_commit() {
     // A confirmed commit without `persist` passes.
     assert!(rpc(&mut a, &confirmed_commit(Some(30), None)).await.ok);
     // `<persist-id>` and `<cancel-commit>` refused; the wait remains.
-    let r = rpc(&mut a, &commit_persist_id("jeton")).await;
+    let r = rpc(&mut a, &commit_persist_id("token")).await;
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     let r = rpc(&mut a, &cancel_commit(None)).await;
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
-    let r = rpc(&mut a, &cancel_commit(Some("jeton"))).await;
+    let r = rpc(&mut a, &cancel_commit(Some("token"))).await;
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
@@ -1062,7 +1062,7 @@ async fn extension_with_persist_id_and_new_token() {
         let mut b = t.session().await;
         assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
         assert!(
-            rpc(&mut a, &confirmed_commit(Some(10), Some("ancien")))
+            rpc(&mut a, &confirmed_commit(Some(10), Some("old")))
                 .await
                 .ok
         );
@@ -1070,22 +1070,18 @@ async fn extension_with_persist_id_and_new_token() {
         assert_eq!(t.wait_sessions(1).await, 1);
         // Another session extends: `persist-id` old, `persist` new, delay of 20 s.
         t.sim.advance(seconds(5));
-        let r = rpc(
-            &mut b,
-            &commit_extended(20, Some("ancien"), Some("nouveau")),
-        )
-        .await;
+        let r = rpc(&mut b, &commit_extended(20, Some("old"), Some("new"))).await;
         assert!(r.ok, "extension: {}", r.raw);
         let waiting = t.sim.confirmation_pending();
         assert_eq!(
             waiting.as_ref().and_then(|c| c.persist.clone()),
-            Some("nouveau".to_string())
+            Some("new".to_string())
         );
         assert_eq!(waiting.map(|c| c.deadline), Some(seconds(25)));
         // The old token no longer works (neither to confirm nor to cancel); the wait remains.
-        let r = rpc(&mut b, &commit_persist_id("ancien")).await;
+        let r = rpc(&mut b, &commit_persist_id("old")).await;
         assert_eq!(tags(&r), vec![TagError::InvalidValue]);
-        let r = rpc(&mut b, &cancel_commit(Some("ancien"))).await;
+        let r = rpc(&mut b, &cancel_commit(Some("old"))).await;
         assert_eq!(tags(&r), vec![TagError::InvalidValue]);
         assert_eq!(t.running(), pairs(&[("e1", "1600")]));
         // Past the old deadline (t = 15 s): no rollback.
@@ -1093,13 +1089,13 @@ async fn extension_with_persist_id_and_new_token() {
         assert_eq!(t.running(), pairs(&[("e1", "1600")]));
         // Only the new token confirms or cancels.
         if confirm {
-            let r = rpc(&mut b, &commit_persist_id("nouveau")).await;
+            let r = rpc(&mut b, &commit_persist_id("new")).await;
             assert!(r.ok, "confirmation with the new token: {}", r.raw);
             assert!(t.sim.confirmation_pending().is_none());
             t.sim.advance(seconds(1000));
             assert_eq!(t.running(), pairs(&[("e1", "1600")]));
         } else {
-            let r = rpc(&mut b, &cancel_commit(Some("nouveau"))).await;
+            let r = rpc(&mut b, &cancel_commit(Some("new"))).await;
             assert!(r.ok, "cancellation with the new token: {}", r.raw);
             assert_eq!(t.running(), initial());
             assert!(t.sim.confirmation_pending().is_none());
@@ -1116,21 +1112,21 @@ async fn extension_unknown_token_refused() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(
-        rpc(&mut a, &confirmed_commit(Some(30), Some("jeton")))
+        rpc(&mut a, &confirmed_commit(Some(30), Some("token")))
             .await
             .ok
     );
     assert!(ok(a.close_session().await, "close-session").ok);
     assert_eq!(t.wait_sessions(1).await, 1);
     let prior = t.sim.confirmation_pending();
-    let r = rpc(&mut b, &commit_extended(100, Some("faux"), Some("autre"))).await;
+    let r = rpc(&mut b, &commit_extended(100, Some("wrong"), Some("other"))).await;
     assert!(!r.ok, "extension with an unknown token accepted: {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     // The wait is unchanged: same token, same deadline.
     assert_eq!(t.sim.confirmation_pending(), prior);
     assert_eq!(
         prior.as_ref().map(|c| (c.persist.clone(), c.deadline)),
-        Some((Some("jeton".to_string()), seconds(30)))
+        Some((Some("token".to_string()), seconds(30)))
     );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     // Not extended: return at the original deadline.

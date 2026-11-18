@@ -642,7 +642,7 @@ impl Scenario {
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenario = Scenario::parse("version: 1\nname: vide\n", Path::new("."));
+    /// let scenario = Scenario::parse("version: 1\nname: empty\n", Path::new("."));
     /// assert!(scenario.is_err());
     /// ```
     pub fn parse(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
@@ -877,7 +877,7 @@ pub enum ScenarioError {
         problems: Vec<Problem>,
     },
     /// A variable `${NAME}` is not defined anywhere.
-    #[error("variable manquante : {name}")]
+    #[error("missing variable : {name}")]
     MissingVariable {
         /// Variable name.
         name: String,
@@ -992,7 +992,7 @@ fn requirement_valid(id: &str) -> bool {
             }
             _ => false,
         },
-        // NSO-<DOMAINE>-<SUJET> or NSO-<DOMAINE>-<SUJET>-<NN>
+        // NSO-<DOMAIN>-<SUBJECT> or NSO-<DOMAIN>-<SUBJECT>-<NN>
         ["NSO", domain, subject] => domain_nso(domain) && valid_subject(subject),
         ["NSO", domain, subject, nn] => domain_nso(domain) && valid_subject(subject) && digits(nn),
         // gNMI-spec, gNMI-spec-<section>, gNMI-spec-<section>-<MUST|SHOULD>-<k>
@@ -1437,7 +1437,7 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
                 "standard" | "etat-reflete" | "lecture-seule"
             ) {
                 reading.problem(format!(
-                    "{context} : mode_datastore inconnu « {mode_datastore} »"
+                    "{context} : unknown mode_datastore « {mode_datastore} »"
                 ));
             }
             let mut data_initial = BTreeMap::new();
@@ -1552,7 +1552,7 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
         match key.as_str() {
             Some(c) if STEP_KEYS.contains(&c) => {}
             Some(c) if ACTION_KEYS.contains(&c) => actions.push(c),
-            Some(c) => reading.problem(format!("{context} : action inconnue « {c} »")),
+            Some(c) => reading.problem(format!("{context} : unknown action « {c} »")),
             None => reading.problem(format!("{context} : key that is not text")),
         }
     }
@@ -1759,7 +1759,7 @@ fn read_expected(
                 | "UNAUTHENTICATED"
         )
     {
-        reading.problem(format!("{context} : code gRPC inconnu « {code} »"));
+        reading.problem(format!("{context} : unknown gRPC code « {code} »"));
     }
     if let Some(v) = table.get("grpc_message_contains") {
         expected.grpc_contains_message = reading.list_texts(v, &context);
@@ -1845,13 +1845,13 @@ fn read_expected_error(value: &Value, context: &str, reading: &mut Read) -> Opti
         "protocol" => Some(ErrorType::Protocol),
         "application" => Some(ErrorType::Application),
         other => {
-            reading.problem(format!("{context} : type inconnu « {other} »"));
+            reading.problem(format!("{context} : unknown type « {other} »"));
             None
         }
     };
     let tag = TagError::from_text(&text_tag);
     if tag.is_none() {
-        reading.problem(format!("{context} : tag inconnu « {text_tag} »"));
+        reading.problem(format!("{context} : unknown tag « {text_tag} »"));
     }
     Some(ExpectedError {
         error_type: error_type?,
@@ -2107,7 +2107,7 @@ fn read_parallel(table: &Mapping, context: &str, reading: &mut Read) -> Option<A
     if let Some(list) = table.get("branches").and_then(Value::as_sequence) {
         for (i, value) in list.iter().enumerate() {
             let Some(m) = value.as_mapping() else {
-                reading.problem(format!("{context} : branche {} invalide", i + 1));
+                reading.problem(format!("{context} : branch {} invalid", i + 1));
                 continue;
             };
             let target = m.get("target").and_then(text_of).unwrap_or_default();
@@ -2707,7 +2707,7 @@ impl Scenario {
                     && !xml.contains("${")
                     && let Err(e) = NodeXml::parse(xml)
                 {
-                    problem(name, format!("{field} : XML invalide ({e})"));
+                    problem(name, format!("{field} : invalid XML ({e})"));
                 }
             }
         }
@@ -2840,7 +2840,7 @@ impl Scenario {
                             && !selector.contains("${")
                             && let Err(e) = Selector::parse(selector)
                         {
-                            problem(name, format!("selecteur « {selector} » invalide ({e})"));
+                            problem(name, format!("selector « {selector} » invalid ({e})"));
                         }
                     }
                     _ => {}
@@ -3808,21 +3808,19 @@ impl<'a> Engine<'a> {
         config.capabilities_additional = target.capabilities.clone();
         if let Some(path) = &target.config_initial {
             let text = self.read_from_scenario(path, step)?;
-            let root = NodeXml::parse(&text).map_err(|e| {
-                execution(step, format!("config_initiale « {path} » invalide : {e}"))
-            })?;
+            let root = NodeXml::parse(&text)
+                .map_err(|e| execution(step, format!("initial config « {path} » invalid : {e}")))?;
             config.config_initial = Some(Arc::new(root));
         }
         if let Some(path) = &target.schema {
             let text = self.read_from_scenario(path, step)?;
             config.schema = LightSchema::from_yaml(&text)
-                .map_err(|e| execution(step, format!("schema « {path} » invalide : {e}")))?;
+                .map_err(|e| execution(step, format!("schema « {path} » invalid : {e}")))?;
         }
         if let Some(path) = &target.behaviors {
             let text = self.read_from_scenario(path, step)?;
-            config.behaviors = Behaviors::from_yaml(&text).map_err(|e| {
-                execution(step, format!("comportements « {path} » invalides : {e}"))
-            })?;
+            config.behaviors = Behaviors::from_yaml(&text)
+                .map_err(|e| execution(step, format!("behaviors « {path} » invalid : {e}")))?;
         }
         let handle = Simulator::start(config)
             .await
@@ -4080,7 +4078,7 @@ impl<'a> Engine<'a> {
         };
         let selector = self.resolve(selector, step)?;
         let analysis = Selector::parse(&selector)
-            .map_err(|e| execution(step, format!("selecteur « {selector} » invalide : {e}")))?;
+            .map_err(|e| execution(step, format!("selector « {selector} » invalid : {e}")))?;
         let chosen_items = analysis.select(root);
         if chosen_items.is_empty() {
             return Err(waiting(format!(
@@ -4558,7 +4556,7 @@ mod tests {
     fn value_of(name: &str) -> Option<String> {
         match name {
             "A" => Some("1".to_string()),
-            "B_2" => Some("deux".to_string()),
+            "B_2" => Some("two".to_string()),
             _ => None,
         }
     }
@@ -4566,10 +4564,7 @@ mod tests {
     #[test]
     fn substitution() {
         assert_eq!(substitute("without", &value_of).unwrap(), "without");
-        assert_eq!(
-            substitute("x${A}y${B_2}z$", &value_of).unwrap(),
-            "x1ydeuxz$"
-        );
+        assert_eq!(substitute("x${A}y${B_2}z$", &value_of).unwrap(), "x1ytwoz$");
         assert_eq!(substitute("${A}${A}", &value_of).unwrap(), "11");
         assert_eq!(
             substitute("a${C}", &value_of),
@@ -4608,7 +4603,7 @@ mod tests {
         assert!(!secret_name("PATH"));
         let s = vec!["abcdef".to_string(), "bc".to_string()];
         assert_eq!(mask_secrets("x abcdef y bc", &s), "x *** y ***");
-        assert_eq!(mask_secrets("rien", &s), "rien");
+        assert_eq!(mask_secrets("nothing", &s), "nothing");
         assert_eq!(mask_secrets("abc", &[]), "abc");
     }
 
@@ -4664,7 +4659,7 @@ mod tests {
             "gNMI",
             "gNMI-spec-x",
             "gNMI-spec-1-MAY-1",
-            "autre",
+            "other",
         ] {
             assert!(!requirement_valid(ko), "{ko}");
         }
@@ -4755,7 +4750,7 @@ mod tests {
 
     #[test]
     fn truncated_and_extracted() {
-        assert_eq!(truncate("court"), "court");
+        assert_eq!(truncate("short"), "short");
         let long = "x".repeat(2000);
         assert_eq!(truncate(&long).chars().count(), 1503);
         assert_eq!(extracted("abc"), "abc");
@@ -4852,11 +4847,11 @@ mod tests {
             ),
             (
                 "- name: a\n    commit: {}\n    expected: {error: {type: zz, tag: in-use}}",
-                "type inconnu",
+                "unknown type",
             ),
             (
                 "- name: a\n    commit: {}\n    expected: {error: {type: rpc, tag: zz}}",
-                "tag inconnu",
+                "unknown tag",
             ),
             (
                 "- name: a\n    commit: {}\n    expected: {equal_xml: 3}",
@@ -4881,7 +4876,7 @@ mod tests {
             ("", "dictionary"),
             ("- 1", "dictionary"),
             (
-                "version: 1\nname: Mauvais\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
+                "version: 1\nname: Bad\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
                 "name",
             ),
             (
@@ -4979,7 +4974,7 @@ mod tests {
         assert_eq!(s.steps[0].timeout_s, Some(ValueOrReference::DataValue(3)));
         assert_eq!(s.steps[0].capture_sub.as_deref(), Some("x/y.xml"));
         let yaml_expected: Value = yaml_serde::from_str(
-            "{output_contains: un, exit_code: -1, identical: false, connection_failure: true}",
+            "{output_contains: one, exit_code: -1, identical: false, connection_failure: true}",
         )
         .unwrap();
         let mut reading = Read::new_value();
@@ -4989,7 +4984,7 @@ mod tests {
             "{}",
             messages(&reading.problems)
         );
-        assert_eq!(a.output_contains, vec!["un".to_string()]);
+        assert_eq!(a.output_contains, vec!["one".to_string()]);
         assert_eq!(a.exit_code, Some(-1));
         assert_eq!(a.identical, Some(false));
         assert!(a.connection_failure);
@@ -5091,7 +5086,7 @@ mod tests {
             ("  - {name: a, compare: {a: x, b: y}}", "any earlier step"),
             (
                 "  - {name: a, rpc: {xml: '<get/>'}, expected: {equal_xml: '<a'}}",
-                "XML invalide",
+                "invalid XML",
             ),
             (
                 "  - {name: a, rpc: {xml: '<get/>'}, expected: {contains_xml: 'absent.xml'}}",
@@ -5155,7 +5150,7 @@ mod tests {
         assert!(!c.folder_written("ab"));
         assert!(!c.folder_written("b"));
         c.note("z/${X}");
-        assert!(c.written_file("n'importe quoi"));
+        assert!(c.written_file("anything at all"));
         assert!(c.folder_written("autre"));
     }
 
@@ -5222,11 +5217,11 @@ mod tests {
             severity: crate::sim_store::Severity::Error,
             app_tag: None,
             path: None,
-            message: Some("pris".into()),
+            message: Some("taken".into()),
             info: vec![],
         };
         let r = error_summary(&[e.clone(), RpcError { message: None, ..e }]);
-        assert!(r.contains("in-use (pris)") && r.contains(", "));
+        assert!(r.contains("in-use (taken)") && r.contains(", "));
         let o = OptionsExecution::from_environment();
         assert!(o.environment.contains_key("PATH"));
         assert!(!o.folder_captures.as_os_str().is_empty());
@@ -5239,7 +5234,7 @@ mod tests {
         let mut options = BTreeMap::new();
         options.insert("PATH".to_string(), "/path/test".to_string());
         options.insert("SECRET_TOKEN".to_string(), "secret-value".to_string());
-        options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "autre".to_string());
+        options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "other".to_string());
         let env = program_environment(&options, &BTreeMap::new());
         assert!(!env.contains_key("SECRET_TOKEN"));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
@@ -5410,7 +5405,7 @@ test -n \"$PATH\" || exit 5
         // the program did receive the value (code 9, not 4), which appears nowhere
         let message = match &report.steps[0].status {
             StepStatus::Unsuccessful(m) => m.clone(),
-            other => format!("statut inattendu : {other:?}"),
+            other => format!("unexpected status : {other:?}"),
         };
         assert!(message.contains("exit code 9"), "{message}");
         assert!(message.contains("received:***"), "{message}");
@@ -5610,7 +5605,7 @@ echo ok
                 }),
             )]),
             steps: vec![Step {
-                name: "appel".into(),
+                name: "call".into(),
                 target: Some("http".into()),
                 session: "main".into(),
                 action: Action::Restconf {
@@ -5645,7 +5640,7 @@ echo ok
         let target = folder.join("cible.txt");
         let link = folder.join("capture.txt");
         std::fs::write(&target, b"original").expect("target file");
-        symlink(&target, &link).expect("lien symbolique");
+        symlink(&target, &link).expect("symbolic link");
         assert!(write_capture_secured(&link, b"secret").is_err());
         assert_eq!(std::fs::read(&target).expect("target read"), b"original");
         std::fs::remove_dir_all(folder).expect("cleanup temporary folder");
@@ -5696,7 +5691,7 @@ echo ok
 
     #[test]
     fn gnmi_delete_object_refused_by_verifier() {
-        let text = "version: 1\nname: test_gnmi_supprimer\nrequirements: [BRIEF-TEST-4]\ntargets:\n  eq: {type: simulateur-gnmi}\nsteps:\n  - name: suppression\n    target: eq\n    gnmi:\n      set:\n        delete: [{path: /a}]\n";
+        let text = "version: 1\nname: test_gnmi_supprimer\nrequirements: [BRIEF-TEST-4]\ntargets:\n  eq: {type: simulateur-gnmi}\nsteps:\n  - name: deletion\n    target: eq\n    gnmi:\n      set:\n        delete: [{path: /a}]\n";
         let scenario = Scenario::parse(text, Path::new(".")).unwrap();
         assert!(
             scenario
@@ -5711,7 +5706,7 @@ echo ok
     fn gnmi_set_empty_unknown_arguments_and_ok_false_refused() {
         let case = [
             ("set: {}", "at least one operation"),
-            ("get: {paths: [/a], surprise: true}", "inconnu"),
+            ("get: {paths: [/a], surprise: true}", "unknown argument"),
             ("capabilities: {}", "ok: false"),
         ];
         for (command, expected) in case {

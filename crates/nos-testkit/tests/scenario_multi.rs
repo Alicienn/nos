@@ -149,7 +149,7 @@ fn failure_of(report: &ScenarioReport, name: &str) -> String {
 /// Loads a fixture scenario, checks that it has no problem, then plays it.
 async fn play_fixture(relative: &str) -> ScenarioReport {
     let path = fixtures().join(relative);
-    let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
+    let scenario = ok(Scenario::do_load(&path), "loading the fixture");
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
@@ -165,7 +165,7 @@ async fn play_fixture(relative: &str) -> ScenarioReport {
 
 /// Parses and plays a scenario text; `folder` is the base of the relative paths.
 async fn play_text(text: &str, folder: &Path) -> ScenarioReport {
-    let scenario = ok(Scenario::parse(text, folder), "analyse du texte");
+    let scenario = ok(Scenario::parse(text, folder), "parsing the text");
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
@@ -183,7 +183,7 @@ async fn play_text(text: &str, folder: &Path) -> ScenarioReport {
 fn file_problems(path: &Path) -> Vec<Problem> {
     match Scenario::do_load(path) {
         Err(ScenarioError::Invalid { problems, .. }) => problems,
-        Err(other) => panic!("{} : erreur inattendue {other:?}", path.display()),
+        Err(other) => panic!("{} : unexpected error {other:?}", path.display()),
         Ok(scenario) => scenario.verify(),
     }
 }
@@ -202,7 +202,7 @@ const TARGET_DEVICE: &str = "targets:
         interfaces:
           interface:
             - name: eth1
-              config: {name: eth1, mtu: 1500, description: lien}
+              config: {name: eth1, mtu: 1500, description: link}
 ";
 
 const MTU: &str = "openconfig:/interfaces/interface[name=eth1]/config/mtu";
@@ -306,7 +306,7 @@ async fn g01_get_expected_value() {
 
     // Two requested paths: the order of the expected values matters.
     let step = format!(
-        "  - name: ordre_inverse\n    target: eq\n    gnmi:\n      get:\n        paths:\n          - \"openconfig:/interfaces/interface[name=eth1]/config/description\"\n          - \"{MTU}\"\n    expected:\n      values: [1500, \"lien\"]\n"
+        "  - name: ordre_inverse\n    target: eq\n    gnmi:\n      get:\n        paths:\n          - \"openconfig:/interfaces/interface[name=eth1]/config/description\"\n          - \"{MTU}\"\n    expected:\n      values: [1500, \"link\"]\n"
     );
     let report =
         play_text_without_verify(&scenario_text("ordre_inverse", TARGET_DEVICE, &step)).await;
@@ -636,10 +636,10 @@ async fn k02_kit_profile_invalid() {
 
 /// Runs a command and returns the exit code and the text (standard output, then error).
 fn launch(command: &mut Command) -> (i32, String) {
-    let output = ok(command.output(), "lancement de nos-scenario");
+    let output = ok(command.output(), "launching nos-scenario");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    (some(output.status.code(), "code de sortie"), text)
+    (some(output.status.code(), "exit code"), text)
 }
 
 fn nos_scenario() -> Command {
@@ -713,7 +713,10 @@ fn v01_verification_syntax_scenario() {
     let (code, text) = launch(nos_scenario().arg("--verify").arg(&invalid_items));
     assert_eq!(code, 2, "--verify invalides/ : {text}");
     for file in INVALID_ONES_WITH_STEP {
-        assert!(text.contains(file), "{file} absent de la sortie : {text}");
+        assert!(
+            text.contains(file),
+            "{file} missing from the output : {text}"
+        );
     }
 }
 
@@ -754,7 +757,7 @@ fn v03_valid_without_problem_and_without_network() {
         "kit_profil_nominal.yaml",
     ] {
         let path = fixtures().join("valides").join(file);
-        let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
+        let scenario = ok(Scenario::do_load(&path), "loading the fixture");
         let problems = scenario.verify();
         assert!(problems.is_empty(), "{file} : {:?}", messages(&problems));
         assert!(!scenario.steps.is_empty(), "{file}: no step read");

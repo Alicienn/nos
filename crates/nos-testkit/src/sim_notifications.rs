@@ -96,19 +96,19 @@ pub enum SimulationError {
     #[error("notification channel closed")]
     ClosedChannel,
     /// Undeclared stream.
-    #[error("flux inconnu : {flow}")]
+    #[error("unknown flow : {flow}")]
     UnknownFlow {
         /// Stream name.
         flow: String,
     },
     /// Unknown subscription.
-    #[error("abonnement inconnu : {id}")]
+    #[error("unknown subscription : {id}")]
     UnknownSubscription {
         /// `subscription-id`.
         id: u32,
     },
     /// Unusable XML content (empty element, no name).
-    #[error("XML de notification invalide : {reason}")]
+    #[error("invalid notification XML : {reason}")]
     Xml {
         /// Reason.
         reason: String,
@@ -270,8 +270,8 @@ pub struct SimulatedNotification {
 impl fmt::Debug for SimulatedNotification {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NotificationSimulee")
-            .field("flux", &self.flow)
-            .field("heure", &self.time)
+            .field("flow", &self.flow)
+            .field("time", &self.time)
             .field("taille_contenu", &"[bounded]")
             .finish()
     }
@@ -376,7 +376,7 @@ impl fmt::Debug for SimNotifications {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SimNotifications")
             .field(
-                "flux",
+                "flow",
                 &self.state.lock().map(|e| e.config.flow.len()).unwrap_or(0),
             )
             .finish_non_exhaustive()
@@ -618,7 +618,7 @@ impl SimNotifications {
                 let _ = interleave;
                 let flow = val("stream").unwrap_or("NETCONF").to_owned();
                 if !e.config.flow.iter().any(|f| f.name == flow) {
-                    return Some(Err(protocol_error(TagError::BadElement, "flux inconnu")));
+                    return Some(Err(protocol_error(TagError::BadElement, "unknown flow")));
                 }
                 if e.subscriptions
                     .values()
@@ -628,7 +628,7 @@ impl SimNotifications {
                 {
                     return Some(Err(protocol_error(
                         TagError::ResourceDenied,
-                        "limite d'abonnements atteinte",
+                        "subscription limit reached",
                     )));
                 }
                 let id = if name == "create-subscription" {
@@ -741,7 +741,7 @@ impl SimNotifications {
                 let Some(a) = e.subscriptions.get_mut(&id) else {
                     return Some(Err(protocol_error(
                         TagError::DataMissing,
-                        "abonnement inconnu",
+                        "unknown subscription",
                     )));
                 };
                 if a.state.session != session {
@@ -819,7 +819,7 @@ impl SimNotifications {
                 } else {
                     Some(Err(protocol_error(
                         TagError::DataMissing,
-                        "abonnement inconnu",
+                        "unknown subscription",
                     )))
                 }
             }
@@ -1337,7 +1337,7 @@ mod tests {
         let e = sim
             .state
             .lock()
-            .unwrap_or_else(|_| panic!("verrou indisponible"));
+            .unwrap_or_else(|_| panic!("lock unavailable"));
         let guards = e.history_log.get("NETCONF").map_or(0, VecDeque::len);
         let bytes = e.history_bytes.get("NETCONF").copied().unwrap_or_default();
         assert!(bytes <= 16 * 1024 * 1024);

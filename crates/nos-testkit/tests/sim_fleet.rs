@@ -80,7 +80,7 @@ fn system_name(data: &NodeXml) -> Option<String> {
 
 fn template(id: &Id, config: Arc<NodeXml>, schema: LightSchema) -> ConfigSimulator {
     let mut template = ConfigSimulator::new_value(
-        "gabarit",
+        "template",
         Authentication::Password {
             user: id.user.clone(),
             password: id.password.clone(),
@@ -354,13 +354,13 @@ async fn fleet_names_addresses() -> Res<()> {
     assert_eq!(names.last().map(String::as_str), Some("sim00010"));
 
     let addresses: HashSet<SocketAddr> = devices.iter().map(|(_, a)| *a).collect();
-    assert_eq!(addresses.len(), 10, "dix adresses distinctes");
+    assert_eq!(addresses.len(), 10, "ten distinct addresses");
     for (name, address) in &devices {
         assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_ne!(address.port(), 0);
         let sim = fleet
             .simulator(name)
-            .ok_or_else(|| format!("simulateur {name} introuvable"))?;
+            .ok_or_else(|| format!("simulator {name} not found"))?;
         assert_eq!(sim.name(), name);
         assert_eq!(sim.address(), *address);
     }
@@ -451,7 +451,7 @@ async fn fleet_configuration_invalid() -> Res<()> {
     let too_high = Fleet::start(config_fleet(2, g, 65535, BTreeMap::new())).await;
     assert!(
         matches!(too_high, Err(SimulatorError::Configuration { .. })),
-        "plage de ports hors limites : Configuration attendue"
+        "port range out of bounds : Configuration expected"
     );
     Ok(())
 }
@@ -512,7 +512,7 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
     let (_, response) = ssh.rpc_response(&body).await?;
     assert!(is_ok(&response), "edit-config on sim00001: <ok/> expected");
 
-    let first = fleet.simulator("sim00001").ok_or("sim00001 introuvable")?;
+    let first = fleet.simulator("sim00001").ok_or("sim00001 not found")?;
     assert_eq!(
         system_name(&first.config(Datastore::Running)).as_deref(),
         Some("modified")
@@ -621,7 +621,7 @@ async fn fleet_thousand() -> Res<()> {
             .collect::<HashSet<_>>()
             .len(),
         1000,
-        "mille adresses distinctes"
+        "thousand distinct addresses"
     );
     assert_eq!(devices[0].0, "sim00001");
     assert_eq!(devices[999].0, "sim01000");
@@ -720,7 +720,7 @@ async fn fleet_files_limit() -> Res<()> {
     let flexible = line["Max open files".len()..]
         .split_whitespace()
         .next()
-        .ok_or("limite souple illisible")?;
+        .ok_or("soft limit unreadable")?;
     let limit = if flexible == "unlimited" {
         u64::MAX
     } else {

@@ -39,7 +39,7 @@ fn folder_temp(name: &str) -> Result<PathBuf, std::io::Error> {
 }
 
 fn path_text(path: &Path) -> Result<String, Box<dyn Error>> {
-    Ok(path.to_str().ok_or("chemin non UTF-8")?.to_string())
+    Ok(path.to_str().ok_or("path is not UTF-8")?.to_string())
 }
 
 fn measure(id: &str, direction: MeasureDirection, samples: &[f64]) -> Measure {
@@ -72,7 +72,7 @@ fn single(direction: MeasureDirection, value: f64) -> MeasureResults {
 fn objective(id: &str, measure: &str, threshold: f64, direction: MeasureDirection) -> Objective {
     Objective {
         id: id.to_string(),
-        description: format!("objectif {id}"),
+        description: format!("objective {id}"),
         measure: measure.to_string(),
         threshold,
         unit: "s".to_string(),
@@ -182,7 +182,7 @@ fn launch(
     let code = output
         .status
         .code()
-        .ok_or("nos-bench terminé par un signal")?;
+        .ok_or("nos-bench terminated by a signal")?;
     let text = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
@@ -211,14 +211,14 @@ fn brief_objectives() -> Res {
         assert_eq!(
             found_all.len(),
             1,
-            "mesure {nom_mesure} : une seule ligne attendue"
+            "measure {nom_mesure}: exactly one line expected"
         );
         let o = found_all[0];
         assert_eq!(o.id, *id, "id de {nom_mesure}");
-        assert_eq!(o.threshold, *threshold, "seuil de {nom_mesure}");
-        assert_eq!(o.unit, *unit, "unité de {nom_mesure}");
-        assert_eq!(o.direction, *direction, "sens de {nom_mesure}");
-        assert_eq!(o.milestone, "J8", "jalon de {nom_mesure}");
+        assert_eq!(o.threshold, *threshold, "threshold of {nom_mesure}");
+        assert_eq!(o.unit, *unit, "unit of {nom_mesure}");
+        assert_eq!(o.direction, *direction, "direction of {nom_mesure}");
+        assert_eq!(o.milestone, "J8", "milestone of {nom_mesure}");
     }
     // Each BRIEF-PERF-1 to 9 appears at least once.
     for n in 1..=9 {
@@ -242,7 +242,7 @@ fn valid_objectives_temp_folder() -> Res {
         vec![
             Objective {
                 id: "BRIEF-PERF-1".into(),
-                description: "Vérification des écarts".into(),
+                description: "Checking the gaps".into(),
                 measure: "m_ecarts".into(),
                 threshold: 120.0,
                 unit: "s".into(),
@@ -272,7 +272,7 @@ fn invalid_objectives() -> Res {
     let error = load_objectives(&malformed_form).err();
     assert!(
         matches!(error, Some(BenchError::Yaml { .. })),
-        "YAML mal formé : {error:?}"
+        "malformed YAML: {error:?}"
     );
 
     let direction_unknown = folder.join("sens_inconnu.yaml");
@@ -283,7 +283,7 @@ fn invalid_objectives() -> Res {
     let error = load_objectives(&direction_unknown).err();
     assert!(
         matches!(error, Some(BenchError::Yaml { .. })),
-        "sens inconnu : {error:?}"
+        "unknown direction: {error:?}"
     );
 
     let without_key = folder.join("sans_cle.yaml");
@@ -291,7 +291,7 @@ fn invalid_objectives() -> Res {
     let error = load_objectives(&without_key).err();
     assert!(
         matches!(error, Some(BenchError::Yaml { .. })),
-        "clé `objectifs` absente : {error:?}"
+        "`objectifs` key missing: {error:?}"
     );
     Ok(())
 }
@@ -401,20 +401,20 @@ fn regression_exactly_5() -> Res {
     let regressions = detect_regressions(&single(PP, 100.0), &single(PP, 105.0), 0.05)?;
     assert!(
         regressions.is_empty(),
-        "105 contre 100 (plus petit meilleur) : {regressions:?}"
+        "105 vs 100 (smaller is better): {regressions:?}"
     );
     let regressions = detect_regressions(&single(PG, 100.0), &single(PG, 95.0), 0.05)?;
     assert!(
         regressions.is_empty(),
-        "95 contre 100 (plus grand meilleur) : {regressions:?}"
+        "95 vs 100 (bigger is better): {regressions:?}"
     );
     // Other values at exactly 5 %, computed by hand: 4/80 and 10/200.
     let regressions = detect_regressions(&single(PP, 80.0), &single(PP, 84.0), 0.05)?;
-    assert!(regressions.is_empty(), "84 contre 80 : {regressions:?}");
+    assert!(regressions.is_empty(), "84 vs 80: {regressions:?}");
     let regressions = detect_regressions(&single(PG, 200.0), &single(PG, 190.0), 0.05)?;
     assert!(
         regressions.is_empty(),
-        "190 contre 200 (plus grand meilleur) : {regressions:?}"
+        "190 vs 200 (bigger is better): {regressions:?}"
     );
     Ok(())
 }
@@ -429,8 +429,8 @@ fn regression_beyond_5() -> Res {
     assert_eq!(regressions[0].new_value, Some(105.01));
     let drift = regressions[0]
         .relative_drift
-        .ok_or("écart relatif absent")?;
-    assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
+        .ok_or("relative gap missing")?;
+    assert!((drift - 0.0501).abs() < 1e-9, "gap {drift}");
 
     // "Higher is better" direction: 94.99 against 100 is a 5.01 % regression.
     let regressions = detect_regressions(&single(PG, 100.0), &single(PG, 94.99), 0.05)?;
@@ -438,8 +438,8 @@ fn regression_beyond_5() -> Res {
     assert_eq!(regressions[0].new_value, Some(94.99));
     let drift = regressions[0]
         .relative_drift
-        .ok_or("écart relatif absent")?;
-    assert!((drift - 0.0501).abs() < 1e-9, "écart {drift}");
+        .ok_or("relative gap missing")?;
+    assert!((drift - 0.0501).abs() < 1e-9, "gap {drift}");
 
     // Other reference: 10.02 / 200 = 5.01 %.
     let regressions = detect_regressions(&single(PP, 200.0), &single(PP, 210.02), 0.05)?;
@@ -518,8 +518,8 @@ fn regression_median_not_average() -> Res {
     assert_eq!(regressions[0].new_value, Some(230.0));
     let drift = regressions[0]
         .relative_drift
-        .ok_or("écart relatif absent")?;
-    assert!((drift - 0.15).abs() < 1e-9, "écart {drift}");
+        .ok_or("relative gap missing")?;
+    assert!((drift - 0.15).abs() < 1e-9, "gap {drift}");
     Ok(())
 }
 
@@ -691,7 +691,7 @@ fn round_trip_results() -> Res {
     assert_eq!(
         std::fs::read(&first)?,
         std::fs::read(&second)?,
-        "deux écritures du même contenu"
+        "two writes of the same content"
     );
 
     // Rewriting of the re-read file: same bytes.
@@ -762,7 +762,7 @@ fn measures_results_sorted_by_id() -> Res {
         .collect::<Result<_, _>>()?;
     assert!(
         positions[0] < positions[1] && positions[1] < positions[2],
-        "ordre dans le fichier :\n{text}"
+        "order in the file:\n{text}"
     );
 
     let reread = MeasureResults::do_load(&file)?;
@@ -829,7 +829,7 @@ fn scenario_small_ledger() -> Res {
             .measures
             .iter()
             .find(|d| d.id == id)
-            .ok_or(format!("mesure {id} absente"))
+            .ok_or(format!("measure {id} missing"))
     };
 
     let startup = find("sim_demarrage_flotte_1000")?;
@@ -856,7 +856,7 @@ fn scenario_small_ledger() -> Res {
         "sim_traitement_get_config_10000_lignes",
         "sim_traitement_edit_config",
     ] {
-        assert!(find(id)?.repetitions >= 5, "{id} : au moins 5 répétitions");
+        assert!(find(id)?.repetitions >= 5, "{id}: at least 5 repetitions");
     }
 
     // Measurement identifiers are unique (key of the regression detection).
@@ -864,7 +864,7 @@ fn scenario_small_ledger() -> Res {
     ids.sort_unstable();
     let prior = ids.len();
     ids.dedup();
-    assert_eq!(ids.len(), prior, "identifiants de mesure uniques");
+    assert_eq!(ids.len(), prior, "measure identifiers unique");
     Ok(())
 }
 
@@ -931,7 +931,7 @@ async fn scenario_unknown_type() {
     let outcome = execute_measures(&scenario, Profile::Small).await;
     match outcome {
         Err(BenchError::Execution { measure, .. }) => assert_eq!(measure, "m_frob"),
-        other => panic!("ErreurBench::Execution attendue, obtenu {other:?}"),
+        other => panic!("ErreurBench::Execution expected, got {other:?}"),
     }
 }
 
@@ -955,14 +955,14 @@ async fn execute_small_reduced() -> Res {
             .measures
             .iter()
             .find(|m| m.id == id)
-            .ok_or(format!("mesure {id} absente"))?;
-        assert_eq!(m.samples.len(), 3, "{id} : un échantillon par répétition");
+            .ok_or(format!("measure {id} missing"))?;
+        assert_eq!(m.samples.len(), 3, "{id}: one sample per repetition");
         assert!(
             m.samples.iter().all(|v| v.is_finite() && *v > 0.0),
             "{id} : {:?}",
             m.samples
         );
-        assert!(!m.unit.is_empty(), "{id} : unité renseignée");
+        assert!(!m.unit.is_empty(), "{id}: unit set");
         assert!(m.median().is_some_and(|v| v > 0.0));
     }
     Ok(())
@@ -991,7 +991,7 @@ async fn execute_memory_and_edition_reduced() -> Res {
             .measures
             .iter()
             .find(|m| m.id == id)
-            .ok_or(format!("mesure {id} absente"))?;
+            .ok_or(format!("measure {id} missing"))?;
         assert_eq!(m.samples.len(), 3, "{id}");
         assert!(
             m.samples.iter().all(|v| v.is_finite() && *v >= 0.0),
@@ -1001,11 +1001,11 @@ async fn execute_memory_and_edition_reduced() -> Res {
         if id == "m_edit" {
             assert!(
                 m.samples.iter().all(|v| *v > 0.0),
-                "{id} : durée strictement positive : {:?}",
+                "{id}: duration strictly positive: {:?}",
                 m.samples
             );
         }
-        assert!(!m.unit.is_empty(), "{id} : unité renseignée");
+        assert!(!m.unit.is_empty(), "{id}: unit set");
     }
     Ok(())
 }
@@ -1444,7 +1444,7 @@ fn binary_usage_unknown_option_or_without_value() -> Res {
     assert!(output.text.contains("--bogus"), "{}", output.text);
     assert!(
         !folder.join("bench").exists(),
-        "rien ne doit être écrit après une erreur d'usage"
+        "nothing must be written after a usage error"
     );
 
     let output = launch(&args(&["--small", "--scenarios"]), &folder, None)?;

@@ -22,7 +22,7 @@
 //!   the path of a difference. A rule also covers the whole subtree of the node.
 //! - When several siblings share the same name, they are **matched** between `a` and `b` by
 //!   the value of their first leaf child (presumed identifier, like the key of a YANG
-//!   list); the predicate is `[<name de ce first child>='<value>']`. Without a leaf child,
+//!   list); the predicate is `[<name of the first child>='<value>']`. Without a leaf child,
 //!   they are matched by their rank after canonical sorting, and the predicate is `[n]` (rank
 //!   starting at 1).
 //! - For exchanges, the `path` starts with `#<rank of the message>` (starting at 1, among the
@@ -137,7 +137,7 @@ impl ComparisonRules {
     ///
     /// ```no_run
     /// use nos_testkit::comparison::ComparisonRules;
-    /// let yaml = "ignore:\n  - path: /data/horodatage\n    reason: varie\n    decision: accepte\n";
+    /// let yaml = "ignore:\n  - path: /data/horodatage\n    reason: varies\n    decision: accepte\n";
     /// assert!(ComparisonRules::from_yaml(yaml).is_ok());
     /// ```
     pub fn from_yaml(text: &str) -> Result<ComparisonRules, ComparisonError> {
@@ -150,7 +150,7 @@ impl ComparisonRules {
         let mut ignore = Vec::with_capacity(raw_values.ignore.len());
         for rule in raw_values.ignore {
             if let Err(e) = Selector::parse(&rule.path) {
-                return Err(error(format!("chemin « {} » invalide : {e}", rule.path)));
+                return Err(error(format!("invalid path « {} » : {e}", rule.path)));
             }
             if rule.reason.trim().is_empty() {
                 return Err(error(format!("rule '{}' has no reason", rule.path)));
@@ -1296,7 +1296,7 @@ impl ComparisonReport {
                 self.ignored_entries.len()
             ));
             for (difference, reason) in &self.ignored_entries {
-                output.push_str(&format!("  {} -- raison : {reason}\n", line(difference)));
+                output.push_str(&format!("  {} -- reason : {reason}\n", line(difference)));
             }
         }
         output
@@ -1351,7 +1351,7 @@ impl ComparisonReport {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ComparisonError {
     /// A file or a folder could not be read.
-    #[error("lecture de {path:?} impossible : {reason}")]
+    #[error("cannot read {path:?} : {reason}")]
     Read {
         /// The path concerned.
         path: PathBuf,
@@ -1496,7 +1496,7 @@ mod tests {
         let solely = ComparisonRules::from_yaml("ignored_operations: [get]\n").unwrap();
         assert_eq!(solely.ignored_attributes, vec!["message-id".to_string()]);
         for invalid in [
-            "inconnue: 1\n",
+            "unknown: 1\n",
             "ignore:\n  - {path: horloge, reason: r, decision: d}\n",
             "ordered_lists: [\"without-slash\"]\n",
             "ignore:\n  - {path: /a, reason: \"  \", decision: d}\n",
@@ -1658,7 +1658,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("config").join("faux.xml")).unwrap();
         std::fs::write(folder.join("config").join("sim-1.xml"), "<data/>").unwrap();
-        std::fs::write(folder.join("config").join("notes.txt"), "pas du xml").unwrap();
+        std::fs::write(folder.join("config").join("notes.txt"), "not xml").unwrap();
         let capture = Capture::do_load(&folder).unwrap();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(
@@ -1689,7 +1689,7 @@ mod tests {
         let rules = ComparisonRules::default();
         let aspects = [Aspect::Exchanges];
         let a = exchanges(vec![msg(Direction::Received, "<rpc><lock/></rpc>")]);
-        let b = exchanges(vec![msg(Direction::Received, "pas du xml <")]);
+        let b = exchanges(vec![msg(Direction::Received, "not xml <")]);
         let r = compare_captures(&a, &b, &rules, &aspects);
         assert_eq!(r.differences.len(), 1, "{:?}", r.differences);
         assert_eq!(r.differences[0].path, "#1");
@@ -1720,7 +1720,7 @@ mod tests {
         let rules = ComparisonRules {
             ignore: vec![IgnoreRule {
                 path: "/edit-config/note".into(),
-                reason: "libre".into(),
+                reason: "free".into(),
                 decision: "d".into(),
             }],
             ..ComparisonRules::default()
@@ -1829,7 +1829,7 @@ mod tests {
         for i in 0..n {
             let mtu = if variant && i % 1000 == 7 { 9000 } else { 1500 };
             body.push_str(&format!(
-                "<interface><name>e{i}</name><mtu>{mtu}</mtu><description>lien {i}</description><actif>true</actif></interface>"
+                "<interface><name>e{i}</name><mtu>{mtu}</mtu><description>link {i}</description><actif>true</actif></interface>"
             ));
         }
         xml(&format!(

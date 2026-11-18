@@ -20,7 +20,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
         None => return vec!["gnmi: command missing".into()],
     };
     if !matches!(name.as_str(), "get" | "set" | "capabilities") {
-        return vec![format!("gnmi : sous-commande inconnue « {name} »")];
+        return vec![format!("gnmi : unknown sub-command « {name} »")];
     }
     let mut e = Vec::new();
     let arguments_known: &[&str] = match name.as_str() {
@@ -31,7 +31,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     if let Some(arguments) = args.as_object() {
         for key in arguments.keys() {
             if !arguments_known.contains(&key.as_str()) {
-                e.push(format!("gnmi.{name} : argument inconnu « {key} »"));
+                e.push(format!("gnmi.{name} : unknown argument « {key} »"));
             }
         }
     } else {
@@ -53,7 +53,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
             if let Some(x) = args.get("encoding").and_then(Value::as_str)
                 && !matches!(x, "json_ietf" | "json" | "proto")
             {
-                e.push(format!("encodage inconnu « {x} »"));
+                e.push(format!("unknown encoding « {x} »"));
             }
         }
         "set" => {
@@ -123,7 +123,7 @@ pub(super) fn config(
         "standard" => ModeDatastore::Standard,
         "etat-reflete" => ModeDatastore::ReflectedState,
         "lecture-seule" => ModeDatastore::ReadOnly,
-        _ => return Err("mode datastore invalide".into()),
+        _ => return Err("invalid datastore mode".into()),
     };
     Ok(c)
 }
@@ -175,7 +175,7 @@ pub(super) async fn execute(
             let xs = args
                 .get("paths")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "chemins absents".to_string())?;
+                .ok_or_else(|| "paths missing".to_string())?;
             let paths = xs
                 .iter()
                 .map(|x| {
@@ -232,7 +232,7 @@ pub(super) async fn execute(
                         let value = x
                             .get("value")
                             .cloned()
-                            .ok_or_else(|| "valeur Set absente".to_string())?;
+                            .ok_or_else(|| "Set value missing".to_string())?;
                         out.push(UpdateControl {
                             path,
                             value: ControlValue::json_ietf(&value),
@@ -242,7 +242,7 @@ pub(super) async fn execute(
             }
             c.write(&d).await.map(|_| vec![])
         }
-        _ => return Err(format!("sous-commande inconnue : {name}")),
+        _ => return Err(format!("unknown sub-command : {name}")),
     };
     match res {
         Ok(values) => {
@@ -270,7 +270,7 @@ pub(super) async fn execute(
                 let diagnostic = if context.is_empty() {
                     message.clone()
                 } else {
-                    format!("{message}; chemin {context}")
+                    format!("{message}; path {context}")
                 };
                 if a.grpc_code.as_deref() == Some(got)
                     && a.grpc_contains_message
@@ -280,12 +280,12 @@ pub(super) async fn execute(
                     Ok(())
                 } else {
                     Err(format!(
-                        "code gRPC attendu {}, obtenu {got}: {diagnostic}",
-                        a.grpc_code.as_deref().unwrap_or("aucun")
+                        "expected gRPC code {}, got {got}: {diagnostic}",
+                        a.grpc_code.as_deref().unwrap_or("none")
                     ))
                 }
             } else {
-                Err(format!("erreur gRPC {got}: {message}"))
+                Err(format!("gRPC error {got}: {message}"))
             }
         }
         Err(e) => Err(e.to_string()),
