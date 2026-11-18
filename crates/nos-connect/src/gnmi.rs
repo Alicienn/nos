@@ -328,20 +328,20 @@ impl GnmiPath {
             reason: reason.to_owned(),
         };
         if text.len() > 4096 {
-            return Err(invalid("le chemin dépasse 4096 octets"));
+            return Err(invalid("the path exceeds 4096 bytes"));
         }
         let mut remains = text;
         if let Some((path_prefix, path)) = text.split_once(":/") {
             if path_prefix != origin.as_text() {
                 return Err(invalid(
-                    "l'origine du texte ne correspond pas à l'origine fournie",
+                    "the origin in the text does not match the origin given",
                 ));
             }
             remains = &text[path_prefix.len() + 1..];
             let _ = path;
         }
         if !remains.starts_with('/') {
-            return Err(invalid("un chemin absolu doit commencer par /"));
+            return Err(invalid("an absolute path must start with /"));
         }
         if remains == "/" {
             return Ok(GnmiPath::root(origin));
@@ -372,13 +372,13 @@ impl GnmiPath {
             let name_end = segment.find('[').unwrap_or(segment.len());
             let name = &segment[..name_end];
             if name.is_empty() || name.len() > 256 {
-                return Err(invalid("nom vide ou trop long"));
+                return Err(invalid("empty or too long name"));
             }
             let mut elem = GnmiPathItem::new(name);
             let mut pos = name_end;
             while pos < segment.len() {
                 if segment.as_bytes().get(pos) != Some(&b'[') {
-                    return Err(invalid("prédicat mal formé"));
+                    return Err(invalid("malformed predicate"));
                 }
                 let mut end = None;
                 let mut esc = false;
@@ -396,7 +396,7 @@ impl GnmiPath {
                         break;
                     }
                 }
-                let end = end.ok_or_else(|| invalid("crochet fermant absent"))?;
+                let end = end.ok_or_else(|| invalid("closing bracket missing"))?;
                 let pair = &segment[pos + 1..end];
                 let mut eq = None;
                 let mut esc = false;
@@ -414,7 +414,7 @@ impl GnmiPath {
                         break;
                     }
                 }
-                let eq = eq.ok_or_else(|| invalid("clé sans valeur"))?;
+                let eq = eq.ok_or_else(|| invalid("key without value"))?;
                 let (key, value) = (&pair[..eq], &pair[eq + 1..]);
                 if key.is_empty()
                     || key.len() > 256
@@ -422,7 +422,7 @@ impl GnmiPath {
                     || elem.keys.len() >= 16
                     || elem.keys.contains_key(key)
                 {
-                    return Err(invalid("clé vide, dupliquée ou trop longue"));
+                    return Err(invalid("empty, duplicated or too long key"));
                 }
                 let mut decoded = String::new();
                 let mut chars = value.chars();
@@ -430,7 +430,7 @@ impl GnmiPath {
                     if c == '\\' {
                         match chars.next() {
                             Some(escaped @ ('\\' | ']' | '/')) => decoded.push(escaped),
-                            _ => return Err(invalid("échappement invalide")),
+                            _ => return Err(invalid("invalid escape")),
                         }
                     } else {
                         decoded.push(c);
@@ -441,7 +441,7 @@ impl GnmiPath {
             }
             result.elements.push(elem);
             if result.elements.len() > 64 {
-                return Err(invalid("plus de 64 éléments"));
+                return Err(invalid("more than 64 elements"));
             }
         }
         Ok(result)
@@ -490,7 +490,7 @@ impl GnmiPath {
                     None => {
                         return Err(ConnectionError::InvalidGnmiPath {
                             path: path.to_string(),
-                            reason: "module absent du chemin M2".into(),
+                            reason: "module missing from the M2 path".into(),
                         });
                     }
                 },
@@ -533,7 +533,7 @@ impl GnmiPath {
         if self.has_wildcard() {
             return Err(ConnectionError::InvalidGnmiPath {
                 path: self.to_string(),
-                reason: "les jokers ne sont pas convertibles en chemin de données".into(),
+                reason: "wildcards cannot be converted to a data path".into(),
             });
         }
         let mut steps = Vec::new();
@@ -586,7 +586,7 @@ impl GnmiPath {
             } else {
                 return Err(ConnectionError::InvalidGnmiPath {
                     path: self.to_string(),
-                    reason: "aucun module du schéma ne résout le chemin".into(),
+                    reason: "no schema module resolves the path".into(),
                 });
             }
         }
@@ -764,7 +764,7 @@ pub enum GnmiScalar {
 impl fmt::Debug for GnmiScalar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Text(_) => f.write_str("Texte([masqué])"),
+            Self::Text(_) => f.write_str("Text([masqué])"),
             Self::Integer(value) => f.debug_tuple("Entier").field(value).finish(),
             Self::UnsignedInteger(value) => f.debug_tuple("EntierNonSigne").field(value).finish(),
             Self::Boolean(value) => f.debug_tuple("Booleen").field(value).finish(),
@@ -827,11 +827,11 @@ impl fmt::Debug for GnmiValue {
         let form = match self {
             GnmiValue::JsonIetf(_) => "JsonIetf",
             GnmiValue::Json(_) => "Json",
-            GnmiValue::Scalar(_) => "Scalaire",
-            GnmiValue::Array(_) => "Tableau",
-            GnmiValue::Unsupported(_) => "NonSupportee",
+            GnmiValue::Scalar(_) => "Scalar",
+            GnmiValue::Array(_) => "Array",
+            GnmiValue::Unsupported(_) => "Unsupported",
         };
-        write!(f, "ValeurGnmi::{form}({} octets ou éléments)", self.size())
+        write!(f, "GnmiValue::{form}({} bytes or elements)", self.size())
     }
 }
 
@@ -895,7 +895,7 @@ impl NotificationGnmi {
                 && update.path.origin != GnmiOrigin::Native
             {
                 return Err(ConnectionError::InvalidGnmiResponse {
-                    reason: "origine présente à la fois dans le préfixe et le chemin".into(),
+                    reason: "origin present in both the prefix and the path".into(),
                 });
             }
             let mut path = self.path_prefix.path.clone();
@@ -999,7 +999,7 @@ impl GnmiCapabilities {
         } else {
             Err(ConnectionError::UnsupportedFunction {
                 profile: profile.to_owned(),
-                function: format!("encodage {}", encoding.name()),
+                function: format!("encoding {}", encoding.name()),
             })
         }
     }
@@ -1217,7 +1217,7 @@ impl PlanSet {
         if options.encoding != GnmiEncoding::JsonIetf {
             return Err(ConnectionError::UnsupportedFunction {
                 profile: String::new(),
-                function: format!("encodage {}", options.encoding.name()),
+                function: format!("encoding {}", options.encoding.name()),
             });
         }
         fn verify_operations(
@@ -1229,7 +1229,7 @@ impl PlanSet {
                     .is_some_and(|op| op != OperationKind::Replacement)
             {
                 return Err(ConnectionError::DeniedOperation {
-                    reason: "opération enfant contradictoire avec un remplacement parent".into(),
+                    reason: "child operation contradicts a parent replacement".into(),
                 });
             }
             let current = n.operation.or(parent);
@@ -1358,7 +1358,7 @@ impl PlanSet {
                 let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
                 if common == a.len() || common == b.len() {
                     return Err(ConnectionError::DeniedOperation {
-                        reason: "opérations gNMI sur des chemins qui se chevauchent".into(),
+                        reason: "gNMI operations on overlapping paths".into(),
                     });
                 }
             }
@@ -1573,7 +1573,7 @@ pub fn encode_gnmi_value(
     if encoding != GnmiEncoding::JsonIetf {
         return Err(ConnectionError::UnsupportedFunction {
             profile: String::new(),
-            function: format!("encodage {}", encoding.name()),
+            function: format!("encoding {}", encoding.name()),
         });
     }
     let json = nos_data::codec_json::encode_json_target(
@@ -1591,7 +1591,7 @@ pub fn encode_gnmi_value(
         .ok()
         .and_then(|(_, node)| node.leaf_type().map(|type_| type_.kind()));
     if raw.first() != Some(&b'{') || raw.get(1) != Some(&b'"') {
-        return Err(invalid("sortie JSON M2 sans membre"));
+        return Err(invalid("M2 JSON output without member"));
     }
     let mut key_end = 2usize;
     let mut escaped = false;
@@ -1607,7 +1607,7 @@ pub fn encode_gnmi_value(
         }
     }
     if raw.get(key_end) != Some(&b':') {
-        return Err(invalid("sortie JSON M2 sans membre"));
+        return Err(invalid("M2 JSON output without member"));
     }
     let mut value_start = key_end + 1;
     while raw.get(value_start).is_some_and(u8::is_ascii_whitespace) {
@@ -1718,7 +1718,7 @@ pub fn decode_gnmi_value(
     value: &GnmiValue,
 ) -> Result<DataTree, ConnectionError> {
     if let GnmiValue::Json(_) = value {
-        return Err(invalid("JSON classique non accepté; JSON_IETF requis"));
+        return Err(invalid("plain JSON not accepted; JSON_IETF required"));
     }
     let resolved = path
         .resolve(context)
@@ -1732,18 +1732,18 @@ pub fn decode_gnmi_value(
         && path.steps()[0].predicate == Predicate::NoneValue
     {
         if raw.len() > GnmiLimits::by_default().max_received_message {
-            return Err(invalid("valeur JSON trop grande"));
+            return Err(invalid("JSON value too large"));
         }
         check_json_limits(raw, GnmiLimits::by_default())?;
         let step = &path.steps()[0];
         let value_json = parse_json_complete(raw, GnmiLimits::by_default())?;
         if !matches!(value_json, GnmiJsonValue::Array(_) | GnmiJsonValue::Object) {
-            return Err(invalid("une liste JSON doit être un tableau ou un objet"));
+            return Err(invalid("a JSON list must be an array or an object"));
         }
         let module = step
             .module
             .as_deref()
-            .ok_or_else(|| invalid("module manquant au chemin de liste"))?;
+            .ok_or_else(|| invalid("module missing from the list path"))?;
         let wrapped = format!(
             "{{\"{module}:{}\":{}}}",
             step.name,
@@ -1767,7 +1767,7 @@ pub fn decode_gnmi_value(
         (value, node_kind)
     {
         if raw.len() > GnmiLimits::by_default().max_received_message {
-            return Err(invalid("valeur JSON trop grande"));
+            return Err(invalid("JSON value too large"));
         }
         let scalars = parse_json_leaflist(raw, GnmiLimits::by_default().json_max_nodes)?;
         return decode_gnmi_value(context, path, &GnmiValue::Array(scalars));
@@ -1776,10 +1776,10 @@ pub fn decode_gnmi_value(
         (value, node_kind)
     {
         if values.len() > GnmiLimits::by_default().json_max_nodes {
-            return Err(invalid("trop de valeurs dans la leaf-list"));
+            return Err(invalid("too many values in the leaf-list"));
         }
         let Some(_) = path.steps().last() else {
-            return Err(invalid("leaf-list sans chemin"));
+            return Err(invalid("leaf-list without path"));
         };
         let mut tree = DataTree::new(context.clone());
         for value in values {
@@ -1789,7 +1789,7 @@ pub fn decode_gnmi_value(
                 GnmiScalar::UnsignedInteger(v) => v.to_string(),
                 GnmiScalar::Boolean(v) => v.to_string(),
                 GnmiScalar::Floating(v) if v.is_finite() => v.to_string(),
-                GnmiScalar::Floating(_) => return Err(invalid("nombre flottant non fini")),
+                GnmiScalar::Floating(_) => return Err(invalid("non-finite floating number")),
                 GnmiScalar::Bytes(v) => encode_base64(v),
             };
             let mut steps = path.steps().to_vec();
@@ -1805,11 +1805,11 @@ pub fn decode_gnmi_value(
     let mut raw = match value {
         GnmiValue::JsonIetf(v) => {
             if v.len() > GnmiLimits::by_default().max_received_message {
-                return Err(invalid("valeur JSON trop grande"));
+                return Err(invalid("JSON value too large"));
             }
             v.clone()
         }
-        GnmiValue::Json(_) => return Err(invalid("JSON classique non accepté")),
+        GnmiValue::Json(_) => return Err(invalid("plain JSON not accepted")),
         GnmiValue::Scalar(GnmiScalar::Text(v)) => format!("\"{}\"", json_quote(v)).into_bytes(),
         GnmiValue::Scalar(GnmiScalar::Integer(v)) => {
             if matches!(kind_type, Some(nos_yang::schema::TypeKind::Int64)) {
@@ -1828,7 +1828,7 @@ pub fn decode_gnmi_value(
         GnmiValue::Scalar(GnmiScalar::Boolean(v)) => v.to_string().into_bytes(),
         GnmiValue::Scalar(GnmiScalar::Floating(v)) if v.is_finite() => v.to_string().into_bytes(),
         GnmiValue::Scalar(GnmiScalar::Floating(_)) => {
-            return Err(invalid("nombre flottant non fini"));
+            return Err(invalid("non-finite floating number"));
         }
         GnmiValue::Scalar(GnmiScalar::Bytes(v)) => format!("\"{}\"", encode_base64(v)).into_bytes(),
         GnmiValue::Array(values) => {
@@ -1850,14 +1850,14 @@ pub fn decode_gnmi_value(
                     GnmiScalar::UnsignedInteger(n) => n.to_string(),
                     GnmiScalar::Boolean(b) => b.to_string(),
                     GnmiScalar::Floating(n) if n.is_finite() => n.to_string(),
-                    GnmiScalar::Floating(_) => return Err(invalid("nombre flottant non fini")),
+                    GnmiScalar::Floating(_) => return Err(invalid("non-finite floating number")),
                     GnmiScalar::Bytes(v) => format!("\"{}\"", encode_base64(v)),
                 });
             }
             format!("[{}]", items.join(",")).into_bytes()
         }
         GnmiValue::Unsupported(n) => {
-            return Err(invalid(&format!("valeur {n} non prise en charge")));
+            return Err(invalid(&format!("value {n} not supported")));
         }
     };
     if matches!(node_kind, Some(nos_yang::schema::NodeKind::List))
@@ -1877,17 +1877,17 @@ pub fn decode_gnmi_value(
         raw = array;
     }
     if raw.len() > GnmiLimits::by_default().max_received_message {
-        return Err(invalid("valeur JSON trop grande"));
+        return Err(invalid("JSON value too large"));
     }
     check_json_limits(&raw, GnmiLimits::by_default())?;
     let last = path
         .steps()
         .last()
-        .ok_or_else(|| invalid("valeur associée à la racine"))?;
+        .ok_or_else(|| invalid("value attached to the root"))?;
     let module = last
         .module
         .as_deref()
-        .ok_or_else(|| invalid("module manquant au chemin"))?;
+        .ok_or_else(|| invalid("module missing from the path"))?;
     let _ = parse_json_complete(&raw, GnmiLimits::by_default())?;
     let raw_json = std::str::from_utf8(&raw).map_err(|_| invalid("JSON non UTF-8"))?;
     let json = format!("{{\"{}:{}\":{}}}", module, last.name, raw_json);
@@ -1964,17 +1964,15 @@ pub fn notifications_to_tree(
             GnmiValue::Scalar(GnmiScalar::Boolean(b)) => b.to_string(),
             GnmiValue::Scalar(GnmiScalar::Floating(n)) if n.is_finite() => n.to_string(),
             GnmiValue::Scalar(GnmiScalar::Floating(_)) => {
-                return Err(invalid("valeur flottante non finie"));
+                return Err(invalid("non-finite floating value"));
             }
             GnmiValue::Scalar(GnmiScalar::Bytes(_)) => {
-                return Err(invalid("valeur binaire non prise en charge dans Get"));
+                return Err(invalid("binary value not supported in Get"));
             }
             GnmiValue::JsonIetf(raw) => {
                 match parse_json_complete(&raw, GnmiLimits::by_default())? {
                     GnmiJsonValue::Object | GnmiJsonValue::Array(_) => {
-                        return Err(invalid(
-                            "valeur objet ou tableau inattendue dans un scalaire",
-                        ));
+                        return Err(invalid("unexpected object or array value in a scalar"));
                     }
                     GnmiJsonValue::Text(s) => s,
                     GnmiJsonValue::Count(s) => s,
@@ -1984,10 +1982,10 @@ pub fn notifications_to_tree(
             }
             GnmiValue::Json(_) => return Err(invalid("JSON classique non pris en charge")),
             GnmiValue::Array(_) => {
-                return Err(invalid("tableau de scalaires non pris en charge dans Get"));
+                return Err(invalid("array of scalars not supported in Get"));
             }
             GnmiValue::Unsupported(n) => {
-                return Err(invalid(&format!("valeur {n} non prise en charge")));
+                return Err(invalid(&format!("value {n} not supported")));
             }
         };
         result
@@ -2052,7 +2050,7 @@ impl<'a> GnmiJsonParser<'a> {
         self.spaces();
         self.nodes = self.nodes.saturating_add(1);
         if depth > self.limits.json_max_depth || self.nodes > self.limits.json_max_nodes {
-            return Err(invalid("limite de profondeur ou de nœuds JSON dépassée"));
+            return Err(invalid("JSON depth or node limit exceeded"));
         }
         match self.bytes.get(self.position).copied() {
             Some(b'"') => self.chain().map(GnmiJsonValue::Text),
@@ -2088,7 +2086,7 @@ impl<'a> GnmiJsonParser<'a> {
                 loop {
                     self.spaces();
                     if self.bytes.get(self.position) != Some(&b'"') {
-                        return Err(invalid("clé JSON invalide"));
+                        return Err(invalid("invalid JSON key"));
                     }
                     self.chain()?;
                     self.spaces();
@@ -2113,7 +2111,7 @@ impl<'a> GnmiJsonParser<'a> {
             Some(b'f') if self.literal(b"false") => Ok(GnmiJsonValue::Boolean(false)),
             Some(b'n') if self.literal(b"null") => Ok(GnmiJsonValue::Null),
             Some(b'-' | b'0'..=b'9') => self.count().map(GnmiJsonValue::Count),
-            _ => Err(invalid("valeur JSON invalide")),
+            _ => Err(invalid("invalid JSON value")),
         }
     }
     fn literal(&mut self, expected: &[u8]) -> bool {
@@ -2130,7 +2128,7 @@ impl<'a> GnmiJsonParser<'a> {
     }
     fn chain(&mut self) -> Result<String, ConnectionError> {
         if self.bytes.get(self.position) != Some(&b'"') {
-            return Err(invalid("chaîne JSON invalide"));
+            return Err(invalid("invalid JSON string"));
         }
         self.position += 1;
         let mut out = String::new();
@@ -2142,7 +2140,7 @@ impl<'a> GnmiJsonParser<'a> {
                     let escape = *self
                         .bytes
                         .get(self.position)
-                        .ok_or_else(|| invalid("échappement JSON incomplet"))?;
+                        .ok_or_else(|| invalid("incomplete JSON escape"))?;
                     self.position += 1;
                     match escape {
                         b'"' => out.push('"'),
@@ -2158,7 +2156,7 @@ impl<'a> GnmiJsonParser<'a> {
                             let scalar = if (0xD800..=0xDBFF).contains(&first) {
                                 if self.bytes.get(self.position..self.position + 2) != Some(b"\\u")
                                 {
-                                    return Err(invalid("paire de substitution JSON incomplète"));
+                                    return Err(invalid("incomplete JSON surrogate pair"));
                                 }
                                 self.position += 2;
                                 let second = self.hex_quad()?;
@@ -2167,7 +2165,7 @@ impl<'a> GnmiJsonParser<'a> {
                                 }
                                 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
                             } else if (0xDC00..=0xDFFF).contains(&first) {
-                                return Err(invalid("substitution JSON isolée"));
+                                return Err(invalid("isolated JSON surrogate"));
                             } else {
                                 first
                             };
@@ -2176,10 +2174,10 @@ impl<'a> GnmiJsonParser<'a> {
                                     .ok_or_else(|| invalid("point Unicode invalide"))?,
                             );
                         }
-                        _ => return Err(invalid("échappement JSON invalide")),
+                        _ => return Err(invalid("invalid JSON escape")),
                     }
                 }
-                0..=0x1f => return Err(invalid("contrôle interdit dans une chaîne JSON")),
+                0..=0x1f => return Err(invalid("control character not allowed in a JSON string")),
                 0x20..=0x7f => out.push(char::from(b)),
                 _ => {
                     let length = match b {
@@ -2206,21 +2204,19 @@ impl<'a> GnmiJsonParser<'a> {
                 }
             }
         }
-        Err(invalid("chaîne JSON non terminée"))
+        Err(invalid("unterminated JSON string"))
     }
     fn hex_quad(&mut self) -> Result<u32, ConnectionError> {
         let bytes = self
             .bytes
             .get(self.position..self.position.saturating_add(4))
-            .ok_or_else(|| invalid("échappement Unicode incomplet"))?;
+            .ok_or_else(|| invalid("incomplete Unicode escape"))?;
         // `from_str_radix` would accept a `+` at the start (`\u+041`): exactly 4 hexadecimal digits.
         if !bytes.iter().all(u8::is_ascii_hexdigit) {
-            return Err(invalid("échappement Unicode invalide"));
+            return Err(invalid("invalid Unicode escape"));
         }
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| invalid("échappement Unicode invalide"))?;
-        let value =
-            u32::from_str_radix(text, 16).map_err(|_| invalid("échappement Unicode invalide"))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| invalid("invalid Unicode escape"))?;
+        let value = u32::from_str_radix(text, 16).map_err(|_| invalid("invalid Unicode escape"))?;
         self.position += 4;
         Ok(value)
     }
@@ -2241,7 +2237,7 @@ impl<'a> GnmiJsonParser<'a> {
                     self.position += 1;
                 }
             }
-            _ => return Err(invalid("nombre JSON invalide")),
+            _ => return Err(invalid("invalid JSON number")),
         }
         if self.bytes.get(self.position) == Some(&b'.') {
             self.position += 1;
@@ -2283,20 +2279,20 @@ impl<'a> GnmiJsonParser<'a> {
             }
         }
         Ok(std::str::from_utf8(&self.bytes[start..self.position])
-            .map_err(|_| invalid("nombre JSON non ASCII"))?
+            .map_err(|_| invalid("non-ASCII JSON number"))?
             .to_owned())
     }
 }
 
 fn parse_json_complete(raw: &[u8], limits: GnmiLimits) -> Result<GnmiJsonValue, ConnectionError> {
     if raw.len() > limits.max_received_message {
-        return Err(invalid("valeur JSON trop grande"));
+        return Err(invalid("JSON value too large"));
     }
     let mut parser = GnmiJsonParser::new(raw, limits)?;
     let value = parser.value(0)?;
     parser.spaces();
     if parser.position != raw.len() {
-        return Err(invalid("données après la valeur JSON"));
+        return Err(invalid("data after the JSON value"));
     }
     Ok(value)
 }
@@ -2328,7 +2324,7 @@ fn parse_json_leaflist(raw: &[u8], max: usize) -> Result<Vec<GnmiScalar>, Connec
     let mut limits = GnmiLimits::by_default();
     limits.json_max_nodes = max;
     let GnmiJsonValue::Array(values) = parse_json_complete(raw, limits)? else {
-        return Err(invalid("JSON leaf-list doit être un tableau"));
+        return Err(invalid("JSON leaf-list must be an array"));
     };
     values
         .into_iter()
@@ -2345,8 +2341,8 @@ fn parse_json_leaflist(raw: &[u8], max: usize) -> Result<Vec<GnmiScalar>, Connec
                 .ok()
                 .filter(|n| n.is_finite())
                 .map(GnmiScalar::Floating)
-                .ok_or_else(|| invalid("nombre JSON leaf-list invalide")),
-            _ => Err(invalid("valeur non scalaire dans JSON leaf-list")),
+                .ok_or_else(|| invalid("invalid JSON leaf-list number")),
+            _ => Err(invalid("non-scalar value in JSON leaf-list")),
         })
         .collect()
 }
@@ -2362,7 +2358,7 @@ fn check_json_limits(bytes: &[u8], limits: GnmiLimits) -> Result<(), ConnectionE
                 depth = depth.saturating_add(1);
                 nodes = nodes.saturating_add(1);
                 if depth > limits.json_max_depth || nodes > limits.json_max_nodes {
-                    return Err(invalid("limite de profondeur ou de nœuds JSON dépassée"));
+                    return Err(invalid("JSON depth or node limit exceeded"));
                 }
                 i += 1;
             }
@@ -2387,14 +2383,14 @@ fn check_json_limits(bytes: &[u8], limits: GnmiLimits) -> Result<(), ConnectionE
                 if bytes.get(j) != Some(&b':') {
                     nodes = nodes.saturating_add(1);
                     if nodes > limits.json_max_nodes {
-                        return Err(invalid("limite de nœuds JSON dépassée"));
+                        return Err(invalid("JSON node limit exceeded"));
                     }
                 }
             }
             _ => {
                 nodes = nodes.saturating_add(1);
                 if nodes > limits.json_max_nodes {
-                    return Err(invalid("limite de nœuds JSON dépassée"));
+                    return Err(invalid("JSON node limit exceeded"));
                 }
                 while i < bytes.len()
                     && !matches!(bytes[i], b' ' | b'\n' | b'\r' | b'\t' | b',' | b']' | b'}')
@@ -2509,23 +2505,23 @@ async fn connect_fingerprint(
 ) -> Result<tonic::transport::Channel, ConnectionError> {
     let text = match &params.verification {
         VerificationTls::Fingerprint(v) => v,
-        _ => return Err(invalid("mode empreinte attendu")),
+        _ => return Err(invalid("fingerprint mode expected")),
     };
     let normalized: Vec<u8> = text.bytes().filter(|b| *b != b':').collect();
     let (pairs, remains) = normalized.as_chunks::<2>();
     if !remains.is_empty() || pairs.len() != 32 {
         return Err(ConnectionError::InvalidCertificate {
-            reason: "empreinte mal formée".into(),
+            reason: "malformed fingerprint".into(),
         });
     }
     let mut expected = [0u8; 32];
     for (i, pair) in pairs.iter().enumerate() {
         let hex = std::str::from_utf8(pair).map_err(|_| ConnectionError::InvalidCertificate {
-            reason: "empreinte mal formée".into(),
+            reason: "malformed fingerprint".into(),
         })?;
         expected[i] =
             u8::from_str_radix(hex, 16).map_err(|_| ConnectionError::InvalidCertificate {
-                reason: "empreinte mal formée".into(),
+                reason: "malformed fingerprint".into(),
             })?;
     }
     let provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -2587,12 +2583,12 @@ async fn connect_fingerprint(
         Ok(Ok(channel)) => Ok(channel),
         Ok(Err(_)) if rejection.load(std::sync::atomic::Ordering::Relaxed) => {
             Err(ConnectionError::InvalidCertificate {
-                reason: "empreinte SHA-256 ou validité du certificat refusée".into(),
+                reason: "SHA-256 fingerprint or certificate validity refused".into(),
             })
         }
         Ok(Err(e)) if cause_rustls_certificate_invalid(&e) => {
             Err(ConnectionError::InvalidCertificate {
-                reason: "certificat TLS refusé".into(),
+                reason: "TLS certificate refused".into(),
             })
         }
         Ok(Err(e)) => Err(ConnectionError::Network {
@@ -2657,7 +2653,7 @@ fn from_path_with_limits(
     limits: GnmiLimits,
 ) -> Result<GnmiPath, ConnectionError> {
     if p.elem.len() > limits.elements_by_path_max {
-        return Err(invalid("trop d'éléments dans le chemin"));
+        return Err(invalid("too many elements in the path"));
     }
     let origin = GnmiOrigin::from_text(&p.origin);
     let mut elements = Vec::with_capacity(p.elem.len());
@@ -2669,7 +2665,7 @@ fn from_path_with_limits(
                 .iter()
                 .any(|(k, v)| k.is_empty() || k.len() > limits.max_name || v.len() > limits.max_key)
         {
-            return Err(invalid("nom ou clé de chemin hors limites"));
+            return Err(invalid("path name or key out of bounds"));
         }
         elements.push(GnmiPathItem {
             name: e.name,
@@ -2709,7 +2705,7 @@ fn to_typed(v: &GnmiValue) -> Result<protocol::TypedValue, ConnectionError> {
                 })
                 .collect(),
         }),
-        GnmiValue::Unsupported(_) => return Err(invalid("valeur non représentable")),
+        GnmiValue::Unsupported(_) => return Err(invalid("value not representable")),
     };
     Ok(protocol::TypedValue { value: Some(value) })
 }
@@ -2725,9 +2721,9 @@ fn from_typed(v: protocol::TypedValue) -> Result<GnmiValue, ConnectionError> {
         Value::FloatVal(x) if x.is_finite() => {
             GnmiValue::Scalar(GnmiScalar::Floating(f64::from(x)))
         }
-        Value::FloatVal(_) => return Err(invalid("valeur flottante non finie")),
+        Value::FloatVal(_) => return Err(invalid("non-finite floating value")),
         Value::DoubleVal(x) if x.is_finite() => GnmiValue::Scalar(GnmiScalar::Floating(x)),
-        Value::DoubleVal(_) => return Err(invalid("valeur flottante non finie")),
+        Value::DoubleVal(_) => return Err(invalid("non-finite floating value")),
         Value::BytesVal(x) => GnmiValue::Scalar(GnmiScalar::Bytes(x)),
         Value::LeaflistVal(a) => GnmiValue::Array(
             a.element
@@ -2742,11 +2738,11 @@ fn from_typed(v: protocol::TypedValue) -> Result<GnmiValue, ConnectionError> {
                     }
                     Some(Value::DoubleVal(x)) if x.is_finite() => Ok(GnmiScalar::Floating(x)),
                     Some(Value::BytesVal(x)) => Ok(GnmiScalar::Bytes(x)),
-                    _ => Err(invalid("élément de leaf-list non scalaire")),
+                    _ => Err(invalid("non-scalar leaf-list element")),
                 })
                 .collect::<Result<_, _>>()?,
         ),
-        _ => GnmiValue::Unsupported("encodage inconnu".into()),
+        _ => GnmiValue::Unsupported("unknown encoding".into()),
     })
 }
 
@@ -2878,7 +2874,7 @@ pub fn decoder_message_gnmi(
             let m = p::GetRequest::decode(bytes)
                 .map_err(|e| invalid(&format!("protobuf GetRequest invalide: {e}")))?;
             if m.path.len() > GnmiLimits::by_default().max_paths {
-                return Err(invalid("trop de chemins dans GetRequest"));
+                return Err(invalid("too many paths in GetRequest"));
             }
             let target = m.prefix.as_ref().and_then(|p| {
                 if p.target.is_empty() {
@@ -2922,7 +2918,7 @@ pub fn decoder_message_gnmi(
                 .saturating_add(m.union_replace.len())
                 > GnmiLimits::by_default().max_paths
             {
-                return Err(invalid("trop d'opérations dans SetRequest"));
+                return Err(invalid("too many operations in SetRequest"));
             }
             if !m.union_replace.is_empty() {
                 return Err(invalid("union_replace non pris en charge en J5"));
@@ -2952,7 +2948,7 @@ pub fn decoder_message_gnmi(
                     if c.origin == GnmiOrigin::Native {
                         c.origin = origin.clone()
                     }
-                    let v = from_typed(u.val.ok_or_else(|| invalid("valeur absente"))?)?;
+                    let v = from_typed(u.val.ok_or_else(|| invalid("value missing"))?)?;
                     let item = GnmiUpdate { path: c, value: v };
                     if replace {
                         plan.replacements.push(item)
@@ -2977,7 +2973,7 @@ pub fn decoder_message_gnmi(
                                 1 => OperationSetKind::Deletion,
                                 2 => OperationSetKind::Replacement,
                                 3 => OperationSetKind::Update,
-                                _ => return Err(invalid("opération UpdateResult inconnue")),
+                                _ => return Err(invalid("unknown UpdateResult operation")),
                             },
                             path: from_path(r.path.unwrap_or_default())?,
                         })
@@ -3021,7 +3017,7 @@ fn convert_get_response(
             .saturating_add(x.delete.len())
     });
     if paths > limits.max_paths {
-        return Err(invalid("trop de chemins dans la réponse"));
+        return Err(invalid("too many paths in the response"));
     }
     m.notification
         .into_iter()
@@ -3041,7 +3037,7 @@ fn convert_get_response(
                     .map(|u| {
                         Ok(GnmiUpdate {
                             path: from_path_with_limits(u.path.unwrap_or_default(), limits)?,
-                            value: from_typed(u.val.ok_or_else(|| invalid("valeur absente"))?)?,
+                            value: from_typed(u.val.ok_or_else(|| invalid("value missing"))?)?,
                         })
                     })
                     .collect::<Result<_, ConnectionError>>()?,
@@ -3067,10 +3063,10 @@ pub(crate) fn decoder_notification_subscribe(
         GnmiLimits::by_default(),
     )?
     .pop()
-    .ok_or_else(|| invalid("SubscribeResponse sans notification"))
+    .ok_or_else(|| invalid("SubscribeResponse without notification"))
 }
 
-/// Encodes a project message as protobuf (`décoder(encoder(m)) == m` properties of WP510T;
+/// Encodes a project message as protobuf (`decode(encode(m)) == m` properties of WP510T;
 /// seeds of the WP517 corpus).
 ///
 /// # Errors
@@ -3093,7 +3089,7 @@ pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, Connection
             let m = $m;
             let mut out = Vec::with_capacity(m.encoded_len());
             m.encode(&mut out)
-                .map_err(|e| invalid(&format!("encodage protobuf impossible: {e}")))?;
+                .map_err(|e| invalid(&format!("protobuf encoding impossible: {e}")))?;
             out
         }};
     }
@@ -3464,11 +3460,11 @@ impl GnmiParameters {
             || self.user.len() > 256
         {
             return Err(refused(
-                "nom d'équipement, hôte, nom TLS et utilisateur doivent être renseignés",
+                "device name, host, TLS name and user must be filled in",
             ));
         }
         if self.port == 0 {
-            return Err(refused("le port TCP doit être non nul"));
+            return Err(refused("the TCP port must be non-zero"));
         }
         let min = std::time::Duration::from_millis(1);
         let max = std::time::Duration::from_secs(3600);
@@ -3477,9 +3473,7 @@ impl GnmiParameters {
             || self.timeouts.response < min
             || self.timeouts.response > max
         {
-            return Err(refused(
-                "les délais doivent être compris entre 1 ms et une heure",
-            ));
+            return Err(refused("timeouts must be between 1 ms and one hour"));
         }
         let l = self.limits;
         if [
@@ -3495,15 +3489,15 @@ impl GnmiParameters {
         ]
         .contains(&0)
         {
-            return Err(refused("les limites gNMI doivent être non nulles"));
+            return Err(refused("gNMI limits must be non-zero"));
         }
         if self.encoding_required != GnmiEncoding::JsonIetf {
-            return Err(refused("seul l'encodage JSON_IETF est pris en charge"));
+            return Err(refused("only JSON_IETF encoding is supported"));
         }
         if matches!(self.verification, VerificationTls::Fingerprint(_))
             && self.identity_client.is_some()
         {
-            return Err(refused("mTLS n'est pas pris en charge avec une empreinte"));
+            return Err(refused("mTLS is not supported with a fingerprint"));
         }
         if self
             .user
@@ -3515,18 +3509,16 @@ impl GnmiParameters {
                     .is_err()
             })
         {
-            return Err(refused(
-                "identifiants incompatibles avec les métadonnées gRPC",
-            ));
+            return Err(refused("credentials incompatible with gRPC metadata"));
         }
         if matches!(&self.verification,VerificationTls::Authority(pem) if pem.len()>1024*1024) {
-            return Err(refused("PEM d'autorité supérieur à 1 Mio"));
+            return Err(refused("authority PEM above 1 MiB"));
         }
         if let VerificationTls::Fingerprint(fp) = &self.verification {
             let normalized: String = fp.chars().filter(|c| *c != ':').collect();
             if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(ConnectionError::InvalidCertificate {
-                    reason: "empreinte SHA-256 mal formée".into(),
+                    reason: "malformed SHA-256 fingerprint".into(),
                 });
             }
         }
@@ -3675,7 +3667,7 @@ impl ClientGnmi {
                     &params.device_name,
                     "connexion",
                     ConnectionError::InvalidCertificate {
-                        reason: "fichier d'autorité supérieur à 1 Mio".into(),
+                        reason: "authority file above 1 MiB".into(),
                     },
                 ));
             }
@@ -3695,7 +3687,7 @@ impl ClientGnmi {
                         &params.device_name,
                         "connexion",
                         ConnectionError::InvalidCertificate {
-                            reason: "fichier d'autorité supérieur à 1 Mio".into(),
+                            reason: "authority file above 1 MiB".into(),
                         },
                     ));
                 }
@@ -3729,7 +3721,7 @@ impl ClientGnmi {
                         &params.device_name,
                         "connexion",
                         ConnectionError::InvalidCertificate {
-                            reason: "fichier d'autorité supérieur à 1 Mio".into(),
+                            reason: "authority file above 1 MiB".into(),
                         },
                     ));
                 }
@@ -3738,7 +3730,7 @@ impl ClientGnmi {
                         &params.device_name,
                         "connexion",
                         ConnectionError::InvalidCertificate {
-                            reason: "fichier d'autorité non UTF-8".into(),
+                            reason: "authority file not UTF-8".into(),
                         },
                     )
                 })?
@@ -3978,7 +3970,7 @@ impl ClientGnmi {
     /// ```no_run
     /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let c = client.capabilities().await?;
-    /// println!("{} modèle(s)", c.models.len());
+    /// println!("{} model(s)", c.models.len());
     /// # Ok(()) }
     /// ```
     pub async fn capabilities(&mut self) -> Result<GnmiCapabilities, ConnectionError> {
@@ -4048,7 +4040,7 @@ impl ClientGnmi {
     /// use nos_connect::gnmi::{GnmiPath, GnmiOrigin, GnmiDataType};
     /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let tree = client.read(&[GnmiPath::root(GnmiOrigin::Openconfig)], GnmiDataType::Config).await?;
-    /// println!("{} nœuds", tree.size());
+    /// println!("{} nodes", tree.size());
     /// # Ok(()) }
     /// ```
     pub async fn read(
@@ -4064,7 +4056,7 @@ impl ClientGnmi {
                 &self.name,
                 "get",
                 ConnectionError::DeniedOperation {
-                    reason: "aucun schéma YANG joint".into(),
+                    reason: "no YANG schema attached".into(),
                 },
             )
         })?;
@@ -4094,7 +4086,7 @@ impl ClientGnmi {
                 &self.name,
                 "get",
                 ConnectionError::DeniedOperation {
-                    reason: "nombre de chemins invalide".into(),
+                    reason: "invalid number of paths".into(),
                 },
             ));
         }
@@ -4190,7 +4182,7 @@ impl ClientGnmi {
     /// use nos_connect::gnmi::PlanSet;
     /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi, plan: PlanSet) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let r = client.apply(&plan).await?;
-    /// println!("{} opération(s)", r.operations.len());
+    /// println!("{} operation(s)", r.operations.len());
     /// # Ok(()) }
     /// ```
     pub async fn apply(&mut self, plan: &PlanSet) -> Result<SetResult, ConnectionError> {
@@ -4205,7 +4197,7 @@ impl ClientGnmi {
                 &self.name,
                 "set",
                 ConnectionError::DeniedOperation {
-                    reason: "trop d'opérations".into(),
+                    reason: "too many operations".into(),
                 },
             ));
         }
@@ -4220,7 +4212,7 @@ impl ClientGnmi {
                 &self.name,
                 "set",
                 ConnectionError::DeniedOperation {
-                    reason: "joker interdit dans un Set".into(),
+                    reason: "wildcard not allowed in a Set".into(),
                 },
             ));
         }
@@ -4231,7 +4223,7 @@ impl ClientGnmi {
                 &self.name,
                 "set",
                 ConnectionError::DeniedOperation {
-                    reason: "requête trop grande".into(),
+                    reason: "request too large".into(),
                 },
             ));
         }
@@ -4240,7 +4232,7 @@ impl ClientGnmi {
         {
             MessageGnmi::WriteRequest(p) => p,
             _ => {
-                return Err(wrap(&self.name, "set", invalid("requête interne invalide")));
+                return Err(wrap(&self.name, "set", invalid("invalid internal request")));
             }
         };
         let mut c = tonic::client::Grpc::new(self.channel.clone())
@@ -4306,7 +4298,7 @@ impl ClientGnmi {
                                 &self.name,
                                 "set",
                                 ConnectionError::InvalidSetResponse {
-                                    reason: "statut d'opération absent des détails Set".into(),
+                                    reason: "operation status missing from Set details".into(),
                                 },
                             ));
                         };
@@ -4417,7 +4409,7 @@ impl ClientGnmi {
                 &self.name,
                 "set",
                 ConnectionError::InvalidSetResponse {
-                    reason: "nombre de résultats différent du nombre d'opérations".into(),
+                    reason: "number of results differs from the number of operations".into(),
                 },
             ));
         }
@@ -4455,7 +4447,7 @@ impl ClientGnmi {
                     &self.name,
                     "set",
                     ConnectionError::InvalidSetResponse {
-                        reason: "ordre ou chemin des résultats incohérent".into(),
+                        reason: "result order or path inconsistent".into(),
                     },
                 ));
             }
@@ -4479,7 +4471,7 @@ impl ClientGnmi {
             let s = failed
                 .message
                 .as_ref()
-                .ok_or_else(|| invalid("statut Set absent"))?;
+                .ok_or_else(|| invalid("Set status missing"))?;
             let kind = match failed.op {
                 1 => "delete",
                 2 => "replace",
@@ -4547,7 +4539,7 @@ impl ClientGnmi {
                                     &self.name,
                                     "set",
                                     ConnectionError::InvalidSetResponse {
-                                        reason: "opération de résultat inconnue".into(),
+                                        reason: "unknown result operation".into(),
                                     },
                                 ));
                             }
@@ -4652,14 +4644,14 @@ fn rpc_error(s: tonic::Status, operation: &str, params: &GnmiParameters) -> Conn
             .to_ascii_lowercase()
             .contains("decoded message length too large")
     {
-        return invalid("réponse trop grande");
+        return invalid("response too large");
     }
     if s.code() == tonic::Code::Internal
         && s.message()
             .to_ascii_lowercase()
             .contains("failed to decode protobuf")
     {
-        return invalid("réponse protobuf illisible");
+        return invalid("unreadable protobuf response");
     }
     if matches!(s.code(), tonic::Code::Unknown | tonic::Code::Cancelled)
         && s.message() == "Timeout expired"
@@ -4705,7 +4697,7 @@ fn to_set_request(plan: &PlanSet) -> Result<protocol::SetRequest, ConnectionErro
             use prost::Message;
             protocol::SetRequest::decode(message.as_slice()).map_err(|e| invalid(&e.to_string()))
         }
-        _ => Err(invalid("requête Set incohérente")),
+        _ => Err(invalid("inconsistent Set request")),
     }
 }
 
@@ -4819,7 +4811,7 @@ mod tests {
             .expect("URI locale")
             .connect()
             .await
-            .expect("connexion locale");
+            .expect("local connection");
         let params = GnmiParameters::new(
             "test",
             "127.0.0.1",
@@ -4938,7 +4930,7 @@ mod tests {
         for scalar in scalars {
             let value = GnmiValue::Scalar(scalar);
             let typed = to_typed(&value).expect("scalaire encodable");
-            assert_eq!(from_typed(typed).expect("scalaire décodable"), value);
+            assert_eq!(from_typed(typed).expect("decodable scalar"), value);
         }
         assert!(to_typed(&GnmiValue::Unsupported("x".into())).is_err());
         let array = GnmiValue::Array(vec![
@@ -4946,7 +4938,7 @@ mod tests {
             GnmiScalar::Boolean(false),
         ]);
         assert_eq!(
-            from_typed(to_typed(&array).expect("tableau encodable")).expect("tableau décodable"),
+            from_typed(to_typed(&array).expect("encodable array")).expect("decodable array"),
             array
         );
         let typed = protocol::TypedValue { value: None };
@@ -4958,7 +4950,7 @@ mod tests {
             from_typed(protocol::TypedValue {
                 value: Some(protocol::typed_value::Value::DoubleVal(1.25)),
             })
-            .expect("double_val accepté"),
+            .expect("double_val accepted"),
             GnmiValue::Scalar(GnmiScalar::Floating(1.25))
         );
         let typed = protocol::TypedValue {
@@ -4998,12 +4990,12 @@ mod tests {
                 .add_module_text(yang, nos_yang::context::FormatSource::Yang)
                 .expect("module YANG")
                 .compile()
-                .expect("schéma YANG"),
+                .expect("YANG schema"),
         )
     }
 
     fn test_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin de test")
+        DataPath::parse(text).expect("test path")
     }
 
     fn json_path(elements: &[&str]) -> GnmiPath {
@@ -5034,10 +5026,10 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[test]
     fn debug_value_text_does_not_disclose_content() {
-        let value = GnmiScalar::Text("valeur-secrete".into());
+        let value = GnmiScalar::Text("secret-value".into());
         let debug = format!("{value:?}");
         assert!(debug.contains("[masqué]"));
-        assert!(!debug.contains("valeur-secrete"));
+        assert!(!debug.contains("secret-value"));
     }
 
     // exigence: RFC7951-6.10-MUST-1
@@ -5067,7 +5059,7 @@ mod tests {
         let value = tree
             .obtain(&test_path("/m:top/text"))
             .and_then(|v| v.value())
-            .expect("feuille décodée");
+            .expect("decoded leaf");
         assert_eq!(value.canonical_form(), "a\\nb");
     }
 
@@ -5105,7 +5097,7 @@ mod tests {
         let error = client
             .apply(&plan_set_test())
             .await
-            .expect_err("refus du serveur");
+            .expect_err("server refusal");
         assert!(matches!(
             error.cause(),
             ConnectionError::GnmiStatus { code: 11, .. }
@@ -5136,7 +5128,7 @@ mod tests {
         let result = client
             .apply(&plan_set_test())
             .await
-            .expect("chemin relatif complété");
+            .expect("relative path completed");
         assert_eq!(result.operations.len(), 1);
         assert_eq!(result.operations[0].path.to_string(), "openconfig:/top/a");
         let _ = stop.send(());
@@ -5153,7 +5145,7 @@ mod tests {
         let error = client
             .apply(&plan_set_test())
             .await
-            .expect_err("réponse trop grande");
+            .expect_err("response too large");
         assert!(
             matches!(error.cause(), ConnectionError::InvalidSetResponse { reason } if reason.contains("résultat incertain") && reason.contains("OUT_OF_RANGE local"))
         );
@@ -5202,14 +5194,14 @@ mod tests {
             let value = parser.value(0)?;
             parser.spaces();
             if parser.position != json.len() {
-                return Err(invalid("valeurs JSON résiduelles"));
+                return Err(invalid("residual JSON values"));
             }
             Ok::<_, ConnectionError>((value, parser.position))
         });
         let (value, _) = tokio::time::timeout(std::time::Duration::from_secs(10), task)
             .await
-            .expect("décodage borné")
-            .expect("tâche terminée")
+            .expect("bounded decoding")
+            .expect("task finished")
             .expect("JSON UTF-8 valide");
         eprintln!("mesure_json_4mio_unicode={:?}", start.elapsed());
         assert!(matches!(value, GnmiJsonValue::Text(text) if text.len() == 4 * 1024 * 1024));
@@ -5247,7 +5239,7 @@ mod tests {
         assert!(response.len() <= 4 * 1024 * 1024);
         let start = std::time::Instant::now();
         let decoded = decoder_message_gnmi(&response, GnmiMessageKind::ReadResponse)
-            .expect("réponse bornée décodée");
+            .expect("bounded response decoded");
         eprintln!("mesure_decoder_4mio={:?}", start.elapsed());
         assert!(
             matches!(decoded, MessageGnmi::ReadResponse(notifications) if notifications.len() == 1)
@@ -5261,10 +5253,10 @@ mod tests {
         let leaf = test_path("/m:top/text");
         let path = test_path("/m:top");
         let mut tree = DataTree::new(ctx);
-        tree.define_text(&leaf, "valeur").expect("valeur valide");
+        tree.define_text(&leaf, "value").expect("valid value");
         assert_eq!(
-            encode_gnmi_value(&tree, &path, GnmiEncoding::JsonIetf).expect("encodage"),
-            GnmiValue::JsonIetf(br#"{"text":"valeur"}"#.to_vec())
+            encode_gnmi_value(&tree, &path, GnmiEncoding::JsonIetf).expect("encoding"),
+            GnmiValue::JsonIetf(br#"{"text":"value"}"#.to_vec())
         );
     }
 
@@ -5309,7 +5301,7 @@ mod tests {
             r"openconfig:/interfaces/interface[name=a\/b\]c\\d]",
             GnmiOrigin::Openconfig,
         )
-        .expect("chemin valide");
+        .expect("valid path");
         assert_eq!(
             path.to_string(),
             r"openconfig:/interfaces/interface[name=a\/b\]c\\d]"
@@ -5320,9 +5312,9 @@ mod tests {
             ..Default::default()
         };
         let encoded =
-            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
+            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encoding");
         let decoded =
-            decoder_message_gnmi(&encoded, GnmiMessageKind::WriteRequest).expect("décodage");
+            decoder_message_gnmi(&encoded, GnmiMessageKind::WriteRequest).expect("decoding");
         assert_eq!(decoded, MessageGnmi::WriteRequest(plan));
     }
 }

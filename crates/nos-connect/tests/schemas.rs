@@ -112,7 +112,7 @@ mod tests {
             });
             match connector.open(&target, None).await {
                 Ok(c) => c,
-                Err(e) => panic!("ouverture de session impossible : {e}"),
+                Err(e) => panic!("cannot open session: {e}"),
             }
         }
     }
@@ -143,13 +143,13 @@ mod tests {
     fn error<T>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(_) => panic!("une erreur était attendue"),
+            Ok(_) => panic!("an error was expected"),
         }
     }
 
     fn set(capabilities: &[&str]) -> ModuleSet {
         let caps: Vec<String> = capabilities.iter().map(|c| (*c).to_owned()).collect();
-        ModuleSet::from_capabilities(&caps).expect("jeu de modules du <hello>")
+        ModuleSet::from_capabilities(&caps).expect("module set from <hello>")
     }
 
     struct Folder(PathBuf);
@@ -246,7 +246,7 @@ mod tests {
         let transport = TransportNetconf::on_flow(client, timeouts).with_name("pair-schemas");
         match ClientNetconf::open(transport, &[CAP_BASE_1_0.to_owned()]).await {
             Ok(c) => c,
-            Err(e) => panic!("ouverture du pair impossible : {e}"),
+            Err(e) => panic!("cannot open peer: {e}"),
         }
     }
 
@@ -281,7 +281,7 @@ mod tests {
         .await;
         let set = read_library(&mut session)
             .await
-            .expect("lecture de la YANG library");
+            .expect("reading the YANG library");
         let entries = set.entries();
         assert_eq!(entries.len(), 3);
         let conf = entries
@@ -319,7 +319,7 @@ mod tests {
         let mut session = bench.open().await;
         let set = read_library(&mut session)
             .await
-            .expect("lecture de modules-state");
+            .expect("reading modules-state");
         let entries = set.entries();
         // Contract nos-connect §2.4: modules-state is completed by the modules announced in the
         // <hello>; the simulator announces ietf-netconf-monitoring (RFC 6022) as soon as it serves
@@ -397,7 +397,7 @@ mod tests {
         let mut session = bench.open().await;
         let set = read_library(&mut session)
             .await
-            .expect("repli sur le <hello>");
+            .expect("fallback to <hello>");
         let entries = set.entries();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "ex-conf");
@@ -445,7 +445,7 @@ mod tests {
                 assert_eq!(errors.len(), 1, "{e}");
                 assert_eq!(errors[0].label, RpcLabel::InvalidValue);
             }
-            other => panic!("Rpc attendu, reçu {other:?}"),
+            other => panic!("Rpc expected, received {other:?}"),
         }
         assert!(session.is_usable());
     }
@@ -465,7 +465,7 @@ mod tests {
             ),
             "{e}"
         );
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien d'envoyé");
+        assert!(rpcs_received(&bench.sim).is_empty(), "nothing sent");
     }
 
     // exigence: NSO-DEVICE-SCHEMAS-04
@@ -493,7 +493,7 @@ mod tests {
         let folder = Folder::new();
         let mut cache = CacheSchemas::new(folder.0.clone()).expect("cache");
         let request = set(&["urn:example:a?module=ex-a&revision=2024-01-10"]);
-        let writes_done = cache.fill(&mut session, &request).await.expect("remplir");
+        let writes_done = cache.fill(&mut session, &request).await.expect("fill");
         assert_eq!(writes_done, 3);
         let mut received_list = get_schema_received(&bench.sim);
         received_list.sort();
@@ -504,7 +504,7 @@ mod tests {
                 ("ex-b".to_owned(), Some("2023-05-05".to_owned())),
                 ("ex-c".to_owned(), Some("2023-06-06".to_owned())),
             ],
-            "A, B et C, une seule fois chacun"
+            "A, B and C, each once"
         );
         assert_eq!(
             files(cache.directory()),
@@ -516,7 +516,7 @@ mod tests {
         );
         let lu = cache
             .module_text("ex-b", Some("2023-05-05"))
-            .expect("lecture du cache");
+            .expect("reading the cache");
         assert!(matches!(lu, Some((ref t, FormatSource::Yang)) if *t == b.text));
     }
 
@@ -552,11 +552,11 @@ mod tests {
             .fill(&mut session, &request)
             .await
             .expect("2e remplir");
-        assert_eq!(second, 0, "rien à écrire la seconde fois");
+        assert_eq!(second, 0, "nothing to write the second time");
         assert_eq!(
             get_schema_received(&bench.sim).len(),
             prior,
-            "aucun get-schema de plus"
+            "no more get-schema"
         );
     }
 
@@ -613,7 +613,7 @@ mod tests {
                 "ex-conf@2025-02-02.yang".to_owned(),
                 "ex-types@2023-05-05.yang".to_owned(),
             ],
-            "l'ancienne révision reste dans le cache"
+            "the old revision stays in the cache"
         );
     }
 
@@ -633,13 +633,16 @@ mod tests {
         );
         assert!(
             !x.exists(),
-            "aucun fichier ni dossier ne doit être créé dans le dépôt"
+            "no file or folder must be created in the repository"
         );
 
         // Reverse control: outside any repository, the same kind of path is accepted.
         let free = Folder::new();
         let accepted = CacheSchemas::new(free.0.join("modeles").join("pe1"));
-        assert!(accepted.is_ok(), "un cache hors dépôt doit être accepté");
+        assert!(
+            accepted.is_ok(),
+            "a cache outside the repository must be accepted"
+        );
     }
 
     // exigence: NSO-DEVICE-SCHEMAS-04
@@ -663,7 +666,7 @@ mod tests {
         );
         assert!(
             files(cache.directory()).is_empty(),
-            "rien d'écrit dans le cache"
+            "nothing written to the cache"
         );
         let direct = error(download_schema(&mut session, "ex-conf", None).await);
         assert!(
@@ -679,7 +682,7 @@ mod tests {
             &[CAP_BASE_1_0, "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"],
             vec![(
                 "<get-schema",
-                "<data xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">ceci n'est pas du YANG</data>"
+                "<data xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">this is not YANG</data>"
                     .to_owned(),
             )],
         )
@@ -691,7 +694,7 @@ mod tests {
         assert!(matches!(e.cause(), ConnectionError::Schema(_)), "{e}");
         assert!(
             files(cache.directory()).is_empty(),
-            "rien d'écrit dans le cache"
+            "nothing written to the cache"
         );
     }
 }
