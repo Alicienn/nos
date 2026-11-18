@@ -1,6 +1,6 @@
 version: 1
 name: syntaxe_yaml
 description: "Broken YAML: bracket never closed"
-exigences: [BRIEF-TEST-4
-cibles: {eq: {type: simulateur-gnmi}}
+requirements: [BRIEF-TEST-4
+targets: {eq: {type: simulateur-gnmi}}
 steps: [

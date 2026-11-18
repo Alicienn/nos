@@ -1,11 +1,11 @@
 version: 1
 name: exigences_vide
 description: The requirement list is empty (structural defect)
-exigences: []
-cibles:
+requirements: []
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}

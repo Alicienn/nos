@@ -1,31 +1,31 @@
 version: 1
 name: capture_avant_creation
 description: Capture read before the step that writes it
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   nos:
     type: http
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 8888
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 2024
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 steps:
   - name: rejouer
     target: nos
     restconf:
-      methode: PUT
+      method: PUT
       path: /restconf/data/ex:top
-      en_tetes: {Content-Type: application/yang-data+json}
-      corps: {fichier: "capture:http/top.json"}
+      headers: {Content-Type: application/yang-data+json}
+      body: {file: "capture:http/top.json"}
   - name: lire
     target: nos
-    restconf: {methode: GET, path: /restconf/data/ex:top}
-    capturer_sous: http/top.json
+    restconf: {method: GET, path: /restconf/data/ex:top}
+    capture_as: http/top.json

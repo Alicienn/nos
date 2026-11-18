@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_attendu_incoherent
 description: "Expected values on a set"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -14,7 +14,7 @@ steps:
     target: eq
     gnmi:
       set:
-        mettre_a_jour:
+        update:
           - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
     expected:
-      valeurs: [9000]
+      values: [9000]

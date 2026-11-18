@@ -31,7 +31,7 @@
 //! );
 //! let client = GnmiControlClient::connect(params).await?;
 //! let capabilities = client.capabilities().await?;
-//! assert!(!capabilities.version_gnmi.is_empty());
+//! assert!(!capabilities.gnmi_version.is_empty());
 //! sim.stop().await;
 //! # Ok(())
 //! # }
@@ -697,7 +697,7 @@ pub struct ModelControl {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ControlCapabilities {
     /// gNMI version (semantic version, text).
-    pub version_gnmi: String,
+    pub gnmi_version: String,
     /// Announced encodings; an unknown numeric value is ignored.
     pub encodings: Vec<ControlEncoding>,
     /// Announced models.
@@ -1388,7 +1388,7 @@ pub struct ConfigGnmiSimulator {
     /// Authentication of calls.
     pub authentication: GnmiAuthentication,
     /// Announced gNMI version.
-    pub version_gnmi: String,
+    pub gnmi_version: String,
     /// Announced and accepted encodings. An encoding requested outside this list: `UNIMPLEMENTED`
     /// (`gNMI-spec-3.3.1-MUST-3`).
     pub encodings: Vec<ControlEncoding>,
@@ -1440,7 +1440,7 @@ impl ConfigGnmiSimulator {
             authorize_listen_outside_loopback: false,
             tls,
             authentication: GnmiAuthentication::NoneEntry,
-            version_gnmi: "0.10.0".to_string(),
+            gnmi_version: "0.10.0".to_string(),
             encodings: vec![ControlEncoding::JsonIetf, ControlEncoding::Json],
             models: Vec::new(),
             origin_by_default: String::new(),
@@ -3091,7 +3091,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     ControlEncoding::JsonIetf => 4,
                 })
                 .collect(),
-            g_nmi_version: self.config.version_gnmi.clone(),
+            g_nmi_version: self.config.gnmi_version.clone(),
         }))
     }
     async fn get(
@@ -4767,7 +4767,7 @@ impl GnmiControlClient {
             .map_err(|s| status_error_for(s, "capabilities"))?
             .into_inner();
         Ok(ControlCapabilities {
-            version_gnmi: response.g_nmi_version,
+            gnmi_version: response.g_nmi_version,
             encodings: response
                 .supported_encodings
                 .into_iter()

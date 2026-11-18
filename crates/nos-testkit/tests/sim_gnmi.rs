@@ -565,7 +565,7 @@ mod tests {
         let b = Bench::new(|_| {}).await;
         // Verified TLS connection: the call succeeds.
         let c = b.client.capabilities().await.unwrap();
-        assert!(!c.version_gnmi.is_empty());
+        assert!(!c.gnmi_version.is_empty());
 
         // HTTP/2 in plaintext (gRPC preface without TLS): refused, never a plaintext response.
         let (refused, received) =
@@ -816,7 +816,7 @@ mod tests {
         ];
         let b = Bench::new(|c| c.models = models.clone()).await;
         let capabilities: ControlCapabilities = b.client.capabilities().await.unwrap();
-        assert_eq!(capabilities.version_gnmi, "0.10.0");
+        assert_eq!(capabilities.gnmi_version, "0.10.0");
         assert!(capabilities.encodings.contains(&ControlEncoding::JsonIetf));
         assert!(capabilities.encodings.contains(&ControlEncoding::Json));
         assert_eq!(capabilities.models, models);
@@ -833,13 +833,13 @@ mod tests {
         let models = vec![model("marque-x-routage", "Fabricant imaginaire", "0.9.1")];
         let b = Bench::new(|c| {
             c.models = models.clone();
-            c.version_gnmi = "0.7.0".to_string();
+            c.gnmi_version = "0.7.0".to_string();
             c.encodings = vec![ControlEncoding::Json];
         })
         .await;
         let capabilities = b.client.capabilities().await.unwrap();
         assert_eq!(capabilities.models, models);
-        assert_eq!(capabilities.version_gnmi, "0.7.0");
+        assert_eq!(capabilities.gnmi_version, "0.7.0");
         assert_eq!(capabilities.encodings, vec![ControlEncoding::Json]);
         // `define_failures` hot does not change the capabilities; the removed encoding is refused.
         let (code, message, _) = status(b.client.read(&get(&["system/config/hostname"])).await);

@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_sans_cible
 description: "gnmi step without target"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:

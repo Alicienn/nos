@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_sous_commande_inconnue
 description: "Unknown gnmi subcommand"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:

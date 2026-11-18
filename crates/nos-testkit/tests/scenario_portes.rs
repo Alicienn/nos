@@ -289,19 +289,19 @@ fn without_secret(text: &str, secrets: &[&str], context: &str) {
 
 fn http_yaml_target(port: u16, auth: &str) -> String {
     format!(
-        "cibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: {port}\n    user: admin\n    mot_de_passe: \"${{{VAR_PASSWD}}}\"\n    {auth}\n"
+        "targets:\n  nos:\n    type: http\n    host: 127.0.0.1\n    port: {port}\n    user: admin\n    password: \"${{{VAR_PASSWD}}}\"\n    {auth}\n"
     )
 }
 
 fn ssh_yaml_target(port: u16, fingerprint: &str) -> String {
     format!(
-        "cibles:\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: {port}\n    user: admin\n    mot_de_passe: \"${{{VAR_PASSWD}}}\"\n    fingerprint: \"{fingerprint}\"\n"
+        "targets:\n  cli:\n    type: ssh\n    host: 127.0.0.1\n    port: {port}\n    user: admin\n    password: \"${{{VAR_PASSWD}}}\"\n    fingerprint: \"{fingerprint}\"\n"
     )
 }
 
 fn scenario_text(targets: &str, steps: &str) -> String {
     format!(
-        "version: 1\nname: portes\ndescription: scénario de test des portes\nexigences: [BRIEF-TEST-4]\n{targets}steps:\n{steps}"
+        "version: 1\nname: portes\ndescription: scénario de test des portes\nrequirements: [BRIEF-TEST-4]\n{targets}steps:\n{steps}"
     )
 }
 
@@ -316,7 +316,7 @@ fn step_rc(name: &str, action: &str, expected: &str, extra: &str) -> String {
 }
 
 fn get(path: &str) -> String {
-    format!("{{\"methode\": \"GET\", \"path\": \"{path}\"}}")
+    format!("{{\"method\": \"GET\", \"path\": \"{path}\"}}")
 }
 
 /// A step `jsonrpc` on the target `nos`.
@@ -329,7 +329,7 @@ fn step_rpc(
     extra: &str,
 ) -> String {
     let mut text = format!(
-        "  - name: {name}\n    target: nos\n    session: {session}\n    jsonrpc: {{\"methode\": \"{method}\", \"parametres\": {parameters}}}\n"
+        "  - name: {name}\n    target: nos\n    session: {session}\n    jsonrpc: {{\"method\": \"{method}\", \"parameters\": {parameters}}}\n"
     );
     if !expected.is_empty() {
         text.push_str(&format!("    expected: {expected}\n"));
@@ -1247,7 +1247,7 @@ async fn step_restconf_get_status_and_body() {
             .play(&step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
-                r#"{"status": 200, "corps_json_egal": "reference.json"}"#,
+                r#"{"status": 200, "json_body_equal": "reference.json"}"#,
                 "",
             ))
             .await;
@@ -1291,7 +1291,7 @@ async fn step_restconf_get_status_and_body() {
             .play(&step_rc(
                 "lire_autre",
                 &get("/restconf/data/ex:top"),
-                r#"{"status": 200, "corps_json_egal": "autre.json"}"#,
+                r#"{"status": 200, "json_body_equal": "autre.json"}"#,
                 "",
             ))
             .await;
@@ -1328,8 +1328,8 @@ async fn step_restconf_put_json_body_and_file() {
         })
         .await;
         bench.tmp.write("corps.json", r#"{"ex:top": {"name": "R2"}}"#);
-        let json_inline = r#"{"methode": "PUT", "path": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"json": {"ex:top": {"name": "R2"}}}}"#;
-        let file = r#"{"methode": "PUT", "path": "/restconf/data/ex:top", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "corps.json"}}"#;
+        let json_inline = r#"{"method": "PUT", "path": "/restconf/data/ex:top", "headers": {"Content-Type": "application/yang-data+json"}, "body": {"json": {"ex:top": {"name": "R2"}}}}"#;
+        let file = r#"{"method": "PUT", "path": "/restconf/data/ex:top", "headers": {"Content-Type": "application/yang-data+json"}, "body": {"file": "corps.json"}}"#;
         let steps = format!(
             "{}{}",
             step_rc("ecrire_json", json_inline, r#"{"status": 204}"#, ""),
@@ -1363,8 +1363,8 @@ async fn step_restconf_status_among() {
             })
         })
         .await;
-        let put = |path: &str| format!("{{\"methode\": \"DELETE\", \"path\": \"{path}\"}}");
-        let among = r#"{"statut_parmi": [204, 409]}"#;
+        let put = |path: &str| format!("{{\"method\": \"DELETE\", \"path\": \"{path}\"}}");
+        let among = r#"{"status_among": [204, 409]}"#;
         let conflict = bench
             .play(&step_rc(
                 "delete",
@@ -1430,19 +1430,19 @@ async fn step_restconf_expected_headers_body() {
             step_rc(
                 "in_header",
                 &top,
-                r#"{"status": 200, "en_tetes_contiennent": {"location": "/restconf/data/ex:top"}}"#,
+                r#"{"status": 200, "headers_contain": {"location": "/restconf/data/ex:top"}}"#,
                 "",
             ),
             step_rc(
                 "sous_arbre",
                 &top,
-                r#"{"corps_json_contient": {"ex:top": {"name": "R1"}}}"#,
+                r#"{"json_body_contains": {"ex:top": {"name": "R1"}}}"#,
                 "",
             ),
             step_rc(
                 "vide",
                 &get("/restconf/data/ex:vide"),
-                r#"{"status": 204, "corps_vide": true}"#,
+                r#"{"status": 204, "empty_body": true}"#,
                 "",
             ),
             step_rc(
@@ -1460,24 +1460,24 @@ async fn step_restconf_expected_headers_body() {
             (
                 "en-tête de valeur différente",
                 top.clone(),
-                r#"{"en_tetes_contiennent": {"location": "/autre"}}"#,
+                r#"{"headers_contain": {"location": "/autre"}}"#,
             ),
             (
                 "en-tête absent",
                 top.clone(),
-                r#"{"en_tetes_contiennent": {"x-absent": "1"}}"#,
+                r#"{"headers_contain": {"x-absent": "1"}}"#,
             ),
             (
                 "valeur du sous-arbre différente",
                 top.clone(),
-                r#"{"corps_json_contient": {"ex:top": {"name": "R9"}}}"#,
+                r#"{"json_body_contains": {"ex:top": {"name": "R9"}}}"#,
             ),
             (
                 "clé absente de la réponse",
                 top.clone(),
-                r#"{"corps_json_contient": {"ex:top": {"absent": 1}}}"#,
+                r#"{"json_body_contains": {"ex:top": {"absent": 1}}}"#,
             ),
-            ("corps non vide", top.clone(), r#"{"corps_vide": true}"#),
+            ("corps non vide", top.clone(), r#"{"empty_body": true}"#),
             ("XML différent", xml, r#"{"equal_xml": "faux.xml"}"#),
         ];
         for (case, action, expected) in &negatives {
@@ -1499,7 +1499,7 @@ async fn step_restconf_encoded_parameters() {
         .await;
         let value = "a&b=c%dé";
         let with_parameters = format!(
-            r#"{{"methode": "GET", "path": "/restconf/data/ex:top", "parametres": {{"fields": "{value}", "depth": "1"}}}}"#
+            r#"{{"method": "GET", "path": "/restconf/data/ex:top", "parameters": {{"fields": "{value}", "depth": "1"}}}}"#
         );
         let already_encoded = get("/restconf/data/ex:top/liste=a%2Fb");
         let steps = [
@@ -1671,7 +1671,7 @@ async fn step_restconf_basic_without_secret_in_report() {
         assert_ne!(literal, text, "le remplacement doit viser le mot de passe");
         let problems = text_problems(&literal, bench.tmp.path());
         assert!(
-            cite(&problems, "mot_de_passe"),
+            cite(&problems, "password"),
             "refus attendu : {problems:?}"
         );
         assert!(
@@ -1694,13 +1694,13 @@ async fn step_restconf_response_capture() {
             })
         })
         .await;
-        let replay = r#"{"methode": "PUT", "path": "/restconf/data/ex:copie", "en_tetes": {"Content-Type": "application/yang-data+json"}, "corps": {"fichier": "capture:http/reponse.json"}}"#;
+        let replay = r#"{"method": "PUT", "path": "/restconf/data/ex:copie", "headers": {"Content-Type": "application/yang-data+json"}, "body": {"file": "capture:http/reponse.json"}}"#;
         let steps = [
             step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
                 r#"{"status": 200}"#,
-                "    capturer_sous: http/reponse.json\n",
+                "    capture_as: http/reponse.json\n",
             ),
             step_rc("rejouer", replay, r#"{"status": 204}"#, ""),
         ]
@@ -1727,7 +1727,7 @@ async fn step_max_duration_ms() {
             step_rc(
                 "lire",
                 &get("/restconf/data/ex:top"),
-                &format!("{{\"status\": 200, \"duree_max_ms\": {bound_ms}}}"),
+                &format!("{{\"status\": 200, \"max_duration_ms\": {bound_ms}}}"),
                 "",
             )
         };
@@ -1755,7 +1755,7 @@ async fn step_max_duration_ms() {
         );
         let group = |bound_ms: u64| {
             format!(
-                "  - name: groupe\n    parallele:\n      repetitions: 2\n      branches:\n{branch}{branch}    expected: {{\"duree_max_ms\": {bound_ms}}}\n"
+                "  - name: groupe\n    parallel:\n      repetitions: 2\n      branches:\n{branch}{branch}    expected: {{\"max_duration_ms\": {bound_ms}}}\n"
             )
         };
         let short_group = bench.play(&group(100)).await;
@@ -1819,7 +1819,7 @@ async fn step_jsonrpc_session_cookie() {
                 "principale",
                 "get_system_setting",
                 r#"{"operation": "version"}"#,
-                r#"{"resultat_contient": {"cookie": "sid-1"}}"#,
+                r#"{"result_contains": {"cookie": "sid-1"}}"#,
                 "",
             ),
             step_rpc(
@@ -1827,7 +1827,7 @@ async fn step_jsonrpc_session_cookie() {
                 "autre",
                 "get_system_setting",
                 r#"{"operation": "version"}"#,
-                r#"{"resultat_contient": {"cookie": "sid-2"}}"#,
+                r#"{"result_contains": {"cookie": "sid-2"}}"#,
                 "",
             ),
         ]
@@ -1875,7 +1875,7 @@ async fn step_jsonrpc_session_cookie() {
 async fn step_jsonrpc_error_type() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        let expected = r#"{"erreur_type": "session.invalid_sessionid"}"#;
+        let expected = r#"{"error_type": "session.invalid_sessionid"}"#;
 
         // without connection: the session error is the one that is expected
         let without_session = step_rpc(
@@ -1916,7 +1916,7 @@ async fn step_jsonrpc_error_type() {
         );
         assert!(
             text.contains("rpc.method.not_found") || text.contains("session.invalid_sessionid"),
-            "le message doit citer un type d'erreur : {text}"
+            "le message doit citer un type d'error : {text}"
         );
     })
     .await;
@@ -1941,7 +1941,7 @@ async fn step_jsonrpc_result_and_cookie_set() {
         require_success(
             &bench
                 .play(&login(
-                    r#"{"resultat_contient": {"extra": {"n": 1}}, "cookie_pose": true}"#,
+                    r#"{"result_contains": {"extra": {"n": 1}}, "cookie_set": true}"#,
                 ))
                 .await,
             "sous-arbre du résultat et cookie posé",
@@ -1949,9 +1949,9 @@ async fn step_jsonrpc_result_and_cookie_set() {
         for (case, expected) in [
             (
                 "valeur différente",
-                r#"{"resultat_contient": {"ok": false}}"#,
+                r#"{"result_contains": {"ok": false}}"#,
             ),
-            ("clé absente", r#"{"resultat_contient": {"inconnue": 1}}"#),
+            ("clé absente", r#"{"result_contains": {"inconnue": 1}}"#),
         ] {
             require_failure(&bench.play(&login(expected)).await, "connexion", case);
         }
@@ -1964,7 +1964,7 @@ async fn step_jsonrpc_result_and_cookie_set() {
                 "principale",
                 "get",
                 r#"{"th": 1}"#,
-                r#"{"cookie_pose": true}"#,
+                r#"{"cookie_set": true}"#,
                 "",
             ),
         ]
@@ -1993,7 +1993,7 @@ async fn step_jsonrpc_retain_variable() {
                 "new_trans",
                 r#"{"db": "running"}"#,
                 "",
-                &format!("    retenir: {{\"TH\": \"{selector}\"}}\n"),
+                &format!("    retain: {{\"TH\": \"{selector}\"}}\n"),
             )
         };
         let using = step_rpc(
@@ -2001,7 +2001,7 @@ async fn step_jsonrpc_retain_variable() {
             "principale",
             "commit",
             r#"{"th": "${TH}"}"#,
-            r#"{"resultat_contient": {"th_recu": "t-42"}}"#,
+            r#"{"result_contains": {"th_recu": "t-42"}}"#,
             "",
         );
 
@@ -2009,7 +2009,7 @@ async fn step_jsonrpc_retain_variable() {
         require_success(&bench.play(&good).await, "variable retenue puis utilisée");
         let latest = some(bench.server.log().last().cloned(), "dernière requête");
         assert_eq!(
-            some(latest.json(), "corps")["params"]["th"],
+            some(latest.json(), "body")["params"]["th"],
             "t-42",
             "${{TH}} est remplacée par la valeur retenue"
         );
@@ -2058,7 +2058,7 @@ async fn step_jsonrpc_cookie_secured() {
             "principale",
             "login",
             &login_params(),
-            r#"{"cookie_pose": true, "cookie_securise": true}"#,
+            r#"{"cookie_set": true, "cookie_secure": true}"#,
             "",
         );
         let secured = bench_jsonrpc("; Secure; HttpOnly", DefaultValue::NoneValue).await;
@@ -2088,9 +2088,9 @@ async fn step_jsonrpc_cookie_secured() {
 async fn step_cli_ssh_lines_and_prompt() {
     bound(async {
         let bench = SshBench::normal().await;
-        let action = r#"{"lignes": ["configure", "ex top name R2", "commit"], "timeout_s": 3}"#;
+        let action = r#"{"lines": ["configure", "ex top name R2", "commit"], "timeout_s": 3}"#;
         let expected = |contains: &str, prompt: &str| {
-            format!("{{\"sortie_contient\": {contains}, \"invite_finale\": \"{prompt}\"}}")
+            format!("{{\"output_contains\": {contains}, \"final_prompt\": \"{prompt}\"}}")
         };
 
         let good = step_cli(
@@ -2159,8 +2159,8 @@ async fn step_cli_ssh_ansi_sequences_removed() {
         let step = step_cli(
             "afficher",
             "principale",
-            r#"{"lignes": ["configure", "show version"], "timeout_s": 3}"#,
-            r#"{"sortie_contient": ["version 1.2.3"], "invite_finale": "(config)#"}"#,
+            r#"{"lines": ["configure", "show version"], "timeout_s": 3}"#,
+            r#"{"output_contains": ["version 1.2.3"], "final_prompt": "(config)#"}"#,
             "",
         );
         require_success(
@@ -2180,8 +2180,8 @@ async fn step_cli_ssh_prompt_not_received() {
         let step = step_cli(
             "bloquer",
             "principale",
-            r#"{"lignes": ["bloque"], "timeout_s": 2}"#,
-            r#"{"invite_finale": "(config)#"}"#,
+            r#"{"lines": ["bloque"], "timeout_s": 2}"#,
+            r#"{"final_prompt": "(config)#"}"#,
             "",
         );
         let start = Instant::now();
@@ -2209,8 +2209,8 @@ async fn step_cli_ssh_host_key_fingerprint() {
         let step = step_cli(
             "afficher",
             "principale",
-            r#"{"lignes": ["show version"], "timeout_s": 3}"#,
-            r#"{"sortie_contient": ["version 1.2.3"]}"#,
+            r#"{"lines": ["show version"], "timeout_s": 3}"#,
+            r#"{"output_contains": ["version 1.2.3"]}"#,
             "",
         );
         require_success(
@@ -2258,14 +2258,14 @@ async fn step_cli_ssh_password_never_written() {
         })
         .await;
         let lines = format!(
-            r#"{{"lignes": ["enable", "${{{VAR_PASSWD}}}", "show version"], "timeout_s": 3}}"#
+            r#"{{"lines": ["enable", "${{{VAR_PASSWD}}}", "show version"], "timeout_s": 3}}"#
         );
         let step = step_cli(
             "privilege",
             "principale",
             &lines,
-            r#"{"sortie_contient": ["Privileged mode"]}"#,
-            "    capturer_sous: cli/sortie.txt\n",
+            r#"{"output_contains": ["Privileged mode"]}"#,
+            "    capture_as: cli/sortie.txt\n",
         );
         let outcome = bench.play(&step).await;
         require_success(&outcome, "mot de passe demandé par la CLI");
@@ -2299,7 +2299,7 @@ async fn step_cli_ssh_password_never_written() {
             "privilege",
             "principale",
             &lines,
-            r#"{"sortie_contient": ["texte-introuvable"]}"#,
+            r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
         );
         let denial = bench.play(&failure).await;
@@ -2317,15 +2317,15 @@ async fn step_cli_ssh_session_kept_between_steps() {
         let configure = step_cli(
             "configurer",
             "principale",
-            r#"{"lignes": ["configure"], "timeout_s": 3}"#,
+            r#"{"lines": ["configure"], "timeout_s": 3}"#,
             "",
             "",
         );
         let validate = step_cli(
             "valider",
             "principale",
-            r#"{"lignes": ["ex top name R2", "commit"], "timeout_s": 3}"#,
-            r#"{"sortie_contient": ["Commit complete"], "invite_finale": "(config)#"}"#,
+            r#"{"lines": ["ex top name R2", "commit"], "timeout_s": 3}"#,
+            r#"{"output_contains": ["Commit complete"], "final_prompt": "(config)#"}"#,
             "",
         );
 
@@ -2350,8 +2350,8 @@ async fn step_cli_ssh_session_kept_between_steps() {
         let failure = step_cli(
             "configurer",
             "principale",
-            r#"{"lignes": ["configure"], "timeout_s": 3}"#,
-            r#"{"sortie_contient": ["texte-introuvable"]}"#,
+            r#"{"lines": ["configure"], "timeout_s": 3}"#,
+            r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
         );
         let outcome = bench.play(&[failure, validate.clone()].concat()).await;
@@ -2365,7 +2365,7 @@ async fn step_cli_ssh_session_kept_between_steps() {
         let has_side = step_cli(
             "a_cote",
             "autre",
-            r#"{"lignes": ["show version"], "timeout_s": 3}"#,
+            r#"{"lines": ["show version"], "timeout_s": 3}"#,
             "",
             "",
         );
@@ -2392,7 +2392,7 @@ fn branch(action: &str, expected: &str) -> String {
 
 fn parallel(repetitions: u32, branches: &[String], extra: &str) -> String {
     format!(
-        "  - name: concurrence\n    parallele:\n      repetitions: {repetitions}\n      branches:\n{}{extra}",
+        "  - name: concurrence\n    parallel:\n      repetitions: {repetitions}\n      branches:\n{}{extra}",
         branches.concat()
     )
 }
@@ -2466,8 +2466,8 @@ async fn parallel_step_expected_by_branch() {
             6,
             &[
                 branch(
-                    r#"{"methode": "DELETE", "path": "/restconf/data/ex:a"}"#,
-                    r#"{"statut_parmi": [204, 409]}"#,
+                    r#"{"method": "DELETE", "path": "/restconf/data/ex:a"}"#,
+                    r#"{"status_among": [204, 409]}"#,
                 ),
                 branch(&get("/restconf/data/ex:b"), r#"{"status": 200}"#),
             ],
@@ -2674,11 +2674,11 @@ fn verify_valid_scenario_accepted() {
 /// (file, faulty step if the defect is in a step, fragments of which one must appear).
 const INVALID_ONES: &[(&str, Option<&str>, &[&str])] = &[
     ("etape_type_inconnu.yaml", Some("appeler"), &["ftp"]),
-    ("restconf_sans_methode.yaml", Some("lire"), &["methode"]),
+    ("restconf_sans_methode.yaml", Some("lire"), &["method"]),
     ("restconf_sans_chemin.yaml", Some("lire"), &["path"]),
-    ("cli_ssh_sans_lignes.yaml", Some("configurer"), &["lignes"]),
-    ("mot_de_passe_litteral_http.yaml", None, &["mot_de_passe"]),
-    ("mot_de_passe_litteral_ssh.yaml", None, &["mot_de_passe"]),
+    ("cli_ssh_sans_lignes.yaml", Some("configurer"), &["lines"]),
+    ("mot_de_passe_litteral_http.yaml", None, &["password"]),
+    ("mot_de_passe_litteral_ssh.yaml", None, &["password"]),
     ("verifier_tls_false.yaml", None, &["verifier_tls"]),
     (
         "capture_avant_creation.yaml",
@@ -2758,12 +2758,12 @@ fn verify_requirements_denied_as_group() {
     assert!(problems_file("valides", "portes_valides.yaml").is_empty());
     let invalid_items = fixtures().join("invalides");
     for (file, fragment) in [
-        ("exigences_vide_portes.yaml", "exigences"),
+        ("exigences_vide_portes.yaml", "requirements"),
         ("exigences_groupe_portes.yaml", "RFC8040"),
     ] {
         let problems = problems_file("invalides", file);
         assert!(
-            cite(&problems, fragment) || cite(&problems, "exigences"),
+            cite(&problems, fragment) || cite(&problems, "requirements"),
             "{file} : refus attendu, avec le champ ou l'identifiant : {:?}",
             messages(&problems)
         );
@@ -2783,7 +2783,7 @@ fn debug_targets_masked() {
     let literal = random("mdp-litteral-");
     let text = |password: &str| {
         format!(
-            "version: 1\nname: cibles\ndescription: d\nexigences: [BRIEF-SEC-5]\ncibles:\n  nos:\n    type: http\n    hote: 127.0.0.1\n    port: 8888\n    user: admin\n    mot_de_passe: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n  cli:\n    type: ssh\n    hote: 127.0.0.1\n    port: 2024\n    user: admin\n    mot_de_passe: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\nsteps:\n  - name: lire\n    target: nos\n    restconf: {{\"methode\": \"GET\", \"path\": \"/restconf/data/ex:top\"}}\n"
+            "version: 1\nname: cibles\ndescription: d\nrequirements: [BRIEF-SEC-5]\ntargets:\n  nos:\n    type: http\n    host: 127.0.0.1\n    port: 8888\n    user: admin\n    password: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\n  cli:\n    type: ssh\n    host: 127.0.0.1\n    port: 2024\n    user: admin\n    password: {password}\n    fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\nsteps:\n  - name: lire\n    target: nos\n    restconf: {{\"method\": \"GET\", \"path\": \"/restconf/data/ex:top\"}}\n"
         )
     };
     let folder = Path::new(".");
@@ -2859,14 +2859,14 @@ proptest! {
         // unknown keys, mixed types, very long names
         let long = "a".repeat(length);
         let croise = format!(
-            "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: [1], user: admin, mot_de_passe: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, hote: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{methode: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallele: {{repetitions: -1, branches: {value:?}}}\n"
+            "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: [1], user: admin, password: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, host: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{method: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallel: {{repetitions: -1, branches: {value:?}}}\n"
         );
         let outcome = Scenario::parse(&croise, folder);
         prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
         // a well-formed scenario with the new step types is accepted
         let valid = format!(
-            "version: 1\nname: z\ndescription: d\nexigences: [BRIEF-TEST-4]\ncibles:\n  nos: {{type: http, hote: 127.0.0.1, port: 8888, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, hote: 127.0.0.1, port: 2024, user: admin, mot_de_passe: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\nsteps:\n  - name: a\n    target: nos\n    restconf: {{methode: {method}, path: /restconf/data/{word}}}\n    expected: {{statut_parmi: [200, 204]}}\n  - name: b\n    parallele: {{repetitions: {repetitions}, branches: [{{target: nos, restconf: {{methode: GET, path: /restconf/data/{word}}}}}]}}\n  - name: c\n    target: cli\n    cli_ssh: {{lignes: [{word}], timeout_s: 5}}\n"
+            "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: 8888, user: admin, password: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, host: 127.0.0.1, port: 2024, user: admin, password: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\nsteps:\n  - name: a\n    target: nos\n    restconf: {{method: {method}, path: /restconf/data/{word}}}\n    expected: {{status_among: [200, 204]}}\n  - name: b\n    parallel: {{repetitions: {repetitions}, branches: [{{target: nos, restconf: {{method: GET, path: /restconf/data/{word}}}}}]}}\n  - name: c\n    target: cli\n    cli_ssh: {{lines: [{word}], timeout_s: 5}}\n"
         );
         let outcome = Scenario::parse(&valid, folder);
         prop_assert!(outcome.is_ok(), "scénario bien formé refusé : {outcome:?}");

@@ -1,11 +1,11 @@
 version: 1
 name: kit_profil_nominal
 description: "kit step: partial audit (KIT-01 and KIT-02) of an invented nominal profile"
-exigences: [BRIEF-TEST-4, BRIEF-PROD-4]
-cibles:
+requirements: [BRIEF-TEST-4, BRIEF-PROD-4]
+targets:
   eq:
     type: simulateur-gnmi
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -16,12 +16,12 @@ steps:
     target: eq
     kit:
       profile: profils/nominal
-      controles: [KIT-01, KIT-02]
+      checks: [KIT-01, KIT-02]
   - name: audit_avec_verdicts
     target: eq
     kit:
       profile: profils/nominal
-      controles: [KIT-01, KIT-02]
+      checks: [KIT-01, KIT-02]
     expected:
-      verdicts_kit: {KIT-01: succeeded, KIT-02: succeeded}
-      niveau_atteint: communautaire
+      kit_verdicts: {KIT-01: succeeded, KIT-02: succeeded}
+      level_reached: communautaire

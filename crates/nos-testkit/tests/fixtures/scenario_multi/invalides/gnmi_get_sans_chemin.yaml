@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_get_sans_chemin
 description: "Get without any path"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -14,4 +14,4 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: []
+        paths: []

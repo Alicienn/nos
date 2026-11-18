@@ -1,45 +1,45 @@
 version: 1
 name: portes_retenir_et_sessions
 description: Two named sessions, retained variable then used, XML body
-exigences: [NSO-NB-JSONRPC-03, NSO-NB-JSONRPC-02]
-cibles:
+requirements: [NSO-NB-JSONRPC-03, NSO-NB-JSONRPC-02]
+targets:
   nos:
     type: http
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 8888
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 2024
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 steps:
   - name: connexion_a
     target: nos
-    jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
+    jsonrpc: {method: login, parameters: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
   - name: connexion_b
     target: nos
     session: autre
-    jsonrpc: {methode: login, parametres: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
+    jsonrpc: {method: login, parameters: {user: admin, passwd: "${NOS_MOT_DE_PASSE}"}}
   - name: garder
     target: nos
     session: autre
-    jsonrpc: {methode: new_trans, parametres: {db: candidate}}
-    retenir: {AUTRE_TH: "resultat.th"}
+    jsonrpc: {method: new_trans, parameters: {db: candidate}}
+    retain: {AUTRE_TH: "resultat.th"}
   - name: utiliser
     target: nos
     session: autre
-    jsonrpc: {methode: commit, parametres: {th: "${AUTRE_TH}"}}
-    expected: {resultat_contient: {th_recu: t-42}}
+    jsonrpc: {method: commit, parameters: {th: "${AUTRE_TH}"}}
+    expected: {result_contains: {th_recu: t-42}}
   - name: xml
     target: nos
     restconf:
-      methode: POST
+      method: POST
       path: /restconf/data
-      en_tetes: {Content-Type: application/yang-data+xml}
-      corps: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
+      headers: {Content-Type: application/yang-data+xml}
+      body: {xml: '<top xmlns="urn:ex"><name>R1</name></top>'}
     expected: {status: 201, equal_xml: ../fichiers/attendu.xml}

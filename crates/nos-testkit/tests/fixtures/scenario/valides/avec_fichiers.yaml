@@ -1,11 +1,11 @@
 version: 1
 name: avec_fichiers
 description: Configuration, schema, filter and expected-result files; reuse of a capture
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
-    config_initiale: ../fichiers/config_initiale.xml
+    initial_config: ../fichiers/config_initiale.xml
     schema: ../fichiers/schema.yaml
   copie:
     type: simulateur
@@ -13,24 +13,24 @@ cibles:
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: ouvrir_copie
     target: copie
-    connecter: {}
+    connect: {}
   - name: lire_rpc
     target: sim
     rpc:
-      fichier: ../fichiers/rpc_get_config.xml
+      file: ../fichiers/rpc_get_config.xml
     expected:
       ok: true
   - name: lire_filtre
     target: sim
     get-config:
       source: running
-      filtre: ../fichiers/filtre_interfaces.xml
+      filter: ../fichiers/filtre_interfaces.xml
   - name: capturer_config
     target: sim
-    capturer:
+    capture:
       config:
         datastore: running
       to: avant/config/sim.xml
@@ -46,4 +46,4 @@ steps:
     get-config:
       source: running
     expected:
-      contient_xml: ../fichiers/filtre_interfaces.xml
+      contains_xml: ../fichiers/filtre_interfaces.xml

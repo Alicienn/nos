@@ -1,11 +1,11 @@
 version: 1
 name: cible_inconnue
 description: A step targets a target that is not declared (semantic defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: fantome
-    connecter: {}
+    connect: {}

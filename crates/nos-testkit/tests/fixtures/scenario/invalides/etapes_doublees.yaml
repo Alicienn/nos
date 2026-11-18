@@ -1,14 +1,14 @@
 version: 1
 name: etapes_doublees
 description: Two steps carry the same name (semantic defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: lire
     target: sim
     get-config:

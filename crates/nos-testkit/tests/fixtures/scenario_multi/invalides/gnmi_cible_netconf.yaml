@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_cible_netconf
 description: "gnmi step on a NETCONF target"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
   sim:

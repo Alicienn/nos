@@ -1,11 +1,11 @@
 version: 1
 name: exigence_mal_formee
 description: A requirement identifier is malformed (semantic defect)
-exigences: [BRIEF-TEST-4, BRIEF-TEST-x]
-cibles:
+requirements: [BRIEF-TEST-4, BRIEF-TEST-x]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}

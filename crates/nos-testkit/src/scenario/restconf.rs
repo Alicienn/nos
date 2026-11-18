@@ -756,7 +756,7 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         let observation: serde_json::Value =
             serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
         if observation != exp {
-            return Err(waiting("corps JSON différent du fichier attendu"));
+            return Err(waiting("corps JSON différent du file attendu"));
         }
     }
     if let Some(source) = &a.equal_xml {
@@ -948,7 +948,7 @@ mod tests {
     #[test]
     fn variables_resolved_in_parameters_and_json_body() {
         let scenario = super::super::Scenario::parse(
-            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
+            "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let options = super::super::OptionsExecution {
@@ -1057,7 +1057,7 @@ mod tests {
             body: Vec::new(),
         };
         let engine_scenario = super::super::Scenario::parse(
-            "version: 1\nname: t\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: wait, wait: {secondes: 1}}]\n",
+            "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: wait, wait: {seconds: 1}}]\n",
             std::path::Path::new(".")
         ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
         let options = super::super::OptionsExecution {

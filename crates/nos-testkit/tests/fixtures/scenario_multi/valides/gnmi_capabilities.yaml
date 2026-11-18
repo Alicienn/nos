@@ -1,11 +1,11 @@
 version: 1
 name: gnmi_capabilities
 description: "gnmi capabilities step: version and encodings announced"
-exigences: [BRIEF-TEST-4, gNMI-spec-3.2-MUST-1]
-cibles:
+requirements: [BRIEF-TEST-4, gNMI-spec-3.2-MUST-1]
+targets:
   eq:
     type: simulateur-gnmi
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -17,5 +17,5 @@ steps:
     gnmi:
       capabilities: {}
     expected:
-      version_gnmi: "0.10.0"
-      encodages_contiennent: [JSON_IETF, JSON]
+      gnmi_version: "0.10.0"
+      encodings_contain: [JSON_IETF, JSON]

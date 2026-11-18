@@ -24,8 +24,8 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     }
     let mut e = Vec::new();
     let arguments_known: &[&str] = match name.as_str() {
-        "get" => &["chemins", "encoding"],
-        "set" => &["delete", "remplacer", "mettre_a_jour"],
+        "get" => &["paths", "encoding"],
+        "set" => &["delete", "replace", "update"],
         _ => &[],
     };
     if let Some(arguments) = args.as_object() {
@@ -39,9 +39,9 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     }
     match name.as_str() {
         "get" => {
-            let paths = args.get("chemins").and_then(Value::as_array);
+            let paths = args.get("paths").and_then(Value::as_array);
             if !paths.is_some_and(|p| !p.is_empty()) {
-                e.push("gnmi.get : chemins doit être une liste non vide".into());
+                e.push("gnmi.get : paths doit être une liste non vide".into());
             }
             if let Some(ps) = paths {
                 for p in ps {
@@ -57,7 +57,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
             }
         }
         "set" => {
-            for field in ["delete", "remplacer", "mettre_a_jour"] {
+            for field in ["delete", "replace", "update"] {
                 if let Some(xs) = args.get(field).and_then(Value::as_array) {
                     for x in xs {
                         let p = if x.is_string() {
@@ -79,7 +79,7 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
                     e.push(format!("gnmi.set.{field} doit être une liste"));
                 }
             }
-            if !["delete", "remplacer", "mettre_a_jour"]
+            if !["delete", "replace", "update"]
                 .iter()
                 .any(|field| {
                     args.get(field)
@@ -100,14 +100,14 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
         if a.values.is_some() && name != "get" {
             e.push("valeurs ne s'applique qu'à get".into());
         }
-        if (a.version_gnmi.is_some() || !a.encodings_contain.is_empty()) && name != "capabilities" {
+        if (a.gnmi_version.is_some() || !a.encodings_contain.is_empty()) && name != "capabilities" {
             e.push("version/encodages ne s'appliquent qu'à capabilities".into());
         }
-        if a.code_grpc.is_some() && a.ok {
-            e.push("ok et code_grpc sont incompatibles".into());
+        if a.grpc_code.is_some() && a.ok {
+            e.push("ok et grpc_code sont incompatibles".into());
         }
-        if a.ok_explicit && !a.ok && a.code_grpc.is_none() {
-            e.push("ok: false exige un code_grpc attendu".into());
+        if a.ok_explicit && !a.ok && a.grpc_code.is_none() {
+            e.push("ok: false exige un grpc_code attendu".into());
         }
     }
     e
@@ -153,11 +153,11 @@ pub(super) async fn execute(
         "capabilities" => {
             let x = c.capabilities().await.map_err(|e| e.to_string())?;
             if let Some(a) = a {
-                if a.version_gnmi
+                if a.gnmi_version
                     .as_deref()
-                    .is_some_and(|v| v != x.version_gnmi)
+                    .is_some_and(|v| v != x.gnmi_version)
                 {
-                    return Err(format!("version gNMI différente : {}", x.version_gnmi));
+                    return Err(format!("version gNMI différente : {}", x.gnmi_version));
                 }
                 for enc_short in &a.encodings_contain {
                     let announcement = |v: &ControlEncoding| match v {
@@ -176,7 +176,7 @@ pub(super) async fn execute(
         }
         "get" => {
             let xs = args
-                .get("chemins")
+                .get("paths")
                 .and_then(Value::as_array)
                 .ok_or_else(|| "chemins absents".to_string())?;
             let paths = xs
@@ -225,8 +225,8 @@ pub(super) async fn execute(
                 }
             }
             for (field, out) in [
-                ("remplacer", &mut d.replacements),
-                ("mettre_a_jour", &mut d.updates),
+                ("replace", &mut d.replacements),
+                ("update", &mut d.updates),
             ] {
                 if let Some(xs) = args.get(field).and_then(Value::as_array) {
                     for x in xs {
@@ -253,7 +253,7 @@ pub(super) async fn execute(
     match res {
         Ok(values) => {
             if let Some(a) = a {
-                if let Some(code) = &a.code_grpc {
+                if let Some(code) = &a.grpc_code {
                     return Err(format!("code gRPC attendu {code}, reçu OK"));
                 }
                 if let Some(exp) = &a.values
@@ -278,7 +278,7 @@ pub(super) async fn execute(
                 } else {
                     format!("{message}; chemin {context}")
                 };
-                if a.code_grpc.as_deref() == Some(got)
+                if a.grpc_code.as_deref() == Some(got)
                     && a.grpc_contains_message
                         .iter()
                         .all(|x| diagnostic.contains(x))
@@ -287,7 +287,7 @@ pub(super) async fn execute(
                 } else {
                     Err(format!(
                         "code gRPC attendu {}, obtenu {got}: {diagnostic}",
-                        a.code_grpc.as_deref().unwrap_or("aucun")
+                        a.grpc_code.as_deref().unwrap_or("aucun")
                     ))
                 }
             } else {
@@ -304,11 +304,11 @@ fn command_paths(v: &Value) -> String {
     };
     let mut paths = Vec::new();
     if name == "get" {
-        if let Some(xs) = args.get("chemins").and_then(Value::as_array) {
+        if let Some(xs) = args.get("paths").and_then(Value::as_array) {
             paths.extend(xs.iter().filter_map(Value::as_str).map(str::to_owned));
         }
     } else if name == "set" {
-        for field in ["delete", "remplacer", "mettre_a_jour"] {
+        for field in ["delete", "replace", "update"] {
             if let Some(xs) = args.get(field).and_then(Value::as_array) {
                 paths.extend(
                     xs.iter()
@@ -328,7 +328,7 @@ mod tests {
     use super::*; // exigence: gNMI-spec-3.3-MUST-1
     #[test]
     fn malformed_path_rejected() {
-        let x = serde_json::json!({"get":{"chemins":["/a//b"]}});
+        let x = serde_json::json!({"get":{"paths":["/a//b"]}});
         assert!(!verify(&x, None).is_empty());
     }
 }

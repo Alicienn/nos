@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_deux_sous_commandes
 description: "A gnmi step carries two subcommands"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -14,5 +14,5 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
       capabilities: {}

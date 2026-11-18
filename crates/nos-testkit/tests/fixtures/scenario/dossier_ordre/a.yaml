@@ -1,11 +1,11 @@
 version: 1
 name: zz_a
 description: First file in alphabetical order, last by scenario name
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
