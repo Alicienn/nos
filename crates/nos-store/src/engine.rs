@@ -603,7 +603,7 @@ fn initialize_base(db: &redb::Database, interval_snapshots: u32) -> Result<(), S
             })?;
     }
     write_tx.commit().map_err(|e| StorageError::Engine {
-        message: format!("validation initialisation base : {e}"),
+        message: format!("base initialization validation : {e}"),
     })?;
     Ok(())
 }
@@ -1485,7 +1485,7 @@ impl Store {
                 key: "configs".to_owned(),
                 reason: e.to_string(),
             })?;
-        let mut last_key = String::from("(debut)");
+        let mut last_key = String::from("(start)");
         let iter = table_configs.iter().map_err(|e| StorageError::Corrupted {
             table: "configs".to_owned(),
             key: last_key.clone(),
@@ -1728,7 +1728,7 @@ impl Store {
                     key: "configs".to_owned(),
                     reason: e.to_string(),
                 })?;
-        let mut last_key_cfg = String::from("(debut)");
+        let mut last_key_cfg = String::from("(start)");
         let iter_configs = table_configs.iter().map_err(|e| StorageError::Corrupted {
             table: "configs".to_owned(),
             key: last_key_cfg.clone(),
@@ -1799,7 +1799,7 @@ impl Store {
                     key: "versions".to_owned(),
                     reason: e.to_string(),
                 })?;
-        let mut last_key_version = String::from("(debut)");
+        let mut last_key_version = String::from("(start)");
         let iter_versions = table_versions.iter().map_err(|e| StorageError::Corrupted {
             table: "versions".to_owned(),
             key: last_key_version.clone(),
@@ -2809,7 +2809,7 @@ impl TransactionWrite<'_> {
                         if b.len() != 48 {
                             return Err(audit_corrupted(
                                 ANNEX_ANCHOR_KEY.to_owned(),
-                                "ancre d'audit illisible",
+                                "audit anchor unreadable",
                             ));
                         }
                         let mut p = 0usize;
@@ -3323,7 +3323,7 @@ impl Snapshot<'_> {
                     key: "fiches".to_owned(),
                     reason: e.to_string(),
                 })?;
-        let mut last_key = String::from("(debut)");
+        let mut last_key = String::from("(start)");
         let iter = table_records.iter().map_err(|e| StorageError::Corrupted {
             table: "fiches".to_owned(),
             key: last_key.clone(),
@@ -3544,7 +3544,7 @@ mod tests {
         let m = Store::in_memory().expect("creating in-memory store");
         assert_eq!(m.last_commit().expect("last"), None);
         assert!(m.records().expect("records").is_empty());
-        assert!(m.devices().expect("equipements").is_empty());
+        assert!(m.devices().expect("devices").is_empty());
 
         let id1 = DeviceId::new("r1").expect("id1");
         let id2 = DeviceId::new("r2").expect("id2");
@@ -3564,7 +3564,7 @@ mod tests {
 
         let n = tx
             .validate("alice".to_owned(), "init".to_owned(), Timestamp(100))
-            .expect("valider");
+            .expect("validate");
         assert_eq!(n, CommitNumber(1));
 
         assert_eq!(m.last_commit().expect("last"), Some(CommitNumber(1)));
@@ -3604,7 +3604,7 @@ mod tests {
         .expect("add");
         let number = tx2
             .validate("bob".to_owned(), "msg".to_owned(), Timestamp(200))
-            .expect("valider");
+            .expect("validate");
         assert_eq!(number, CommitNumber(1));
         assert_eq!(m.last_commit().expect("last"), Some(CommitNumber(1)));
     }
@@ -3636,7 +3636,7 @@ mod tests {
             .expect("add");
             let n = tx
                 .validate("alice".to_owned(), "c1".to_owned(), Timestamp(10))
-                .expect("valider");
+                .expect("validate");
             assert_eq!(n, CommitNumber(1));
             assert_eq!(
                 m.read_record(&id).expect("record"),
@@ -3732,7 +3732,7 @@ mod tests {
         }
 
         m.rebuild_from_log(&NoSchemas)
-            .expect("reconstruction reussie");
+            .expect("reconstruction succeeded");
     }
 
     // exigence: RFC8342-5.1.3-MUST-1
@@ -3759,7 +3759,7 @@ mod tests {
         assert_eq!(view_before.last_commit().expect("last"), None);
         assert_eq!(view_before.read_record(&id).expect("record"), None);
 
-        let view_after = m.reading().expect("vue apres");
+        let view_after = m.reading().expect("view after");
         assert_eq!(
             view_after.last_commit().expect("last"),
             Some(CommitNumber(1))
@@ -3890,7 +3890,7 @@ mod tests {
             })
             .expect("add");
             tx.validate("alice".to_owned(), "c1".to_owned(), Timestamp(1))
-                .expect("valider");
+                .expect("validate");
             tx_done.send(()).unwrap();
         });
 
@@ -3901,7 +3901,7 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(tx2.number_value(), CommitNumber(2));
         tx2.validate("bob".to_owned(), "c2".to_owned(), Timestamp(2))
-            .expect("valider");
+            .expect("validate");
         assert_eq!(m.last_commit().expect("last"), Some(CommitNumber(2)));
     }
 
@@ -4024,7 +4024,7 @@ mod tests {
 
         let n = tx
             .validate("alice".to_owned(), "c2".to_owned(), Timestamp(2))
-            .expect("valider");
+            .expect("validate");
         assert_eq!(n, CommitNumber(2));
 
         let read_data = m.read_config(&id, &ctx).expect("read").expect("some");
@@ -4712,7 +4712,7 @@ mod tests {
             // The recorded value (3) prevails
             assert_eq!(m.options().interval_snapshots, 3);
 
-            // No Corrompu, the reconstruction succeeds because it uses the recorded interval 3
+            // No corruption error, the reconstruction succeeds because it uses the recorded interval 3
             m.rebuild_from_log(&ctx).expect("reconstruction ok");
 
             // Check that the tags are unchanged
@@ -5022,7 +5022,7 @@ mod tests {
         user: &str,
         timestamp: Timestamp,
     ) -> AuditEntry {
-        let actor = ActorIdentity::new_value(user, EntryListener::Cli).expect("acteur valide");
+        let actor = ActorIdentity::new_value(user, EntryListener::Cli).expect("valid actor");
         let event = AuditEvent::new(timestamp, actor, EventKind::Commit);
         let mut entry = AuditEntry {
             index,
@@ -5032,7 +5032,7 @@ mod tests {
         };
         entry.fingerprint = entry
             .fingerprint_expected(&previous_entry)
-            .expect("hachage audit");
+            .expect("audit hash");
         entry
     }
 
@@ -5075,7 +5075,7 @@ mod tests {
         assert_eq!(
             store
                 .apply_replicated_entry(CommitNumber(1), &writing)
-                .expect("application directe"),
+                .expect("direct application"),
             ApplicationResult::WasApplied
         );
         assert_eq!(gateway.calls.load(Ordering::SeqCst), 0);
@@ -5094,7 +5094,7 @@ mod tests {
         assert_eq!(
             store
                 .read_auxiliary("file", "c1")
-                .expect("aux")
+                .expect("auxiliary")
                 .map(|v| v.bytes),
             Some(vec![7])
         );
@@ -5114,7 +5114,7 @@ mod tests {
                 },
                 vec![Operation {
                     space: "file".to_owned(),
-                    key: "ver".to_owned(),
+                    key: "version".to_owned(),
                     value: Some(vec![1]),
                     expected_version: None,
                 }],
@@ -5125,7 +5125,7 @@ mod tests {
         let conflict = ReplicatedWrite {
             commit: NewCommit {
                 author: "alice".to_owned(),
-                message: "conflit".to_owned(),
+                message: "conflict".to_owned(),
                 timestamp: Timestamp(2),
                 changes: vec![DeviceChange::Record {
                     device: DeviceId::new("rollback-eq").expect("id"),
@@ -5134,7 +5134,7 @@ mod tests {
             },
             auxiliaries: vec![Operation {
                 space: "file".to_owned(),
-                key: "ver".to_owned(),
+                key: "version".to_owned(),
                 value: Some(vec![2]),
                 expected_version: Some(99),
             }],
@@ -5162,7 +5162,7 @@ mod tests {
         let valid = ReplicatedWrite {
             auxiliaries: vec![Operation {
                 space: "file".to_owned(),
-                key: "ver".to_owned(),
+                key: "version".to_owned(),
                 value: Some(vec![2]),
                 expected_version: Some(1),
             }],
@@ -5177,7 +5177,7 @@ mod tests {
         let audit_log =
             crate::audit::AuditLog::open(Arc::clone(&store), crate::audit::ConfigAudit::default())
                 .expect("open audit");
-        let proof = audit_log.verify_chain(None).expect("chaine valide");
+        let proof = audit_log.verify_chain(None).expect("valid chain");
         assert_eq!(proof.last_index, 1);
         assert_eq!(proof.fingerprint_head, e1.fingerprint);
         let by_user = audit_log

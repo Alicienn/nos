@@ -272,7 +272,7 @@ pub fn decode_replicated_entry(
                 let raw = l.bytes()?;
                 let audit_entry = crate::engine::decode_audit_entry(raw)?;
                 if crate::engine::encode_audit_entry(&audit_entry)? != raw {
-                    return Err(corrupted("encodage d'audit non canonique"));
+                    return Err(corrupted("non-canonical audit encoding"));
                 }
                 total_audit = total_audit
                     .checked_add(raw.len())
@@ -654,7 +654,7 @@ fn entry_kind(entry: &ReplicatedEntry) -> &'static str {
         ReplicatedEntry::Write(_) => "write",
         ReplicatedEntry::ProtocolActivation(_) => "protocol-activation",
         ReplicatedEntry::ReadOnly(_) => "read-only",
-        ReplicatedEntry::Scope { .. } => "etendue",
+        ReplicatedEntry::Scope { .. } => "scope",
     }
 }
 fn err_engine(message: String) -> StorageError {
@@ -727,7 +727,7 @@ impl Reader<'_> {
         self.reads(n)
     }
     fn text(&mut self) -> Result<String, StorageError> {
-        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| corrupted("texte non UTF-8"))
+        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| corrupted("non-UTF-8 text"))
     }
     fn option_u64(&mut self) -> Result<Option<u64>, StorageError> {
         let present = self.u8()?;
@@ -1060,7 +1060,7 @@ mod tests {
                 message: "codec".to_owned(),
                 timestamp: crate::engine::Timestamp(2),
                 changes: vec![DeviceChange::Config {
-                    device: crate::engine::DeviceId::new("codec").expect("identifiant"),
+                    device: crate::engine::DeviceId::new("codec").expect("identifier"),
                     base: None,
                     difference: nos_data::diff::Difference::empty(Arc::clone(&schema)),
                 }],
@@ -1164,7 +1164,7 @@ mod tests {
     ) -> crate::audit::AuditEntry {
         let actor =
             crate::audit::ActorIdentity::new_value(user, crate::audit::EntryListener::Restconf)
-                .expect("acteur")
+                .expect("actor")
                 .with_address("192.0.2.10".parse().ok())
                 .with_session("sess-9")
                 .expect("session");
@@ -1192,7 +1192,7 @@ mod tests {
         };
         entry.fingerprint = entry
             .fingerprint_expected(&previous_entry)
-            .expect("empreinte audit");
+            .expect("audit fingerprint");
         entry
     }
 
@@ -1209,7 +1209,7 @@ mod tests {
         let writing = ReplicatedEntry::Write(ReplicatedWrite {
             commit: NewCommit {
                 author: "alice".to_owned(),
-                message: "audit+aux".to_owned(),
+                message: "audit+auxiliary".to_owned(),
                 timestamp: crate::engine::Timestamp(42),
                 changes: vec![DeviceChange::Record {
                     device: crate::engine::DeviceId::new("pe1").expect("id"),
@@ -1318,7 +1318,7 @@ mod tests {
         assert!(store.is_read_only());
         let audit_log =
             crate::audit::AuditLog::open(Arc::clone(&store), crate::audit::ConfigAudit::default())
-                .expect("ouvrir audit");
+                .expect("open audit");
         let proof = audit_log.verify_chain(None).expect("verify");
         assert_eq!(proof.last_index, 2);
         assert_eq!(proof.fingerprint_head, a2.fingerprint);
@@ -1351,11 +1351,11 @@ mod tests {
             machine.apply(1, &invalid),
             Err(StorageError::Corrupted { .. })
         ));
-        assert_eq!(store.last_commit().expect("dernier"), Some(CommitNumber(1)));
+        assert_eq!(store.last_commit().expect("last"), Some(CommitNumber(1)));
         assert_eq!(
             store
                 .read_auxiliary("file", "k")
-                .expect("aux")
+                .expect("auxiliary")
                 .map(|v| v.bytes),
             Some(vec![1])
         );
@@ -1370,7 +1370,7 @@ mod tests {
     // exigence: NSO-HA-RAFT-17
     #[test]
     fn snapshot_atomic_failure_in_middle_leaves_no_prefix() {
-        let target = Arc::new(Store::in_memory().expect("cible"));
+        let target = Arc::new(Store::in_memory().expect("target"));
         let schema = context();
 
         let r1 = crate::format::encode_entry_with_annexes(
@@ -1427,8 +1427,8 @@ mod tests {
         )
         .install_snapshot(flow);
         assert!(matches!(outcome, Err(StorageError::UnknownDevice { .. })));
-        assert_eq!(target.last_commit().expect("dernier"), None);
-        assert!(target.records().expect("fiches").is_empty());
+        assert_eq!(target.last_commit().expect("last"), None);
+        assert!(target.records().expect("records").is_empty());
     }
 
     // exigence: BRIEF-TECH-8

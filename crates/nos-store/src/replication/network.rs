@@ -155,21 +155,21 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
         &self,
         _request: Request<proto::AppendEntriesRequest>,
     ) -> Result<Response<proto::AppendEntriesResponse>, Status> {
-        Err(Status::unimplemented("traitement Raft indisponible"))
+        Err(Status::unimplemented("Raft processing unavailable"))
     }
 
     async fn vote(
         &self,
         _request: Request<proto::VoteRequest>,
     ) -> Result<Response<proto::VoteResponse>, Status> {
-        Err(Status::unimplemented("traitement Raft indisponible"))
+        Err(Status::unimplemented("Raft processing unavailable"))
     }
 
     async fn install_snapshot_chunk(
         &self,
         _request: Request<proto::InstallSnapshotChunkRequest>,
     ) -> Result<Response<proto::InstallSnapshotChunkResponse>, Status> {
-        Err(Status::unimplemented("traitement Raft indisponible"))
+        Err(Status::unimplemented("Raft processing unavailable"))
     }
 }
 

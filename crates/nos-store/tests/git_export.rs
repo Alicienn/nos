@@ -261,10 +261,7 @@ fn test_git_transaction_without_change() {
         .export(&empty, &actor(), "no delta")
         .expect("empty export");
     assert_eq!(outcome.commit_git, None);
-    assert_eq!(
-        repository.list_entries(None, 10).expect("historique").len(),
-        1
-    );
+    assert_eq!(repository.list_entries(None, 10).expect("history").len(), 1);
 }
 
 #[test]
@@ -285,9 +282,7 @@ fn test_git_masking_secrets_absolute() {
         .export(&content, &actor(), "protected configuration")
         .expect("export secret");
     assert!(outcome.commit_git.is_some());
-    let files = repository
-        .read_branch("nos-config")
-        .expect("lecture branche");
+    let files = repository.read_branch("nos-config").expect("branch read");
     let xml =
         String::from_utf8(files.files["equipements/router-test.xml"].clone()).expect("XML UTF-8");
     assert!(xml.contains("***"));
@@ -300,7 +295,7 @@ fn test_git_masking_secrets_absolute() {
 fn test_git_catch_up_after_stop() {
     let (repository, _path) = export("catch-up");
     let source = source_until(2);
-    let reports = repository.catch_up(&source).expect("rattrapage");
+    let reports = repository.catch_up(&source).expect("catch-up");
     assert_eq!(
         reports.iter().map(|r| r.commit_nos.0).collect::<Vec<_>>(),
         vec![1, 2]
@@ -312,7 +307,7 @@ fn test_git_catch_up_after_stop() {
     assert!(
         repository
             .catch_up(&source)
-            .expect("rattrapage idempotent")
+            .expect("idempotent catch-up")
             .is_empty()
     );
 }
@@ -350,7 +345,7 @@ async fn test_git_asynchrony_non_blocking() {
         snapshots: [(1, snapshot(1, "background"))].into(),
     });
     let file = GitFileExport::start(Arc::clone(&repository), source).expect("starting the queue");
-    file.submit(CommitNumber(1)).expect("soumission rapide");
+    file.submit(CommitNumber(1)).expect("fast submission");
     let (lock, condvar) = &*state;
     {
         let mut active = lock.lock().expect("test lock");
@@ -445,7 +440,7 @@ fn test_git_rollback_adds_commit() {
     assert_eq!(
         repository
             .list_entries(None, 10)
-            .expect("historique additif")
+            .expect("additive history")
             .len(),
         3
     );

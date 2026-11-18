@@ -76,6 +76,8 @@ fn rpc_no_operation_pending(error: &nos_connect::errors::ConnectionError) -> boo
             message.contains("aucune opération en attente")
                 || message.contains("aucun commit confirmé n'est en attente")
                 || message.contains("persist-id fourni sans confirmation en attente")
+                || message.contains("persist-id given without a pending confirmation")
+                || message.contains("no confirmed commit is pending")
                 || message.contains("no confirmed commit pending")
                 || message.contains("no confirmed commit in progress")
         })

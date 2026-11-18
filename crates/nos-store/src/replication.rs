@@ -721,7 +721,7 @@ struct Gateway {
 }
 impl std::fmt::Debug for Gateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Passerelle")
+        f.write_str("Gateway")
     }
 }
 

@@ -332,7 +332,7 @@ fn fingerprint_list_ordered_by_user() {
     // We swap the two entries: the 2 comes first.
     succeeded(
         b.place(&cur_path("/ex-st:conf/regle[id='2']"), Position::First),
-        "placer",
+        "place",
     );
     assert_ne!(fp(&a, CONF), fp(&b, CONF));
     assert!(fp(&a, CONF).is_some() && fp(&b, CONF).is_some());
@@ -433,11 +433,11 @@ fn fingerprint_text_format() {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
     );
     // Exact round trip.
-    let reread_entry: BranchFingerprint = succeeded(text.parse(), "relecture");
+    let reread_entry: BranchFingerprint = succeeded(text.parse(), "reread");
     assert_eq!(reread_entry, e);
     // Uppercase letters are accepted; we read back the same bytes.
     let uppercase_chars: BranchFingerprint =
-        succeeded(text.to_ascii_uppercase().parse(), "majuscules");
+        succeeded(text.to_ascii_uppercase().parse(), "uppercase");
     assert_eq!(uppercase_chars, e);
     // Known bytes.
     let b = BranchFingerprint::from_bytes([0xAB; 32]);
@@ -540,7 +540,7 @@ fn fingerprint_value_modified() {
         let e_a = exists(fp(&a, &path), &path);
         let e_b = exists(fp(&b, &path), &path);
         let e_c = exists(fp(&c, &path), &path);
-        assert_ne!(e_a, e_b, "{path} : 1500 puis 1501");
+        assert_ne!(e_a, e_b, "{path} : 1500 then 1501");
         assert_eq!(e_a, e_c, "{path}: rollback to 1500");
     }
     assert_ne!(root(&a), root(&b));
@@ -551,7 +551,7 @@ fn fingerprint_value_modified() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn fingerprint_stable_after_reopening() {
-    let folder = Folder::new("reouverture");
+    let folder = Folder::new("reopen");
     let a = cfg(&[("eth0", "a", "1500"), ("eth1", "b", "")]);
     let schema = ctx();
     let paths = [
@@ -562,7 +562,7 @@ fn fingerprint_stable_after_reopening() {
     ];
     let store = succeeded(
         Store::open(&folder.base(), StoreOptions::default()),
-        "ouverture",
+        "opening",
     );
     let mut current = (None, empty());
     write_r1(&store, &mut current, &a);
@@ -771,7 +771,7 @@ fn branches_different_sub_tree() {
             .cloned()
             .collect();
         let lu = succeeded(branches_different(&a, &b, &s), "branches_different");
-        assert_eq!(lu, expected, "sous = {sub}");
+        assert_eq!(lu, expected, "subtree = {sub}");
         assert!(!lu.is_empty());
         assert!(lu.iter().all(|c| s.is_prefix_of(c)));
     }
@@ -819,7 +819,7 @@ fn branches_different_ancestor() {
             &cur_path("/ex-st:conf/regle[id='2']"),
             Position::Before(Predicate::Keys(vec![("id".to_owned(), "1".to_owned())])),
         ),
-        "placer",
+        "place",
     );
     let key = cur_path("/ex-st:conf/regle[id='1']/id");
     let l = succeeded(branches_different(&c, &d, &key), "branches_different");

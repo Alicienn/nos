@@ -195,7 +195,7 @@ fn write_sequence(
 ) -> CommitNumber {
     succeeded(
         m.validate_commit(commit(vec![change_sequence(device, base, old, new)])),
-        "commit suivant",
+        "next commit",
     )
 }
 
@@ -291,7 +291,7 @@ fn engine_new_empty_base() {
     let path = d.file("base.nos");
     let m = succeeded(open(&path), "opening in an empty folder");
     assert!(path.is_file(), "the database file must exist after opening");
-    assert!(succeeded(m.devices(), "equipements").is_empty());
+    assert!(succeeded(m.devices(), "devices").is_empty());
     assert!(succeeded(m.records(), "records").is_empty());
     assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
     let snapshot = succeeded(m.reading(), "reading");
@@ -303,7 +303,7 @@ fn engine_new_empty_base() {
     // A fresh base reopens as is: creation is complete, not half done.
     let m = succeeded(open(&path), "reopening a new database");
     assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
-    assert!(succeeded(m.devices(), "equipements").is_empty());
+    assert!(succeeded(m.devices(), "devices").is_empty());
 }
 
 // exigence: RFC8342-5.1.3-MUST-2
@@ -319,7 +319,7 @@ fn engine_write_then_read() {
         succeeded(m.read_record(&id("r1")), "record"),
         Some(record_of("r1"))
     );
-    assert_eq!(succeeded(m.devices(), "equipements"), vec![id("r1")]);
+    assert_eq!(succeeded(m.devices(), "devices"), vec![id("r1")]);
     assert_eq!(
         succeeded(m.last_commit(), "last_commit"),
         Some(CommitNumber(1))
@@ -355,10 +355,7 @@ fn engine_persistence_after_reopening() {
         succeeded(m.last_commit(), "last_commit"),
         Some(CommitNumber(2))
     );
-    assert_eq!(
-        succeeded(m.devices(), "equipements"),
-        vec![id("r1"), id("r2")]
-    );
+    assert_eq!(succeeded(m.devices(), "devices"), vec![id("r1"), id("r2")]);
     succeeded(m.rebuild_from_log(&ctx()), "S1 after reopening");
     // Numbering continues without gap after reopening.
     assert_eq!(write_sequence(&m, "r1", 1, &r1, &r1_v2()), CommitNumber(3));
@@ -383,7 +380,7 @@ fn engine_abort_without_effect() {
     }
     assert!(config_absent(&m, "r1"));
     assert_eq!(succeeded(m.read_record(&id("r1")), "record"), None);
-    assert!(succeeded(m.devices(), "equipements").is_empty());
+    assert!(succeeded(m.devices(), "devices").is_empty());
     assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
     // Transaction explicitly aborted.
     {
@@ -529,7 +526,7 @@ fn engine_sorted_lists() {
     }
     // Byte order of the identifier text.
     assert_eq!(
-        succeeded(m.devices(), "equipements"),
+        succeeded(m.devices(), "devices"),
         vec![id("r1"), id("r10"), id("r2")]
     );
     let records = succeeded(m.records(), "records");
@@ -550,7 +547,7 @@ fn engine_double_opening_denied() {
     let path = d.file("base.nos");
     let first = succeeded(open(&path), "first opening");
     let e = error(open(&path), "second opening of the same file");
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    assert!(matches!(e, StorageError::Engine { .. }), "got : {e:?}");
     // The first store remains usable.
     assert_eq!(write_initial(&first, "r1", &r1_v1()), CommitNumber(1));
     verify_config(&first, "r1", &r1_v1(), 1);
@@ -588,7 +585,7 @@ fn engine_invalid_path() {
         open(&absent.join("base.nos")),
         "opening under a missing folder",
     );
-    assert!(matches!(e, StorageError::Io { .. }), "obtenu : {e:?}");
+    assert!(matches!(e, StorageError::Io { .. }), "got : {e:?}");
     assert!(!absent.exists(), "the parent folder must not be created");
     // The ordinary file was not modified.
     assert_eq!(
@@ -617,7 +614,7 @@ fn engine_no_panic_on_bytes() {
     succeeded(std::fs::write(&empty, b""), "creating the empty file");
     {
         let m = succeeded(open(&empty), "a zero-size file is a new database");
-        assert!(succeeded(m.devices(), "equipements").is_empty());
+        assert!(succeeded(m.devices(), "devices").is_empty());
         assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
         assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     }
@@ -635,7 +632,7 @@ fn engine_no_panic_on_bytes() {
 #[test]
 fn engine_foreign_file_refused_without_modification() {
     let d = Folder::new();
-    let path = d.file("etranger.redb");
+    let path = d.file("foreign.redb");
     {
         // A redb base that is not ours: an unknown table, not our `meta`.
         let base = succeeded(
@@ -681,7 +678,7 @@ fn engine_redb_base_without_table_is_new() {
         open(&path),
         "a redb database without any table is a new database",
     );
-    assert!(succeeded(m.devices(), "equipements").is_empty());
+    assert!(succeeded(m.devices(), "devices").is_empty());
     assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
     assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     close(m);
@@ -699,12 +696,12 @@ fn engine_second_write_same_thread_refused() {
     }
     // The contract: return `Engine` immediately, instead of blocking.
     let e = error(m.writing(), "second transaction in the same thread");
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    assert!(matches!(e, StorageError::Engine { .. }), "got : {e:?}");
     let e = error(
         m.validate_commit(commit(initial_changes("r2", &r2_v1()))),
         "validate_commit during an open transaction",
     );
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    assert!(matches!(e, StorageError::Engine { .. }), "got : {e:?}");
     // This refusal wrote nothing and did not break the first transaction.
     assert!(config_absent(&m, "r2"));
     let number_value = succeeded(
@@ -735,7 +732,7 @@ fn engine_numbers_without_gap_after_failures() {
     let e = error(m.validate_commit(bad), "empty author");
     assert!(
         matches!(e, StorageError::InvalidIdentifier { .. }),
-        "obtenu : {e:?}"
+        "got : {e:?}"
     );
     // Config without prior record: refused.
     let without_record = commit(vec![DeviceChange::Config {
@@ -771,7 +768,7 @@ fn engine_obsolete_base_without_effect() {
     let v2 = r1_v2();
     // Two commits on the same base: the second fails without writing anything (M8).
     let first = change_sequence("r1", 1, &v1, &v2);
-    let other = tree(&[("/t-store:systeme/nom-hote", Some("autre"))]);
+    let other = tree(&[("/t-store:systeme/nom-hote", Some("other"))]);
     let second = change_sequence("r1", 1, &v1, &other);
     assert_eq!(
         succeeded(m.validate_commit(commit(vec![first])), "first commit"),
@@ -862,18 +859,18 @@ fn engine_record_removal_removes_config() {
     );
     assert!(config_absent(&m, "r1"));
     assert_eq!(succeeded(m.read_record(&id("r1")), "record"), None);
-    assert_eq!(succeeded(m.devices(), "equipements"), vec![id("r2")]);
+    assert_eq!(succeeded(m.devices(), "devices"), vec![id("r2")]);
     verify_config(&m, "r2", &r2_v1(), 2);
     // Removing the record of a device that has none is allowed, with no effect on state.
     let still = commit(vec![DeviceChange::Record {
-        device: id("fantome"),
+        device: id("ghost"),
         record: None,
     }]);
     assert_eq!(
         succeeded(m.validate_commit(still), "removal without record"),
         CommitNumber(4)
     );
-    assert_eq!(succeeded(m.devices(), "equipements"), vec![id("r2")]);
+    assert_eq!(succeeded(m.devices(), "devices"), vec![id("r2")]);
     succeeded(m.rebuild_from_log(&ctx()), "S1 after removal");
 }
 

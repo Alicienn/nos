@@ -47,7 +47,7 @@ fn temporary_path() -> PathBuf {
 
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
-        author: "propriete".into(),
+        author: "property".into(),
         message: "generated sequence".into(),
         timestamp: Timestamp(42),
         changes,

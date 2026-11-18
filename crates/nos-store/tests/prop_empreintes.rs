@@ -304,7 +304,7 @@ proptest! {
                 prop_assert_ne!(ea, eb, "{} should have changed", path);
             } else if modified.is_prefix_of(&path) {
                 // Descendants of the modified node: a leaf has none.
-                prop_assert!(false, "descendant inattendu {}", path);
+                prop_assert!(false, "unexpected descendant {}", path);
             } else {
                 // Any other branch: unchanged.
                 prop_assert_eq!(ea, eb, "{} should not have changed", path);

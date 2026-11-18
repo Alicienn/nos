@@ -36,7 +36,7 @@ use crate::migration::MigrationProblem;
 fn version_text(version: &Option<CommitNumber>) -> String {
     match version {
         Some(n) => format!("{n}"),
-        None => "aucune".to_owned(),
+        None => "none".to_owned(),
     }
 }
 
@@ -453,14 +453,14 @@ pub enum AuditError {
 impl std::fmt::Debug for AuditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuditError::Opening { .. } => f.write_str("Ouverture { details: [EXPURGES] }"),
+            AuditError::Opening { .. } => f.write_str("Opening { details: [EXPURGES] }"),
             AuditError::InvalidFormat { .. } => {
                 f.write_str("FormatInvalide { details: [EXPURGES] }")
             }
-            AuditError::Write { .. } => f.write_str("Ecriture { details: [EXPURGES] }"),
+            AuditError::Write { .. } => f.write_str("Write { details: [EXPURGES] }"),
             AuditError::FullDisk { .. } => f.write_str("DisquePlein { details: [EXPURGES] }"),
-            AuditError::Locked => f.write_str("Verrouille"),
-            AuditError::Read { .. } => f.write_str("Lecture { details: [EXPURGES] }"),
+            AuditError::Locked => f.write_str("Locked"),
+            AuditError::Read { .. } => f.write_str("Read { details: [EXPURGES] }"),
             AuditError::InvalidFilter { .. } => {
                 f.write_str("FiltreInvalide { details: [EXPURGES] }")
             }
@@ -472,14 +472,14 @@ impl std::fmt::Debug for AuditError {
                 .debug_struct("EntreeAbsente")
                 .field("index", index)
                 .finish(),
-            AuditError::Encoding { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
+            AuditError::Encoding { .. } => f.write_str("Encoding { details: [EXPURGES] }"),
             AuditError::LimitExceeded { field, maximum } => f
                 .debug_struct("LimiteDepassee")
                 .field("champ", field)
                 .field("maximum_octets", maximum)
                 .finish(),
             AuditError::EmptyBatch => f.write_str("LotVide"),
-            AuditError::Storage(_) => f.write_str("Stockage { details: [EXPURGES] }"),
+            AuditError::Storage(_) => f.write_str("Storage { details: [EXPURGES] }"),
         }
     }
 }
@@ -542,7 +542,7 @@ pub enum GitError {
         message: String,
     },
     /// Impossible file name (empty component, `.`, `..`, too long, outside the tree).
-    #[error("chemin invalide")]
+    #[error("invalid path")]
     InvalidPath {
         /// Path refused.
         path: String,
@@ -589,14 +589,14 @@ impl std::fmt::Debug for GitError {
                 f.write_str("DepotInvalide { details: [EXPURGES] }")
             }
             GitError::AbsentBranch { .. } => f.write_str("BrancheAbsente { details: [EXPURGES] }"),
-            GitError::Repository { .. } => f.write_str("Depot { details: [EXPURGES] }"),
-            GitError::Conflict { .. } => f.write_str("Conflit { details: [EXPURGES] }"),
-            GitError::Write { .. } => f.write_str("Ecriture { details: [EXPURGES] }"),
+            GitError::Repository { .. } => f.write_str("Repository { details: [EXPURGES] }"),
+            GitError::Conflict { .. } => f.write_str("Conflict { details: [EXPURGES] }"),
+            GitError::Write { .. } => f.write_str("Write { details: [EXPURGES] }"),
             GitError::SecretDetected { .. } => f.write_str("SecretDetecte { details: [EXPURGES] }"),
-            GitError::Read { .. } => f.write_str("Lecture { details: [EXPURGES] }"),
+            GitError::Read { .. } => f.write_str("Read { details: [EXPURGES] }"),
             GitError::InvalidPath { .. } => f.write_str("CheminInvalide { details: [EXPURGES] }"),
-            GitError::Encoding { .. } => f.write_str("Encodage { details: [EXPURGES] }"),
-            GitError::Locked { .. } => f.write_str("Verrouille { details: [EXPURGES] }"),
+            GitError::Encoding { .. } => f.write_str("Encoding { details: [EXPURGES] }"),
+            GitError::Locked { .. } => f.write_str("Locked { details: [EXPURGES] }"),
             GitError::QueueStopped => f.write_str("FileArretee"),
             GitError::Source { .. } => f.write_str("Source { details: [EXPURGES] }"),
             GitError::LimitExceeded { field, maximum } => f

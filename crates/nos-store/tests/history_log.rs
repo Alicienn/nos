@@ -412,7 +412,7 @@ impl Bench {
 
     /// Diffs of `read_version` (store and snapshot) against the oracle, for every device and every commit.
     fn drifts_reread(&self) -> Vec<String> {
-        let view = succeeded(self.store.reading(), "lecture");
+        let view = succeeded(self.store.reading(), "read");
         let schema = ctx();
         let mut drifts = Vec::new();
         for i in 1..=self.writes_done.len() as u64 {
@@ -476,7 +476,7 @@ fn history_empty() {
         b.store.read_version(&id("r1"), n(1), &ctx()),
         Err(StorageError::UnknownCommit { number_value }) if number_value == n(1)
     ));
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     assert!(succeeded(view.log(&LogFilter::default()), "snapshot journal").is_empty());
 }
 
@@ -486,7 +486,7 @@ fn history_one_commit() {
     let mut b = Bench::in_memory();
     let number_value = b.commit(
         "alice",
-        "premier",
+        "first",
         1_700_000_000_123,
         vec![written("r1", model(&[("e0", "uplink")]))],
     );
@@ -497,7 +497,7 @@ fn history_one_commit() {
             number_value: n(1),
             author: "alice".to_owned(),
             timestamp: Timestamp(1_700_000_000_123),
-            message: "premier".to_owned(),
+            message: "first".to_owned(),
             devices: vec![id("r1")],
         }]
     );
@@ -571,7 +571,7 @@ fn history_timestamp() {
     for (i, instant) in instants.iter().enumerate() {
         b.commit(
             "alice",
-            "horloge",
+            "clock",
             *instant,
             vec![written("r1", model(&[("e0", &format!("v{i}"))]))],
         );
@@ -658,7 +658,7 @@ fn history_read_version_before_creation() {
     // A never-seen device: "absent", not an error, as long as the commit exists.
     assert_eq!(
         succeeded(
-            b.store.read_version(&id("jamais"), n(2), &schema),
+            b.store.read_version(&id("never"), n(2), &schema),
             "read_version"
         ),
         None
@@ -695,7 +695,7 @@ fn history_unknown_version() {
     // Existing commits remain readable.
     assert!(succeeded(b.store.read_version(&id("r1"), n(3), &schema), "version 3").is_some());
     // Same rule for the snapshot.
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     assert!(matches!(
         view.read_version(&id("r1"), n(99), &schema),
         Err(StorageError::UnknownCommit { number_value }) if number_value == n(99)
@@ -705,10 +705,10 @@ fn history_unknown_version() {
 // exigence: BRIEF-SIG-3
 #[test]
 fn history_persistence() {
-    let mut b = Bench::file("persistance", 16);
+    let mut b = Bench::file("persistence", 16);
     b.commit(
         "alice",
-        "premier\nsur deux lignes",
+        "first\non two lines",
         1_700_000_000_000,
         vec![written("r1", model(&[("e0", "A"), ("e1", "A1")]))],
     );
@@ -815,8 +815,8 @@ fn history_empty_author_refused() {
     ));
     assert!(b.log().is_empty());
     assert_eq!(succeeded(b.store.last_commit(), "dernier_commit"), None);
-    assert!(succeeded(b.store.records(), "fiches").is_empty());
-    assert!(succeeded(b.store.devices(), "equipements").is_empty());
+    assert!(succeeded(b.store.records(), "records").is_empty());
+    assert!(succeeded(b.store.devices(), "devices").is_empty());
     // Non-empty base: state unchanged, and the refusal did not consume a number.
     b.simple(ops);
     let log_before = b.log();
@@ -890,7 +890,7 @@ fn history_log_filters() {
         written("r1", model(&[("e0", "B")])),
     ]);
     b.simple(vec![written("r2", model(&[("e0", "Z")]))]);
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     let case: Vec<(LogFilter, Vec<u64>)> = vec![
         (filter(None, None, None), vec![5, 4, 3, 2, 1]),
         // A commit that only touches the record counts for its device.
@@ -919,7 +919,7 @@ fn history_log_filters() {
     ];
     for (f, expected) in case {
         let by_store = succeeded(b.store.log(&f), "journal");
-        assert_eq!(number_list(&by_store), expected, "filtre {f:?}");
+        assert_eq!(number_list(&by_store), expected, "filter {f:?}");
         let by_view = succeeded(view.log(&f), "snapshot journal");
         assert_eq!(by_view, by_store, "snapshot and store, filter {f:?}");
     }
@@ -953,7 +953,7 @@ fn history_commit_detail() {
     );
     b.commit(
         "carol",
-        "retrait",
+        "removal",
         1_700_000_120_000,
         vec![removes("r2"), only_record("r3")],
     );
@@ -1084,12 +1084,12 @@ fn history_record_removed_without_record() {
     assert_eq!(j[0].devices, vec![id("r9")]);
     let schema = ctx();
     assert!(succeeded(b.store.read_record(&id("r9")), "lire_fiche").is_none());
-    let records = succeeded(b.store.records(), "fiches");
+    let records = succeeded(b.store.records(), "records");
     assert_eq!(
         records.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(),
         vec![id("r1")]
     );
-    assert_eq!(succeeded(b.store.devices(), "equipements"), vec![id("r1")]);
+    assert_eq!(succeeded(b.store.devices(), "devices"), vec![id("r1")]);
     assert_eq!(
         succeeded(
             b.store.read_version(&id("r9"), n(2), &schema),
@@ -1109,7 +1109,7 @@ fn history_snapshot_frozen() {
     b.simple(vec![written("r1", a.clone())]);
     b.simple(vec![written("r1", model(&[("e0", "B")]))]);
     let schema = ctx();
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     succeeded(
         b.attempt(
             "test",
@@ -1193,7 +1193,7 @@ fn history_read_version_check_order() {
         }
     }
     // Same order on the snapshot.
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     assert!(matches!(
         view.read_version(&id("r1"), n(99), &other),
         Err(StorageError::UnknownCommit { .. })
@@ -1212,7 +1212,7 @@ fn next(counter: &mut u32) -> Model {
     *counter += 1;
     let mut m = Model::new();
     m.insert(format!("e{}", *counter % 3), format!("v{counter}"));
-    m.insert("fixe".to_owned(), "constante".to_owned());
+    m.insert("fixed".to_owned(), "constant".to_owned());
     m
 }
 

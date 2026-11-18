@@ -1,7 +1,7 @@
 //! A store whose process is killed while it writes must open again and keep what was committed.
 //!
 //! D15 of the J10 bench: after a `docker restart` followed by `docker rm -f` (SIGKILL), the store
-//! of the top node could not be opened: `base redb invalide ou corrompue : Database repair
+//! of the top node could not be opened: `base redb invalid or corrupt : Database repair
 //! aborted`. The read-only check made before the real open refused a file that was only flagged
 //! "not shut down cleanly", and so never let redb repair it.
 //!

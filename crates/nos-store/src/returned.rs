@@ -22,7 +22,7 @@
 //! # fn example(store: &Store, schemas: &dyn nos_store::format::SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
 //! let preparation = store.prepare_return(CommitNumber(3), &ReturnScope::All, schemas)?;
 //! for r in &preparation.devices {
-//!     println!("{} : {} changements", r.device, r.difference.changes().len());
+//!     println!("{} : {} changes", r.device, r.difference.changes().len());
 //! }
 //! let targets = preparation.verify_freshness(store, schemas)?;
 //! for c in &targets {
@@ -528,7 +528,7 @@ mod tests {
         let old = context("2026-01-01");
         let current = context("2026-02-01");
         let store = Store::in_memory().expect("in-memory store");
-        let r1 = DeviceId::new("r1").expect("identifiant r1");
+        let r1 = DeviceId::new("r1").expect("identifier r1");
         let tree_old = DataTree::new(Arc::clone(&old));
         let difference_old = diff(&tree_old, &tree_old).expect("old difference");
         store
@@ -548,7 +548,7 @@ mod tests {
                     },
                 ],
             })
-            .expect("premier commit");
+            .expect("first commit");
 
         let tree_current = DataTree::new(Arc::clone(&current));
         let difference_current = diff(&tree_current, &tree_current).expect("current difference");
@@ -579,8 +579,8 @@ mod tests {
             .prepare_return(
                 CommitNumber(1),
                 &super::ReturnScope::Devices(vec![
-                    DeviceId::new("r1").expect("identifiant r1"),
-                    DeviceId::new("r9").expect("identifiant r9"),
+                    DeviceId::new("r1").expect("identifier r1"),
+                    DeviceId::new("r9").expect("identifier r9"),
                 ]),
                 &current,
             )
@@ -588,7 +588,7 @@ mod tests {
         assert!(matches!(
             error,
             crate::errors::StorageError::RollbackImpossible { device, .. }
-                if device == DeviceId::new("r9").expect("identifiant r9")
+                if device == DeviceId::new("r9").expect("identifier r9")
         ));
     }
 }

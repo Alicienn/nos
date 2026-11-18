@@ -592,7 +592,7 @@ fn load_anchor(m: &Store) -> Result<Option<IntegrityAnchor>, AuditError> {
         return Ok(None);
     };
     if b.len() != 48 {
-        return Err(format_error("ancre illisible"));
+        return Err(format_error("audit anchor unreadable"));
     }
     let i = u64::from_le_bytes(
         b[..8]
@@ -662,7 +662,7 @@ impl fmt::Display for EntryListener {
             EntryListener::Cli => "cli",
             EntryListener::JsonRpc => "json-rpc",
             EntryListener::Python => "python",
-            EntryListener::Internal => "interne",
+            EntryListener::Internal => "internal",
         })
     }
 }
@@ -839,8 +839,8 @@ pub enum Outcome {
 impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Outcome::Success => f.write_str("Succes"),
-            Outcome::Failure { .. } => f.write_str("Echec { cause: [EXPURGEE] }"),
+            Outcome::Success => f.write_str("Success"),
+            Outcome::Failure { .. } => f.write_str("Failure { cause: [EXPURGEE] }"),
         }
     }
 }
@@ -1348,7 +1348,7 @@ impl AuditLog {
             && bytes.saturating_add(prepared_bytes as u64) > q
         {
             return Err(AuditError::FullDisk {
-                message: "quota d'audit atteint".to_owned(),
+                message: "audit quota reached".to_owned(),
             });
         }
         let mut proofs = Vec::with_capacity(prepared_list.len());
@@ -1468,7 +1468,7 @@ impl AuditLog {
             .is_some_and(|q| bytes.saturating_add(estimation as u64) > q)
         {
             return Err(AuditError::FullDisk {
-                message: "quota d'audit atteint".to_owned(),
+                message: "audit quota reached".to_owned(),
             });
         }
         let number_value = tx.number_value();
@@ -1562,7 +1562,7 @@ impl AuditLog {
                 b.copy_from_slice(&raw[..8]);
                 u64::from_le_bytes(b)
             }
-            Some(_) => return Err(format_error("ancre illisible")),
+            Some(_) => return Err(format_error("audit anchor unreadable")),
             None => 0,
         };
         let mut out = Vec::with_capacity(filter.limit);
@@ -1962,7 +1962,7 @@ mod tests {
         assert!(first_one.is_ok(), "first valid page");
         assert_eq!(first_one.unwrap_or_default(), vec!["alice"]);
         let sequence = log.users(Some("alice"), ABSOLUTE_PAGE_MAX);
-        assert!(sequence.is_ok(), "suite valide");
+        assert!(sequence.is_ok(), "valid sequence");
         assert_eq!(sequence.unwrap_or_default(), vec!["zoe"]);
         assert!(matches!(
             log.users(None, 0),

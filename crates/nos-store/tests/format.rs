@@ -843,7 +843,7 @@ fn compare(state: &AppliedState, m: &Store, devices: &[String]) {
     );
     assert_eq!(
         state.configs().len(),
-        succeeded(m.devices(), "equipements").len()
+        succeeded(m.devices(), "devices").len()
     );
     for name in devices {
         let i = id(name);
