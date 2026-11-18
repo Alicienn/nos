@@ -193,6 +193,8 @@ pub struct ServerCore {
     service_candidate: Mutex<Option<DataTree>>,
     /// Service plans handed out as `NorthPlan`s, by plan identifier.
     service_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, service_north::ServiceCommit>>,
+    /// Confirmed commits of service data that wait for their confirmation, by `persist` token.
+    service_confirmations: service_north::ServiceConfirmations,
 }
 
 #[derive(Clone)]
@@ -242,6 +244,7 @@ impl ServerCore {
             top_deposit_lock: tokio::sync::Mutex::new(()),
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
+            service_confirmations: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -779,6 +782,10 @@ impl nos_north::tls::Core for ServerCore {
                 if let Some(plan) = self.plan_service_candidate().await? {
                     return Ok(plan);
                 }
+            }
+            if candidates.is_empty() && self.has_service_confirmation() {
+                // The commit that confirms a confirmed commit of services has nothing to write.
+                return self.register_service_plan(Vec::new(), true).await;
             }
             if candidates.is_empty() {
                 return Err(NorthError::Protocol {
@@ -1354,6 +1361,9 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|_, lock| lock.session != session);
+            if !self.stop_progress.load(Ordering::SeqCst) {
+                self.end_service_confirmations(session).await?;
+            }
             let transaction = self
                 .confirmations_session
                 .lock()
@@ -1393,6 +1403,9 @@ impl nos_north::tls::Core for ServerCore {
         &self,
     ) -> nos_north::tls::FutureCore<'_, Option<nos_north::tls::NorthConfirmationState>> {
         Box::pin(async move {
+            if let Some(state) = self.pending_service_confirmation() {
+                return Ok(Some(state));
+            }
             let states = self.server.transaction_states().await?;
             let now = now().0;
             Ok(states.into_iter().find_map(|state| {
@@ -1418,6 +1431,9 @@ impl nos_north::tls::Core for ServerCore {
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
             self.keep_cluster_write()?;
+            if self.confirm_service(&identity, persist_id.as_deref()) {
+                return Ok(());
+            }
             self.server
                 .confirm_transaction(
                     None,
@@ -1445,6 +1461,12 @@ impl nos_north::tls::Core for ServerCore {
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
             self.keep_cluster_write()?;
+            if self
+                .cancel_service_confirmation(&identity, persist_id.as_deref())
+                .await?
+            {
+                return Ok(());
+            }
             self.server
                 .cancel_transaction_with_message(
                     None,
@@ -1735,6 +1757,15 @@ struct LowerJob {
     targets: Vec<(DeviceId, DataTree)>,
     /// The configuration of the devices before the item, recorded before each device is changed.
     previous: Vec<(DeviceId, DataTree)>,
+    /// Annexes written to the store when every device took the change (service memory and data).
+    annexes: Vec<crate::lsa_durable::JobAnnex>,
+}
+
+/// What an item changes: the wanted configuration of each device, and the annexes written with it.
+#[derive(Default)]
+struct LowerPayload {
+    targets: Vec<(DeviceId, DataTree)>,
+    annexes: Vec<crate::lsa_durable::JobAnnex>,
 }
 
 /// State shared between the facade and the scheduler task of the lower queue.
@@ -1899,6 +1930,18 @@ impl LowerShared {
             applied.clear();
             previous.clear();
         }
+        if failed.is_empty()
+            && !job.annexes.is_empty()
+            && let Err(reason) = self.write_service_annexes(&job).await
+            && let Some((device, _)) = job.targets.first()
+        {
+            // The devices carry the change but the memory of the service could not be recorded: the
+            // item is reported failed, with the reason, and is not rolled back.
+            failed.push((
+                device.clone(),
+                format!("the service memory could not be recorded: {reason}"),
+            ));
+        }
         let stopped = element.option_error == ErrorOption::Stop && !failed.is_empty();
         let outcome = crate::lsa_durable::OutcomeRecord {
             previous: self.encode_trees(&previous),
@@ -1967,6 +2010,38 @@ impl LowerShared {
         Ok(trees)
     }
 
+    /// Writes the annexes of a service item (the memory and the data of its instances) once the
+    /// devices have taken the change.
+    async fn write_service_annexes(&self, job: &LowerJob) -> Result<(), String> {
+        let mut annexes = nos_services::memory::AnnexesService::default();
+        for (key, bytes) in &job.annexes {
+            match bytes {
+                Some(bytes) => annexes.writes.push(nos_services::memory::MemoryAnnex {
+                    key: key.clone(),
+                    bytes: bytes.clone(),
+                }),
+                None => annexes.removals.push(key.clone()),
+            }
+        }
+        let options = OptionsTransaction::new_items(&job.author, &job.message);
+        self.server
+            .write_annex_only(
+                nos_txn::tracked::IdTransaction::new(),
+                &options,
+                &annexes,
+                &nos_services::memory::ServiceFreshness::default(),
+            )
+            .await
+            .map_err(|error| describe_failure(&error))?;
+        // The next service plan reads the memory again from the store.
+        *self
+            .server
+            .memory_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
+    }
+
     fn save_job(&self, transaction: u64, job: &LowerJob) -> Result<(), String> {
         let encode = |trees: &[(DeviceId, DataTree)]| {
             trees
@@ -1985,6 +2060,7 @@ impl LowerShared {
                 message: job.message.clone(),
                 targets: encode(&job.targets)?,
                 previous: encode(&job.previous)?,
+                annexes: job.annexes.clone(),
             },
         )
     }
@@ -1999,6 +2075,7 @@ impl LowerShared {
             message: record.message,
             targets: self.decode_trees(&record.targets).await?,
             previous: self.decode_trees(&record.previous).await?,
+            annexes: record.annexes,
         }))
     }
 
@@ -2210,8 +2287,9 @@ impl ServerCore {
         message: String,
         mode: nos_txn::commit_queue::Mode,
         option_error: nos_txn::commit_queue::ErrorOption,
-        targets: Vec<(DeviceId, DataTree)>,
+        payload: LowerPayload,
     ) -> Result<u64, NorthError> {
+        let LowerPayload { targets, annexes } = payload;
         let plan = self
             .server
             .schedule_transaction(
@@ -2240,6 +2318,7 @@ impl ServerCore {
                 .map(|device| (device.sequence.device.clone(), device.plan.desired.clone()))
                 .collect(),
             previous: Vec::new(),
+            annexes,
         };
         // The job is in the store before the deposit: the scheduler may pick the item at once, and
         // an item found in the queue after a restart must find its job there.
@@ -2291,6 +2370,24 @@ impl ServerCore {
             .map(|(id, state)| (id.clone(), state.clone()))
             .collect::<Vec<_>>();
         candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let service_wanted = self
+            .service_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(wanted) = service_wanted {
+            // The candidate holds service data: plan the service, queue its plan.
+            if !candidates.is_empty() {
+                return Err(mixed_service_edit_error());
+            }
+            let id = self
+                .lsa_top_service_queued(top, identity, &request, &wanted)
+                .await?;
+            // The candidate is consumed by the deposit, as by a direct commit.
+            self.clear_service_candidate();
+            self.invalidate_candidate_plans();
+            return Ok(id);
+        }
         if candidates.is_empty() {
             return Err(lsa_denial(
                 nos_north::errors::ErrorLabel::OperationFailed,
@@ -2445,12 +2542,33 @@ impl ServerCore {
             .map(|(id, state)| (id.clone(), state.clone()))
             .collect::<Vec<_>>();
         candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        if candidates.is_empty() {
-            return Err(lsa_denial(
-                nos_north::errors::ErrorLabel::OperationFailed,
-                "candidate holds no device configuration",
-            ));
-        }
+        let service_wanted = self
+            .service_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let payload = if let Some(wanted) = &service_wanted {
+            // The candidate holds service data: the service is planned now, the plan of its devices
+            // is queued, and its memory is written with the item.
+            if !candidates.is_empty() {
+                return Err(mixed_service_edit_error());
+            }
+            self.lsa_service_targets(wanted).await?
+        } else {
+            if candidates.is_empty() {
+                return Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    "candidate holds no device configuration",
+                ));
+            }
+            LowerPayload {
+                targets: candidates
+                    .iter()
+                    .map(|(id, state)| (id.clone(), state.tree.clone()))
+                    .collect(),
+                annexes: Vec::new(),
+            }
+        };
         // No freshness check against running: the item is planned again when it is executed, and an
         // older queued item may still be waiting to change the same devices (the candidate is then
         // legitimately older than running). The last queued candidate wins, as in a commit queue.
@@ -2473,10 +2591,7 @@ impl ServerCore {
                 message,
                 mode,
                 queue_error_option(request.error_option),
-                candidates
-                    .iter()
-                    .map(|(id, state)| (id.clone(), state.tree.clone()))
-                    .collect(),
+                payload,
             )
             .await?;
         // The candidate is consumed by the deposit, as by a direct commit.
@@ -2488,6 +2603,9 @@ impl ServerCore {
             for (id, _) in &candidates {
                 stored.remove(id);
             }
+        }
+        if service_wanted.is_some() {
+            self.clear_service_candidate();
         }
         self.invalidate_candidate_plans();
         if let Some(label) = label
@@ -2625,7 +2743,10 @@ impl ServerCore {
             format!("queue-item-rollback {item_id}"),
             nos_txn::commit_queue::Mode::Atomic,
             nos_txn::commit_queue::ErrorOption::Rollback,
-            previous,
+            LowerPayload {
+                targets: previous,
+                annexes: Vec::new(),
+            },
         )
         .await
     }
@@ -2742,7 +2863,13 @@ fn lsa_top_item_status(
         waiting_for,
         failed_devices,
     };
-    if let Some(state) = top.queue().state(id) {
+    // A finished element is answered from the record of finished elements below: the queue says
+    // `Completed` for any of them, also when a lower node failed.
+    if let Some(state) = top
+        .queue()
+        .state(id)
+        .filter(|state| *state != LsaState::Completed)
+    {
         let element = top.queue().detail(id).map_err(|error| {
             lsa_denial(
                 nos_north::errors::ErrorLabel::OperationFailed,
@@ -3429,11 +3556,21 @@ fn observe_listener_call<T>(
         span.record("transaction_id", transaction_id);
     }
     let _guard = span.enter();
-    tracing::info!(
-        outcome = if outcome.is_ok() { "succes" } else { "erreur" },
-        duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        "requête traitée par le cœur"
-    );
+    let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    match outcome {
+        Ok(_) => tracing::info!(
+            outcome = "succes",
+            duration_ms,
+            "requête traitée par le cœur"
+        ),
+        // The text of the error is the one the caller receives: bounded, with no configuration data.
+        Err(error) => tracing::info!(
+            outcome = "erreur",
+            duration_ms,
+            error = %describe_failure(error),
+            "requête traitée par le cœur"
+        ),
+    }
     let error_tag = outcome.as_ref().err().and_then(|error| match error {
         NorthError::Protocol { label, .. } => Some(label.text()),
         _ => None,
@@ -3473,6 +3610,9 @@ pub struct Server {
     bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
     /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
     lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
+    /// Lower nodes whose kept copy is behind: the two-stage queue changed them without writing the
+    /// copy. The value is the number of the latest element that touched the node.
+    lsa_dirty: Mutex<BTreeMap<DeviceId, u64>>,
 }
 
 #[derive(Default)]
@@ -3688,6 +3828,7 @@ impl Server {
             loader_j6: Mutex::new(None),
             bridge_j6: Mutex::new(None),
             lsa_top: Mutex::new(None),
+            lsa_dirty: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -4472,6 +4613,15 @@ impl Server {
     }
 
     fn memory_service(&self) -> Result<ServiceMemory, nos_services::errors::ServiceError> {
+        if self.lsa_top().is_some() {
+            // On a top node the two-stage queue writes the memory of a service when the lower nodes
+            // have accepted it, behind the back of this cache: read the store every time.
+            return load_memory_store(&self.store).map_err(|error| {
+                nos_services::errors::ServiceError::MemoryStorage {
+                    reason: error.to_string(),
+                }
+            });
+        }
         let mut memory = self
             .memory_services
             .lock()
@@ -4867,6 +5017,9 @@ impl Server {
             }
             lsa_targets.insert(instance, targets);
         }
+        if let Some(top) = &lsa_top {
+            self.refresh_lower_copies(top, &device_names).await?;
+        }
         let mut freshness = ServiceFreshness::default();
         for name in device_names {
             self.load_service_device(&name, &mut configs, &mut freshness)?;
@@ -4945,6 +5098,65 @@ impl Server {
             message: "le cycle de service n'a produit aucun plan".to_owned(),
         })?;
         Ok((plan, None, schema, freshness, guard))
+    }
+
+    /// The two-stage queue changes the lower nodes without writing their kept copy in the top store.
+    /// A service plan is computed against that copy, so a node that a queued element touched is read
+    /// again first, once the element has ended: otherwise a modification or a delete would be planned
+    /// against a state that no longer exists.
+    async fn refresh_lower_copies(
+        &self,
+        top: &Arc<crate::lsa_wiring::TopWiring>,
+        names: &BTreeSet<String>,
+    ) -> Result<(), NorthError> {
+        for name in names {
+            let Ok(device) = DeviceId::new(name) else {
+                continue;
+            };
+            let Some(element) = self
+                .lsa_dirty
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&device)
+                .copied()
+            else {
+                continue;
+            };
+            match top
+                .queue()
+                .wait(
+                    nos_txn::commit_queue::IdElement(element),
+                    Some(Duration::from_secs(30)),
+                )
+                .await
+            {
+                Ok(nos_txn::lsa_queue::LsaWaitResult::Completed(_))
+                | Err(nos_txn::lsa_queue::LsaError::UnknownElement { .. }) => {}
+                Ok(nos_txn::lsa_queue::LsaWaitResult::TimedOut) => {
+                    return Err(lsa_denial(
+                        nos_north::errors::ErrorLabel::OperationFailed,
+                        &format!(
+                            "lower node {name} still has the queued element {element}: wait for it to end"
+                        ),
+                    ));
+                }
+                Err(error) => {
+                    return Err(lsa_denial(
+                        nos_north::errors::ErrorLabel::OperationFailed,
+                        &describe_failure(&error),
+                    ));
+                }
+            }
+            self.sync_from_internal(&device, "lsa-refresh").await?;
+            let mut dirty = self
+                .lsa_dirty
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if dirty.get(&device) == Some(&element) {
+                dirty.remove(&device);
+            }
+        }
+        Ok(())
     }
 
     async fn apply_plan_service(

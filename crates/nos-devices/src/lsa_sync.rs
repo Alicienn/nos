@@ -742,6 +742,10 @@ async fn read_lower_tree(
         .read_lower_service_config(node, &target.service_filter_xml)
         .await;
     match classify(reply)? {
+        // A lower node with no service data answers with nothing (the echo of the filter is dropped).
+        Remote::Value(bytes) if bytes.iter().all(|byte| byte.is_ascii_whitespace()) => {
+            Ok(Remote::Value(DataTree::new(Arc::clone(&target.schema))))
+        }
         Remote::Value(bytes) => {
             let tree = decoder_xml(&target.schema, &bytes, &DecodingOptions::default())
                 .map_err(|e| data_error(node, &e))?;
