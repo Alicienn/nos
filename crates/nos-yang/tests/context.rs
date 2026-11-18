@@ -19,7 +19,7 @@ fn fixtures() -> PathBuf {
 fn read(name: &str) -> String {
     match std::fs::read_to_string(fixtures().join(name)) {
         Ok(t) => t,
-        Err(e) => panic!("fixture illisible {name} : {e}"),
+        Err(e) => panic!("unreadable fixture {name}: {e}"),
     }
 }
 
@@ -42,7 +42,7 @@ impl Temporary {
 
     fn do_copy(&self, name: &str) {
         if let Err(e) = std::fs::copy(fixtures().join(name), self.path.join(name)) {
-            panic!("copie de {name} impossible : {e}");
+            panic!("cannot copy {name}: {e}");
         }
     }
 }
@@ -556,7 +556,7 @@ fn c21_duplicates_at_build() {
     ));
     assert_eq!(names(&ctx.modules()), ["ex-types"]);
     // Different texts for the same name@revision: compilation error that cites name@revision.
-    let variant = format!("{text}\n// variante\n");
+    let variant = format!("{text}\n// variant\n");
     let r = compile(
         ContextBuilder::new()
             .add_module_text(&text, FormatSource::Yang)

@@ -22,7 +22,7 @@ fn description_of_nodes() {
     let ctx = context();
     let boxed = match ctx.node("/ex-description:boite") {
         Ok(n) => n,
-        Err(e) => panic!("boite : {e}"),
+        Err(e) => panic!("box : {e}"),
     };
     assert_eq!(
         boxed.description(),

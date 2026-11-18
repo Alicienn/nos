@@ -433,7 +433,7 @@ impl Link {
     /// expression, a NUL, or a PCRE2 limit gives a typed error.
     pub(crate) fn pattern_matches(&self, expression: &str, text: &str) -> Result<bool, YangError> {
         let invalid = |reason: String| YangError::Libyang {
-            message: format!("motif « {expression} » inutilisable : {reason}"),
+            message: format!("pattern \"{expression}\" is unusable: {reason}"),
         };
         let e = CString::new(expression).map_err(|_| invalid("NUL in the pattern".to_owned()))?;
         let t = CString::new(text).map_err(|_| invalid("NUL in the value".to_owned()))?;
@@ -3006,7 +3006,7 @@ module m {
         assert!(patterns[1].inverse);
         assert_eq!(s.canonize("abc").unwrap().text, "abc");
         assert!(s.canonize("axc").is_err(), "inverted pattern");
-        assert!(s.canonize("ABC").is_err(), "premier motif");
+        assert!(s.canonize("ABC").is_err(), "first pattern");
         assert!(s.canonize("").is_err());
         let lr = node(&ctx, "/m:c/lr");
         let t = lr.leaf_type().unwrap();
@@ -3671,7 +3671,7 @@ mod tests_extensions {
         assert!(matches!(e, YangError::Compilation { .. }), "{e:?}");
         // With an extra argument (which libyang accepts), `InvalidExtension` comes first.
         let e =
-            compile(&format!("container c {{ p:sans \"x\"; }} {compilation}")).expect_err("erreur");
+            compile(&format!("container c {{ p:sans \"x\"; }} {compilation}")).expect_err("error");
         assert!(
             matches!(
                 &e,

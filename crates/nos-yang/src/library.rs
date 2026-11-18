@@ -2244,7 +2244,7 @@ mod tests {
             "<r><p:a/></r>",
             "<r>&inconnue;</r>",
             "<r/><s/>",
-            "texte<r/>",
+            "text<r/>",
             "<r><a></r>",
             "",
         ] {
