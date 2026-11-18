@@ -3451,7 +3451,7 @@ impl Server {
                 .add(device, &profiles, author, now())
                 .map_err(error)?;
             return Ok(format!(
-                "{id} : ajouté (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
+                "{id}: added (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
             ));
         }
         if let Some(profile) = &record.profile {
@@ -9885,7 +9885,7 @@ mod tests {
             .read_config(&id, None)
             .await
             .expect("configuration relue après sync-from")
-            .expect("configuration synchronisée présente");
+            .expect("configuration synchronizede présente");
         assert_eq!(
             configuration_sync
                 .obtain(&name_path)
@@ -10411,13 +10411,13 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success);
-        assert!(out.contains("r1 : ajouté"));
+        assert!(out.contains("r1: added"));
 
         // 2. Before sync, check-sync reports "never synchronized"
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "check-sync"], &server, &secret).await;
         assert_eq!(code, ExitCode::Drift);
-        assert!(out.contains("jamais synchronisé"));
+        assert!(out.contains("never synchronized"));
 
         // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
@@ -10436,7 +10436,7 @@ mod tests {
         let (code, out, err) =
             execute_without_secret(&["device", "r1", "sync-from"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
-        assert!(out.contains("r1 : synchronisé"));
+        assert!(out.contains("r1: synchronized"));
 
         // 5. show-config
         let (code, out, _err) =
@@ -11844,7 +11844,7 @@ mod tests {
             .await
             .expect("équipement ajouté");
         assert!(
-            addition.succeeded && addition.text.contains("sros1 : ajouté"),
+            addition.succeeded && addition.text.contains("sros1: added"),
             "{addition:?}"
         );
 
@@ -11894,7 +11894,7 @@ mod tests {
             .await
             .expect("sync-from");
         assert!(
-            sync.succeeded && sync.text.contains("synchronisé"),
+            sync.succeeded && sync.text.contains("synchronized"),
             "{sync:?}"
         );
         let check = core

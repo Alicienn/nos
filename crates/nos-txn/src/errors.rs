@@ -1016,7 +1016,7 @@ pub enum RuleError {
         device: DeviceId,
     },
     /// Two rules bear the same name.
-    #[error("règle {rule} définie deux fois")]
+    #[error("rule {rule} defined twice")]
     DuplicateRule {
         /// Duplicate name.
         rule: String,
@@ -1143,7 +1143,7 @@ pub enum WavesError {
         rules: Vec<String>,
     },
     /// The operator cancelled the deployment.
-    #[error("déploiement annulé pendant la vague {wave}")]
+    #[error("deployment cancelled during wave {wave}")]
     Cancelled {
         /// Wave in progress.
         wave: usize,
@@ -1204,7 +1204,7 @@ pub enum ProposalError {
         current_entry: PlanFingerprint,
     },
     /// Four-eyes rule.
-    #[error("l'auteur d'une proposition ne peut pas l'approuver")]
+    #[error("the author of a proposal cannot approve it")]
     SelfApprovalForbidden,
     /// Missing NACM right.
     #[error("utilisateur {user} : droit {permission} absent")]

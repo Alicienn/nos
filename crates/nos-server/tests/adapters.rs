@@ -864,7 +864,7 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     let did = bench.device_id(0)?;
     let never = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
-        never.all().contains("jamais synchronisé"),
+        never.all().contains("never synchronized"),
         "never synced: {}",
         never.all()
     );

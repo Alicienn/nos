@@ -2388,7 +2388,7 @@ async fn failure_future_abandoned_guard_drop() {
         .filter(|e| {
             e.level == tracing::Level::ERROR
                 && e.fields
-                    .get("effet")
+                    .get("effect")
                     .is_some_and(|v| v.contains("incertain"))
         })
         .collect();

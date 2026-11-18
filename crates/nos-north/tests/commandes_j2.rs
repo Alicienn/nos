@@ -390,7 +390,7 @@ defaults_mode: explicit
             schema.ok_or_else(|| {
                 TxnError::Device(Box::new(DeviceError::IncompatibleProfile {
                     device: device.id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "modèles non chargés : run sync-from ou charger-modeles".to_owned(),
                 }))
             })
         }
@@ -626,7 +626,7 @@ defaults_mode: explicit
             self.schema_load().ok_or_else(|| {
                 ee(DeviceError::IncompatibleProfile {
                     device: id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "modèles non chargés : run sync-from ou charger-modeles".to_owned(),
                 })
             })
         }
@@ -964,7 +964,7 @@ defaults_mode: explicit
             };
             // All testbed devices share a single schema.
             let schema = self.schema_load().ok_or_else(|| NorthError::Usage {
-                message: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                message: "modèles non chargés : run sync-from ou charger-modeles".to_owned(),
             })?;
             let preparation = match self.store.prepare_return(target, &scope, &schema) {
                 Ok(p) => p,

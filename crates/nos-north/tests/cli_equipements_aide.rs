@@ -190,7 +190,7 @@ impl Core for DeviceCore {
             } else {
                 Err(protocol_error(
                     ErrorLabel::DataMissing,
-                    "modèles de l'équipement absents : lancer sync-from",
+                    "modèles de l'équipement absents : run sync-from",
                     None,
                 ))
             }

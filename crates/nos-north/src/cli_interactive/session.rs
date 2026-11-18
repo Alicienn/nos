@@ -848,7 +848,7 @@ impl SessionCli {
         }
         if lower == "commit and-quit" {
             let (s, _) = self.commit(None, None, None, false).await;
-            if !s.starts_with("Erreur :") {
+            if !s.starts_with("Error:") {
                 self.context.mode = ModeCli::Operational;
                 self.context.position = None;
             }
@@ -2569,7 +2569,7 @@ module ex-cli {
             ] {
                 let out = send(&mut s, format!("{cmd}\r").as_bytes()).await;
                 assert!(
-                    out.contains("réservée au mode configuration"),
+                    out.contains("reserved for configuration mode"),
                     "{cmd}: {out}"
                 );
             }
@@ -2629,7 +2629,7 @@ module ex-cli {
                 Some("😀")
             );
             let invalid = send(&mut emoji, b"\xff").await;
-            assert!(invalid.contains("invalide"));
+            assert!(invalid.contains("invalid"));
         }
 
         #[tokio::test]
@@ -2834,7 +2834,7 @@ module ex-cli {
             c.g().concurrent = true;
             send(&mut s, b"configure\r").await;
             let out = send(&mut s, b"devices device sim-r1 config ex top name R2\r").await;
-            assert!(!out.contains("Erreur :"), "{out}");
+            assert!(!out.contains("Error:"), "{out}");
             let id = DeviceId::new("sim-r1").expect("id de test");
             let g = c.g();
             assert_eq!(g.modifications.len(), 1);
@@ -2888,7 +2888,7 @@ module ex-cli {
             ] {
                 let prior = c.g().modifications.len();
                 let out = send(&mut s, format!("{command}\r").as_bytes()).await;
-                assert!(!out.contains("Erreur :"), "{command}: {out}");
+                assert!(!out.contains("Error:"), "{command}: {out}");
                 let g = c.g();
                 assert_eq!(g.modifications.len(), prior + 1, "{command}");
                 let modification = &g.modifications[prior];
@@ -2901,7 +2901,7 @@ module ex-cli {
             // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();
             let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
-            assert!(!out.contains("Erreur :"), "{out}");
+            assert!(!out.contains("Error:"), "{out}");
             assert_eq!(c.g().modifications.len(), prior);
         }
 
@@ -2919,7 +2919,7 @@ module ex-cli {
             ] {
                 let prior = c.g().modifications.len();
                 let out = send(&mut s, format!("{command}\r").as_bytes()).await;
-                assert!(!out.contains("Erreur :"), "{command}: {out}");
+                assert!(!out.contains("Error:"), "{command}: {out}");
                 let g = c.g();
                 assert_eq!(g.modifications.len(), prior + 1, "{command}: {out}");
                 let modification = &g.modifications[prior];
@@ -2932,7 +2932,7 @@ module ex-cli {
             // `revert` of a node already equal to `running`: nothing is sent (orchestrator patch).
             let prior = c.g().modifications.len();
             let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
-            assert!(!out.contains("Erreur :"), "{out}");
+            assert!(!out.contains("Error:"), "{out}");
             assert_eq!(c.g().modifications.len(), prior);
         }
     }

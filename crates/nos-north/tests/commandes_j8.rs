@@ -462,7 +462,7 @@ fn cmd8_queue_list_empty() {
 #[test]
 fn cmd8_queue_detail_output_exact() {
     let (_, out, _) = execute(&["queue", "detail", "12"]);
-    assert_eq!(out, "élément 12\nétat : en-cours\ndéposé par : alice (il y a 42 s)\nmode : atomique\noption d'error: continuer\nattend : -\néquipements :\n  r1 : 3 changement(s)\nerreurs passagères :\n  r2 : connexion refusée (depuis 12 s)\n".as_bytes());
+    assert_eq!(out, "item 12\nstate: in-progress\nsubmitted by: alice (42 s ago)\nmode: atomique\nerror option: continuer\nwaits: -\ndevices:\n  r1: 3 change(s)\ntransient errors:\n  r2: connection refused (for 12 s)\n".as_bytes());
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-22
@@ -470,7 +470,7 @@ fn cmd8_queue_detail_output_exact() {
 fn cmd8_queue_terminated_output_exact() {
     assert!(
         String::from_utf8_lossy(&execute(&["queue", "completed"]).1)
-            .contains("11\t2023-11-14T22:13:20Z\tr1,r2\tr3 (connexion refusée)")
+            .contains("11\t2023-11-14T22:13:20Z\tr1,r2\tr3 (connection refused)")
     );
 }
 
@@ -487,7 +487,7 @@ fn cmd8_queue_delete_ok_and_unknown() {
     assert_eq!(active, ExitCode::QueueItem);
     assert_eq!(
         err,
-        "error: élément 13 en cours : action impossible\n".as_bytes()
+        "error: item 13 in progress: action impossible\n".as_bytes()
     );
 }
 
@@ -519,11 +519,11 @@ fn cmd8_queue_purge_clear_counts() {
     );
     assert_eq!(
         execute(&["queue", "atomic", "12", "no"]).1,
-        "élément 12 : mode non atomique\n".as_bytes()
+        "item 12: mode non atomique\n".as_bytes()
     );
     assert_eq!(
         execute(&["queue", "add-lock", "r1", "--blocking"]).1,
-        "verrou déposé : élément 15\n".as_bytes()
+        "lock queued: item 15\n".as_bytes()
     );
 }
 
@@ -534,7 +534,7 @@ fn cmd8_queue_wait_timeout_code_23() {
     assert_eq!(code, ExitCode::TimeoutExceeded);
     assert_eq!(
         stderr,
-        "error: délai dépassé (5 s) en attendant l'élément 12\n".as_bytes()
+        "error: timeout (5 s) waiting for item 12\n".as_bytes()
     );
     assert_eq!(
         execute(&["queue", "wait", "12"]).1,
@@ -576,7 +576,7 @@ fn cmd8_apply_with_queue_returns_identifier() {
 // exigence: NSO-HA-RAFT-17
 #[test]
 fn cmd8_cluster_status_output_exact() {
-    assert_eq!(execute(&["cluster", "status"]).1, "nœud local : 2\nrôle : suiveur\nmeneur : 1 (a.example:4570)\nterme : 7\nprotocole : 1\nread only: non\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable\n1\ta.example:4570\tmeneur\ta-jour\t0\toui\n2\tb.example:4570\tsuiveur\ta-jour\t0\toui\n3\tc.example:4570\tsuiveur\tunreachable\t-\tno\n".as_bytes());
+    assert_eq!(execute(&["cluster", "status"]).1, "local node: 2\nrole: follower\nleader: 1 (a.example:4570)\nterm: 7\nprotocol: 1\nread only: no\nmembers:\nnode\taddress\trole\tlog\tlag\treachable\n1\ta.example:4570\tleader\tup-to-date\t0\tyes\n2\tb.example:4570\tfollower\tup-to-date\t0\tyes\n3\tc.example:4570\tfollower\tunreachable\t-\tno\n".as_bytes());
 }
 
 // exigence: NSO-HA-RAFT-17
@@ -618,7 +618,7 @@ fn cmd8_cluster_add_and_remove() {
 fn cmd8_cluster_read_only_and_reset() {
     assert_eq!(
         execute(&["cluster", "read-only", "yes"]).1,
-        "read only: oui\n".as_bytes()
+        "read only: yes\n".as_bytes()
     );
     assert_eq!(
         execute(&["cluster", "reset"]).1,

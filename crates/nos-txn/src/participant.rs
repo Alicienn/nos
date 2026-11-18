@@ -236,7 +236,7 @@ pub trait ParticipantRegistry: Send + Sync {
 ///
 /// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let reg = InMemoryParticipantRegistry::new();
-/// assert!(reg.participant_for(&DeviceId::nouveau("r1")?).is_none());
+/// assert!(reg.participant_for(&DeviceId::new("r1")?).is_none());
 /// # Ok(()) }
 /// ```
 #[derive(Default)]

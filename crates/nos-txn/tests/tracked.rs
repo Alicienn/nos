@@ -1006,9 +1006,9 @@ async fn tracked_error_event() {
         "dans le span de l'étape"
     );
     let field = |name: &str| evnt.fields.get(name).map(String::as_str);
-    assert_eq!(field("equipement"), Some("r1"));
-    assert_eq!(field("etape"), Some("envoi"));
-    assert_eq!(field("effet"), Some("inchange"));
+    assert_eq!(field("device"), Some("r1"));
+    assert_eq!(field("step"), Some("envoi"));
+    assert_eq!(field("effect"), Some("inchange"));
     assert_eq!(field("error_tag"), Some("invalid-value"));
 }
 

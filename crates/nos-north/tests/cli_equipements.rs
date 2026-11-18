@@ -185,7 +185,7 @@ impl Core for DeviceCore {
             } else {
                 Err(protocol_error(
                     ErrorLabel::DataMissing,
-                    "modèles de l'équipement absents : lancer sync-from",
+                    "modèles de l'équipement absents : run sync-from",
                     None,
                 ))
             }
@@ -950,12 +950,12 @@ async fn ceq_write_permission_denied_no_call_to_core() {
     bench.core.refuse("stagiaire", AccessAction::Write);
     let mut intern = bench.terminal("stagiaire");
     let denial = intern.command("devices device sros1 sync-from").await;
-    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    assert!(denial.contains("denied"), "refus affiché : {denial:?}");
     let key_denial = intern
         .command("devices device sros1 ssh fetch-host-keys")
         .await;
     assert!(
-        key_denial.contains("refusé"),
+        key_denial.contains("denied"),
         "refus affiché : {key_denial:?}"
     );
     assert!(
@@ -980,7 +980,7 @@ async fn ceq_write_permission_denied_also_blocks_inventory_commit() {
     let mut t = bench.configuration("stagiaire").await;
     describe_sros1(&mut t).await;
     let denial = t.command("commit").await;
-    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    assert!(denial.contains("denied"), "refus affiché : {denial:?}");
     assert!(bench.core.calls().is_empty(), "le cœur n'est pas appelé");
     let mut alice = bench.configuration("alice").await;
     describe_sros1(&mut alice).await;
@@ -998,7 +998,7 @@ async fn ceq_read_only_allows_check_sync_but_not_sync_from() {
     let sync = t.command("devices device sros1 sync-from").await;
     let check = t.command("devices device sros1 check-sync").await;
     let drift = t.command("devices device sros1 compare-config").await;
-    assert!(sync.contains("refusé"), "sync-from refusé : {sync:?}");
+    assert!(sync.contains("denied"), "sync-from refusé : {sync:?}");
     assert!(check.contains("en phase"), "check-sync permis : {check:?}");
     assert!(drift.contains("écart"), "compare-config permis : {drift:?}");
     assert_eq!(

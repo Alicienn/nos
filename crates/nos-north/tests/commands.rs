@@ -390,7 +390,7 @@ defaults_mode: explicit
             self.schema_load().ok_or_else(|| {
                 ee(DeviceError::IncompatibleProfile {
                     device: id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "modèles non chargés : run sync-from ou charger-modeles".to_owned(),
                 })
             })
         }

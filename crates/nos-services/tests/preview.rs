@@ -625,8 +625,8 @@ fn dry_run_with_metadata() {
         "sans l'option, rien de tel :\n{without}"
     );
 
-    let entry = "# /ex-eq:conf/interface[nom='eth9'] compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
-    let leaf = "# /ex-eq:conf/interface[nom='eth9']/mtu compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
+    let entry = "# /ex-eq:conf/interface[nom='eth9'] counter 2 pointers /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
+    let leaf = "# /ex-eq:conf/interface[nom='eth9']/mtu counter 2 pointers /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
     assert!(with.contains(entry), "{with}");
     assert!(with.contains(leaf), "{with}");
     // Sorted by path, after the device's lines.
@@ -641,7 +641,7 @@ fn dry_run_with_metadata() {
     // All nodes referenced by both instances have counter 2 and both pointers.
     for line in with.lines().filter(|l| l.starts_with('#')) {
         assert!(
-            line.contains(" compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']"),
+            line.contains(" counter 2 pointers /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']"),
             "{line}"
         );
     }

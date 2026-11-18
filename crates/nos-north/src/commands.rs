@@ -2686,7 +2686,7 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
             let _ = writeln!(
                 errors,
-                "error: {id} : la transaction reste à résoudre (relancer sync-from)"
+                "error: {id} : la transaction reste à résoudre (rerun sync-from)"
             );
             e.exit_code()
         }
@@ -2761,7 +2761,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             ExitCode::Drift
         }
         SyncState::NeverSynced => {
-            let _ = writeln!(output, "{id} : never synchronized (lancer sync-from)");
+            let _ = writeln!(output, "{id} : never synchronized (run sync-from)");
             ExitCode::Drift
         }
     }
@@ -2848,7 +2848,7 @@ async fn exec_compare_config<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             SyncState::NeverSynced => {
                 let _ = writeln!(
                     errors,
-                    "error: équipement {id} : never synchronized, lancer sync-from"
+                    "error: équipement {id} : never synchronized, run sync-from"
                 );
                 ExitCode::Drift
             }
@@ -8895,7 +8895,7 @@ mod tests {
             err_str.contains("la transaction reste à résoudre"),
             "error: {err_str}"
         );
-        assert!(err_str.contains("relancer sync-from"), "error: {err_str}");
+        assert!(err_str.contains("rerun sync-from"), "error: {err_str}");
     }
 
     // exigence: BRIEF-SEC-1

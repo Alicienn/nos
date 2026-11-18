@@ -169,7 +169,7 @@ impl FromStr for DeviceId {
 ///
 /// ```
 /// use nos_store::engine::CommitNumber;
-/// assert_eq!(CommitNumber::PREMIER, CommitNumber(1));
+/// assert_eq!(CommitNumber::FIRST, CommitNumber(1));
 /// assert_eq!(CommitNumber(41).next(), CommitNumber(42));
 /// assert_eq!(CommitNumber(7).to_string(), "7");
 /// ```
