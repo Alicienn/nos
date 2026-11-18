@@ -581,6 +581,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     #[cfg(not(unix))]
     wait_termination().await?;
+    // `docker stop` and `systemd` give a short grace period and then send SIGKILL. A store that is
+    // still open at that moment is left flagged as "not shut down cleanly" (the next start has to
+    // repair it), so each stage of the shutdown below is bounded and the store is released as
+    // soon as the stages end.
+    tracing::info!("arrêt demandé : fermeture des portes, de la file et du magasin");
     if let Some(task) = tracked_relaunches {
         task.abort();
         let _ = task.await;
@@ -595,7 +600,12 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         observability::stop_metrics();
         let _ = task.await;
     }
-    listeners.stop().await;
+    if tokio::time::timeout(std::time::Duration::from_secs(6), listeners.stop())
+        .await
+        .is_err()
+    {
+        tracing::warn!("les portes n'ont pas fini de se fermer en 6 s ; l'arrêt continue");
+    }
     drop(core);
     task_alarm_persistence.abort();
     let _ = task_alarm_persistence.await;
@@ -616,6 +626,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             .stop()
             .await?;
     }
+    tracing::info!("arrêt propre terminé");
     Ok(())
 }
 
