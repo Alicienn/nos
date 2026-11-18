@@ -3349,7 +3349,7 @@ pub fn format_timestamp(timestamp: Timestamp) -> String {
 /// ```no_run
 /// use nos_north::commands::is_commit_marker;
 ///
-/// assert!(is_commit_marker("transaction 0000000000000002: failure (effect modifie)"));
+/// assert!(is_commit_marker("transaction 0000000000000002 : échec (effet modifie)"));
 /// assert!(!is_commit_marker("creer lo1\n\ntransaction 0000000000000003"));
 /// ```
 pub fn is_commit_marker(message: &str) -> bool {
@@ -7249,13 +7249,13 @@ mod tests {
     #[test]
     fn test_is_commit_marker() {
         assert!(is_commit_marker(
-            "transaction 0000000000000002: failure (effect modifie)"
+            "transaction 0000000000000002 : échec (effet modifie)"
         ));
         assert!(is_commit_marker(
-            "transaction 0000000000000002: start (device r1, fingerprint 0000000000000000000000000000000000000000000000000000000000000000)"
+            "transaction 0000000000000002 : début (équipement r1, empreinte 0000000000000000000000000000000000000000000000000000000000000000)"
         ));
         assert!(is_commit_marker(
-            "transaction 0000000000000002: closed (sync-from r1)"
+            "transaction 0000000000000002 : clôture (sync-from r1)"
         ));
         assert!(!is_commit_marker(
             "creer lo1\n\ntransaction 0000000000000003"

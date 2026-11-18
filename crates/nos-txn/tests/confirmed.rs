@@ -1543,8 +1543,8 @@ fn confirmed_marker_wait_format() {
         "",
         "rien",
         "transaction 0000000000000001",
-        "transaction 0000000000000001: start (device r1, fingerprint aa)",
-        "transaction 0000000000000001: failure (effect inchange)",
+        "transaction 0000000000000001 : début (équipement r1, empreinte aa)",
+        "transaction 0000000000000001 : échec (effet inchange)",
         "transaction 0000000000000001 : attente (jusqu'à abc, jeton x, équipements r1)",
     ] {
         assert!(parse_wait_message(other).is_none(), "{other:?}");

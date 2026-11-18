@@ -293,7 +293,7 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
 }
 
 /// Message of the **start** commit (intent marker):
-/// `transaction <id>: start (device <équipement>, fingerprint <64 digits hexadécimaux>)`, a single line. Written before the connection
+/// `transaction <id> : début (équipement <équipement>, fingerprint <64 digits hexadécimaux>)`, a single line. Written before the connection
 /// is opened, in a commit without change.
 ///
 /// ```
@@ -307,7 +307,7 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
 ///     &DeviceId::new("r1")?,
 ///     &PlanFingerprint::from_bytes([0; 32]),
 /// );
-/// assert!(m.starts_with("transaction 0000000000000001: start (device r1, fingerprint 00"));
+/// assert!(m.starts_with("transaction 0000000000000001 : début (équipement r1, empreinte 00"));
 /// # Ok(()) }
 /// ```
 pub fn start_message(
@@ -315,10 +315,10 @@ pub fn start_message(
     device: &DeviceId,
     fingerprint: &PlanFingerprint,
 ) -> String {
-    format!("transaction {id}: start (device {device}, fingerprint {fingerprint})")
+    format!("transaction {id} : début (équipement {device}, empreinte {fingerprint})")
 }
 
-/// Message of the **failure close** commit: `transaction <id>: failure (effect <étiquette>)`, where the label
+/// Message of the **failure close** commit: `transaction <id> : échec (effect <étiquette>)`, where the label
 /// is that of [`EffectOnDevice::label`]. Written on a best-effort basis (a write error
 /// is a `WARN`, never a replacement of the original error).
 ///
@@ -328,11 +328,11 @@ pub fn start_message(
 ///
 /// assert_eq!(
 ///     failure_message(IdTransaction::from_value(1), EffectOnDevice::Uncertain),
-///     "transaction 0000000000000001: failure (effect incertain)"
+///     "transaction 0000000000000001 : échec (effet incertain)"
 /// );
 /// ```
 pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
-    format!("transaction {id}: failure (effect {})", effect.label())
+    format!("transaction {id} : échec (effet {})", effect.label())
 }
 
 /// Message of the **explicit close** commit:
@@ -344,12 +344,12 @@ pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
 ///
 /// assert_eq!(
 ///     closure_message(IdTransaction::from_value(1), "sync-from r1"),
-///     "transaction 0000000000000001: closed (sync-from r1)"
+///     "transaction 0000000000000001 : clôture (sync-from r1)"
 /// );
 /// ```
 pub fn closure_message(id: IdTransaction, reason: &str) -> String {
     format!(
-        "transaction {id}: closed ({})",
+        "transaction {id} : clôture ({})",
         reason.replace(['\n', '\r'], " ")
     )
 }
@@ -389,7 +389,7 @@ pub enum BrandKind {
 /// ```
 /// use nos_txn::tracked::{parse_message, BrandKind, IdTransaction};
 ///
-/// let m = parse_message("transaction 0000000000000002: failure (effect modifie)");
+/// let m = parse_message("transaction 0000000000000002 : échec (effet modifie)");
 /// assert_eq!(
 ///     m.map(|m| (m.id, m.kind)),
 ///     Some((IdTransaction::from_value(2), BrandKind::Failure { effect: "modifie".to_owned() }))
@@ -405,8 +405,8 @@ pub struct TransactionMark {
 
 /// Recognizes, in the **last line** of a commit message (trailing line
 /// breaks ignored), one of the four formats: `transaction <id>` (success), `transaction
-/// <id> : début (device <eq>, empreinte <hex>)`, `transaction <id> :
-/// échec (effet <effet>)`, `transaction <id>: closed (<raison>)`. All other text : `None`.
+/// <id> : début (équipement <eq>, empreinte <hex>)`, `transaction <id> :
+/// échec (effet <effet>)`, `transaction <id> : clôture (<raison>)`. All other text : `None`.
 ///
 /// ```
 /// use nos_txn::tracked::{parse_message, BrandKind};
@@ -426,16 +426,16 @@ pub fn parse_message(message: &str) -> Option<TransactionMark> {
     let kind = if sequence.is_empty() {
         BrandKind::Success
     } else if let Some(body) = sequence
-        .strip_prefix(": start (device ")
+        .strip_prefix(" : début (équipement ")
         .and_then(|s| s.strip_suffix(')'))
     {
-        let (device, fingerprint) = body.split_once(", fingerprint ")?;
+        let (device, fingerprint) = body.split_once(", empreinte ")?;
         BrandKind::Begin {
             device: device.to_owned(),
             fingerprint: fingerprint.to_owned(),
         }
     } else if let Some(reason) = sequence
-        .strip_prefix(": closed (")
+        .strip_prefix(" : clôture (")
         .and_then(|s| s.strip_suffix(')'))
     {
         BrandKind::Closure {
@@ -443,7 +443,7 @@ pub fn parse_message(message: &str) -> Option<TransactionMark> {
         }
     } else {
         let effect = sequence
-            .strip_prefix(": failure (effect ")
+            .strip_prefix(" : échec (effet ")
             .and_then(|s| s.strip_suffix(')'))?;
         BrandKind::Failure {
             effect: effect.to_owned(),
@@ -679,7 +679,7 @@ mod tests {
             parse_message(&start).map(|m| m.kind),
             Some(BrandKind::Begin {
                 device: "r1".to_owned(),
-                fingerprint: fingerprint.clone(),
+                fingerprint,
             })
         );
         let failure = failure_message(id, EffectOnDevice::Uncertain);

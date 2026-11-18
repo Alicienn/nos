@@ -1451,7 +1451,9 @@ defaults_mode: explicit
         // Marker commits are hidden.
         for l in &lines {
             assert!(
-                !l.contains(": start (") && !l.contains(" : échec (") && !l.contains(": closed ("),
+                !l.contains(" : début (")
+                    && !l.contains(" : échec (")
+                    && !l.contains(" : clôture ("),
                 "marqueur visible : {l}"
             );
         }
@@ -1542,9 +1544,9 @@ defaults_mode: explicit
 
         let markers = |text: &str| -> (bool, bool, bool) {
             (
-                text.contains(": start ("),
+                text.contains(" : début ("),
                 text.contains(" : échec ("),
-                text.contains(": closed ("),
+                text.contains(" : clôture ("),
             )
         };
         let masked = bench.launch(&["history"]).await;

@@ -1223,7 +1223,7 @@ async fn show_commit_list_prints_number_date_author_label_and_comment() {
     };
     let _ = run("configure").await;
     let committed = run("commit comment add-v7 label ticket-7").await;
-    assert!(committed.contains("Commit terminé"), "{committed}");
+    assert!(committed.contains("Commit finished"), "{committed}");
 
     let list = run("show commit list").await;
     let lines: Vec<&str> = list
