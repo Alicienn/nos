@@ -37,7 +37,7 @@ fn instances_suffix(total: &usize, instances: &[String]) -> &'static str {
     }
 }
 
-/// Written ` (élément « E »)` when the item is known, nothing otherwise.
+/// Written ` (item 'E')` when the item is known, nothing otherwise.
 fn element_suffix(element: &Option<String>) -> String {
     match element {
         Some(e) => format!(" (item '{e}')"),
@@ -329,7 +329,7 @@ pub enum CompatError {
     /// **J6**: `reload` is refused; the old set remains in service.
     #[error("reload denied: {reason}")]
     ReloadRefused {
-        /// Pourquoi.
+        /// Why.
         reason: ReloadReason,
     },
 
@@ -367,7 +367,7 @@ pub enum CompatError {
 
     /// **J6**: a Python exception interrupted a callback.
     /// The trace is Python's; it never contains a token.
-    #[error("exception Python {class_name} dans le point « {point} » (VM {vm}) : {message}")]
+    #[error("Python exception {class_name} at point '{point}' (VM {vm}): {message}")]
     ExceptionPython {
         /// Name of the VM.
         vm: String,
@@ -446,7 +446,7 @@ pub enum CompatError {
     /// or as a symbolic link; or it is not a folder. Nothing is silently corrected.
     #[error("Python bridge folder {} refused: {reason}", .directory.display())]
     InvalidBridgeDirectory {
-        /// The folder (`<répertoire d'état>/bridge`).
+        /// The folder (`<state directory>/bridge`).
         directory: PathBuf,
         /// `permissions` (other than `0700`), `owner`, `link-symbolique` or `step-one-folder`.
         reason: String,

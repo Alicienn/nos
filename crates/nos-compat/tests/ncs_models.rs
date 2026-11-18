@@ -72,10 +72,10 @@ fn source() -> Option<NcsModelSource> {
     match NcsModelSource::from_environment() {
         Ok(Some(s)) => Some(s),
         Ok(None) => {
-            eprintln!("ignoré : NOS_MODELES_NCS absente");
+            eprintln!("skipped: NOS_MODELES_NCS not set");
             None
         }
-        Err(e) => panic!("NOS_MODELES_NCS refusée : {e:?}"),
+        Err(e) => panic!("NOS_MODELES_NCS refused: {e:?}"),
     }
 }
 
@@ -87,22 +87,22 @@ fn cur_path(text: &str) -> DataPath {
 fn vpn_context(source: &NcsModelSource) -> Arc<YangContext> {
     let b = succeeded(
         source.add_to_builder(ContextBuilder::new()),
-        "ajout des modèles ncs",
+        "adding the ncs models",
     );
     let b = succeeded(
         b.add_module_text(EXAMPLE_VPN, FormatSource::Yang),
         "module ex-vpn",
     );
-    Arc::new(succeeded(b.compile(), "compilation avec ex-vpn"))
+    Arc::new(succeeded(b.compile(), "compilation with ex-vpn"))
 }
 
 /// Context `tailf-common` + `tailf-ncs` only.
 fn ncs_context(source: &NcsModelSource) -> Arc<YangContext> {
     let b = succeeded(
         source.add_to_builder(ContextBuilder::new()),
-        "ajout des modèles ncs",
+        "adding the ncs models",
     );
-    Arc::new(succeeded(b.compile(), "compilation des modèles ncs"))
+    Arc::new(succeeded(b.compile(), "compilation of the ncs models"))
 }
 
 fn line(name: &str, address: &str, port: u16) -> InventoryLine {
@@ -150,15 +150,15 @@ fn options() -> OptionsValidationComplete {
 fn report_of(r: Result<(), ValidationReport>, what: &str) -> ValidationReport {
     match r {
         Err(r) => r,
-        Ok(()) => panic!("{what} : validation acceptée à tort"),
+        Ok(()) => panic!("{what} : validation wrongly accepted"),
     }
 }
 
 fn inventory_error(r: Result<DataTree, CompatError>) -> (String, String) {
     match r {
         Err(CompatError::InventoryInvalid { device, reason }) => (device, reason),
-        Err(e) => panic!("autre erreur que InventaireInvalide : {e:?}"),
-        Ok(_) => panic!("inventaire accepté à tort"),
+        Err(e) => panic!("other error than InventoryInvalid: {e:?}"),
+        Ok(_) => panic!("inventory wrongly accepted"),
     }
 }
 
@@ -174,7 +174,7 @@ impl TempFolder {
             label,
             N.fetch_add(1, Ordering::SeqCst)
         ));
-        succeeded(fs::create_dir_all(&p), "dossier temporaire");
+        succeeded(fs::create_dir_all(&p), "temporary folder");
         TempFolder(p)
     }
 
@@ -196,7 +196,7 @@ impl Drop for TempFolder {
 /// Test shell: the provenance header then a module that only imitates the shape.
 fn typo(name: &str) -> Vec<u8> {
     format!(
-        "{PROVENANCE_HEADER}\n// Licence : essai\nmodule {name} {{ namespace \"urn:nos:test:{name}\"; prefix t; }}\n"
+        "{PROVENANCE_HEADER}\n// License: test\nmodule {name} {{ namespace \"urn:nos:test:{name}\"; prefix t; }}\n"
     )
     .into_bytes()
 }
@@ -208,14 +208,14 @@ fn without_header(name: &str) -> Vec<u8> {
 fn missing_file(r: Result<NcsModelSource, CompatError>) -> PathBuf {
     match r {
         Err(CompatError::ModelMissing { file }) => file,
-        other => panic!("ModeleIntrouvable attendu, obtenu {other:?}"),
+        other => panic!("ModelMissing expected, got {other:?}"),
     }
 }
 
 fn file_without_header(r: Result<NcsModelSource, CompatError>) -> PathBuf {
     match r {
         Err(CompatError::AbsentProvenanceHeader { file }) => file,
-        other => panic!("EnteteProvenanceAbsent attendu, obtenu {other:?}"),
+        other => panic!("AbsentProvenanceHeader expected, got {other:?}"),
     }
 }
 
@@ -230,18 +230,18 @@ fn ncs_models_autonomous_loading() {
         return;
     };
     let ctx = succeeded(
-        succeeded(source.add_to_builder(ContextBuilder::new()), "ajout").compile(),
-        "compilation autonome",
+        succeeded(source.add_to_builder(ContextBuilder::new()), "adding").compile(),
+        "standalone compilation",
     );
     let modules = ctx.modules();
     let names: Vec<&str> = modules.iter().map(|m| m.name.as_str()).collect();
     let common = names.iter().position(|n| *n == "tailf-common");
     let ncs = names.iter().position(|n| *n == "tailf-ncs");
-    assert!(common.is_some(), "tailf-common absent : {names:?}");
-    assert!(ncs.is_some(), "tailf-ncs absent : {names:?}");
+    assert!(common.is_some(), "tailf-common missing: {names:?}");
+    assert!(ncs.is_some(), "tailf-ncs missing: {names:?}");
     assert!(
         common < ncs,
-        "tailf-common doit précéder tailf-ncs : {names:?}"
+        "tailf-common must come before tailf-ncs: {names:?}"
     );
     let info = ctx.module("tailf-ncs");
     assert_eq!(info.as_ref().map(|m| m.path_prefix.as_str()), Some("ncs"));
@@ -266,7 +266,7 @@ fn service_yang_import_ncs() {
         return;
     };
     let ctx = vpn_context(&source);
-    let vpn = succeeded(ctx.node("/ex-vpn:vpn"), "noeud vpn");
+    let vpn = succeeded(ctx.node("/ex-vpn:vpn"), "vpn node");
     assert_eq!(vpn.service_point().as_deref(), Some("ex-vpn-sp"));
     let points = ctx.service_points();
     let seen_items: Vec<(String, String)> = points
@@ -287,9 +287,9 @@ fn service_leafref_to_devices() {
         return;
     };
     let ctx = vpn_context(&source);
-    let leaf = succeeded(ctx.node("/ex-vpn:vpn/equipement"), "feuille equipement");
+    let leaf = succeeded(ctx.node("/ex-vpn:vpn/equipement"), "leaf equipement");
     let Some(leaf_type) = leaf.leaf_type() else {
-        panic!("equipement n'a pas de type de feuille");
+        panic!("equipement has no leaf type");
     };
     assert_eq!(
         leaf_type.leafref_path().as_deref(),
@@ -330,7 +330,7 @@ fn inventory_view_projection() {
         assert!(
             a.obtain(&cur_path(&format!("{base}/device-type/netconf")))
                 .is_some(),
-            "device-type/netconf absent pour {name}"
+            "device-type/netconf missing for {name}"
         );
         // The profile is not projected: no ned-id nor config (N6).
         let entry = a.obtain(&cur_path(&base));
@@ -356,12 +356,12 @@ fn inventory_view_sorted_by_name() {
     ];
     let a = succeeded(project_inventory(&ctx, &lines), "projection");
     assert_eq!(device_names(&a), vec!["r1", "r2", "r3"]);
-    let b = succeeded(project_inventory(&ctx, &lines), "deuxième projection");
-    assert!(a == b, "deux appels doivent rendre le même arbre");
+    let b = succeeded(project_inventory(&ctx, &lines), "second projection");
+    assert!(a == b, "two calls must return the same tree");
     let mut sorted_entries = lines.clone();
     sorted_entries.sort_by(|x, y| x.name.cmp(&y.name));
-    let c = succeeded(project_inventory(&ctx, &sorted_entries), "lignes triées");
-    assert!(a == c, "l'ordre des lignes ne change pas l'arbre");
+    let c = succeeded(project_inventory(&ctx, &sorted_entries), "sorted lines");
+    assert!(a == c, "the order of the lines does not change the tree");
 }
 
 // exigence: NSO-SERVICE-MODELE-06
@@ -395,7 +395,10 @@ fn inventory_view_invalid_leafref() {
         a.define_text(&cur_path("/ex-vpn:vpn[name='v1']/equipement"), "r9"),
         "equipement",
     );
-    let r = report_of(validate_complete(&a, &options()), "r9 absent de la vue");
+    let r = report_of(
+        validate_complete(&a, &options()),
+        "r9 missing from the view",
+    );
     let found_entry = r.errors.iter().find(|e| {
         e.path.to_string() == "/ex-vpn:vpn[name='v1']/equipement"
             && e.kind
@@ -403,7 +406,7 @@ fn inventory_view_invalid_leafref() {
                     value: "r9".to_owned(),
                 }
     });
-    assert!(found_entry.is_some(), "InstanceRequise attendue : {r:?}");
+    assert!(found_entry.is_some(), "InstanceRequired expected: {r:?}");
 }
 
 // exigence: NSO-SERVICE-MODELE-06
@@ -413,17 +416,17 @@ fn inventory_view_leafref_without_device() {
         return;
     };
     let ctx = vpn_context(&source);
-    let mut a = succeeded(project_inventory(&ctx, &[]), "vue vide");
+    let mut a = succeeded(project_inventory(&ctx, &[]), "empty view");
     succeeded(
         a.define_text(&cur_path("/ex-vpn:vpn[name='v1']/equipement"), "r1"),
         "equipement",
     );
-    let r = report_of(validate_complete(&a, &options()), "vue vide");
+    let r = report_of(validate_complete(&a, &options()), "empty view");
     assert!(
         r.errors
             .iter()
             .any(|e| matches!(e.kind, ValidationKind::InstanceRequired { .. })),
-        "InstanceRequise attendue : {r:?}"
+        "InstanceRequired expected: {r:?}"
     );
 }
 
@@ -434,7 +437,7 @@ fn inventory_view_empty_list() {
         return;
     };
     let ctx = ncs_context(&source);
-    let a = succeeded(project_inventory(&ctx, &[]), "liste vide");
+    let a = succeeded(project_inventory(&ctx, &[]), "empty list");
     assert!(a.is_empty());
     assert!(device_names(&a).is_empty());
 }
@@ -493,7 +496,7 @@ fn inventory_view_names_and_port_limits() {
         line("o'brien", "192.0.2.1", 65535),
         line("guillemet\"é", "192.0.2.2", 1),
     ];
-    let a = succeeded(project_inventory(&ctx, &lines), "noms limites");
+    let a = succeeded(project_inventory(&ctx, &lines), "boundary names");
     for (name, port) in [("o'brien", "65535"), ("guillemet\"é", "1")] {
         let path = DataPath::from_steps(vec![
             Step::simple(Some("tailf-ncs"), "devices"),
@@ -509,7 +512,7 @@ fn inventory_view_names_and_port_limits() {
                 .and_then(|v| v.value().map(DataValue::canonical_form))
                 .as_deref(),
             Some(port),
-            "équipement {name}"
+            "device {name}"
         );
     }
 }
@@ -520,15 +523,15 @@ fn inventory_view_absent_models() {
     let ctx = Arc::new(succeeded(
         succeeded(
             ContextBuilder::new().add_module_text(EXAMPLE_OTHER, FormatSource::Yang),
-            "module autre",
+            "other module",
         )
         .compile(),
-        "compilation sans ncs",
+        "compilation without ncs",
     ));
     let r = project_inventory(&ctx, &[line("r1", "192.0.2.1", 830)]);
     assert!(
         matches!(r, Err(CompatError::ModelsAbsent)),
-        "ModelesAbsents attendu"
+        "ModelsAbsent expected"
     );
 }
 
@@ -678,7 +681,7 @@ fn translation_path_config_without_valid_name() {
         let r = translate_path(&cur_path(text));
         assert!(
             matches!(&r, Err(CompatError::InvalidPath { reason, .. }) if !reason.is_empty()),
-            "CheminInvalide attendu pour {text}, obtenu {r:?}"
+            "InvalidPath expected for {text}, got {r:?}"
         );
     }
 }
@@ -696,7 +699,7 @@ fn provenance_header_mandatory() {
     // The folder of the operator-supplied models passes the same check.
     assert_eq!(NcsModelSource::from_folder(source.folder()), Ok(source));
 
-    let d = TempFolder::new("sans-entete");
+    let d = TempFolder::new("no-header");
     d.write("tailf-common.yang", &without_header("tailf-common"));
     d.write("tailf-ncs.yang", &without_header("tailf-ncs"));
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
@@ -708,7 +711,7 @@ fn provenance_header_mandatory() {
     assert_eq!(file, d.path().join("tailf-ncs.yang"));
 
     // The header on the second line does not count: only the first line is read.
-    let mut shifted = b"// autre chose\n".to_vec();
+    let mut shifted = b"// something else\n".to_vec();
     shifted.extend_from_slice(&typo("tailf-ncs"));
     d.write("tailf-ncs.yang", &shifted);
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
@@ -736,7 +739,7 @@ fn provenance_comparison_tolerant() {
     assert_eq!(r.as_ref().map(|s| s.folder()), Ok(d.path()));
     // A line that merely starts like the header is not the header.
     let mut long = PROVENANCE_HEADER.as_bytes().to_vec();
-    long.extend_from_slice(b" et autre chose\nmodule x {}\n");
+    long.extend_from_slice(b" and something else\nmodule x {}\n");
     d.write("tailf-common.yang", &long);
     let file = file_without_header(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-common.yang"));
@@ -748,12 +751,12 @@ fn folder_models_incomplete() {
     let Some(_source) = source() else {
         return;
     };
-    let d = TempFolder::new("incomplet");
+    let d = TempFolder::new("incomplete");
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let file = missing_file(NcsModelSource::from_folder(d.path()));
     assert_eq!(file, d.path().join("tailf-common.yang"));
 
-    let e = TempFolder::new("incomplet-ncs");
+    let e = TempFolder::new("incomplete-ncs");
     e.write("tailf-common.yang", &typo("tailf-common"));
     let file = missing_file(NcsModelSource::from_folder(e.path()));
     assert_eq!(file, e.path().join("tailf-ncs.yang"));
@@ -763,7 +766,7 @@ fn folder_models_incomplete() {
 #[test]
 fn folder_models_absent_or_empty() {
     let d = TempFolder::new("absent");
-    let absent = d.path().join("nexiste-pas");
+    let absent = d.path().join("does-not-exist");
     let file = missing_file(NcsModelSource::from_folder(&absent));
     assert_eq!(file, absent);
 
@@ -777,7 +780,7 @@ fn folder_models_absent_or_empty() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn folder_models_checked_in_order() {
-    let d = TempFolder::new("ordre");
+    let d = TempFolder::new("order");
     // Both files exist before any header read.
     d.write("tailf-common.yang", &without_header("tailf-common"));
     let file = missing_file(NcsModelSource::from_folder(d.path()));
