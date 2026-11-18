@@ -1509,6 +1509,53 @@ async fn poll_one(
     inner.touch();
 }
 
+/// Longest wait for the rollback item of one lower node to end.
+const ROLLBACK_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// Waits until the rollback item `item` of `node` has ended, polling its status.
+///
+/// `Ok(())` when it completed (an item the lower node already forgot has ended). `Err(reason)`
+/// when it failed, is locked, cannot be asked about, or does not end within
+/// [`ROLLBACK_WAIT_MAX`].
+async fn wait_rollback_item(
+    inner: &Inner,
+    client: &dyn LowerQueueClient,
+    node: &LowerNodeId,
+    item: LowerItemId,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + ROLLBACK_WAIT_MAX;
+    loop {
+        match client.queue_item_status(node, item).await {
+            Ok(status) => match status.state {
+                LowerItemState::Completed => return Ok(()),
+                LowerItemState::Failed => {
+                    let reasons: Vec<&str> = status
+                        .failed_devices
+                        .iter()
+                        .map(|f| f.reason.as_str())
+                        .collect();
+                    return Err(if reasons.is_empty() {
+                        "rollback item failed on the lower node".to_owned()
+                    } else {
+                        sanitize(&reasons.join("; "))
+                    });
+                }
+                LowerItemState::Locked => {
+                    return Err("rollback item is locked on the lower node".to_owned());
+                }
+                LowerItemState::Waiting | LowerItemState::Executing => {}
+            },
+            Err(LowerClientError::UnknownItem { .. }) => return Ok(()),
+            Err(LowerClientError::Unreachable { .. }) => {}
+            Err(other) => return Err(client_reason(&other)),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("rollback did not end on the lower node in time".to_owned());
+        }
+        tokio::time::sleep(inner.settings.poll_interval).await;
+    }
+}
+
 /// Final step of a running element whose lower nodes all reached a terminal outcome.
 ///
 /// Returns `true` when the element finished (and left the active set).
@@ -1589,8 +1636,18 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         for (node, item) in &succeeded {
             match client.queue_item_rollback(node, *item).await {
                 Ok(new_item) => {
-                    rolled_back.push(node.clone());
                     rollback_items.insert(node.clone(), new_item);
+                    // The lower node queues the rollback as an item of its own and answers at
+                    // once. The element must not end (and so must not be reported `failed`)
+                    // before the lower node is really back to its starting state.
+                    match wait_rollback_item(inner, client, node, new_item).await {
+                        Ok(()) => rolled_back.push(node.clone()),
+                        Err(reason) => rollback_failed.push(LowerNodeFailure {
+                            lower_node: node.clone(),
+                            device: None,
+                            reason,
+                        }),
+                    }
                 }
                 Err(error) => rollback_failed.push(LowerNodeFailure {
                     lower_node: node.clone(),
