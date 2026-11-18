@@ -172,7 +172,7 @@ async fn test_sim_delete_subscription_rfc8639() -> Result<(), Box<dyn Error>> {
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())
-        .ok_or_else(|| std::io::Error::other("id absent"))?;
+        .ok_or_else(|| std::io::Error::other("id missing"))?;
     let deletion = sim.process_rpc(22, &rpc(&format!("<sn:delete-subscription><sn:del-subscription>{id}</sn:del-subscription></sn:delete-subscription>")), false, Duration::ZERO);
     assert!(deletion.is_some_and(|r| r.is_ok()));
     assert!(sim.subscriptions().is_empty());
@@ -201,7 +201,7 @@ async fn test_sim_kill_concurrent_subscription() -> Result<(), Box<dyn Error>> {
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())
-        .ok_or_else(|| std::io::Error::other("id absent"))?;
+        .ok_or_else(|| std::io::Error::other("id missing"))?;
     let terminated = sim.process_rpc(24, &rpc(&format!("<sn:kill-subscription><sn:subscription-id>{id}</sn:subscription-id></sn:kill-subscription>")), false, Duration::ZERO);
     assert!(terminated.is_some_and(|r| r.is_ok()));
     let state = target.try_recv()?;

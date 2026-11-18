@@ -5,14 +5,14 @@ use super::{Action, Engine, Failure, Step, execution, waiting};
 
 pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), Failure> {
     let Action::Jsonrpc { method, parameters } = &step.action else {
-        return Err(execution(step, "action JSON-RPC incohérente"));
+        return Err(execution(step, "inconsistent JSON-RPC action"));
     };
     let id = engine
         .variables
         .get("NOS_JSONRPC_ID")
         .cloned()
         .unwrap_or_else(|| "1".into());
-    let body = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":resolve_json(parameters, engine, step)?})).map_err(|e| execution(step, format!("requête JSON-RPC invalide : {e}")))?;
+    let body = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":resolve_json(parameters, engine, step)?})).map_err(|e| execution(step, format!("invalid JSON-RPC request: {e}")))?;
     let uri = engine.resolve("/jsonrpc", step)?;
     let mut headers = vec![
         ("Content-Type".into(), "application/json".into()),
@@ -33,7 +33,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
         let value = value
             .get("result")
             .and_then(|v| key.split('.').try_fold(v, |v, p| v.get(p)))
-            .ok_or_else(|| waiting(format!("sélecteur JSON-RPC « {path} » absent")))?;
+            .ok_or_else(|| waiting(format!("JSON-RPC selector '{path}' missing")))?;
         let text = value
             .as_str()
             .map(str::to_string)
@@ -84,20 +84,19 @@ async fn verify_jsonrpc(
 ) -> Result<(Value, Vec<u8>), Failure> {
     if !status_matches(step.expected.as_ref(), rep.status) {
         return Err(waiting(format!(
-            "statut HTTP JSON-RPC non réussi : {}",
+            "JSON-RPC HTTP status not successful: {}",
             rep.status
         )));
     }
-    let body = std::str::from_utf8(&rep.body).map_err(|_| waiting("réponse JSON-RPC non UTF-8"))?;
+    let body =
+        std::str::from_utf8(&rep.body).map_err(|_| waiting("JSON-RPC response not UTF-8"))?;
     let value: Value = serde_json::from_str(body)
-        .map_err(|e| waiting(format!("réponse JSON-RPC invalide : {e}")))?;
+        .map_err(|e| waiting(format!("invalid JSON-RPC response: {e}")))?;
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(waiting("réponse JSON-RPC sans jsonrpc 2.0"));
+        return Err(waiting("JSON-RPC response without jsonrpc 2.0"));
     }
     if value.get("id").is_none_or(|x| x != id) {
-        return Err(waiting(
-            "identifiant de réponse JSON-RPC différent de la requête",
-        ));
+        return Err(waiting("JSON-RPC response id different from the request"));
     }
     let set_cookies: Vec<String> = rep
         .headers
@@ -129,13 +128,13 @@ async fn verify_jsonrpc(
         if let Some(exp) = &a.result_contains
             && !contains(value.get("result").unwrap_or(&Value::Null), exp)
         {
-            return Err(waiting("resultat JSON-RPC différent de l'attendu"));
+            return Err(waiting("JSON-RPC result different from the expected one"));
         }
         if a.cookie_set && !cookie_set {
             return Err(waiting("cookie de session absent"));
         }
         if a.cookie_secured && !cookie_secure {
-            return Err(waiting("cookie non protégé par Secure et HttpOnly"));
+            return Err(waiting("cookie not protected by Secure and HttpOnly"));
         }
     }
     if not_expected_error(
@@ -145,7 +144,7 @@ async fn verify_jsonrpc(
             .and_then(|a| a.error_type.as_ref())
             .is_some(),
     ) {
-        return Err(waiting("réponse JSON-RPC contient une erreur non attendue"));
+        return Err(waiting("JSON-RPC response contains an unexpected error"));
     }
     Ok((value, rep.body))
 }
@@ -233,7 +232,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).expect("scénario de test valide");
+        ).expect("valid test scenario");
         let folder = std::env::temp_dir().join(format!("wp426-{}", std::process::id()));
         let options = super::super::OptionsExecution {
             folder_captures: folder.clone(),
@@ -257,22 +256,22 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let folder = std::env::temp_dir().join(format!("wp426-rpc-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("dossier de test créé");
+        std::fs::create_dir_all(&folder).expect("test folder created");
         let (certificate, key) = {
-            let key = rcgen::KeyPair::generate().expect("clé de test générée");
+            let key = rcgen::KeyPair::generate().expect("test key generated");
             let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
-                .expect("paramètres de certificat valides");
+                .expect("valid certificate parameters");
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, "wp426-test");
-            let cert = params.self_signed(&key).expect("certificat de test signé");
+            let cert = params.self_signed(&key).expect("test certificate signed");
             (
                 cert,
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
             )
         };
         let path_ca = folder.join("ca.pem");
-        std::fs::write(&path_ca, certificate.pem()).expect("certificat de confiance écrit");
+        std::fs::write(&path_ca, certificate.pem()).expect("trust certificate written");
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
@@ -284,13 +283,13 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("écouteur de test ouvert");
+            .expect("test listener opened");
         let port = listener.local_addr().expect("adresse locale lue").port();
         let server = tokio::spawn(async move {
-            let (flow, _) = listener.accept().await.expect("client accepté");
-            let mut tls = acceptor.accept(flow).await.expect("TLS accepté");
+            let (flow, _) = listener.accept().await.expect("client accepted");
+            let mut tls = acceptor.accept(flow).await.expect("TLS accepted");
             let mut request = vec![0; 4096];
-            let _ = tls.read(&mut request).await.expect("requête lue");
+            let _ = tls.read(&mut request).await.expect("request read");
             let body = br#"{"jsonrpc":"2.0","id":"1","result":{"token":"secret-token-426"}}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -298,8 +297,8 @@ mod tests {
             );
             tls.write_all(response.as_bytes())
                 .await
-                .expect("en-têtes écrits");
-            tls.write_all(body).await.expect("corps écrit");
+                .expect("headers written");
+            tls.write_all(body).await.expect("body written");
             let _ = tls.shutdown().await;
         });
         let scenario = super::super::Scenario {
@@ -346,21 +345,21 @@ mod tests {
         match outcome {
             Ok(()) => {}
             Err(super::super::Failure::Waiting(reason)) => {
-                panic!("étape JSON-RPC en attente: {reason}");
+                panic!("JSON-RPC step pending: {reason}");
             }
             Err(super::super::Failure::Fatal(super::super::ScenarioError::Execution {
                 reason,
                 ..
-            })) => panic!("étape JSON-RPC en échec: {reason}"),
+            })) => panic!("JSON-RPC step failed: {reason}"),
             Err(super::super::Failure::Fatal(_)) => panic!("erreur JSON-RPC fatale"),
         }
-        server.await.expect("serveur terminé");
+        server.await.expect("server finished");
         assert_eq!(
             engine.variables.get("TOKEN").map(String::as_str),
             Some("secret-token-426")
         );
         let capture = std::fs::read(folder.join("captures/reponse.json"))
-            .expect("capture produite par l'étape");
+            .expect("capture produced by the step");
         let capture = String::from_utf8(capture).expect("capture JSON UTF-8");
         assert!(capture.contains("***"));
         assert!(!capture.contains("secret-token-426"));
@@ -372,7 +371,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).expect("scénario de test valide");
+        ).expect("valid test scenario");
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: Default::default(),
@@ -394,7 +393,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
+        ).unwrap_or_else(|e| panic!("valid test scenario: {e}"));
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: Default::default(),
@@ -411,7 +410,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).expect("scénario de test valide");
+        ).expect("valid test scenario");
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: std::collections::BTreeMap::from([("ID".into(), "node-7".into())]),
@@ -423,7 +422,7 @@ mod tests {
             &engine,
             &scenario.steps[0],
         )
-        .unwrap_or_else(|_| panic!("paramètres résolus"));
+        .unwrap_or_else(|_| panic!("resolved parameters"));
         assert_eq!(resolved, serde_json::json!({"node-7":"node-7"}));
     }
     // exigence: NSO-NB-JSONRPC-02

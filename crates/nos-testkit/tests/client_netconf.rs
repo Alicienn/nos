@@ -48,14 +48,14 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 
 /// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
-    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
+    option.unwrap_or_else(|| panic!("{context} : value missing"))
 }
 
 /// Bounds the duration of a test: a block becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
-        .unwrap_or_else(|_| panic!("délai du test dépassé"))
+        .unwrap_or_else(|_| panic!("test timeout exceeded"))
 }
 
 /// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
@@ -95,7 +95,7 @@ fn seed() -> [u8; 32] {
 fn port_closed() -> u16 {
     let listen = ok(
         std::net::TcpListener::bind(("127.0.0.1", 0)),
-        "réservation d'un port",
+        "reserving a port",
     );
     ok(listen.local_addr(), "adresse locale").port()
 }
@@ -111,7 +111,7 @@ fn attribute(node: &NodeXml, name: &str) -> Option<String> {
 /// `message-id="..."` identifier of a raw message.
 fn id_of(message: &str) -> String {
     let start =
-        some(message.find("message-id="), "message-id dans la requête") + "message-id=".len();
+        some(message.find("message-id="), "message-id in the request") + "message-id=".len();
     let remains = &message[start..];
     let quote = some(remains.chars().next(), "guillemet du message-id");
     let body = &remains[quote.len_utf8()..];
@@ -121,7 +121,7 @@ fn id_of(message: &str) -> String {
 
 /// Interfaces (name, mtu) of a reply to `get` / `get-config`, sorted.
 fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
-    let data = some(response.data.as_ref(), "élément <data> de la réponse");
+    let data = some(response.data.as_ref(), "<data> element of the response");
     assert_eq!(data.name, "data");
     let mut found_items = Vec::new();
     if let Some(container) = data.child(Some(NS_IF), "interfaces") {
@@ -193,10 +193,10 @@ impl SimTest {
                 password: password.clone(),
             },
         );
-        config.schema = ok(LightSchema::from_yaml(SCHEMA), "schéma léger de test");
+        config.schema = ok(LightSchema::from_yaml(SCHEMA), "light test schema");
         config.config_initial = Some(Arc::new(ok(NodeXml::parse(CONFIG_E1), "config de test")));
         setting(&mut config);
-        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
+        let sim = ok(Simulator::start(config).await, "simulator start");
         SimTest {
             sim,
             user,
@@ -211,7 +211,7 @@ impl SimTest {
     async fn session(&self) -> SessionNetconf {
         ok(
             bound(ClientNetconf::connect(self.params())).await,
-            "connexion au simulateur",
+            "connection to the simulator",
         )
     }
 
@@ -226,7 +226,7 @@ async fn wait_sessions(sim: &SimulatorHandle, n: usize) {
     while sim.sessions_open() != n {
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "le simulateur compte {} session(s), {n} attendue(s)",
+            "the simulator counts {} session(s), {n} expected",
             sim.sessions_open()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -475,7 +475,7 @@ impl Fake {
         use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
         let listen = ok(
             tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
-            "écoute du faux serveur",
+            "listening of the fake server",
         );
         let port = ok(listen.local_addr(), "adresse du faux serveur").port();
         let key = ok(
@@ -483,7 +483,7 @@ impl Fake {
                 KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())),
                 "",
             ),
-            "clé d'hôte du faux serveur",
+            "host key of the fake server",
         );
         let configuration = Arc::new(russh::server::Config {
             keys: vec![key],
@@ -540,11 +540,11 @@ async fn connection_base_11() {
     let capabilities = session.capabilities_server();
     assert!(
         capabilities.iter().any(|c| c == BASE_11),
-        "base:1.1 absente des capacités du serveur"
+        "base:1.1 missing from the server capabilities"
     );
     assert!(
         capabilities.iter().any(|c| c == BASE_10),
-        "base:1.0 absente des capacités du serveur"
+        "base:1.0 missing from the server capabilities"
     );
     bench.stop().await;
 }
@@ -557,7 +557,7 @@ async fn connection_base_10() {
     assert_eq!(session.version_base(), VersionBase::V1_0);
     assert!(
         !session.capabilities_server().iter().any(|c| c == BASE_11),
-        "le serveur n'a pas annoncé base:1.1"
+        "the server did not announce base:1.1"
     );
     let response = ok(
         session.get_config(Datastore::Running, None).await,
@@ -572,11 +572,11 @@ async fn connection_base_10() {
     assert_eq!(get_config.len(), 1);
     assert!(
         get_config[0].bytes.ends_with(END_10),
-        "message client sans ]]>]]>"
+        "client message without ]]>]]>"
     );
     assert!(
         !get_config[0].bytes.starts_with(b"\n#"),
-        "message client découpé en blocs alors que la base négociée est 1.0"
+        "client message split into blocks although the negotiated base is 1.0"
     );
     bench.stop().await;
 }
@@ -600,11 +600,11 @@ async fn frames_emitted_base_11() {
     assert_eq!(get_config.len(), 1);
     assert!(
         get_config[0].bytes.starts_with(b"\n#"),
-        "en-tête de bloc absent"
+        "block header missing"
     );
     assert!(
         get_config[0].bytes.ends_with(b"\n##\n"),
-        "fin de message absente"
+        "end of message missing"
     );
     bench.stop().await;
 }
@@ -628,7 +628,7 @@ async fn hello_client_conformant() {
         .collect();
     let first = some(
         received_list.first(),
-        "premier message reçu par le simulateur",
+        "first message received by the simulator",
     );
     let hello = ok(NodeXml::parse(&first.xml), "<hello> du client");
     assert_eq!(hello.name, "hello");
@@ -644,19 +644,19 @@ async fn hello_client_conformant() {
         .collect();
     assert!(
         urns.iter().any(|u| u == BASE_11),
-        "base:1.1 absente du <hello> du client"
+        "base:1.1 missing from the client <hello>"
     );
     assert!(
         urns.iter().any(|u| u == BASE_10),
-        "base:1.0 absente du <hello> du client"
+        "base:1.0 missing from the client <hello>"
     );
     assert!(
         !first.xml.contains("session-id"),
-        "le <hello> du client porte un <session-id>"
+        "the client <hello> carries a <session-id>"
     );
     assert!(
         first.bytes.ends_with(END_10),
-        "le <hello> du client doit être suivi de ]]>]]> (RFC 6242 §4.1)"
+        "the client <hello> must be followed by ]]>]]> (RFC 6242 §4.1)"
     );
     bench.stop().await;
 }
@@ -676,7 +676,7 @@ async fn hello_without_wait() {
     .await;
     let session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion à un serveur qui attend le <hello> du client",
+        "connection to a server waiting for the client <hello>",
     );
     assert_eq!(session.id_session(), 77);
     assert_eq!(session.version_base(), VersionBase::V1_1);
@@ -694,13 +694,13 @@ async fn hello_server_without_session_id() {
     let outcome = bound(ClientNetconf::connect(bogus.params())).await;
     assert!(
         matches!(outcome.err(), Some(ClientError::Hello { .. })),
-        "un <hello> sans <session-id> doit donner ErreurClient::Hello"
+        "a <hello> without <session-id> must give ErreurClient::Hello"
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     for message in bogus.received_messages() {
         assert!(
             !message.contains("close-session"),
-            "le client ne doit pas envoyer de <close-session> : {message}"
+            "the client must not send <close-session>: {message}"
         );
     }
 }
@@ -717,7 +717,7 @@ async fn hello_without_common_version() {
     let outcome = bound(ClientNetconf::connect(bogus.params())).await;
     assert!(
         matches!(outcome.err(), Some(ClientError::Hello { .. })),
-        "aucune version commune doit donner ErreurClient::Hello"
+        "no common version must give ErreurClient::Hello"
     );
 }
 
@@ -756,8 +756,8 @@ async fn message_id_increasing() {
         .filter(|m| m.direction == Direction::Sent && !m.xml.contains("hello"))
         .map(|m| {
             some(
-                attribute(&ok(NodeXml::parse(&m.xml), "rpc envoyé"), "message-id"),
-                "message-id envoyé",
+                attribute(&ok(NodeXml::parse(&m.xml), "sent rpc"), "message-id"),
+                "sent message-id",
             )
         })
         .collect();
@@ -782,7 +782,7 @@ async fn message_id_incoherent() {
     let outcome = bound(session.rpc("<get/>")).await;
     let sent = id_of(&some(
         bogus.received_messages().get(1).cloned(),
-        "requête reçue par le faux serveur",
+        "request received by the fake server",
     ));
     match outcome {
         Err(ClientError::MessageIdIncoherent { expected, received }) => {
@@ -790,7 +790,7 @@ async fn message_id_incoherent() {
             assert_eq!(received, "zzz-autre");
         }
         other => panic!(
-            "ErreurClient::MessageIdIncoherent attendue, obtenu ok={}",
+            "ErreurClient::MessageIdIncoherent expected, got ok={}",
             other.is_ok()
         ),
     }
@@ -831,13 +831,13 @@ async fn hostile_frames() {
 
     let first_one = ok(
         bound(session.rpc("<get/>")).await,
-        "réponse en blocs d'un octet",
+        "reply in one-byte blocks",
     );
     assert!(first_one.ok);
     assert!(first_one.errors.is_empty());
     let sent = id_of(&some(
         bogus.received_messages().get(1).cloned(),
-        "première requête",
+        "first request",
     ));
     assert_eq!(first_one.message_id, sent);
 
@@ -845,19 +845,16 @@ async fn hostile_frames() {
         |id: &str| format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\"><get/></rpc>");
     let second = ok(
         bound(session.rpc_raw(&request("glue-1"))).await,
-        "premier message collé",
+        "first glued message",
     );
-    assert!(second.contains("glue-1"), "réponse inattendue : {second}");
+    assert!(second.contains("glue-1"), "unexpected response: {second}");
     let third = ok(
         bound(session.rpc_raw(&request("glue-2"))).await,
-        "second message collé",
+        "second glued message",
     );
-    assert!(third.contains("glue-2"), "réponse inattendue : {third}");
+    assert!(third.contains("glue-2"), "unexpected response: {third}");
 
-    let latest = ok(
-        bound(session.rpc("<get/>")).await,
-        "réponse octet par octet",
-    );
+    let latest = ok(bound(session.rpc("<get/>")).await, "byte-by-byte response");
     assert!(latest.ok);
     assert!(latest.errors.is_empty());
 }
@@ -879,7 +876,7 @@ async fn frame_server_invalid() {
     let outcome = bound(session.rpc("<get/>")).await;
     assert!(
         matches!(outcome, Err(ClientError::Frame { .. })),
-        "une trame invalide doit donner ErreurClient::Trame"
+        "an invalid frame must give ErreurClient::Trame"
     );
 }
 
@@ -908,10 +905,7 @@ async fn ok_with_warning() {
         "connexion",
     );
     let response = ok(bound(session.rpc("<get/>")).await, "rpc");
-    assert!(
-        response.ok,
-        "un avertissement ne rend pas la réponse fausse"
-    );
+    assert!(response.ok, "a warning does not make the response false");
     assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].severity, Severity::Warning);
     assert_eq!(response.errors[0].tag, TagError::OperationFailed);
@@ -942,7 +936,7 @@ async fn empty_response_is_ok() {
     let response = ok(bound(session.rpc("<get/>")).await, "rpc");
     assert!(
         response.ok,
-        "une réponse sans <rpc-error> est ok, même sans <ok/> ni <data>"
+        "a response without <rpc-error> is ok, even without <ok/> or <data>"
     );
     assert!(response.errors.is_empty());
     assert!(response.data.is_none());
@@ -970,7 +964,7 @@ async fn operations_simulator() {
     );
     let r = ok(
         s.get_config(Datastore::Running, Some(&filter_e1)).await,
-        "get-config filtré",
+        "filtered get-config",
     );
     assert!(r.ok);
     assert_eq!(interfaces(&r), pairs(&[("e1", "1500")]));
@@ -979,12 +973,12 @@ async fn operations_simulator() {
     );
     let r = ok(
         s.get_config(Datastore::Running, Some(&filter_absent)).await,
-        "get-config filtré",
+        "filtered get-config",
     );
     assert!(r.ok);
     assert!(
         interfaces(&r).is_empty(),
-        "le filtre doit être transmis au serveur"
+        "the filter must be passed to the server"
     );
 
     let r = ok(s.lock(Datastore::Candidate).await, "lock");
@@ -1068,7 +1062,7 @@ async fn rpc_error_is_not_client_error() {
     assert!(r.ok);
     let r = ok(
         second.lock(Datastore::Running).await,
-        "second lock : Ok(ReponseRpc), pas une ErreurClient",
+        "second lock: Ok(ReponseRpc), not an ErreurClient",
     );
     assert!(!r.ok);
     assert_eq!(r.errors.len(), 1);
@@ -1082,7 +1076,7 @@ async fn rpc_error_is_not_client_error() {
             .info
             .iter()
             .any(|e| e.name == "session-id" && e.text.as_deref() == Some(holder.as_str())),
-        "error-info doit porter le session-id du détenteur du verrou"
+        "error-info must carry the session-id of the lock holder"
     );
     bench.stop().await;
 }
@@ -1103,7 +1097,7 @@ async fn kill_session() {
     let sequence = bound(first_one.get_config(Datastore::Running, None)).await;
     assert!(
         matches!(sequence, Err(ClientError::ClosedSession)),
-        "la session tuée doit répondre ErreurClient::SessionFermee, ok={}",
+        "the killed session must answer ErreurClient::SessionFermee, ok={}",
         sequence.is_ok()
     );
     bench.stop().await;
@@ -1117,11 +1111,11 @@ async fn close_session() {
     wait_sessions(&bench.sim, 1).await;
     let response = ok(bound(session.close_session()).await, "close-session");
     assert!(response.ok);
-    let raw = ok(NodeXml::parse(&response.raw), "réponse brute");
+    let raw = ok(NodeXml::parse(&response.raw), "raw response");
     assert_eq!(raw.name, "rpc-reply");
     assert!(
         raw.children.iter().any(|e| e.name == "ok"),
-        "<ok/> attendu : {}",
+        "<ok/> expected: {}",
         response.raw
     );
     wait_sessions(&bench.sim, 0).await;
@@ -1137,14 +1131,14 @@ async fn close_session() {
 async fn auth_refused() {
     let bench = SimTest::start(|_| {}).await;
     let mut params = bench.params();
-    params.secret = Secret::Password(random("faux"));
+    params.secret = Secret::Password(random("fake"));
     let outcome = bound(ClientNetconf::connect(params)).await;
     match outcome {
         Err(ClientError::Authentication { user }) => {
             assert_eq!(user, bench.user);
         }
         other => panic!(
-            "ErreurClient::Authentification attendue, obtenu ok={}",
+            "ErreurClient::Authentification expected, got ok={}",
             other.is_ok()
         ),
     }
@@ -1179,7 +1173,7 @@ async fn host_key_fingerprint() {
             assert_eq!(received_entry, true_value);
         }
         other => panic!(
-            "ErreurClient::CleHoteRefusee attendue, obtenu ok={}",
+            "ErreurClient::CleHoteRefusee expected, got ok={}",
             other.is_ok()
         ),
     }
@@ -1200,10 +1194,7 @@ async fn connection_impossible() {
             assert_eq!(host, "127.0.0.1");
             assert_eq!(port_vise, port);
         }
-        other => panic!(
-            "ErreurClient::Connexion attendue, obtenu ok={}",
-            other.is_ok()
-        ),
+        other => panic!("ErreurClient::Connexion expected, got ok={}", other.is_ok()),
     }
 }
 
@@ -1227,15 +1218,15 @@ async fn timeout_exceeded() {
     let elapsed = start.elapsed();
     match outcome {
         Err(ClientError::Timeout { duration, .. }) => assert_eq!(duration, Duration::from_secs(1)),
-        other => panic!("ErreurClient::Delai attendue, obtenu ok={}", other.is_ok()),
+        other => panic!("ErreurClient::Delai expected, got ok={}", other.is_ok()),
     }
     assert!(
         elapsed >= Duration::from_millis(900),
-        "délai trop court : {elapsed:?}"
+        "timeout too short: {elapsed:?}"
     );
     assert!(
         elapsed < Duration::from_secs(4),
-        "délai trop long : {elapsed:?}"
+        "timeout too long: {elapsed:?}"
     );
 }
 
@@ -1262,9 +1253,9 @@ async fn client_log() {
         .into_iter()
         .filter(|m| !m.xml.contains("hello"))
         .collect();
-    assert_eq!(exchanges.len(), 4, "deux envoyés et deux reçus attendus");
+    assert_eq!(exchanges.len(), 4, "two sent and two received expected");
     let direction: Vec<Direction> = exchanges.iter().map(|m| m.direction).collect();
-    // client view: Envoye = sent by the client
+    // client view: Sent = sent by the client
     assert_eq!(
         direction,
         vec![
@@ -1276,7 +1267,7 @@ async fn client_log() {
     );
     let roots: Vec<NodeXml> = exchanges
         .iter()
-        .map(|m| ok(NodeXml::parse(&m.xml), "message du journal"))
+        .map(|m| ok(NodeXml::parse(&m.xml), "log message"))
         .collect();
     let names: Vec<&str> = roots.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["rpc", "rpc-reply", "rpc", "rpc-reply"]);
@@ -1300,25 +1291,22 @@ async fn client_log() {
 fn secret_masked() {
     let password = random("secret");
     let text = format!("{:?}", Secret::Password(password.clone()));
-    assert!(
-        !text.contains(&password),
-        "le mot de passe apparaît dans Debug"
-    );
+    assert!(!text.contains(&password), "the password appears in Debug");
     assert!(text.contains("***"));
 
-    let path = random("cle-privee-");
+    let path = random("private-key-");
     let text = format!("{:?}", Secret::PrivateKey(std::path::PathBuf::from(&path)));
     assert!(
         !text.contains(&path),
-        "le chemin de la clé privée apparaît dans Debug"
+        "the private key path appears in Debug"
     );
     assert!(text.contains("***"));
 
-    let params = parameters(830, "utilisateur", &password);
+    let params = parameters(830, "user", &password);
     let text = format!("{params:?}");
     assert!(
         !text.contains(&password),
-        "le mot de passe apparaît dans le Debug des paramètres"
+        "the password appears in the Debug of the parameters"
     );
 }
 
@@ -1350,7 +1338,7 @@ async fn round_trip(interfaces_sent: BTreeMap<String, (u32, String)>) -> Result<
     .await
     .map_err(|e| format!("edit-config : {e:?}"))?;
     if !send.ok {
-        return Err(format!("edit-config refusé : {:?}", send.errors));
+        return Err(format!("edit-config refused: {:?}", send.errors));
     }
     let reread = bound(session.get_config(Datastore::Running, None))
         .await
@@ -1379,7 +1367,7 @@ async fn round_trip(interfaces_sent: BTreeMap<String, (u32, String)>) -> Result<
     if obtained == expected {
         Ok(())
     } else {
-        Err(format!("relu {obtained:?} au lieu de {expected:?}"))
+        Err(format!("read back {obtained:?} instead of {expected:?}"))
     }
 }
 
@@ -1405,7 +1393,7 @@ proptest! {
                 .worker_threads(2)
                 .enable_all()
                 .build(),
-            "exécuteur tokio",
+            "tokio executor",
         );
         let outcome = executor.block_on(round_trip(interfaces_sent));
         prop_assert!(outcome.is_ok(), "{:?}", outcome);

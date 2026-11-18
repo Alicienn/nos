@@ -2977,7 +2977,7 @@ fn r04_json_report_edit_refused() -> Res {
 
     // Markdown: title, the 14 checks.
     let md = report.to_markdown();
-    assert!(md.contains("Rapport de conformité"));
+    assert!(md.contains("Conformance report"));
     for c in KitControl::all() {
         assert!(md.contains(&c.code()), "{}", c.code());
     }

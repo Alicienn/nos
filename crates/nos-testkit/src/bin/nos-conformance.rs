@@ -230,13 +230,13 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     });
     if !matches!(capabilities, Ok(Ok(_))) {
         eprintln!(
-            "nos-conformance : configuration : sonde de la cible indisponible ; registre non modifié"
+            "nos-conformance: configuration: target probe unavailable; registry not modified"
         );
         return Ok(4);
     }
     if !runtime.block_on(driver.available())? {
         eprintln!(
-            "nos-conformance : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
+            "nos-conformance: configuration: RESTCONF driver unavailable (integration planned by WP423); registry not modified"
         );
         return Ok(3);
     }
@@ -297,9 +297,7 @@ where
     if matches!(capabilities, Ok(Ok(_))) {
         sequence()
     } else {
-        eprintln!(
-            "nos-conformance : sonde de la cible indisponible après audit ; registre non modifié"
-        );
+        eprintln!("nos-conformance: target probe unavailable after audit; registry not modified");
         Ok(4)
     }
 }
@@ -356,7 +354,7 @@ mod tests {
             "--registry".into(),
             registry.display().to_string(),
         ])
-        .expect("erreur de configuration codée");
+        .expect("configuration error encoded");
         assert_eq!(code, 4);
         assert_eq!(
             std::fs::read(&registry).expect("registre relu"),
@@ -392,14 +390,14 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("dossier fixture");
         let registry = dir.join("registre.yaml");
-        let content = "registre signé préexistant".as_bytes();
+        let content = "pre-existing signed registry".as_bytes();
         std::fs::write(&registry, content).expect("registre initial");
         let report = dir.join("rapport");
         let mut writes = 0;
         let code = if_probe_available_after_audit(capabilities_after, || {
             writes += 1;
             write_reports(&report, "{}", "rapport")?;
-            std::fs::write(&registry, "modifié").map_err(|e| TestkitError::Io {
+            std::fs::write(&registry, "modified").map_err(|e| TestkitError::Io {
                 path: registry.display().to_string(),
                 reason: e.to_string(),
             })?;

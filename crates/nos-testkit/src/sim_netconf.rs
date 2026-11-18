@@ -226,7 +226,7 @@ impl FrameDecoder {
         Ok(Some((text, raw)))
     }
 
-    /// Base 1.1: chunks `\n#<size>\n<données>`, then `\n##\n` (RFC 6242 §4.2).
+    /// Base 1.1: chunks `\n#<size>\n<data>`, then `\n##\n` (RFC 6242 §4.2).
     fn extract_11(&mut self) -> Result<Option<(String, Vec<u8>)>, FrameError> {
         loop {
             let Some(step) = self.read_header_11()? else {
@@ -320,13 +320,13 @@ enum BlockStep {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FrameError {
     /// The header of a chunk (`\n#`) is invalid.
-    #[error("en-tête de bloc invalide")]
+    #[error("invalid block header")]
     InvalidHeader,
     /// The size of a chunk is invalid (zero, non-numeric, out of bounds).
     #[error("taille de bloc invalide")]
     InvalidBlockSize,
     /// The message exceeds the maximum size.
-    #[error("message trop grand (limite : {limit} octets)")]
+    #[error("message too large (limit: {limit} bytes)")]
     MessageTooBig {
         /// The configured limit, in bytes.
         limit: usize,
@@ -450,7 +450,7 @@ impl SharedHostKey {
         let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
         let key = PrivateKey::from_openssh(text.as_bytes()).map_err(|e| error(e.to_string()))?;
         if key.is_encrypted() {
-            return Err(error("clé chiffrée non prise en charge".to_string()));
+            return Err(error("encrypted key not supported".to_string()));
         }
         Ok(SharedHostKey { key })
     }
@@ -668,10 +668,10 @@ pub enum HelloError {
     #[error("<hello> invalide")]
     XmlInvalid,
     /// No base version in common with the server.
-    #[error("aucune version de base commune")]
+    #[error("no common base version")]
     WithoutCommonVersion,
     /// The client sent a `<session-id>` (reserved for the server, RFC 6241 §8.1).
-    #[error("<session-id> interdit dans le <hello> du client")]
+    #[error("<session-id> forbidden in the client <hello>")]
     SessionIdPresent,
 }
 
@@ -1003,7 +1003,7 @@ impl NetconfProcessor {
             "get-schema" => self.get_schema(operation),
             other => Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                &format!("opération non prise en charge : {other}"),
+                &format!("operation not supported: {other}"),
             )),
         }
     }
@@ -1069,7 +1069,7 @@ impl NetconfProcessor {
                 {
                     return Output::error(protocol_error(
                         TagError::OperationNotSupported,
-                        "rollback-on-error n'est pas annoncé",
+                        "rollback-on-error is not announced",
                     ));
                 }
                 ErrorOption::RollbackOnError
@@ -1103,7 +1103,7 @@ impl NetconfProcessor {
             other => {
                 return Output::error(protocol_error(
                     TagError::OperationNotSupported,
-                    &format!("source non prise en charge : {other}"),
+                    &format!("source not supported: {other}"),
                 ));
             }
         };
@@ -1115,7 +1115,7 @@ impl NetconfProcessor {
         if ds == Datastore::Running && !self.running_modifiable {
             return Err(protocol_error(
                 TagError::OperationNotSupported,
-                ":writable-running n'est pas annoncé",
+                ":writable-running is not announced",
             ));
         }
         Ok(())
@@ -1131,7 +1131,7 @@ impl NetconfProcessor {
         if target == session {
             return Output::error(protocol_error(
                 TagError::InvalidValue,
-                "une session ne se tue pas elle-même (utiliser <close-session>)",
+                "a session cannot kill itself (use <close-session>)",
             ));
         }
         lock(&self.store).terminate_session(target);
@@ -1159,14 +1159,14 @@ impl NetconfProcessor {
         if extended && self.confirmed_commit_version == ConfirmedCommitVersion::NoneEntry {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                ":confirmed-commit n'est pas annoncé",
+                ":confirmed-commit is not announced",
             ));
         }
         if !confirmed && (persist.is_some() || named_child(operation, "confirm-timeout").is_some())
         {
             return Output::error(value_invalid(
                 "commit",
-                "persist et confirm-timeout exigent <confirmed/>",
+                "persist and confirm-timeout require <confirmed/>",
             ));
         }
         if self.confirmed_commit_version != ConfirmedCommitVersion::V1_1
@@ -1174,7 +1174,7 @@ impl NetconfProcessor {
         {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                "persist nécessite :confirmed-commit:1.1",
+                "persist requires :confirmed-commit:1.1",
             ));
         }
         let mut store = lock(&self.store);
@@ -1199,7 +1199,7 @@ impl NetconfProcessor {
         if !self.with_validate {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                ":validate n'est pas annoncé",
+                ":validate is not announced",
             ));
         }
         if named_child(operation, "source")
@@ -1246,7 +1246,7 @@ impl NetconfProcessor {
         if !store.owns_candidate() {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                ":candidate n'est pas annoncé",
+                ":candidate is not announced",
             ));
         }
         if let Some(holder) = store.lock_holder(Datastore::Candidate)
@@ -1254,7 +1254,7 @@ impl NetconfProcessor {
         {
             return Output::error(protocol_error(
                 TagError::InUse,
-                &format!("candidate est verrouillée par la session {holder}"),
+                &format!("candidate is locked by session {holder}"),
             ));
         }
         store.abandon_candidate(session);
@@ -1265,7 +1265,7 @@ impl NetconfProcessor {
         if self.modules.is_empty() {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                "<get-schema> n'est pas disponible sans module",
+                "<get-schema> is not available without module",
             ));
         }
         let Some(identifier) = child_text(operation, "identifier") else {
@@ -1289,7 +1289,7 @@ impl NetconfProcessor {
             (None, _) => {
                 let mut error = protocol_error(
                     TagError::OperationFailed,
-                    "plusieurs révisions de ce module : préciser <version>",
+                    "several revisions of this module: specify <version>",
                 );
                 error.app_tag = Some("data-not-unique".to_string());
                 return Output::error(error);
@@ -1461,7 +1461,7 @@ fn info_base(name: &str, text: &str) -> NodeXml {
 fn element_missing(name: &str) -> RpcError {
     let mut error = protocol_error(
         TagError::MissingElement,
-        &format!("élément <{name}> manquant"),
+        &format!("<{name}> element missing"),
     );
     error.info.push(info_base("bad-element", name));
     error
@@ -1479,7 +1479,7 @@ fn attribute_missing() -> RpcError {
 fn value_invalid(element: &str, value: &str) -> RpcError {
     let mut error = protocol_error(
         TagError::InvalidValue,
-        &format!("valeur « {value} » invalide pour <{element}>"),
+        &format!("invalid value '{value}' for <{element}>"),
     );
     error.info.push(info_base("bad-element", element));
     error
@@ -1933,7 +1933,7 @@ pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
                 other => return Err(error(format!("sens inconnu : {other}"))),
             };
             let bytes = bytes_from_hex(&e.bytes)
-                .ok_or_else(|| error(format!("octets : hexadécimal invalide « {} »", e.bytes)))?;
+                .ok_or_else(|| error(format!("bytes: invalid hexadecimal '{}'", e.bytes)))?;
             Ok(LogMessage {
                 session_id: e.session_id,
                 direction,
@@ -1960,7 +1960,7 @@ pub enum LogError {
 #[derive(Debug, Error)]
 pub enum SimulatorError {
     /// The listen address could not be opened.
-    #[error("écoute impossible sur {address} : {source}")]
+    #[error("cannot listen on {address}: {source}")]
     Listen {
         /// The requested address.
         address: SocketAddr,
@@ -1968,7 +1968,7 @@ pub enum SimulatorError {
         source: std::io::Error,
     },
     /// The host key could not be read or generated.
-    #[error("clé d'hôte {path:?} : {reason}")]
+    #[error("host key {path:?}: {reason}")]
     HostKey {
         /// The key file (`None`: key generated).
         path: Option<PathBuf>,
@@ -2079,7 +2079,7 @@ fn identifiers(
                 .map(|line| {
                     PublicKey::from_openssh(line.trim()).map_err(|e| {
                         SimulatorError::Configuration {
-                            reason: format!("clé publique autorisée invalide : {e}"),
+                            reason: format!("invalid authorized public key: {e}"),
                         }
                     })
                 })
@@ -2195,7 +2195,7 @@ async fn serve_connection(
         tokio::select! {
             _ = stopping.changed() => {
                 let _ = handle
-                    .disconnect(Disconnect::ByApplication, "arrêt du simulateur".to_string(), "fr".to_string())
+                    .disconnect(Disconnect::ByApplication, "simulator shutdown".to_string(), "fr".to_string())
                     .await;
                 break;
             }
@@ -2839,7 +2839,7 @@ mod tests {
             a.fingerprint()
         );
         let bad = folder.join("mauvais");
-        std::fs::write(&bad, "pas une clé").unwrap();
+        std::fs::write(&bad, "not a key").unwrap();
         assert!(matches!(
             SharedHostKey::do_load(&bad),
             Err(SimulatorError::HostKey { path: Some(c), .. }) if c == bad
@@ -2870,7 +2870,7 @@ mod tests {
         assert_eq!(keys.len(), 1);
         let error = identifiers(&Authentication::PublicKeys {
             user: "u".to_string(),
-            openssh_keys: vec!["pas une clé".to_string()],
+            openssh_keys: vec!["not a key".to_string()],
         });
         assert!(matches!(error, Err(SimulatorError::Configuration { .. })));
     }
@@ -3007,7 +3007,7 @@ mod tests {
     #[test]
     fn response_imposed_error() {
         let p = processor(&config());
-        let error = protocol_error(TagError::ResourceDenied, "refusé");
+        let error = protocol_error(TagError::ResourceDenied, "refused");
         let r = p.error_response(
             &format!("<rpc xmlns=\"{BASE}\" message-id=\"42\"><get/></rpc>"),
             error.clone(),
@@ -3130,10 +3130,7 @@ mod tests {
         );
         assert!(is_ok(&rpc(&p, 1, &edit_rollback("<x/>"))));
         let running = p.store.lock().unwrap().snapshot(Datastore::Running);
-        assert!(
-            running.child(Some(NS), "top").is_some(),
-            "édition appliquée"
-        );
+        assert!(running.child(Some(NS), "top").is_some(), "edit applied");
     }
 
     // exigence: RFC6241-7.2-MUST-1
@@ -3150,7 +3147,7 @@ mod tests {
         let after = p.store.lock().unwrap().snapshot(Datastore::Running);
         assert_eq!(
             after, prior,
-            "la cible revient à son état d'avant l'édition"
+            "the target returns to its state before the edit"
         );
     }
 
@@ -3163,7 +3160,7 @@ mod tests {
             [TagError::OperationNotSupported]
         );
         let running = p.store.lock().unwrap().snapshot(Datastore::Running);
-        assert!(running.child(Some(NS), "top").is_none(), "rien d'appliqué");
+        assert!(running.child(Some(NS), "top").is_none(), "nothing applied");
     }
 
     // exigence: RFC6241-7.3-MUST-1
@@ -3350,7 +3347,7 @@ mod tests {
             log_from_yaml("- {session_id: 1, direction: recu, instant_ms: 5, xml: x, bytes: zz}")
                 .unwrap_err()
                 .to_string();
-        assert!(message.contains("hexadécimal"), "{message}");
+        assert!(message.contains("hexadecimal"), "{message}");
         let log = vec![LogMessage {
             session_id: 4,
             direction: Direction::Sent,
@@ -3384,7 +3381,7 @@ mod tests {
             }
             let message = tokio::time::timeout(Duration::from_secs(5), channel.wait())
                 .await
-                .expect("délai");
+                .expect("timeout");
             if let Some(ChannelMsg::Data { data }) = message {
                 buffer.extend_from_slice(&data);
             }
@@ -3459,7 +3456,7 @@ mod tests {
                 .lock_holder(Datastore::Running)
                 .is_some()
         {
-            assert!(tokio::time::Instant::now() < limit, "verrou jamais libéré");
+            assert!(tokio::time::Instant::now() < limit, "lock never released");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         sim.stop().await;
@@ -3471,7 +3468,7 @@ mod tests {
         let mut c = config();
         c.authentication = Authentication::PublicKeys {
             user: "u".to_string(),
-            openssh_keys: vec!["pas une clé".to_string()],
+            openssh_keys: vec!["not a key".to_string()],
         };
         let outcome = Simulator::start(c).await;
         assert!(matches!(outcome, Err(SimulatorError::Configuration { .. })));
@@ -3505,10 +3502,10 @@ mod tests {
         loop {
             let message = tokio::time::timeout(Duration::from_secs(5), channel.wait())
                 .await
-                .expect("délai");
+                .expect("timeout");
             match message {
                 Some(ChannelMsg::Failure) => break,
-                Some(ChannelMsg::Success) | None => panic!("refus attendu"),
+                Some(ChannelMsg::Success) | None => panic!("refusal expected"),
                 Some(_) => {}
             }
         }
@@ -3679,7 +3676,7 @@ mod tests {
         channel.close().await.unwrap();
         assert!(
             wait_sessions(&sim, 0, Duration::from_secs(5)).await,
-            "la session reste bloquée dans le délai"
+            "the session stays blocked within the timeout"
         );
         sim.stop().await;
     }
@@ -3706,7 +3703,7 @@ mod tests {
         assert!(response.contains("<ok"), "{response}");
         assert!(
             wait_sessions(&sim, 1, Duration::from_secs(5)).await,
-            "la session tuée reste bloquée dans le délai"
+            "the killed session stays blocked within the timeout"
         );
         // No reply is sent to the killed session.
         let mut received = false;
@@ -3717,7 +3714,7 @@ mod tests {
                 received = true;
             }
         }
-        assert!(!received, "réponse reçue après kill-session");
+        assert!(!received, "response received after kill-session");
         sim.stop().await;
     }
 
@@ -3737,7 +3734,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(1500));
         assert!(
             wait_sessions_ctx(&sim_ctx, Duration::from_secs(2)).await,
-            "la tâche de session ne se termine pas à l'arrêt"
+            "the session task does not end at shutdown"
         );
         let mut received = false;
         while let Ok(Some(message)) =
@@ -3747,7 +3744,7 @@ mod tests {
                 received = true;
             }
         }
-        assert!(!received, "réponse reçue après l'arrêt");
+        assert!(!received, "response received after shutdown");
     }
 
     async fn wait_sessions_ctx(ctx: &Context, limit: Duration) -> bool {
@@ -3805,7 +3802,7 @@ mod tests {
         assert!(!tracked.is_closed());
         assert!(
             tracked.wait_closed(Duration::from_secs(5)).await,
-            "connexion inactive jamais fermée"
+            "idle connection never closed"
         );
         sim.stop().await;
     }
@@ -3821,7 +3818,7 @@ mod tests {
         assert!(!tracked.is_closed());
         assert!(
             tracked.wait_closed(Duration::from_secs(5)).await,
-            "connexion authentifiée inactive jamais fermée"
+            "authenticated idle connection never closed"
         );
         sim.stop().await;
     }
@@ -3839,7 +3836,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1000)).await;
         assert!(
             !tracked.is_closed(),
-            "fermée avant la fin du délai compté depuis l'authentification"
+            "closed before the timeout counted from authentication ends"
         );
         assert!(tracked.wait_closed(Duration::from_secs(5)).await);
         sim.stop().await;
@@ -3871,11 +3868,11 @@ mod tests {
         send_rpc(&mut channel, 1, GET_CONFIG).await;
         assert!(
             tracked.wait_closed(Duration::from_secs(5)).await,
-            "connexion non coupée"
+            "connection not cut"
         );
         assert!(
             !tracked.disconnect_received.load(Ordering::SeqCst),
-            "un message SSH de déconnexion a été envoyé"
+            "an SSH disconnect message was sent"
         );
         assert!(wait_sessions(&sim, 0, Duration::from_secs(5)).await);
         sim.stop().await;

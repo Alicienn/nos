@@ -32,7 +32,7 @@ use nos_testkit::sim_store::{Datastore, ErrorOption, NodeXml, OperationDefault};
 /// write lock to be the only one opening sockets in the process.
 static LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-const HEADER: &str = "version: 1\ndescription: scénario de test\nrequirements: [BRIEF-TEST-4]\n";
+const HEADER: &str = "version: 1\ndescription: test scenario\nrequirements: [BRIEF-TEST-4]\n";
 const TARGET_SIM: &str = "targets:\n  sim:\n    type: simulateur\n    initial_config: config_initiale.xml\n    schema: schema.yaml\n";
 
 // ---------------------------------------------------------------------------------------
@@ -46,14 +46,14 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 
 /// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
-    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
+    option.unwrap_or_else(|| panic!("{context} : missing value"))
 }
 
 /// Bounds the duration of a test: a block becomes a failure.
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(90), future)
         .await
-        .unwrap_or_else(|_| panic!("délai du test dépassé"))
+        .unwrap_or_else(|_| panic!("test timeout exceeded"))
 }
 
 /// Random string (hexadecimal, 32 digits) preceded by `path_prefix`, generated at run time.
@@ -78,7 +78,7 @@ fn random(path_prefix: &str) -> String {
 fn port_closed() -> u16 {
     let listen = ok(
         std::net::TcpListener::bind(("127.0.0.1", 0)),
-        "réservation d'un port",
+        "reservation of a port",
     );
     ok(listen.local_addr(), "adresse locale").port()
 }
@@ -91,7 +91,7 @@ impl Temp {
         let path = std::env::temp_dir().join(random(path_prefix));
         ok(
             std::fs::create_dir_all(&path),
-            "création du dossier temporaire",
+            "creation of the temporary folder",
         );
         Temp(path)
     }
@@ -119,7 +119,7 @@ fn folder_binaries() -> PathBuf {
         Path::new(env!("CARGO_BIN_EXE_nos-sim"))
             .parent()
             .map(Path::to_path_buf),
-        "dossier des binaires du workspace",
+        "workspace binaries folder",
     )
 }
 
@@ -147,7 +147,7 @@ fn yaml(name: &str, supplement: &str, targets: &str, steps: &str) -> String {
 fn parse_files(text: &str) -> Scenario {
     ok(
         Scenario::parse(text, &fixtures().join("fichiers")),
-        "analyse du scénario de test",
+        "parsing of the test scenario",
     )
 }
 
@@ -170,7 +170,7 @@ async fn play(
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "verify() sur un scénario de test valide : {:?}",
+        "verify() on a valid test scenario : {:?}",
         messages(&problems)
     );
     let _read = LOCK.read().await;
@@ -200,7 +200,7 @@ async fn start_sim() -> (SimulatorHandle, String, String) {
             password: password.clone(),
         },
     );
-    let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
+    let sim = ok(Simulator::start(config).await, "simulator start");
     (sim, user, password)
 }
 
@@ -209,7 +209,7 @@ async fn wait_sessions_closed(sim: &SimulatorHandle) {
     while sim.sessions_open() != 0 {
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "{} session(s) encore ouverte(s) après l'exécution",
+            "{} session(s) still open after execution",
             sim.sessions_open()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -217,10 +217,7 @@ async fn wait_sessions_closed(sim: &SimulatorHandle) {
 }
 
 fn read_file(path: &Path) -> String {
-    ok(
-        std::fs::read_to_string(path),
-        "lecture d'un fichier de test",
-    )
+    ok(std::fs::read_to_string(path), "reading a test file")
 }
 
 // ---------------------------------------------------------------------------------------
@@ -232,7 +229,7 @@ fn read_file(path: &Path) -> String {
 fn load_valid() {
     let scenario = ok(
         Scenario::do_load(&fixtures().join("valides").join("simple.yaml")),
-        "chargement de valides/simple.yaml",
+        "loading of valides/simple.yaml",
     );
     assert_eq!(scenario.version, 1);
     assert_eq!(scenario.name, "lecture_simple");
@@ -260,14 +257,14 @@ fn load_valid() {
             assert_eq!(c.schema, None);
             assert_eq!(c.behaviors, None);
         }
-        _ => panic!("la cible « sim » doit être un simulateur"),
+        _ => panic!("target « sim » must be a simulator"),
     }
 
     let names: Vec<&str> = scenario.steps.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, vec!["ouvrir", "modifier", "lire", "fermer"]);
     for step in &scenario.steps {
         assert_eq!(step.target.as_deref(), Some("sim"));
-        assert_eq!(step.session, "main", "session par défaut");
+        assert_eq!(step.session, "main", "default session");
         assert_eq!(step.capture_sub, None);
         assert_eq!(step.timeout_s, None);
     }
@@ -302,7 +299,7 @@ fn load_valid() {
             assert_eq!(*default_operation, OperationDefault::Replace);
             assert_eq!(*option_error, ErrorOption::ContinueOnError);
         }
-        _ => panic!("edit-config attendu pour l'étape « modifier »"),
+        _ => panic!("edit-config expected for step « modifier »"),
     }
     assert_eq!(
         modify.expected,
@@ -323,7 +320,7 @@ fn load_valid() {
                 ))
             );
         }
-        _ => panic!("get-config attendu pour l'étape « lire »"),
+        _ => panic!("get-config expected for step « lire »"),
     }
     assert_eq!(
         read.expected,
@@ -346,11 +343,11 @@ fn load_valid() {
 fn load_valid_files() {
     let scenario = ok(
         Scenario::do_load(&fixtures().join("valides").join("avec_fichiers.yaml")),
-        "chargement de valides/avec_fichiers.yaml",
+        "loading of valides/avec_fichiers.yaml",
     );
     assert_eq!(scenario.name, "avec_fichiers");
-    assert!(!scenario.bench, "banc vaut false par défaut");
-    assert!(scenario.variables.is_empty(), "variables vide par défaut");
+    assert!(!scenario.bench, "bench is false by default");
+    assert!(scenario.variables.is_empty(), "variables empty by default");
     assert_eq!(scenario.targets.len(), 2);
     match scenario.targets.get("sim") {
         Some(Target::Simulator(c)) => {
@@ -362,16 +359,16 @@ fn load_valid_files() {
             assert!(c.capabilities.is_empty());
             assert_eq!(c.behaviors, None);
         }
-        _ => panic!("la cible « sim » doit être un simulateur"),
+        _ => panic!("target « sim » must be a simulator"),
     }
     match scenario.targets.get("copie") {
         Some(Target::Simulator(c)) => assert_eq!(c.config_initial, None),
-        _ => panic!("la cible « copie » doit être un simulateur"),
+        _ => panic!("target « copie » must be a simulator"),
     }
     let step = |name: &str| {
         some(
             scenario.steps.iter().find(|e| e.name == name),
-            &format!("étape {name}"),
+            &format!("step {name}"),
         )
     };
     assert!(matches!(
@@ -394,7 +391,7 @@ fn load_valid_files() {
                 }
             );
         }
-        _ => panic!("capturer attendu pour l'étape « capturer_config »"),
+        _ => panic!("capture expected for step « capturer_config »"),
     }
     match &step("reprendre").action {
         Action::EditConfig {
@@ -411,15 +408,15 @@ fn load_valid_files() {
             assert_eq!(
                 *default_operation,
                 OperationDefault::Merge,
-                "défaut : merge"
+                "default : merge"
             );
             assert_eq!(
                 *option_error,
                 ErrorOption::StopOnError,
-                "défaut : stop-on-error"
+                "default : stop-on-error"
             );
         }
-        _ => panic!("edit-config attendu pour l'étape « reprendre »"),
+        _ => panic!("edit-config expected for step « reprendre »"),
     }
     assert_eq!(
         step("comparer_copie").expected,
@@ -437,7 +434,7 @@ fn load_valid_files() {
 fn verify_valid_without_environment() {
     let scenario = ok(
         Scenario::do_load(&fixtures().join("valides").join("variable_env.yaml")),
-        "chargement de valides/variable_env.yaml",
+        "loading of valides/variable_env.yaml",
     );
     // references remain references: nothing is resolved at read time
     match scenario.targets.get("nso") {
@@ -455,7 +452,7 @@ fn verify_valid_without_environment() {
                 Some(ValueOrReference::Reference("${NOS_X_DELAI}".to_string()))
             );
         }
-        _ => panic!("la cible « nso » doit être un équipement NETCONF"),
+        _ => panic!("target « nso » must be a NETCONF device"),
     }
     match scenario.targets.get("autre") {
         Some(Target::Netconf(c)) => {
@@ -466,11 +463,11 @@ fn verify_valid_without_environment() {
                 Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
             );
         }
-        _ => panic!("la cible « autre » doit être un équipement NETCONF"),
+        _ => panic!("target « autre » must be a NETCONF device"),
     }
     let wait = some(
         scenario.steps.iter().find(|e| e.name == "patienter"),
-        "étape patienter",
+        "step patienter",
     );
     assert!(matches!(
         &wait.action,
@@ -480,7 +477,7 @@ fn verify_valid_without_environment() {
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "problèmes inattendus : {:?}",
+        "unexpected problems : {:?}",
         messages(&problems)
     );
 }
@@ -488,7 +485,7 @@ fn verify_valid_without_environment() {
 fn problems_of(file: &str) -> Vec<Problem> {
     let scenario = ok(
         Scenario::do_load(&fixtures().join("invalides").join(file)),
-        "chargement structurel d'un fichier invalide sémantiquement",
+        "structural loading of a semantically invalid file",
     );
     scenario.verify()
 }
@@ -506,10 +503,10 @@ fn cite(problems: &[Problem], fragment: &str) -> bool {
 fn verify_invalid() {
     // duplicate step names
     let p = problems_of("etapes_doublees.yaml");
-    assert!(!p.is_empty(), "noms d'étapes en double non signalés");
+    assert!(!p.is_empty(), "duplicate step names not reported");
     assert!(
         has_step(&p, "lire"),
-        "le problème doit nommer l'étape « lire » : {:?}",
+        "the problem must name step « lire » : {:?}",
         messages(&p)
     );
 
@@ -529,7 +526,7 @@ fn verify_invalid() {
     assert_eq!(p[0].step.as_deref(), Some("verifier_contenu"));
     assert!(
         cite(&p, "equal_xml") || cite(&p, "attendu_inexistant.xml"),
-        "le message doit nommer le champ ou le file : {:?}",
+        "the message must name the field or the file : {:?}",
         messages(&p)
     );
 
@@ -538,7 +535,7 @@ fn verify_invalid() {
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
         cite(&p, "BRIEF-TEST-x") || cite(&p, "requirements"),
-        "le message doit nommer l'identifiant ou le champ : {:?}",
+        "the message must name the identifier or the field : {:?}",
         messages(&p)
     );
 
@@ -547,7 +544,7 @@ fn verify_invalid() {
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
         cite(&p, "password") || cite(&p, "equipement"),
-        "le message doit nommer le champ ou la cible : {:?}",
+        "the message must name the field or the target : {:?}",
         messages(&p)
     );
 
@@ -564,14 +561,10 @@ fn structural_problem(file: &str) -> Vec<Problem> {
             path: faulty,
             problems,
         }) => {
-            assert_eq!(
-                faulty,
-                Some(path),
-                "Invalide doit porter le chemin du fichier"
-            );
+            assert_eq!(faulty, Some(path), "Invalid must carry the file path");
             problems
         }
-        _ => panic!("{file} : ErreurScenario::Invalide attendue"),
+        _ => panic!("{file} : ScenarioError::Invalid expected"),
     }
 }
 
@@ -605,7 +598,7 @@ fn parse_invalid() {
             assert_eq!(path, None);
             assert_eq!(problems.len(), 1);
         }
-        _ => panic!("ErreurScenario::Invalide attendue"),
+        _ => panic!("ScenarioError::Invalid expected"),
     }
 }
 
@@ -617,19 +610,19 @@ fn yaml_unreadable_and_absent_file() {
             assert_eq!(path, None);
             assert!(!message.is_empty());
         }
-        _ => panic!("ErreurScenario::Yaml attendue pour un texte YAML illisible"),
+        _ => panic!("ScenarioError::Yaml expected for an unreadable YAML text"),
     }
 
     let unreadable = fixtures().join("dossier_ordre").join("sous").join("c.yaml");
     match Scenario::do_load(&unreadable).err() {
         Some(ScenarioError::Yaml { path, .. }) => assert_eq!(path, Some(unreadable)),
-        _ => panic!("ErreurScenario::Yaml attendue pour un fichier YAML illisible"),
+        _ => panic!("ScenarioError::Yaml expected for an unreadable YAML file"),
     }
 
     let absent = fixtures().join("valides").join("n_existe_pas.yaml");
     match Scenario::do_load(&absent).err() {
         Some(ScenarioError::Read { path, .. }) => assert_eq!(path, absent),
-        _ => panic!("ErreurScenario::Lecture attendue pour un fichier absent"),
+        _ => panic!("ScenarioError::Read expected for a missing file"),
     }
 }
 
@@ -647,7 +640,7 @@ fn debug_target_masked() {
     let text = format!("{target:?}");
     assert!(
         !text.contains("NOS_REFERENCE_SECRETE"),
-        "le mot de passe apparaît dans Debug : {text}"
+        "the password appears in Debug : {text}"
     );
     assert!(text.contains("***"));
 }
@@ -692,9 +685,9 @@ const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
 async fn execute_succeeded() {
     let tmp = Temp::new("reussi");
     let text = yaml("execute_succeeded", "", TARGET_SIM, STEPS_SUCCEEDED);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
     assert_eq!(report.name, "execute_succeeded");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     assert_eq!(
         step_names(&report),
         vec![
@@ -715,13 +708,13 @@ async fn referenced_files() {
     let tmp = Temp::new("fichiers");
     let scenario = ok(
         Scenario::do_load(&fixtures().join("valides").join("avec_fichiers.yaml")),
-        "chargement de valides/avec_fichiers.yaml",
+        "loading of valides/avec_fichiers.yaml",
     );
     let problems = scenario.verify();
     assert!(problems.is_empty(), "{:?}", messages(&problems));
     let _read = LOCK.read().await;
-    let report = ok(execute(&scenario, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(execute(&scenario, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     assert_eq!(report.steps.len(), 7);
     assert!(
         tmp.path()
@@ -763,7 +756,7 @@ async fn execute_failure_then_not_executed() {
     let text = yaml("executer_echec", "", TARGET_SIM, steps);
     let report = ok(
         play(&text, &[], tmp.path()).await,
-        "une attente fausse n'est pas une erreur",
+        "a false expectation is not an error",
     );
     assert!(!report.succeeded);
     let states = statuses(&report);
@@ -774,10 +767,10 @@ async fn execute_failure_then_not_executed() {
         StepStatus::Unsuccessful(reason) => {
             assert!(
                 reason.contains("equal_xml") || reason.contains("<mtu>1</mtu>"),
-                "la raison doit citer l'attente : {reason}"
+                "the reason must cite the expectation : {reason}"
             );
         }
-        other => panic!("l'étape 3 doit échouer, obtenu {other:?}"),
+        other => panic!("step 3 must fail, obtained {other:?}"),
     }
     assert_eq!(states[3], StepStatus::NotExecuted);
     assert_eq!(states[4], StepStatus::NotExecuted);
@@ -825,8 +818,8 @@ async fn expected_error() {
         TARGET_SIM,
         &step_locks("s2", "running", ERROR_LOCK_DENIED),
     );
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 4]);
 
     // a tag other than the one returned: failure
@@ -840,7 +833,7 @@ async fn expected_error() {
             "      error:\n        type: protocol\n        tag: in-use\n",
         ),
     );
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
     assert!(!report.succeeded);
     assert!(
         is_failed(&report.steps[3].status),
@@ -855,7 +848,7 @@ async fn expected_error() {
         TARGET_SIM,
         &step_locks("s2", "running", "      ok: true\n"),
     );
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
     assert!(!report.succeeded);
     assert!(
         is_failed(&report.steps[3].status),
@@ -870,7 +863,7 @@ async fn expected_error() {
         TARGET_SIM,
         &step_locks("s2", "candidate", ERROR_LOCK_DENIED),
     );
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
     assert!(!report.succeeded);
     assert!(
         is_failed(&report.steps[3].status),
@@ -898,14 +891,14 @@ async fn expected_capabilities() {
         "",
         "\"urn:ietf:params:netconf:base:1.1\", \"urn:ietf:params:netconf:capability:candidate:1.0\"",
     );
-    let report = ok(play(&present_entries, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&present_entries, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
 
     let newly_added = scenario_capabilities("\"urn:exemple:ajoutee\"", "\"urn:exemple:ajoutee\"");
-    let report = ok(play(&newly_added, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&newly_added, &[], tmp.path()).await, "execution");
     assert!(
         report.succeeded,
-        "les capacités de la cible doivent être annoncées : {:?}",
+        "the target's capabilities must be announced : {:?}",
         statuses(&report)
     );
 
@@ -913,16 +906,16 @@ async fn expected_capabilities() {
         "",
         "\"urn:ietf:params:netconf:base:1.1\", \"urn:exemple:absente\"",
     );
-    let report = ok(play(&absent, &[], tmp.path()).await, "exécution");
+    let report = ok(play(&absent, &[], tmp.path()).await, "execution");
     assert!(!report.succeeded);
     match &report.steps[0].status {
         StepStatus::Unsuccessful(reason) => {
             assert!(
                 reason.contains("urn:exemple:absente"),
-                "la raison doit citer la capacité : {reason}"
+                "the reason must cite the capability : {reason}"
             );
         }
-        other => panic!("l'étape doit échouer, obtenu {other:?}"),
+        other => panic!("the step must fail, obtained {other:?}"),
     }
 }
 
@@ -945,16 +938,16 @@ async fn capture_config() {
 "#;
     let tmp = Temp::new("capture-config");
     let text = yaml("capture_config", "", TARGET_SIM, steps);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     let written = tmp.path().join("nous").join("config").join("sim1.xml");
-    assert!(written.is_file(), "capture absente : {}", written.display());
-    let capture = ok(NodeXml::parse(&read_file(&written)), "XML capturé");
+    assert!(written.is_file(), "capture missing : {}", written.display());
+    let capture = ok(NodeXml::parse(&read_file(&written)), "captured XML");
     let initial = ok(
         NodeXml::parse(&read_file(
             &fixtures().join("fichiers").join("config_initiale.xml"),
         )),
-        "configuration initiale",
+        "initial configuration",
     );
     assert_eq!(capture.name, "data");
     assert_eq!(capture, initial);
@@ -989,18 +982,18 @@ async fn capture_response_selector() {
 "#;
     let tmp = Temp::new("capture-reponse");
     let text = yaml("capturer_reponse", "", TARGET_SIM, steps);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     let written = tmp.path().join("nous").join("reponse").join("note.xml");
     let content = read_file(&written);
     assert!(
         !content.contains("&lt;"),
-        "le XML doit être désérialisé : {content}"
+        "the XML must be deserialized : {content}"
     );
-    let lu = ok(NodeXml::parse(&content), "XML capturé");
+    let lu = ok(NodeXml::parse(&content), "captured XML");
     let expected = ok(
         NodeXml::parse(r#"<a xmlns="urn:nos:test:cap"><b>1</b></a>"#),
-        "XML attendu",
+        "expected XML",
     );
     assert_eq!(lu, expected);
 }
@@ -1023,14 +1016,14 @@ async fn capture_log() {
 "#;
     let tmp = Temp::new("capture-journal");
     let text = yaml("capture_log", "", TARGET_SIM, steps);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     let written = tmp.path().join("nous").join("echanges").join("sim1.yaml");
-    let log = ok(log_from_yaml(&read_file(&written)), "journal capturé");
+    let log = ok(log_from_yaml(&read_file(&written)), "captured log");
     assert!(!log.is_empty());
 
-    // device view: Recu = received by the device (the requests), Envoye = sent by it
-    let root = |xml: &str| ok(NodeXml::parse(xml), "message du journal").name;
+    // device view: Received = received by the device (the requests), Sent = sent by it
+    let root = |xml: &str| ok(NodeXml::parse(xml), "log message").name;
     let received_list: Vec<String> = log
         .iter()
         .filter(|m| m.direction == Direction::Received)
@@ -1043,31 +1036,31 @@ async fn capture_log() {
         .collect();
     assert!(
         received_list.iter().any(|r| r == "rpc"),
-        "aucune requête reçue : {received_list:?}"
+        "no request received : {received_list:?}"
     );
     assert!(
         sent_all.iter().any(|r| r == "rpc-reply"),
-        "aucune réponse envoyée : {sent_all:?}"
+        "no response sent : {sent_all:?}"
     );
     assert!(
         received_list.iter().all(|r| r == "rpc" || r == "hello"),
-        "sens inversé : l'équipement ne reçoit que des requêtes et le <hello> du client : {received_list:?}"
+        "reversed direction : the device only receives requests and the client's <hello> : {received_list:?}"
     );
     assert!(
         sent_all.iter().all(|r| r == "rpc-reply" || r == "hello"),
-        "sens inversé : l'équipement n'envoie que des réponses et son <hello> : {sent_all:?}"
+        "reversed direction : the device only sends responses and its <hello> : {sent_all:?}"
     );
     let request = some(
         log.iter()
             .position(|m| m.direction == Direction::Received && m.xml.contains("get-config")),
-        "get-config reçu",
+        "get-config received",
     );
     let response = some(
         log.iter()
             .position(|m| m.direction == Direction::Sent && m.xml.contains("rpc-reply")),
-        "rpc-reply envoyé",
+        "rpc-reply sent",
     );
-    assert!(request < response, "la requête précède sa réponse");
+    assert!(request < response, "the request precedes its response");
     for m in log
         .iter()
         .filter(|m| m.xml.contains("<hello") || m.xml.contains(":hello"))
@@ -1076,7 +1069,7 @@ async fn capture_log() {
         assert_eq!(
             with_session,
             m.direction == Direction::Sent,
-            "seul le <hello> du serveur porte un <session-id> : {:?}",
+            "only the server's <hello> carries a <session-id> : {:?}",
             m.direction
         );
     }
@@ -1114,8 +1107,8 @@ async fn capture_reused() {
 "#;
     let tmp = Temp::new("capture-reutilisee");
     let text = yaml("capture_reused", "", targets, steps);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 5]);
 
     // a capture never written is reported by the static check
@@ -1132,7 +1125,7 @@ async fn capture_reused() {
     let problems = scenario.verify();
     assert!(
         has_step(&problems, "reprendre"),
-        "le contrôle doit viser l'étape « reprendre » : {:?}",
+        "the check must target step « reprendre » : {:?}",
         messages(&problems)
     );
 }
@@ -1144,7 +1137,7 @@ async fn capture_reused() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variables() {
-    let supplement = "variables:\n  INTERFACE: e1\n  DOUBLE: depuis_variables\n";
+    let supplement = "variables:\n  INTERFACE: e1\n  DOUBLE: from_variables\n";
     let steps = r#"  - name: ouvrir
     target: sim
     connect: {}
@@ -1160,7 +1153,7 @@ async fn variables() {
     get-config:
       source: running
     expected:
-      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>depuis_variables</description></interface></interfaces>'
+      equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>from_variables</description></interface></interfaces>'
   - name: patienter
     wait:
       seconds: "${NOS_SECONDES}"
@@ -1169,13 +1162,13 @@ async fn variables() {
     let text = yaml("variables", supplement, TARGET_SIM, steps);
     let env = [
         ("NOS_Y", "9000"),
-        ("DOUBLE", "depuis_environnement"),
+        ("DOUBLE", "from_environment"),
         ("NOS_SECONDES", "0"),
     ];
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
     assert!(
         report.succeeded,
-        "`variables` du scénario l'emporte sur l'environnement : {:?}",
+        "`variables` of the scenario takes precedence over the environment : {:?}",
         statuses(&report)
     );
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 4]);
@@ -1245,10 +1238,10 @@ async fn reference_not_convertible() {
             assert_eq!(step, "ouvrir");
             assert!(
                 reason.contains("abc"),
-                "la valeur fautive doit être citée : {reason}"
+                "the faulty value must be cited : {reason}"
             );
         }
-        _ => panic!("ErreurScenario::Execution attendue pour un port « abc »"),
+        _ => panic!("ScenarioError::Execution expected for a port « abc »"),
     }
 }
 
@@ -1266,14 +1259,14 @@ async fn unreachable_target() {
     let outcome = play(&text, &env, tmp.path()).await;
     match outcome.clone().err() {
         Some(ScenarioError::Execution { step, .. }) => assert_eq!(step, "ouvrir"),
-        _ => panic!("ErreurScenario::Execution attendue pour une cible injoignable"),
+        _ => panic!("ScenarioError::Execution expected for an unreachable target"),
     }
     assert_eq!(exit_code(&[outcome]), 3);
 
     // the same failure, expected: the step succeeds
     let text = scenario_netconf("echec_connexion_attendu", &port, "", OPEN_EXPECTED_FAILURE);
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
 }
 
 // exigence: BRIEF-TEST-4
@@ -1329,9 +1322,9 @@ async fn external_netconf_target() {
 "#;
     let report = ok(
         play_netconf("externe_normale", &correct, steps, &env_good).await,
-        "exécution",
+        "execution",
     );
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     wait_sessions_closed(&sim).await;
 
     // wrong fingerprint, failure expected
@@ -1343,16 +1336,16 @@ async fn external_netconf_target() {
             &env_good,
         )
         .await,
-        "exécution",
+        "execution",
     );
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
 
     // wrong password, failure expected
     let report = ok(
         play_netconf("externe_mot_de_passe", "", OPEN_EXPECTED_FAILURE, &env_bad).await,
-        "exécution",
+        "execution",
     );
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
 
     // connection succeeded while failure was expected: the step fails, the session is closed
     let report = ok(
@@ -1363,7 +1356,7 @@ async fn external_netconf_target() {
             &env_good,
         )
         .await,
-        "exécution",
+        "execution",
     );
     assert!(!report.succeeded);
     assert!(
@@ -1390,17 +1383,17 @@ async fn program() {
     // minimal environment (contract §15.3), independent of that of the test process
     let env = [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")];
     let text = yaml("program", "", TARGET_SIM, steps);
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
     assert!(
         report.succeeded,
-        "nos-sim sans identifiants doit refuser de démarrer (code 2) : {:?}",
+        "nos-sim without credentials must refuse to start (code 2) : {:?}",
         statuses(&report)
     );
 
     // an exit code different from the observed one makes the step fail
     let bad_code = steps.replace("exit_code: 2", "exit_code: 0");
     let text = yaml("programme_mauvais_code", "", TARGET_SIM, &bad_code);
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
     assert!(!report.succeeded);
     assert!(
         is_failed(&report.steps[0].status),
@@ -1409,9 +1402,9 @@ async fn program() {
     );
 
     // a text absent from the output makes the step fail
-    let bad_text = steps.replace("NOS_SIM_MOT_DE_PASSE", "texte-qui-ne-figure-nulle-part");
+    let bad_text = steps.replace("NOS_SIM_MOT_DE_PASSE", "text-that-appears-nowhere");
     let text = yaml("programme_mauvais_texte", "", TARGET_SIM, &bad_text);
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
     assert!(!report.succeeded);
     assert!(
         is_failed(&report.steps[0].status),
@@ -1490,8 +1483,8 @@ async fn operations_complete() {
 "#;
     let tmp = Temp::new("operations");
     let text = yaml("operations_complete", "", TARGET_SIM, steps);
-    let report = ok(play(&text, &[], tmp.path()).await, "exécution");
-    assert!(report.succeeded, "étapes : {:?}", statuses(&report));
+    let report = ok(play(&text, &[], tmp.path()).await, "execution");
+    assert!(report.succeeded, "steps : {:?}", statuses(&report));
     assert_eq!(statuses(&report), vec![StepStatus::Successful; 12]);
 }
 
@@ -1515,21 +1508,21 @@ async fn secret_not_disclosed() {
     let tmp = Temp::new("secret");
     let text = yaml("secret_not_disclosed", "", TARGET_SIM, steps);
     let env = [("NOS_TEST_MOT_DE_PASSE", secret.as_str())];
-    let report = ok(play(&text, &env, tmp.path()).await, "exécution");
+    let report = ok(play(&text, &env, tmp.path()).await, "execution");
     assert!(!report.succeeded);
     match &report.steps[1].status {
         StepStatus::Unsuccessful(reason) => {
             assert!(
                 !reason.contains(&secret),
-                "la raison de l'échec divulgue le secret"
+                "the failure reason discloses the secret"
             );
         }
-        other => panic!("l'étape doit échouer, obtenu {other:?}"),
+        other => panic!("the step must fail, obtained {other:?}"),
     }
     assert_eq!(report.steps[2].status, StepStatus::NotExecuted);
     assert!(
         !report.to_yaml().contains(&secret),
-        "le rapport divulgue le secret"
+        "the report discloses the secret"
     );
 }
 
@@ -1542,7 +1535,7 @@ fn process_sockets() -> BTreeSet<u64> {
     let mut inodes = BTreeSet::new();
     for entry in ok(
         std::fs::read_dir("/proc/self/fd"),
-        "lecture de /proc/self/fd",
+        "reading of /proc/self/fd",
     ) {
         let Ok(entry) = entry else { continue };
         let Ok(target) = std::fs::read_link(entry.path()) else {
@@ -1565,7 +1558,7 @@ fn listening_ports() -> BTreeSet<u16> {
     let inodes = process_sockets();
     let table = ok(
         std::fs::read_to_string("/proc/net/tcp"),
-        "lecture de /proc/net/tcp",
+        "reading of /proc/net/tcp",
     );
     let mut ports = BTreeSet::new();
     for line in table.lines().skip(1) {
@@ -1627,7 +1620,7 @@ async fn released_resources() {
             seen_items
         }
     );
-    let report = ok(outcome, "exécution");
+    let report = ok(outcome, "execution");
     assert!(!report.succeeded);
     let states = statuses(&report);
     assert_eq!(states[0], StepStatus::Successful);
@@ -1636,7 +1629,7 @@ async fn released_resources() {
     assert_eq!(states[3], StepStatus::NotExecuted);
     assert!(
         !seen_items.is_empty(),
-        "aucun port d'écoute du simulateur interne n'a été observé pendant l'exécution"
+        "no listening port of the internal simulator was observed during execution"
     );
     for port in &seen_items {
         let start = Instant::now();
@@ -1649,7 +1642,7 @@ async fn released_resources() {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(3),
-                "le port {port} du simulateur est encore ouvert après l'exécution"
+                "port {port} of the simulator is still open after execution"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1658,7 +1651,7 @@ async fn released_resources() {
     while listening_ports() != prior {
         assert!(
             start.elapsed() < Duration::from_secs(3),
-            "des ports d'écoute restent ouverts : {:?}",
+            "listening ports remain open : {:?}",
             listening_ports()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1731,7 +1724,7 @@ fn write_failure() -> Outcome {
 // exigence: BRIEF-TEST-4
 #[test]
 fn exit_codes() {
-    assert_eq!(exit_code(&[]), 0, "liste vide");
+    assert_eq!(exit_code(&[]), 0, "empty list");
     assert_eq!(exit_code(&[report_succeeded()]), 0);
     assert_eq!(exit_code(&[report_failed()]), 1);
     assert_eq!(exit_code(&[invalid_error()]), 2);
@@ -1775,7 +1768,7 @@ fn exit_codes() {
 #[test]
 fn load_folder_order() {
     let folder = fixtures().join("dossier_ordre");
-    let scenarios = ok(Scenario::load_folder(&folder), "chargement du dossier");
+    let scenarios = ok(Scenario::load_folder(&folder), "loading of the folder");
     // a.yaml before b.yaml (order of the files, not of the scenario names);
     // the subfolder, whose file is unreadable, and the .txt file are ignored
     let names: Vec<&str> = scenarios.iter().map(|s| s.name.as_str()).collect();
@@ -1790,7 +1783,7 @@ fn load_folder_order() {
     let absent = fixtures().join("n_existe_pas");
     match Scenario::load_folder(&absent).err() {
         Some(ScenarioError::Read { path, .. }) => assert_eq!(path, absent),
-        _ => panic!("ErreurScenario::Lecture attendue pour un dossier absent"),
+        _ => panic!("ScenarioError::Read expected for a missing folder"),
     }
 }
 
@@ -1808,7 +1801,7 @@ fn report_yaml() {
             },
             StepResult {
                 name: "lire".to_string(),
-                status: StepStatus::Unsuccessful("attendu egal_xml non satisfait".to_string()),
+                status: StepStatus::Unsuccessful("expected equal_xml not satisfied".to_string()),
                 duration_ms: 7,
             },
             StepResult {
@@ -1819,7 +1812,7 @@ fn report_yaml() {
         ],
     };
     let text = report.to_yaml();
-    let value: yaml_serde::Value = ok(yaml_serde::from_str(&text), "YAML du rapport");
+    let value: yaml_serde::Value = ok(yaml_serde::from_str(&text), "YAML of the report");
     assert_eq!(
         value.get("name").and_then(|v| v.as_str()),
         Some("rapport_demo")
@@ -1830,7 +1823,7 @@ fn report_yaml() {
     );
     let steps = some(
         value.get("steps").and_then(|v| v.as_sequence()),
-        "liste des étapes",
+        "list of steps",
     );
     assert_eq!(steps.len(), 3);
 
@@ -1856,7 +1849,7 @@ fn report_yaml() {
     );
     assert_eq!(
         field(1, "message").as_deref(),
-        Some("attendu egal_xml non satisfait")
+        Some("expected equal_xml not satisfied")
     );
 
     assert_eq!(field(2, "name").as_deref(), Some("fermer"));
@@ -1874,10 +1867,10 @@ fn report_yaml() {
 
 /// Runs a command; returns the exit code and the standard and error outputs.
 fn launch(command: &mut Command) -> (i32, String) {
-    let output = ok(command.output(), "lancement de nos-scenario");
+    let output = ok(command.output(), "launch of nos-scenario");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    (some(output.status.code(), "code de sortie"), text)
+    (some(output.status.code(), "exit code"), text)
 }
 
 fn nos_scenario() -> Command {
@@ -1896,7 +1889,7 @@ fn binary_verify() {
     assert_eq!(code, 2, "--verify invalides/ : {text}");
     assert!(
         text.contains("action_inconnue.yaml"),
-        "la sortie doit citer le chemin du fichier invalide : {text}"
+        "the output must cite the path of the invalid file : {text}"
     );
 
     let (code, text) = launch(
@@ -1916,7 +1909,7 @@ fn binary_verify() {
     assert!(
         text.lines()
             .any(|l| l.contains("etapes_doublees.yaml") && l.contains("lire")),
-        "une ligne doit citer le fichier et l'étape en double : {text}"
+        "a line must cite the file and the duplicated step : {text}"
     );
 
     let (code, text) = launch(
@@ -1946,13 +1939,13 @@ fn binary_execution() {
     assert_eq!(code, 0, "{text}");
     assert!(
         text.lines().any(|l| l.trim() == "OK lecture_simple"),
-        "ligne « OK lecture_simple » attendue : {text}"
+        "line « OK lecture_simple » expected : {text}"
     );
-    assert!(report.is_file(), "rapport absent : {}", report.display());
+    assert!(report.is_file(), "report missing : {}", report.display());
     let content = read_file(&report);
     assert!(content.contains("lecture_simple"), "{content}");
     assert!(content.contains("succeeded: true"), "{content}");
-    let _: yaml_serde::Value = ok(yaml_serde::from_str(&content), "YAML du rapport");
+    let _: yaml_serde::Value = ok(yaml_serde::from_str(&content), "YAML of the report");
 
     let (code, text) = launch(
         nos_scenario()
@@ -1965,7 +1958,7 @@ fn binary_execution() {
     assert!(
         text.lines()
             .any(|l| l.trim_start().starts_with("FAILED echec_attendu step lire")),
-        "ligne « FAILED echec_attendu step lire » attendue : {text}"
+        "line « FAILED echec_attendu step lire » expected : {text}"
     );
 
     let (code, text) = launch(

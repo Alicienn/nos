@@ -426,7 +426,7 @@ pub enum HttpBody {
 pub struct Branch {
     /// Target name.
     pub target: String,
-    /// Session logique.
+    /// Logical session.
     pub session: String,
     /// Network action of this branch.
     pub action: Box<Action>,
@@ -615,7 +615,7 @@ impl Scenario {
         if size > SCENARIO_SIZE_MAX {
             return Err(ScenarioError::Read {
                 path: path.to_path_buf(),
-                reason: "fichier de scénario supérieur à 8 Mio".to_string(),
+                reason: "scenario file larger than 8 MiB".to_string(),
             });
         }
         let text = std::fs::read_to_string(path).map_err(|e| ScenarioError::Read {
@@ -845,7 +845,7 @@ pub fn exit_code(results: &[Result<ScenarioReport, ScenarioError>]) -> i32 {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ScenarioError {
     /// A file or a directory could not be read.
-    #[error("lecture de {path:?} impossible : {reason}")]
+    #[error("read of {path:?} impossible: {reason}")]
     Read {
         /// The affected path.
         path: PathBuf,
@@ -853,7 +853,7 @@ pub enum ScenarioError {
         reason: String,
     },
     /// A file or a directory could not be written (captures).
-    #[error("écriture de {path:?} impossible : {reason}")]
+    #[error("write of {path:?} impossible: {reason}")]
     Write {
         /// The affected path.
         path: PathBuf,
@@ -861,7 +861,7 @@ pub enum ScenarioError {
         reason: String,
     },
     /// The YAML is invalid.
-    #[error("YAML invalide (fichier {path:?}) : {message}")]
+    #[error("invalid YAML (file {path:?}): {message}")]
     Yaml {
         /// The affected file (`None`: text without file).
         path: Option<PathBuf>,
@@ -869,7 +869,7 @@ pub enum ScenarioError {
         message: String,
     },
     /// The scenario is readable but invalid.
-    #[error("scénario invalide (fichier {path:?}) : {} problème(s)", .problems.len())]
+    #[error("invalid scenario (file {path:?}): {} problem(s)", .problems.len())]
     Invalid {
         /// The affected file (`None`: text without file).
         path: Option<PathBuf>,
@@ -883,7 +883,7 @@ pub enum ScenarioError {
         name: String,
     },
     /// Error while running a step.
-    #[error("exécution de l'étape {step} : {reason}")]
+    #[error("execution of step {step}: {reason}")]
     Execution {
         /// Step name.
         step: String,
@@ -1054,8 +1054,8 @@ impl Read {
         for key in table.keys() {
             match key.as_str() {
                 Some(name) if known_entries.contains(&name) => {}
-                Some(name) => self.problem(format!("{context} : clé inconnue « {name} »")),
-                None => self.problem(format!("{context} : clé qui n'est pas un texte")),
+                Some(name) => self.problem(format!("{context} : unknown key « {name} »")),
+                None => self.problem(format!("{context} : key that is not text")),
             }
         }
     }
@@ -1071,7 +1071,7 @@ impl Read {
             Value::Null => Some(empty),
             Value::Mapping(table) => Some(table),
             _ => {
-                self.problem(format!("{context} : un dictionnaire est attendu"));
+                self.problem(format!("{context} : a dictionary is expected"));
                 None
             }
         }
@@ -1087,14 +1087,14 @@ impl Read {
         match table.get(key) {
             None | Some(Value::Null) => {
                 if required {
-                    self.problem(format!("{context} : « {key} » est obligatoire"));
+                    self.problem(format!("{context} : « {key} » is required"));
                 }
                 None
             }
             Some(value) => {
                 let text = text_of(value);
                 if text.is_none() {
-                    self.problem(format!("{context} : « {key} » doit être un texte"));
+                    self.problem(format!("{context} : « {key} » must be text"));
                 }
                 text
             }
@@ -1105,7 +1105,7 @@ impl Read {
         let value = table.get(key)?;
         let boolean = value.as_bool();
         if boolean.is_none() {
-            self.problem(format!("{context} : « {key} » doit être true ou false"));
+            self.problem(format!("{context} : « {key} » must be true or false"));
         }
         boolean
     }
@@ -1117,7 +1117,7 @@ impl Read {
             "candidate" => Some(Datastore::Candidate),
             other => {
                 self.problem(format!(
-                    "{context} : « {key} » : datastore inconnu « {other} » (running ou candidate)"
+                    "{context} : « {key} »: unknown datastore « {other} » (running or candidate)"
                 ));
                 None
             }
@@ -1132,7 +1132,7 @@ impl Read {
             Some(text) if !text.trim().is_empty() => Some(SourceXml::File(text.trim().to_string())),
             _ => {
                 self.problem(format!(
-                    "{context} : du XML (commençant par <) ou un chemin de fichier est attendu"
+                    "{context} : XML (starting with <) or a file path is expected"
                 ));
                 None
             }
@@ -1158,7 +1158,7 @@ impl Read {
         match table.get(key) {
             Some(value) => self.source_xml(value, &format!("{context}, « {key} »")),
             None => {
-                self.problem(format!("{context} : « {key} » est obligatoire"));
+                self.problem(format!("{context} : « {key} » is required"));
                 None
             }
         }
@@ -1174,7 +1174,7 @@ impl Read {
             return match T::try_from(n) {
                 Ok(n) => Some(ValueOrReference::DataValue(n)),
                 Err(_) => {
-                    self.problem(format!("{context} : valeur {n} hors limites"));
+                    self.problem(format!("{context} : value {n} out of range"));
                     None
                 }
             };
@@ -1187,14 +1187,14 @@ impl Read {
                 return match T::try_from(n) {
                     Ok(n) => Some(ValueOrReference::DataValue(n)),
                     Err(_) => {
-                        self.problem(format!("{context} : valeur {n} hors limites"));
+                        self.problem(format!("{context} : value {n} out of range"));
                         None
                     }
                 };
             }
         }
         self.problem(format!(
-            "{context} : un entier positif ou une référence ${{NAME}} est attendu"
+            "{context} : a positive integer or a ${{NAME}} reference is expected"
         ));
         None
     }
@@ -1204,14 +1204,14 @@ impl Read {
             return vec![text.to_string()];
         }
         let Some(list) = value.as_sequence() else {
-            self.problem(format!("{context} : une liste de textes est attendue"));
+            self.problem(format!("{context} : a list of texts is expected"));
             return Vec::new();
         };
         let mut texts = Vec::new();
         for element in list {
             match text_of(element) {
                 Some(text) => texts.push(text),
-                None => self.problem(format!("{context} : un élément n'est pas un texte")),
+                None => self.problem(format!("{context} : an element is not text")),
             }
         }
         texts
@@ -1223,7 +1223,7 @@ fn parse_text(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
     if text.len() as u64 > SCENARIO_SIZE_MAX {
         return Err(ScenarioError::Yaml {
             path: None,
-            message: "texte de scénario supérieur à 8 Mio".to_string(),
+            message: "scenario text larger than 8 MiB".to_string(),
         });
     }
     let value: Value = yaml_serde::from_str(text).map_err(|e| ScenarioError::Yaml {
@@ -1243,7 +1243,7 @@ fn parse_text(text: &str, folder: &Path) -> Result<Scenario, ScenarioError> {
 
 fn read_scenario(value: &Value, folder: &Path, reading: &mut Read) -> Option<Scenario> {
     let Some(root) = value.as_mapping() else {
-        reading.problem("le scénario doit être un dictionnaire YAML".to_string());
+        reading.problem("the scenario must be a YAML dictionary".to_string());
         return None;
     };
     reading.unknown_keys(
@@ -1258,42 +1258,40 @@ fn read_scenario(value: &Value, folder: &Path, reading: &mut Read) -> Option<Sce
             "targets",
             "steps",
         ],
-        "scénario",
+        "scenario",
     );
     let version = match root.get("version").and_then(Value::as_u64) {
         Some(1) => 1,
         Some(other) => {
-            reading.problem(format!("version : 1 attendu, {other} trouvé"));
+            reading.problem(format!("version: 1 expected, {other} found"));
             0
         }
         None => {
-            reading.problem("version : 1 attendu (entier)".to_string());
+            reading.problem("version: 1 expected (integer)".to_string());
             0
         }
     };
     let name = reading
-        .text(root, "name", "scénario", true)
+        .text(root, "name", "scenario", true)
         .unwrap_or_default();
     if !name.is_empty()
         && !name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     {
-        reading.problem(format!("name « {name} » : seuls a-z, 0-9 et _ sont permis"));
+        reading.problem(format!("name « {name} »: only a-z, 0-9 and _ are allowed"));
     }
     let description = reading
-        .text(root, "description", "scénario", false)
+        .text(root, "description", "scenario", false)
         .unwrap_or_default();
     let requirements = match root.get("requirements") {
         Some(value) => reading.list_texts(value, "requirements"),
         None => Vec::new(),
     };
     if requirements.is_empty() {
-        reading.problem(
-            "requirements : une liste non vide d'identifiants est obligatoire".to_string(),
-        );
+        reading.problem("requirements: a non-empty list of identifiers is required".to_string());
     }
-    let bench = reading.boolean(root, "bench", "scénario").unwrap_or(false);
+    let bench = reading.boolean(root, "bench", "scenario").unwrap_or(false);
     let variables = read_variables(root, reading);
     let targets = read_targets(root, reading);
     let steps = read_steps(root, reading);
@@ -1324,14 +1322,13 @@ fn read_variables(root: &Mapping, reading: &mut Read) -> BTreeMap<String, String
             (Some(name), Some(text)) => {
                 if !is_identifier(name) {
                     reading.problem(format!(
-                        "variables : « {name} » n'est pas un nom de variable valide"
+                        "variables: « {name} » is not a valid variable name"
                     ));
                 }
                 variables.insert(name.to_string(), text);
             }
-            _ => reading.problem(
-                "variables : chaque variable doit avoir un nom et une valeur texte".to_string(),
-            ),
+            _ => reading
+                .problem("variables: each variable must have a name and a text value".to_string()),
         }
     }
     variables
@@ -1348,12 +1345,12 @@ fn read_targets(root: &Mapping, reading: &mut Read) -> BTreeMap<String, Target> 
     };
     for (key, value) in table {
         let Some(name) = key.as_str() else {
-            reading.problem("targets : un nom de cible n'est pas un texte".to_string());
+            reading.problem("targets: a target name is not text".to_string());
             continue;
         };
-        let context = format!("cible « {name} »");
+        let context = format!("target « {name} »");
         let Some(definition) = value.as_mapping() else {
-            reading.problem(format!("{context} : un dictionnaire est attendu"));
+            reading.problem(format!("{context} : a dictionary is expected"));
             continue;
         };
         if let Some(target) = read_target(definition, &context, reading) {
@@ -1450,19 +1447,23 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
                         for (origin, tree) in table {
                             if let Some(origin) = origin.as_str() {
                                 match serde_json::to_value(tree) {
-                                Ok(tree) if tree.is_object() => { data_initial.insert(origin.to_string(), tree); }
-                                _ => reading.problem(format!("{context} : donnees_initiales[{origin}] doit être un objet JSON")),
-                            }
+                                    Ok(tree) if tree.is_object() => {
+                                        data_initial.insert(origin.to_string(), tree);
+                                    }
+                                    _ => reading.problem(format!(
+                                        "{context} : initial_data[{origin}] must be a JSON object"
+                                    )),
+                                }
                             } else {
                                 reading.problem(format!(
-                                    "{context} : origine de donnees_initiales non textuelle"
+                                    "{context} : origin of initial_data not text"
                                 ));
                             }
                         }
                     }
-                    None => reading.problem(format!(
-                        "{context} : initial_data doit être un dictionnaire"
-                    )),
+                    None => {
+                        reading.problem(format!("{context} : initial_data must be a dictionary"))
+                    }
                 }
             }
             Some(Target::GnmiSimulator(GnmiSimulatorTarget {
@@ -1505,7 +1506,7 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
         }
         other => {
             reading.problem(format!(
-                "{context} : type inconnu « {other} » (netconf ou simulateur)"
+                "{context} : unknown type « {other} » (netconf or simulateur)"
             ));
             None
         }
@@ -1515,11 +1516,11 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
 fn read_steps(root: &Mapping, reading: &mut Read) -> Vec<Step> {
     let mut steps = Vec::new();
     let Some(list) = root.get("steps").and_then(Value::as_sequence) else {
-        reading.problem("steps : une liste d'étapes est obligatoire".to_string());
+        reading.problem("steps: a list of steps is required".to_string());
         return steps;
     };
     if list.is_empty() {
-        reading.problem("steps : au moins une étape est obligatoire".to_string());
+        reading.problem("steps: at least one step is required".to_string());
     }
     for (rank, value) in list.iter().enumerate() {
         reading.step = None;
@@ -1533,18 +1534,18 @@ fn read_steps(root: &Mapping, reading: &mut Read) -> Vec<Step> {
 
 fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
     let Some(table) = value.as_mapping() else {
-        reading.problem(format!("étape n° {rank} : un dictionnaire est attendu"));
+        reading.problem(format!("step no. {rank}: a dictionary is expected"));
         return None;
     };
     let name = match table.get("name").and_then(text_of) {
         Some(name) if !name.is_empty() => name,
         _ => {
-            reading.problem(format!("étape n° {rank} : « name » est obligatoire"));
+            reading.problem(format!("step no. {rank}: « name » is required"));
             return None;
         }
     };
     reading.step = Some(name.clone());
-    let context = format!("étape « {name} »");
+    let context = format!("step « {name} »");
     // exactly one action key, known
     let mut actions: Vec<&str> = Vec::new();
     for key in table.keys() {
@@ -1552,12 +1553,12 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
             Some(c) if STEP_KEYS.contains(&c) => {}
             Some(c) if ACTION_KEYS.contains(&c) => actions.push(c),
             Some(c) => reading.problem(format!("{context} : action inconnue « {c} »")),
-            None => reading.problem(format!("{context} : clé qui n'est pas un texte")),
+            None => reading.problem(format!("{context} : key that is not text")),
         }
     }
     if actions.len() > 1 {
         reading.problem(format!(
-            "{context} : une seule action par étape, {} trouvées ({})",
+            "{context} : a single action per step, {} found ({})",
             actions.len(),
             actions.join(", ")
         ));
@@ -1567,7 +1568,7 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
             .keys()
             .all(|c| c.as_str().is_some_and(|c| STEP_KEYS.contains(&c)))
     {
-        reading.problem(format!("{context} : aucune action"));
+        reading.problem(format!("{context} : no action"));
     }
     let target = reading.text(table, "target", &context, false);
     let session = reading
@@ -1616,7 +1617,7 @@ fn read_expected(
     reading: &mut Read,
     action: Option<&str>,
 ) -> Option<Expected> {
-    let context = format!("{context}, « attendu »");
+    let context = format!("{context}, « expected »");
     let empty = Mapping::new();
     let table = reading.table(value, &empty, &context)?;
     let all_of_them = [
@@ -1724,7 +1725,7 @@ fn read_expected(
     if let Some(value) = table.get("exit_code") {
         match value.as_i64().and_then(|n| i32::try_from(n).ok()) {
             Some(code) => expected.exit_code = Some(code),
-            None => reading.problem(format!("{context} : « exit_code » doit être un entier")),
+            None => reading.problem(format!("{context} : « exit_code » must be an integer")),
         }
     }
     if let Some(value) = table.get("error") {
@@ -1733,7 +1734,7 @@ fn read_expected(
     if let Some(v) = table.get("values") {
         match serde_json::to_value(v) {
             Ok(serde_json::Value::Array(values)) => expected.values = Some(values),
-            _ => reading.problem(format!("{context} : « values » doit être une liste JSON")),
+            _ => reading.problem(format!("{context} : « values » must be a JSON list")),
         }
     }
     expected.grpc_code = reading.text(table, "grpc_code", &context, false);
@@ -1777,13 +1778,11 @@ fn read_expected(
                     {
                         expected.kit_verdicts.insert(k.into(), v.into());
                     }
-                    _ => reading.problem(format!("{context} : verdict de kit invalide")),
+                    _ => reading.problem(format!("{context} : invalid kit verdict")),
                 }
             }
         } else {
-            reading.problem(format!(
-                "{context} : « kit_verdicts » doit être un dictionnaire"
-            ));
+            reading.problem(format!("{context} : « kit_verdicts » must be a dictionary"));
         }
     }
     expected.status = table
@@ -1833,7 +1832,7 @@ fn read_expected_error(value: &Value, context: &str, reading: &mut Read) -> Opti
     let context = format!("{context}, « error »");
     let table = value.as_mapping().or_else(|| {
         reading.problem(format!(
-            "{context} : un dictionnaire {{type, tag}} est attendu"
+            "{context} : a dictionary {{type, tag}} is expected"
         ));
         None
     })?;
@@ -1877,7 +1876,7 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
                         content: SourceXml::Xml(xml.to_string()),
                     }),
                     None => {
-                        reading.problem(format!("{context} : « xml » doit être un texte"));
+                        reading.problem(format!("{context} : « xml » must be text"));
                         None
                     }
                 },
@@ -1886,12 +1885,12 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
                         content: SourceXml::File(file.trim().to_string()),
                     }),
                     None => {
-                        reading.problem(format!("{context} : « file » doit être un texte"));
+                        reading.problem(format!("{context} : « file » must be text"));
                         None
                     }
                 },
                 _ => {
-                    reading.problem(format!("{context} : exactement un de « xml » et « file »"));
+                    reading.problem(format!("{context} : exactly one of « xml » and « file »"));
                     None
                 }
             }
@@ -1957,18 +1956,18 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
             let profile = reading.text(table, "profile", &context, true)?;
             if !relative_path_on(&profile) {
                 reading.problem(format!(
-                    "{context} : profil « {profile} » hors du dossier du scénario"
+                    "{context} : profile « {profile} » outside the scenario folder"
                 ));
             }
             let checks = match table.get("checks") {
                 Some(v) => reading.list_texts(v, &context),
                 None => {
-                    reading.problem(format!("{context} : « checks » est obligatoire"));
+                    reading.problem(format!("{context} : « checks » is required"));
                     Vec::new()
                 }
             };
             if checks.is_empty() {
-                reading.problem(format!("{context} : au moins un contrôle est requis"));
+                reading.problem(format!("{context} : at least one check is required"));
             }
             for code in &checks {
                 if !matches!(
@@ -1988,7 +1987,7 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
                         | "KIT-13"
                         | "KIT-14"
                 ) {
-                    reading.problem(format!("{context} : contrôle inconnu « {code} »"));
+                    reading.problem(format!("{context} : unknown check « {code} »"));
                 }
             }
             Some(Action::Kit { profile, checks })
@@ -2012,7 +2011,7 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
                     seconds: reading.count::<u64>(value, &format!("{context}, « seconds »"))?,
                 }),
                 None => {
-                    reading.problem(format!("{context} : « seconds » est obligatoire"));
+                    reading.problem(format!("{context} : « seconds » is required"));
                     None
                 }
             }
@@ -2090,7 +2089,7 @@ fn read_cli_ssh(table: &Mapping, context: &str, reading: &mut Read) -> Option<Ac
         .get("lines")
         .map(|v| reading.list_texts(v, context))
         .unwrap_or_else(|| {
-            reading.problem(format!("{context} : « lines » est obligatoire"));
+            reading.problem(format!("{context} : « lines » is required"));
             Vec::new()
         });
     let timeout_s = table.get("timeout_s").and_then(Value::as_u64);
@@ -2136,14 +2135,11 @@ fn read_parallel(table: &Mapping, context: &str, reading: &mut Read) -> Option<A
                     expected,
                 });
             } else {
-                reading.problem(format!(
-                    "{context} : action manquante dans la branche {}",
-                    i + 1
-                ));
+                reading.problem(format!("{context} : missing action in branch {}", i + 1));
             }
         }
     } else {
-        reading.problem(format!("{context} : « branches » doit être une liste"));
+        reading.problem(format!("{context} : « branches » must be a list"));
     }
     Some(Action::Parallel {
         repetitions,
@@ -2179,7 +2175,7 @@ fn read_default_operation(
         "none" => Some(OperationDefault::NoneEntry),
         other => {
             reading.problem(format!(
-                "{context} : default_operation inconnue « {other} » (merge, replace ou none)"
+                "{context} : unknown default_operation « {other} » (merge, replace or none)"
             ));
             None
         }
@@ -2200,7 +2196,7 @@ fn read_option_error(table: &Mapping, context: &str, reading: &mut Read) -> Opti
         "rollback-on-error" => Some(ErrorOption::RollbackOnError),
         other => {
             reading.problem(format!(
-                "{context} : error_option inconnue « {other} » (stop-on-error, continue-on-error ou rollback-on-error)"
+                "{context} : unknown error_option « {other} » (stop-on-error, continue-on-error or rollback-on-error)"
             ));
             None
         }
@@ -2216,7 +2212,7 @@ fn read_capture(table: &Mapping, context: &str, reading: &mut Read) -> Option<Ac
         .collect();
     if present_entries.len() != 1 {
         reading.problem(format!(
-            "{context} : exactement un de « config », « response » et « log »"
+            "{context} : exactly one of « config », « response » and « log »"
         ));
         return None;
     }
@@ -2276,12 +2272,12 @@ fn read_compare(table: &Mapping, context: &str, reading: &mut Read) -> Option<Ac
                     "echanges" => aspects.push(Aspect::Exchanges),
                     "plan" => aspects.push(Aspect::Plan),
                     other => reading.problem(format!(
-                        "{context} : aspect inconnu « {other} » (config, echanges ou plan)"
+                        "{context} : unknown aspect « {other} » (config, echanges or plan)"
                     )),
                 }
             }
             if aspects.is_empty() {
-                reading.problem(format!("{context} : au moins un aspect est obligatoire"));
+                reading.problem(format!("{context} : at least one aspect is required"));
             }
             aspects
         }
@@ -2360,7 +2356,7 @@ impl Scenario {
                 problem(
                     None,
                     format!(
-                        "variables : « {name} » est un secret, sa valeur doit être une référence ${{NAME}} (jamais un littéral)"
+                        "variables: « {name} » is a secret, its value must be a ${{NAME}} reference (never a literal)"
                     ),
                 );
             }
@@ -2369,7 +2365,7 @@ impl Scenario {
             if !requirement_valid(id) || (id.starts_with("RFC") && !id.contains('-')) {
                 problem(
                     None,
-                    format!("requirements : identifiant « {id} » mal formé"),
+                    format!("requirements : identifier « {id} » malformed"),
                 );
             }
         }
@@ -2380,7 +2376,7 @@ impl Scenario {
                         problem(
                             None,
                             format!(
-                                "cible « {name} » : password doit être une référence ${{NAME}} (jamais un littéral)"
+                                "target « {name} »: password must be a ${{NAME}} reference (never a literal)"
                             ),
                         );
                     }
@@ -2389,7 +2385,7 @@ impl Scenario {
                     {
                         problem(
                             None,
-                            format!("cible « {name} » : référence « {r} » mal formée (port)"),
+                            format!("target « {name} » : reference « {r} » malformed (port)"),
                         );
                     }
                     if let Some(ValueOrReference::Reference(r)) = &c.timeout_s
@@ -2397,7 +2393,7 @@ impl Scenario {
                     {
                         problem(
                             None,
-                            format!("cible « {name} » : référence « {r} » mal formée (timeout_s)"),
+                            format!("target « {name} » : reference « {r} » malformed (timeout_s)"),
                         );
                     }
                 }
@@ -2413,9 +2409,7 @@ impl Scenario {
                         {
                             problem(
                                 None,
-                                format!(
-                                    "cible « {name} » : {field} : fichier « {path} » introuvable"
-                                ),
+                                format!("target « {name} » : {field}: file « {path} » not found"),
                             );
                         }
                     }
@@ -2425,15 +2419,15 @@ impl Scenario {
                     if !is_reference(&c.password) {
                         problem(
                             None,
-                            format!(
-                                "cible « {name} » : password doit être une référence ${{NAME}}"
-                            ),
+                            format!("target « {name} » : password must be a ${{NAME}} reference"),
                         );
                     }
                     if c.authority.is_none() && c.fingerprint.is_none() {
                         problem(
                             None,
-                            format!("cible « {name} » : TLS exige « autorite » ou « empreinte »"),
+                            format!(
+                                "target « {name} » : TLS requires « authority » or « fingerprint »"
+                            ),
                         );
                     }
                     if let ValueOrReference::Reference(r) = &c.port
@@ -2441,7 +2435,7 @@ impl Scenario {
                     {
                         problem(
                             None,
-                            format!("cible « {name} » : référence de port « {r} » mal formée"),
+                            format!("target « {name} » : port reference « {r} » malformed"),
                         );
                     }
                 }
@@ -2449,15 +2443,13 @@ impl Scenario {
                     if !is_reference(&c.password) {
                         problem(
                             None,
-                            format!(
-                                "cible « {name} » : password doit être une référence ${{NAME}}"
-                            ),
+                            format!("target « {name} » : password must be a ${{NAME}} reference"),
                         );
                     }
                     if c.fingerprint.is_none() {
                         problem(
                             None,
-                            format!("cible « {name} » : empreinte de clé SSH obligatoire"),
+                            format!("target « {name} » : SSH key fingerprint required"),
                         );
                     }
                     if let ValueOrReference::Reference(r) = &c.port
@@ -2465,7 +2457,7 @@ impl Scenario {
                     {
                         problem(
                             None,
-                            format!("cible « {name} » : référence de port « {r} » mal formée"),
+                            format!("target « {name} » : port reference « {r} » malformed"),
                         );
                     }
                 }
@@ -2491,17 +2483,14 @@ impl Scenario {
                 if authorizations > 1 {
                     problem(
                         name,
-                        "plusieurs en-têtes Authorization dans une étape RESTCONF".to_string(),
+                        "several Authorization headers in a RESTCONF step".to_string(),
                     );
                 }
             }
             if !seen_items.insert(step.name.as_str()) {
                 problem(
                     name,
-                    format!(
-                        "le nom d'étape « {} » est utilisé plusieurs fois",
-                        step.name
-                    ),
+                    format!("the step name « {} » is used several times", step.name),
                 );
             }
             self.verify_references(step, &mut problem);
@@ -2514,7 +2503,7 @@ impl Scenario {
                     if all_retained.contains(variable) && !retained_items.contains(variable) {
                         problem(
                             name,
-                            format!("variable « {variable} » utilisée avant d'être retenue"),
+                            format!("variable « {variable} » used before being retained"),
                         );
                     }
                     remains = &after[end + 1..];
@@ -2535,7 +2524,7 @@ impl Scenario {
             if let ValueOrReference::Reference(r) = value
                 && !is_reference(r)
             {
-                problem(name, format!("référence « {r} » mal formée ({field})"));
+                problem(name, format!("reference « {r} » malformed ({field})"));
             }
         };
         if let Some(timeout) = &step.timeout_s {
@@ -2558,7 +2547,7 @@ impl Scenario {
         {
             problem(
                 name,
-                format!("programme « {program} » : seuls les binaires nos-* sont permis"),
+                format!("program « {program} »: only nos-* binaries are allowed"),
             );
         }
         if let Action::Parallel {
@@ -2569,13 +2558,13 @@ impl Scenario {
             if *repetitions == 0 || *repetitions > 1000 {
                 problem(
                     name,
-                    "parallel : repetitions doit être entre 1 et 1000".to_string(),
+                    "parallel: repetitions must be between 1 and 1000".to_string(),
                 );
             }
             if branches.is_empty() || branches.len() > 16 {
                 problem(
                     name,
-                    "parallel : il faut entre 1 et 16 branches".to_string(),
+                    "parallel: between 1 and 16 branches are required".to_string(),
                 );
             }
             for (i, branch) in branches.iter().enumerate() {
@@ -2585,7 +2574,7 @@ impl Scenario {
                     problem(
                         name,
                         format!(
-                            "branche {} : cible « {} » incompatible avec son action",
+                            "branch {}: target « {} » incompatible with its action",
                             i + 1,
                             branch.target
                         ),
@@ -2607,12 +2596,12 @@ impl Scenario {
                 match step.target.as_deref().and_then(|c| self.targets.get(c)) {
                     None => problem(
                         name,
-                        "la cible de l'étape est obligatoire et doit exister".to_string(),
+                        "the step's target is required and must exist".to_string(),
                     ),
                     Some(Target::GnmiSimulator(_)) => {}
                     Some(_) => problem(
                         name,
-                        "les étapes gnmi et kit exigent une cible simulateur-gnmi".to_string(),
+                        "gnmi and kit steps require a simulateur-gnmi target".to_string(),
                     ),
                 }
             }
@@ -2621,12 +2610,12 @@ impl Scenario {
         let Some(target) = &step.target else {
             problem(
                 name,
-                "target : la cible de l'étape est obligatoire pour cette action".to_string(),
+                "target: the step's target is required for this action".to_string(),
             );
             return;
         };
         if !self.targets.contains_key(target) {
-            problem(name, format!("cible « {target} » inconnue"));
+            problem(name, format!("unknown target « {target} »"));
             return;
         }
         let type_ok = match (&self.targets[target], &step.action) {
@@ -2643,7 +2632,7 @@ impl Scenario {
         if !type_ok {
             problem(
                 name,
-                format!("cible « {target} » incompatible avec l'action de l'étape"),
+                format!("target « {target} » incompatible with the step's action"),
             );
             return;
         }
@@ -2665,10 +2654,7 @@ impl Scenario {
                 if !sessions.contains_key(&key) {
                     problem(
                         name,
-                        format!(
-                            "session « {} » utilisée avant son « connect »",
-                            step.session
-                        ),
+                        format!("session « {} » used before its « connect »", step.session),
                     );
                 }
             }
@@ -2677,7 +2663,7 @@ impl Scenario {
                     problem(
                         name,
                         format!(
-                            "session « {} » de la cible « {target} » non ouverte à cette étape",
+                            "session « {} » of target « {target} » not open at this step",
                             step.session
                         ),
                     );
@@ -2685,7 +2671,7 @@ impl Scenario {
                 if let Action::KillSession { session_of } = action
                     && sessions.get(&(target.clone(), session_of.clone())) != Some(&true)
                 {
-                    problem(name, format!("session « {session_of} » à tuer non ouverte"));
+                    problem(name, format!("session « {session_of} » to kill not open"));
                 }
                 if matches!(action, Action::CloseSession) {
                     sessions.insert(key, false);
@@ -2709,11 +2695,11 @@ impl Scenario {
                     if !captures.written_file(path) {
                         problem(
                             name,
-                            format!("{field} : « {path} » lue avant d'être écrite par une étape"),
+                            format!("{field}: « {path} » read before being written by a step"),
                         );
                     }
                 } else if !path.contains("${") && !self.folder.join(path).is_file() {
-                    problem(name, format!("{field} : fichier « {path} » introuvable"));
+                    problem(name, format!("{field}: file « {path} » not found"));
                 }
             }
             SourceXml::Xml(xml) => {
@@ -2756,7 +2742,7 @@ impl Scenario {
                                 | "KIT-13"
                                 | "KIT-14"
                         ) {
-                            problem(name, format!("verdict_kit : contrôle inconnu « {code} »"));
+                            problem(name, format!("verdict_kit: unknown check « {code} »"));
                         }
                     }
                 }
@@ -2766,7 +2752,7 @@ impl Scenario {
             }
             Action::Kit { profile, checks } => {
                 if !self.folder.join(profile).is_dir() {
-                    problem(name, format!("profil « {profile} » introuvable"));
+                    problem(name, format!("profile « {profile} » not found"));
                 }
                 if let Some(expected) = &step.expected {
                     for code in expected.kit_verdicts.keys() {
@@ -2774,7 +2760,7 @@ impl Scenario {
                             problem(
                                 name,
                                 format!(
-                                    "attendu.kit_verdicts : contrôle {code} absent de controles"
+                                    "expected.kit_verdicts: check {code} missing from controles"
                                 ),
                             );
                         }
@@ -2829,7 +2815,7 @@ impl Scenario {
                 if !to.contains("${") && !relative_path_on(to) {
                     problem(
                         name,
-                        format!("vers : chemin « {to} » hors du dossier de captures"),
+                        format!("to: path « {to} » outside the captures folder"),
                     );
                 }
                 match content {
@@ -2846,7 +2832,7 @@ impl Scenario {
                             problem(
                                 name,
                                 format!(
-                                    "response : l'étape « {targeted} » n'existe pas avant celle-ci"
+                                    "response: step « {targeted} » does not exist before this one"
                                 ),
                             );
                         }
@@ -2867,7 +2853,7 @@ impl Scenario {
                         problem(
                             name,
                             format!(
-                                "compare : le dossier « {folder} » ({field}) n'est écrit par aucune étape précédente"
+                                "compare: folder « {folder} » ({field}) is not written by any earlier step"
                             ),
                         );
                     }
@@ -2946,20 +2932,20 @@ fn substitute(
         let after = &remains[start + 2..];
         let Some(end) = after.find('}') else {
             return Err(SubstitutionError::Syntax(format!(
-                "référence « ${{ » non fermée dans « {} »",
+                "reference « ${{ » not closed in « {} »",
                 extracted(&remains[start..])
             )));
         };
         let name = &after[..end];
         if name.contains("${") {
             return Err(SubstitutionError::Syntax(format!(
-                "références imbriquées dans « {} »",
+                "nested references in « {} »",
                 extracted(&remains[start..])
             )));
         }
         if !is_identifier(name) {
             return Err(SubstitutionError::Syntax(format!(
-                "nom de variable invalide dans « ${{{name}}} »"
+                "invalid variable name in « ${{{name}}} »"
             )));
         }
         match value_of(name) {
@@ -3292,7 +3278,7 @@ impl<'a> Engine<'a> {
                 text.trim().parse::<u64>().map_err(|_| {
                     execution(
                         step,
-                        format!("valeur « {text} » non convertible en nombre de secondes"),
+                        format!("value « {text} » cannot be converted to a number of seconds"),
                     )
                 })
             }
@@ -3307,7 +3293,7 @@ impl<'a> Engine<'a> {
                 text.trim().parse::<u16>().map_err(|_| {
                     execution(
                         step,
-                        format!("valeur « {text} » non convertible en numéro de port"),
+                        format!("value « {text} » cannot be converted to a port number"),
                     )
                 })
             }
@@ -3335,7 +3321,7 @@ impl<'a> Engine<'a> {
                 && issue.is_ok()
             {
                 issue = Err(waiting(format!(
-                    "durée {duration_ms} ms supérieure au maximum de {maximum} ms"
+                    "duration {duration_ms} ms greater than the maximum of {maximum} ms"
                 )));
             }
             let status = match issue {
@@ -3384,24 +3370,21 @@ impl<'a> Engine<'a> {
         let seconds = self.count_u64(timeout, step)?;
         match tokio::time::timeout(Duration::from_secs(seconds), self.action(step)).await {
             Ok(issue) => issue,
-            Err(_) => Err(execution(step, format!("délai de {seconds} s dépassé"))),
+            Err(_) => Err(execution(step, format!("timeout of {seconds} s exceeded"))),
         }
     }
 
     fn target_name<'e>(&self, step: &'e Step) -> Result<&'e str, Failure> {
         step.target
             .as_deref()
-            .ok_or_else(|| execution(step, "l'étape n'a pas de cible"))
+            .ok_or_else(|| execution(step, "the step has no target"))
     }
 
     fn session_mut(&mut self, step: &Step) -> Result<&mut SessionNetconf, Failure> {
         let key = (self.target_name(step)?.to_string(), step.session.clone());
-        self.sessions.get_mut(&key).ok_or_else(|| {
-            execution(
-                step,
-                format!("la session « {} » n'est pas ouverte", step.session),
-            )
-        })
+        self.sessions
+            .get_mut(&key)
+            .ok_or_else(|| execution(step, format!("session « {} » is not open", step.session)))
     }
 
     async fn action(&mut self, step: &Step) -> Result<(), Failure> {
@@ -3474,10 +3457,7 @@ impl<'a> Engine<'a> {
                     .get(&key)
                     .map(SessionNetconf::id_session)
                     .ok_or_else(|| {
-                        execution(
-                            step,
-                            format!("la session « {session_of} » n'est pas ouverte"),
-                        )
+                        execution(step, format!("session « {session_of} » is not open"))
                     })?;
                 let response = self.session_mut(step)?.kill_session(id).await;
                 self.after_response(step, response, Observed::Response)
@@ -3514,7 +3494,7 @@ impl<'a> Engine<'a> {
         }
         let definition = match self.scenario.targets.get(target) {
             Some(Target::GnmiSimulator(c)) => c.clone(),
-            _ => return Err(execution(step, "la cible n'est pas un simulateur gNMI")),
+            _ => return Err(execution(step, "the target is not a gNMI simulator")),
         };
         let tls = crate::sim_gnmi::FixtureTls::generate(
             &crate::sim_gnmi::OptionsFixtureTls::by_default(),
@@ -3522,7 +3502,7 @@ impl<'a> Engine<'a> {
         .map_err(|e| {
             execution(
                 step,
-                format!("génération TLS du simulateur gNMI impossible : {e}"),
+                format!("TLS generation of the gNMI simulator impossible: {e}"),
             )
         })?;
         let config = gnmi::config(
@@ -3534,12 +3514,7 @@ impl<'a> Engine<'a> {
         .map_err(|e| execution(step, e))?;
         let handle = crate::sim_gnmi::GnmiSimulator::start(config)
             .await
-            .map_err(|e| {
-                execution(
-                    step,
-                    format!("démarrage du simulateur gNMI impossible : {e}"),
-                )
-            })?;
+            .map_err(|e| execution(step, format!("start of the gNMI simulator impossible: {e}")))?;
         self.simulators_gnmi.insert(
             target.to_string(),
             GnmiSimulatorLaunched {
@@ -3559,7 +3534,7 @@ impl<'a> Engine<'a> {
         let launched = self
             .simulators_gnmi
             .get(&target)
-            .ok_or_else(|| execution(step, "simulateur gNMI non lancé"))?;
+            .ok_or_else(|| execution(step, "gNMI simulator not started"))?;
         gnmi::execute(command, step.expected.as_ref(), &launched.handle)
             .await
             .map_err(waiting)
@@ -3574,15 +3549,12 @@ impl<'a> Engine<'a> {
         let target = self.target_name(step)?.to_string();
         self.ensure_simulator_gnmi(&target, step).await?;
         if !relative_path_on(profile) {
-            return Err(execution(
-                step,
-                "chemin de profil hors du dossier du scénario",
-            ));
+            return Err(execution(step, "profile path outside the scenario folder"));
         }
         let launched = self
             .simulators_gnmi
             .get(&target)
-            .ok_or_else(|| execution(step, "simulateur gNMI non lancé"))?;
+            .ok_or_else(|| execution(step, "gNMI simulator not started"))?;
         let path = self.scenario.folder.join(profile);
         let (verdicts, level) = kit::execute(&path, checks, launched.handle.clone())
             .await
@@ -3591,7 +3563,7 @@ impl<'a> Engine<'a> {
             for (code, verdict) in &expected.kit_verdicts {
                 if verdicts.iter().find(|(c, _)| c == code).map(|(_, v)| v) != Some(verdict) {
                     return Err(waiting(format!(
-                        "{code} : verdict attendu {verdict}, obtenu {}",
+                        "{code} : expected verdict {verdict}, got {}",
                         verdicts
                             .iter()
                             .find(|(c, _)| c == code)
@@ -3605,7 +3577,7 @@ impl<'a> Engine<'a> {
                 .is_some_and(|v| v != level)
             {
                 return Err(waiting(format!(
-                    "niveau atteint attendu {}, obtenu {level}",
+                    "level reached expected {}, got {level}",
                     expected.level_reached.as_deref().unwrap_or_default()
                 )));
             }
@@ -3617,7 +3589,7 @@ impl<'a> Engine<'a> {
                 .and_then(|expected| expected.kit_verdicts.get(code))
                 .is_some_and(|expected| expected == "echoue");
             if verdict == "echoue" && !expected_failure {
-                return Err(waiting(format!("contrôle {code} en échec")));
+                return Err(waiting(format!("check {code} failed")));
             }
         }
         Ok(())
@@ -3633,7 +3605,7 @@ impl<'a> Engine<'a> {
                 if !relative_path_on(remains) {
                     return Err(execution(
                         step,
-                        format!("chemin de capture « {remains} » refusé"),
+                        format!("capture path « {remains} » refused"),
                     ));
                 }
                 (self.options.folder_captures.join(remains), true)
@@ -3644,17 +3616,17 @@ impl<'a> Engine<'a> {
             .map_err(|e| {
                 execution(
                     step,
-                    format!("lecture de {} impossible : {e}", complete.display()),
+                    format!("read of {} impossible: {e}", complete.display()),
                 )
             })?
             .len();
         if size > SCENARIO_FILE_SIZE_MAX {
-            return Err(execution(step, "fichier d'étape supérieur à 4 Mio"));
+            return Err(execution(step, "step file larger than 4 MiB"));
         }
         let text = std::fs::read_to_string(&complete).map_err(|e| {
             execution(
                 step,
-                format!("lecture de {} impossible : {e}", complete.display()),
+                format!("read of {} impossible: {e}", complete.display()),
             )
         })?;
         Ok((text, capture))
@@ -3719,7 +3691,7 @@ impl<'a> Engine<'a> {
     ) -> Result<NodeXml, Failure> {
         let (text, _) = self.load_xml(source, step)?;
         NodeXml::parse(&text)
-            .map_err(|e| execution(step, format!("{field} : XML attendu invalide ({e})")))
+            .map_err(|e| execution(step, format!("{field} : invalid expected XML ({e})")))
     }
 
     // --- connection ----------------------------------------------------------------------
@@ -3730,7 +3702,7 @@ impl<'a> Engine<'a> {
             .scenario
             .targets
             .get(&target_name)
-            .ok_or_else(|| execution(step, format!("cible « {target_name} » inconnue")))?;
+            .ok_or_else(|| execution(step, format!("unknown target « {target_name} »")))?;
         let parameters = match target {
             Target::Netconf(c) => self.parameters_netconf(c, step)?,
             Target::Simulator(c) => {
@@ -3740,13 +3712,13 @@ impl<'a> Engine<'a> {
             Target::GnmiSimulator(_) => {
                 return Err(execution(
                     step,
-                    "une cible gNMI ne peut pas ouvrir de session NETCONF",
+                    "a gNMI target cannot open a NETCONF session",
                 ));
             }
             Target::Http(_) | Target::Ssh(_) => {
                 return Err(execution(
                     step,
-                    "connecter NETCONF ne peut pas viser une cible HTTP ou SSH",
+                    "connecting NETCONF cannot target an HTTP or SSH target",
                 ));
             }
         };
@@ -3756,7 +3728,7 @@ impl<'a> Engine<'a> {
                 if expected_failure {
                     let _ = session.close_session().await;
                     return Err(waiting(
-                        "la connexion a réussi alors qu'un échec était attendu (echec_connexion)",
+                        "the connection succeeded while a failure was expected (echec_connexion)",
                     ));
                 }
                 let key = (target_name, step.session.clone());
@@ -3802,7 +3774,7 @@ impl<'a> Engine<'a> {
         let sim = self
             .simulators
             .get(name)
-            .ok_or_else(|| execution(step, format!("simulateur « {name} » non lancé")))?;
+            .ok_or_else(|| execution(step, format!("simulator « {name} » not started")))?;
         Ok(ConnectionParameters {
             host: "127.0.0.1".to_string(),
             port: sim.handle.address().port(),
@@ -3854,7 +3826,7 @@ impl<'a> Engine<'a> {
         }
         let handle = Simulator::start(config)
             .await
-            .map_err(|e| execution(step, format!("démarrage du simulateur « {name} » : {e}")))?;
+            .map_err(|e| execution(step, format!("start of simulator « {name} »: {e}")))?;
         self.simulators.insert(
             name.to_string(),
             SimulatorLaunched {
@@ -3873,17 +3845,17 @@ impl<'a> Engine<'a> {
             .map_err(|e| {
                 execution(
                     step,
-                    format!("lecture de {} impossible : {e}", complete.display()),
+                    format!("read of {} impossible: {e}", complete.display()),
                 )
             })?
             .len();
         if size > SCENARIO_FILE_SIZE_MAX {
-            return Err(execution(step, "fichier du scénario supérieur à 4 Mio"));
+            return Err(execution(step, "scenario file larger than 4 MiB"));
         }
         std::fs::read_to_string(&complete).map_err(|e| {
             execution(
                 step,
-                format!("lecture de {} impossible : {e}", complete.display()),
+                format!("read of {} impossible: {e}", complete.display()),
             )
         })
     }
@@ -3896,17 +3868,15 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         let key = (self.target_name(step)?.to_string(), step.session.clone());
-        let session = self.sessions.get(&key).ok_or_else(|| {
-            execution(
-                step,
-                format!("la session « {} » n'est pas ouverte", step.session),
-            )
-        })?;
+        let session = self
+            .sessions
+            .get(&key)
+            .ok_or_else(|| execution(step, format!("session « {} » is not open", step.session)))?;
         for capability in &expected.capabilities_contain {
             let capability = self.resolve(capability, step)?;
             if !session.capabilities_server().contains(&capability) {
                 return Err(waiting(format!(
-                    "capacité « {capability} » absente des capacités du serveur"
+                    "capability « {capability} » missing from the server capabilities"
                 )));
             }
         }
@@ -3948,7 +3918,7 @@ impl<'a> Engine<'a> {
         let without_error_wait = expected.is_none_or(|a| !a.ok && a.error.is_none());
         if without_error_wait && !response.ok {
             return Err(waiting(format!(
-                "réponse en erreur non attendue : {}",
+                "unexpected error response: {}",
                 error_summary(&response.errors)
             )));
         }
@@ -3957,7 +3927,7 @@ impl<'a> Engine<'a> {
         };
         if expected.ok && !response.ok {
             return Err(waiting(format!(
-                "attendu ok, mais le serveur répond par une error : {}",
+                "ok expected, but the server replied with an error: {}",
                 error_summary(&response.errors)
             )));
         }
@@ -3968,11 +3938,11 @@ impl<'a> Engine<'a> {
                 .any(|e| e.error_type == error.error_type && e.tag == error.tag);
             if !found_entry {
                 return Err(waiting(format!(
-                    "attendu erreur {:?}/{}, obtenu : {}",
+                    "expected error {:?}/{}, got: {}",
                     error.error_type,
                     error.tag.as_text(),
                     if response.errors.is_empty() {
-                        "aucune erreur".to_string()
+                        "no error".to_string()
                     } else {
                         error_summary(&response.errors)
                     }
@@ -3985,7 +3955,7 @@ impl<'a> Engine<'a> {
                 let expected_xml = self.xml_expected(source, "contains_xml", step)?;
                 if !contains_xml(&observed_items, &expected_xml) {
                     return Err(waiting(format!(
-                        "contient_xml non satisfait : attendu {} ; observé {}",
+                        "contains_xml not satisfied: expected {}; observed {}",
                         truncate(&expected_xml.serialize()),
                         truncate(&serialize_nodes(&observed_items))
                     )));
@@ -3995,7 +3965,7 @@ impl<'a> Engine<'a> {
                 let expected_xml = self.xml_expected(source, "equal_xml", step)?;
                 if !equal_xml(&observed_items, &expected_xml) {
                     return Err(waiting(format!(
-                        "equal_xml non satisfait : attendu {} ; observé {}",
+                        "equal_xml not satisfied: expected {}; observed {}",
                         truncate(&expected_xml.serialize()),
                         truncate(&serialize_nodes(&observed_items))
                     )));
@@ -4007,12 +3977,10 @@ impl<'a> Engine<'a> {
 
     async fn close_session(&mut self, step: &Step) -> Result<(), Failure> {
         let key = (self.target_name(step)?.to_string(), step.session.clone());
-        let session = self.sessions.remove(&key).ok_or_else(|| {
-            execution(
-                step,
-                format!("la session « {} » n'est pas ouverte", step.session),
-            )
-        })?;
+        let session = self
+            .sessions
+            .remove(&key)
+            .ok_or_else(|| execution(step, format!("session « {} » is not open", step.session)))?;
         self.logs_closed.insert(key, session.log());
         let response = session.close_session().await;
         self.after_response(step, response, Observed::Response)
@@ -4029,7 +3997,7 @@ impl<'a> Engine<'a> {
         if !relative_path_on(&to) {
             return Err(execution(
                 step,
-                format!("chemin de capture « {to} » hors du dossier de captures"),
+                format!("capture path « {to} » outside the captures folder"),
             ));
         }
         let complete = self.options.folder_captures.join(&to);
@@ -4064,7 +4032,7 @@ impl<'a> Engine<'a> {
                     Some(data) if response.ok => data.serialize_indented(),
                     _ => {
                         return Err(waiting(format!(
-                            "capture de la configuration impossible : {}",
+                            "configuration capture impossible: {}",
                             error_summary(&response.errors)
                         )));
                     }
@@ -4076,12 +4044,10 @@ impl<'a> Engine<'a> {
                 xml_text,
             } => {
                 let response = self.responses.get(targeted).ok_or_else(|| {
-                    waiting(format!(
-                        "aucune réponse enregistrée pour l'étape « {targeted} »"
-                    ))
+                    waiting(format!("no response recorded for step « {targeted} »"))
                 })?;
                 let root = NodeXml::parse(&response.raw)
-                    .map_err(|e| execution(step, format!("réponse illisible : {e}")))?;
+                    .map_err(|e| execution(step, format!("unreadable response: {e}")))?;
                 self.extract_response(step, &root, selector.as_deref(), *xml_text)?
             }
             RequestedCapture::Log => {
@@ -4091,7 +4057,7 @@ impl<'a> Engine<'a> {
                     None => self.logs_closed.get(&key).cloned().ok_or_else(|| {
                         execution(
                             step,
-                            format!("la session « {} » n'a jamais été ouverte", step.session),
+                            format!("session « {} » was never opened", step.session),
                         )
                     })?,
                 };
@@ -4118,16 +4084,13 @@ impl<'a> Engine<'a> {
         let chosen_items = analysis.select(root);
         if chosen_items.is_empty() {
             return Err(waiting(format!(
-                "le sélecteur « {selector} » ne désigne rien"
+                "the selector « {selector} » matches nothing"
             )));
         }
         if xml_text {
             let text = chosen_items[0].text.as_deref().unwrap_or_default();
-            let node = NodeXml::parse(text).map_err(|e| {
-                waiting(format!(
-                    "le texte du nœud « {selector} » n'est pas du XML : {e}"
-                ))
-            })?;
+            let node = NodeXml::parse(text)
+                .map_err(|e| waiting(format!("the text of node « {selector} » is not XML: {e}")))?;
             return Ok(node.serialize_indented());
         }
         Ok(chosen_items
@@ -4151,7 +4114,7 @@ impl<'a> Engine<'a> {
             if !relative_path_on(relative) {
                 return Err(execution(
                     step,
-                    format!("dossier de capture « {relative} » refusé"),
+                    format!("capture folder « {relative} » refused"),
                 ));
             }
             Capture::do_load(&self.options.folder_captures.join(relative))
@@ -4176,10 +4139,9 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         Err(waiting(if identical_expected {
-            format!("captures différentes : {}", truncate(&report.text()))
+            format!("captures differ: {}", truncate(&report.text()))
         } else {
-            "captures identiques alors que des différences étaient attendues (identical: false)"
-                .to_string()
+            "captures identical although differences were expected (identical: false)".to_string()
         }))
     }
 
@@ -4195,7 +4157,7 @@ impl<'a> Engine<'a> {
         if !program_authorized(&name) {
             return Err(execution(
                 step,
-                format!("programme « {name} » refusé : seuls les binaires nos-* sont permis"),
+                format!("program « {name} » refused: only nos-* binaries are allowed"),
             ));
         }
         let folder = match &self.options.folder_binaries {
@@ -4203,7 +4165,7 @@ impl<'a> Engine<'a> {
             None => std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
-                .ok_or_else(|| execution(step, "dossier des binaires introuvable"))?,
+                .ok_or_else(|| execution(step, "binaries folder not found"))?,
         };
         let path = [folder.join(&name), folder.join(format!("{name}.exe"))]
             .into_iter()
@@ -4211,7 +4173,7 @@ impl<'a> Engine<'a> {
             .ok_or_else(|| {
                 execution(
                     step,
-                    format!("binaire « {name} » introuvable dans {}", folder.display()),
+                    format!("binary « {name} » not found in {}", folder.display()),
                 )
             })?;
         let mut arguments_resolved = Vec::new();
@@ -4242,13 +4204,8 @@ impl<'a> Engine<'a> {
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(300), command.output())
             .await
-            .map_err(|_| {
-                execution(
-                    step,
-                    format!("le programme « {name} » n'a pas fini en 300 s"),
-                )
-            })?
-            .map_err(|e| execution(step, format!("lancement de « {name} » impossible : {e}")))?;
+            .map_err(|_| execution(step, format!("program « {name} » did not finish in 300 s")))?
+            .map_err(|e| execution(step, format!("launch of « {name} » impossible: {e}")))?;
         // §17.2: the full standard output is captured as is, even on failure
         if let Some(to) = &step.capture_sub {
             // §17.3: a secret is never written to a capture; the rest is unchanged
@@ -4262,7 +4219,7 @@ impl<'a> Engine<'a> {
         let code_expected = expected.and_then(|a| a.exit_code).unwrap_or(0);
         if code != code_expected {
             return Err(waiting(format!(
-                "code de sortie {code} au lieu de {code_expected} pour « {name} » : {}",
+                "exit code {code} instead of {code_expected} for « {name} »: {}",
                 truncate(&text)
             )));
         }
@@ -4271,7 +4228,7 @@ impl<'a> Engine<'a> {
                 let fragment = self.resolve(fragment, step)?;
                 if !text.contains(&fragment) {
                     return Err(waiting(format!(
-                        "output_contains : « {fragment} » absent de la sortie de « {name} » : {}",
+                        "output_contains: « {fragment} » missing from the output of « {name} »: {}",
                         truncate(&text)
                     )));
                 }
@@ -4303,7 +4260,7 @@ fn observer(response: &RpcResponse, observe: Observed) -> Vec<NodeXml> {
 
 fn error_summary(errors: &[RpcError]) -> String {
     if errors.is_empty() {
-        return "aucune rpc-error".to_string();
+        return "no rpc-error".to_string();
     }
     errors
         .iter()
@@ -4339,7 +4296,7 @@ fn write_capture_secured(path: &Path, content: &[u8]) -> std::io::Result<()> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "lien symbolique interdit",
+            "forbidden symbolic link",
         ));
     }
     let mut options = std::fs::OpenOptions::new();
@@ -4401,7 +4358,7 @@ fn write_capture_secured(path: &Path, content: &[u8]) -> std::io::Result<()> {
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "architecture Linux sans O_NOFOLLOW connu",
+            "Linux architecture without known O_NOFOLLOW",
         ));
     }
     use std::io::Write;
@@ -4608,7 +4565,7 @@ mod tests {
 
     #[test]
     fn substitution() {
-        assert_eq!(substitute("sans", &value_of).unwrap(), "sans");
+        assert_eq!(substitute("without", &value_of).unwrap(), "without");
         assert_eq!(
             substitute("x${A}y${B_2}z$", &value_of).unwrap(),
             "x1ydeuxz$"
@@ -4632,13 +4589,13 @@ mod tests {
             );
         }
         let Err(SubstitutionError::Syntax(m)) = substitute("x ${A${B_2}}", &value_of) else {
-            panic!("error attendue");
+            panic!("error expected");
         };
-        assert!(m.contains("imbriqu"));
+        assert!(m.contains("nested"));
         let Err(SubstitutionError::Syntax(m)) = substitute("x ${A", &value_of) else {
-            panic!("error attendue");
+            panic!("error expected");
         };
-        assert!(m.contains("non fermée"));
+        assert!(m.contains("not closed"));
     }
 
     #[test]
@@ -4772,7 +4729,7 @@ mod tests {
             "<data xmlns=\"urn:autre\"><a/></data>"
         );
         assert_eq!(content_of_config("<a/>"), "<a/>");
-        assert_eq!(content_of_config("pas du xml"), "pas du xml");
+        assert_eq!(content_of_config("not xml"), "not xml");
         assert_eq!(
             without_xml_declaration("\u{feff} <?xml version=\"1.0\"?>\n<a/> "),
             "<a/>"
@@ -4833,18 +4790,18 @@ mod tests {
     #[test]
     fn parse_invalid_fields() {
         let case = [
-            ("- 3", "dictionnaire"),
+            ("- 3", "dictionary"),
             ("- target: sim\n    connect: {}", "name"),
             (
                 "- name: a\n    target: sim\n    connect: {x: 1}",
-                "clé inconnue",
+                "unknown key",
             ),
             ("- name: a\n    get-config: {}", "source"),
             ("- name: a\n    get-config: {source: foo}", "datastore"),
-            ("- name: a\n    rpc: {}", "exactement"),
-            ("- name: a\n    rpc: {xml: 3}", "texte"),
-            ("- name: a\n    rpc: {xml: '<a/>', file: f}", "exactement"),
-            ("- name: a\n    rpc: {file: 3}", "texte"),
+            ("- name: a\n    rpc: {}", "exactly one"),
+            ("- name: a\n    rpc: {xml: 3}", "text"),
+            ("- name: a\n    rpc: {xml: '<a/>', file: f}", "exactly one"),
+            ("- name: a\n    rpc: {file: 3}", "text"),
             ("- name: a\n    edit-config: {target: running}", "config"),
             (
                 "- name: a\n    edit-config: {target: running, config: '<a/>', default_operation: zz}",
@@ -4857,7 +4814,7 @@ mod tests {
             ("- name: a\n    copy-config: {target: running}", "source"),
             ("- name: a\n    lock: {}", "datastore"),
             ("- name: a\n    kill-session: {}", "session_of"),
-            ("- name: a\n    capture: {to: x}", "exactement"),
+            ("- name: a\n    capture: {to: x}", "exactly one"),
             (
                 "- name: a\n    capture: {config: {datastore: running}}",
                 "to",
@@ -4874,16 +4831,16 @@ mod tests {
                 "aspect",
             ),
             ("- name: a\n    wait: {}", "seconds"),
-            ("- name: a\n    wait: {seconds: abc}", "entier"),
+            ("- name: a\n    wait: {seconds: abc}", "integer"),
             ("- name: a\n    program: {arguments: []}", "name"),
-            ("- name: a\n    commit: {}\n    expected: 3", "dictionnaire"),
+            ("- name: a\n    commit: {}\n    expected: 3", "dictionary"),
             (
                 "- name: a\n    commit: {}\n    expected: {zz: 1}",
-                "clé inconnue",
+                "unknown key",
             ),
             (
                 "- name: a\n    commit: {}\n    expected: {ok: 3}",
-                "true ou false",
+                "true or false",
             ),
             (
                 "- name: a\n    commit: {}\n    expected: {exit_code: x}",
@@ -4905,7 +4862,7 @@ mod tests {
                 "- name: a\n    commit: {}\n    expected: {equal_xml: 3}",
                 "XML",
             ),
-            ("- name: a\n    commit: {}\n    timeout_s: abc", "entier"),
+            ("- name: a\n    commit: {}\n    timeout_s: abc", "integer"),
         ];
         for (step, fragment) in case {
             let text = with(&format!("  {step}\n"));
@@ -4921,8 +4878,8 @@ mod tests {
     #[test]
     fn parse_invalid_root() {
         let case = [
-            ("", "dictionnaire"),
-            ("- 1", "dictionnaire"),
+            ("", "dictionary"),
+            ("- 1", "dictionary"),
             (
                 "version: 1\nname: Mauvais\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
                 "name",
@@ -4933,7 +4890,7 @@ mod tests {
             ),
             (
                 "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
-                "au moins",
+                "at least",
             ),
             (
                 "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\nsteps: 3\n",
@@ -4947,15 +4904,15 @@ mod tests {
             ("version: 1\nrequirements: [a]\nsteps: []\n", "name"),
             (
                 "version: 1\nname: t\nrequirements: [a]\nzut: 1\nsteps: []\n",
-                "clé inconnue",
+                "unknown key",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\nbench: 3\nsteps: []\n",
-                "true ou false",
+                "true or false",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\nvariables: 3\nsteps: []\n",
-                "dictionnaire",
+                "dictionary",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\nvariables: {1a: x}\nsteps: []\n",
@@ -4963,11 +4920,11 @@ mod tests {
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: 3\nsteps: []\n",
-                "dictionnaire",
+                "dictionary",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: 3}\nsteps: []\n",
-                "dictionnaire",
+                "dictionary",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {}}\nsteps: []\n",
@@ -4975,23 +4932,23 @@ mod tests {
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {type: zz}}\nsteps: []\n",
-                "inconnu",
+                "unknown type",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {type: netconf}}\nsteps: []\n",
-                "obligatoire",
+                "is required",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {type: netconf, host: h, user: u, password: m, port: abc}}\nsteps: []\n",
-                "entier",
+                "integer",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {type: netconf, host: h, user: u, password: m, port: 70000}}\nsteps: []\n",
-                "hors limites",
+                "out of range",
             ),
             (
                 "version: 1\nname: t\nrequirements: [a]\ntargets: {x: {type: simulateur, zz: 1}}\nsteps: []\n",
-                "clé inconnue",
+                "unknown key",
             ),
         ];
         for (text, fragment) in case {
@@ -5014,7 +4971,7 @@ mod tests {
         assert_eq!(s.variables["B"], "true");
         assert_eq!(s.variables["F"], "1.5");
         let Target::Netconf(c) = &s.targets["e"] else {
-            panic!("netconf attendu");
+            panic!("netconf expected");
         };
         assert_eq!(c.port, ValueOrReference::DataValue(830));
         assert_eq!(c.timeout_s, Some(ValueOrReference::DataValue(7)));
@@ -5026,7 +4983,7 @@ mod tests {
         )
         .unwrap();
         let mut reading = Read::new_value();
-        let a = read_expected(&yaml_expected, "attendu générique", &mut reading, None).unwrap();
+        let a = read_expected(&yaml_expected, "generic expected", &mut reading, None).unwrap();
         assert!(
             reading.problems.is_empty(),
             "{}",
@@ -5041,7 +4998,7 @@ mod tests {
         )
         .unwrap();
         let Target::Netconf(c) = &default_value.targets["e"] else {
-            panic!("netconf attendu");
+            panic!("netconf expected");
         };
         assert_eq!(c.port, ValueOrReference::DataValue(830));
         assert_eq!(default_value.steps[0].expected, Some(Expected::default()));
@@ -5091,37 +5048,37 @@ mod tests {
     fn verification_semantic() {
         let case = [
             ("  - {name: a, commit: {}}", "target"),
-            ("  - {name: a, target: zz, connect: {}}", "inconnue"),
-            ("  - {name: a, target: sim, commit: {}}", "non ouverte"),
+            ("  - {name: a, target: zz, connect: {}}", "unknown target"),
+            ("  - {name: a, target: sim, commit: {}}", "not open"),
             (
                 "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, session: s2, commit: {}}",
-                "non ouverte",
+                "not open",
             ),
             (
                 "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, close-session: {}}\n  - {name: c, target: sim, commit: {}}",
-                "non ouverte",
+                "not open",
             ),
             (
                 "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, kill-session: {session_of: zz}}",
-                "à tuer",
+                "to kill",
             ),
             (
                 "  - {name: a, target: sim, capture: {log: {}, to: j}}",
-                "avant son",
+                "before its",
             ),
             ("  - {name: a, program: {name: ls}}", "nos-"),
-            ("  - {name: a, wait: {seconds: '${A'}}", "mal formée"),
+            ("  - {name: a, wait: {seconds: '${A'}}", "malformed"),
             (
                 "  - {name: a, wait: {seconds: 1}, timeout_s: '${A'}",
-                "mal formée",
+                "malformed",
             ),
             (
                 "  - {name: a, capture: {response: {step: zz}, to: x}}",
-                "n'existe pas",
+                "does not exist",
             ),
             (
                 "  - {name: a, capture: {response: {step: a}, to: x}}",
-                "n'existe pas",
+                "does not exist",
             ),
             (
                 "  - {name: x, wait: {seconds: 1}}\n  - {name: a, capture: {response: {step: x, selector: zz}, to: x}}",
@@ -5129,22 +5086,22 @@ mod tests {
             ),
             (
                 "  - {name: a, capture: {response: {step: a}, to: ../x}}",
-                "hors du dossier",
+                "outside the",
             ),
-            ("  - {name: a, compare: {a: x, b: y}}", "aucune étape"),
+            ("  - {name: a, compare: {a: x, b: y}}", "any earlier step"),
             (
                 "  - {name: a, rpc: {xml: '<get/>'}, expected: {equal_xml: '<a'}}",
                 "XML invalide",
             ),
             (
                 "  - {name: a, rpc: {xml: '<get/>'}, expected: {contains_xml: 'absent.xml'}}",
-                "introuvable",
+                "not found",
             ),
             (
                 "  - {name: a, rpc: {xml: '<get/>'}, expected: {contains_xml: 'capture:z.xml'}}",
-                "avant d'être écrite",
+                "before being written",
             ),
-            ("  - {name: a, rpc: {file: absent.xml}}", "introuvable"),
+            ("  - {name: a, rpc: {file: absent.xml}}", "not found"),
         ];
         for (steps, fragment) in case {
             let p = problems_of(&with(&format!("{steps}\n")));
@@ -5166,22 +5123,22 @@ mod tests {
 
     #[test]
     fn verification_targets_and_requirements() {
-        let text = "version: 1\nname: t\nrequirements: [BRIEF-TEST-4, nimporte]\ntargets:\n  e:\n    type: netconf\n    host: h\n    user: u\n    password: litteral\n    port: '${P'\n    timeout_s: '${D'\n  s:\n    type: simulateur\n    schema: absent.yaml\n    initial_config: absent.xml\n    behaviors: absent.yaml\nsteps:\n  - {name: a, wait: {seconds: 1}}\n  - {name: a, wait: {seconds: 1}}\n";
+        let text = "version: 1\nname: t\nrequirements: [BRIEF-TEST-4, anything]\ntargets:\n  e:\n    type: netconf\n    host: h\n    user: u\n    password: literal\n    port: '${P'\n    timeout_s: '${D'\n  s:\n    type: simulateur\n    schema: absent.yaml\n    initial_config: absent.xml\n    behaviors: absent.yaml\nsteps:\n  - {name: a, wait: {seconds: 1}}\n  - {name: a, wait: {seconds: 1}}\n";
         let p = problems_of(text);
         let m = messages(&p);
         for fragment in [
-            "nimporte",
+            "anything",
             "password",
             "(port)",
             "(timeout_s)",
             "schema",
             "initial_config",
             "behaviors",
-            "plusieurs fois",
+            "several times",
         ] {
             assert!(m.contains(fragment), "{fragment} : {m}");
         }
-        assert!(!m.contains("litteral\""), "{m}");
+        assert!(!m.contains("literal\""), "{m}");
     }
 
     #[test]
@@ -5228,7 +5185,7 @@ mod tests {
                 assert_eq!(problems[0].path, Some(f.clone()));
                 assert_eq!(problems[0].message, "m");
             }
-            _ => panic!("Invalide attendue"),
+            _ => panic!("Invalid expected"),
         }
         let y = with_path(
             ScenarioError::Yaml {
@@ -5258,7 +5215,7 @@ mod tests {
 
     #[test]
     fn report_and_summary() {
-        assert_eq!(error_summary(&[]), "aucune rpc-error");
+        assert_eq!(error_summary(&[]), "no rpc-error");
         let e = RpcError {
             error_type: ErrorType::Protocol,
             tag: TagError::InUse,
@@ -5280,24 +5237,24 @@ mod tests {
     #[test]
     fn program_environment_without_secret() {
         let mut options = BTreeMap::new();
-        options.insert("PATH".to_string(), "/chemin/test".to_string());
-        options.insert("SECRET_TOKEN".to_string(), "valeur-secrete".to_string());
+        options.insert("PATH".to_string(), "/path/test".to_string());
+        options.insert("SECRET_TOKEN".to_string(), "secret-value".to_string());
         options.insert("AWS_SECRET_ACCESS_KEY".to_string(), "autre".to_string());
         let env = program_environment(&options, &BTreeMap::new());
         assert!(!env.contains_key("SECRET_TOKEN"));
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
-        assert!(env.values().all(|v| v != "valeur-secrete" && v != "autre"));
+        assert!(env.values().all(|v| v != "secret-value" && v != "other"));
     }
 
     // exigence: BRIEF-SEC-5
     #[test]
     fn program_environment_variable_named_and_path() {
         let mut options = BTreeMap::new();
-        options.insert("PATH".to_string(), "/chemin/test".to_string());
+        options.insert("PATH".to_string(), "/path/test".to_string());
         let mut named_items = BTreeMap::new();
         named_items.insert("NOS_SIM_MOT_DE_PASSE".to_string(), "x".to_string());
         let env = program_environment(&options, &named_items);
-        assert_eq!(env.get("PATH").map(String::as_str), Some("/chemin/test"));
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/path/test"));
         assert_eq!(
             env.get("NOS_SIM_MOT_DE_PASSE").map(String::as_str),
             Some("x")
@@ -5392,7 +5349,7 @@ test -n \"$PATH\" || exit 5
     #[tokio::test]
     async fn program_capture_stdout_even_on_failure() {
         let (folder, options) = bench_program(
-            "#!/bin/sh\nprintf 'ligne1\\n\\000fin'\necho erreur >&2\nexit 3\n",
+            "#!/bin/sh\nprintf 'line1\\n\\000fin'\necho error >&2\nexit 3\n",
             BTreeMap::new(),
         );
         let text = with(
@@ -5403,7 +5360,7 @@ test -n \"$PATH\" || exit 5
         let capture = std::fs::read(options.folder_captures.join("sous/p.txt"));
         let _ = std::fs::remove_dir_all(&folder);
         assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
-        assert_eq!(capture.unwrap(), b"ligne1\n\0fin".to_vec());
+        assert_eq!(capture.unwrap(), b"line1\n\0fin".to_vec());
     }
 
     // exigence: BRIEF-SEC-5
@@ -5425,7 +5382,7 @@ test -n \"$PATH\" || exit 5
         assert!(!escape);
         for (to, r) in denial {
             assert!(
-                matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("hors du dossier")),
+                matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("outside the")),
                 "{to} : {r:?}"
             );
         }
@@ -5436,9 +5393,9 @@ test -n \"$PATH\" || exit 5
     #[tokio::test]
     async fn program_variable_cited_transmitted_and_masked() {
         let mut env = BTreeMap::new();
-        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        env.insert("BANC_ZZ".to_string(), "value-wp029-secret".to_string());
         let (folder, options) = bench_program(
-            "#!/bin/sh\ntest \"$MOT_DE_PASSE\" = valeur-wp029-secrete || exit 4\necho \"recu:$MOT_DE_PASSE\" >&2\nexit 9\n",
+            "#!/bin/sh\ntest \"$MOT_DE_PASSE\" = value-wp029-secret || exit 4\necho \"received:$MOT_DE_PASSE\" >&2\nexit 9\n",
             env,
         );
         let text = format!(
@@ -5455,10 +5412,10 @@ test -n \"$PATH\" || exit 5
             StepStatus::Unsuccessful(m) => m.clone(),
             other => format!("statut inattendu : {other:?}"),
         };
-        assert!(message.contains("code de sortie 9"), "{message}");
-        assert!(message.contains("recu:***"), "{message}");
-        assert!(!message.contains("valeur-wp029-secrete"));
-        assert!(!capture.unwrap().contains("valeur-wp029-secrete"));
+        assert!(message.contains("exit code 9"), "{message}");
+        assert!(message.contains("received:***"), "{message}");
+        assert!(!message.contains("value-wp029-secret"));
+        assert!(!capture.unwrap().contains("value-wp029-secret"));
     }
 
     // exigence: BRIEF-TEST-5
@@ -5486,7 +5443,7 @@ echo ok
     #[tokio::test]
     async fn program_secret_masked_in_capture() {
         let mut env = BTreeMap::new();
-        env.insert("BANC_ZZ".to_string(), "valeur-wp029-secrete".to_string());
+        env.insert("BANC_ZZ".to_string(), "value-wp029-secret".to_string());
         let (folder, options) =
             bench_program("#!/bin/sh\nprintf 'a:%s:b\\n' \"$MOT_DE_PASSE\"\n", env);
         let text = format!(
@@ -5505,12 +5462,12 @@ echo ok
     #[test]
     fn variable_secret_literal_denied() {
         let text = format!(
-            "{}variables: {{MOT_DE_PASSE: en-clair, JETON: '${{OK}}'}}\n",
+            "{}variables: {{MOT_DE_PASSE: in-clear, JETON: '${{OK}}'}}\n",
             with("  - {name: a, wait: {seconds: 0}}\n")
         );
         let p = messages(&problems_of(&text));
         assert!(
-            p.contains("MOT_DE_PASSE") && p.contains("jamais un littéral"),
+            p.contains("MOT_DE_PASSE") && p.contains("never a literal"),
             "{p}"
         );
         assert!(!p.contains("JETON"), "{p}");
@@ -5526,7 +5483,7 @@ echo ok
         };
         let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "a" && reason.contains("introuvable")),
+            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "a" && reason.contains("not found")),
             "{r:?}"
         );
         let s = scenario(&with("  - {name: a, program: {name: ls}}\n")).unwrap();
@@ -5548,14 +5505,14 @@ echo ok
         .unwrap();
         let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "b" && reason.contains("non fermée")),
+            matches!(r, Err(ScenarioError::Execution { ref step, ref reason }) if step == "b" && reason.contains("not closed")),
             "{r:?}"
         );
         // step that exceeds its timeout
         let s = scenario(&with("  - {name: a, wait: {seconds: 5}, timeout_s: 0}\n")).unwrap();
         let r = s.execute(&o).await;
         assert!(
-            matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("délai")),
+            matches!(r, Err(ScenarioError::Execution { ref reason, .. }) if reason.contains("timeout")),
             "{r:?}"
         );
         // capture path outside the directory
@@ -5563,11 +5520,7 @@ echo ok
             "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, capture: {log: {}, to: '../x'}}\n",
         ))
         .unwrap();
-        assert!(
-            s.verify()
-                .iter()
-                .any(|p| p.message.contains("hors du dossier"))
-        );
+        assert!(s.verify().iter().any(|p| p.message.contains("outside the")));
         let r = s.execute(&o).await;
         assert!(matches!(r, Err(ScenarioError::Execution { .. })), "{r:?}");
     }
@@ -5678,7 +5631,7 @@ echo ok
             scenario
                 .verify()
                 .iter()
-                .any(|p| p.message.contains("plusieurs en-têtes Authorization"))
+                .any(|p| p.message.contains("several Authorization headers"))
         );
     }
 
@@ -5688,14 +5641,14 @@ echo ok
     fn capture_refuses_a_symbolic_link() {
         use std::os::unix::fs::symlink;
         let folder = std::env::temp_dir().join(random_hex_value("wp426-capture-", 1));
-        std::fs::create_dir_all(&folder).expect("dossier temporaire");
+        std::fs::create_dir_all(&folder).expect("temporary folder");
         let target = folder.join("cible.txt");
         let link = folder.join("capture.txt");
-        std::fs::write(&target, b"original").expect("fichier cible");
+        std::fs::write(&target, b"original").expect("target file");
         symlink(&target, &link).expect("lien symbolique");
         assert!(write_capture_secured(&link, b"secret").is_err());
-        assert_eq!(std::fs::read(&target).expect("lecture cible"), b"original");
-        std::fs::remove_dir_all(folder).expect("nettoyage dossier temporaire");
+        assert_eq!(std::fs::read(&target).expect("target read"), b"original");
+        std::fs::remove_dir_all(folder).expect("cleanup temporary folder");
     }
 
     // exigence: BRIEF-TEST-6
@@ -5750,14 +5703,14 @@ echo ok
                 .verify()
                 .iter()
                 .any(|p| p.message.contains("delete")),
-            "le vérificateur doit refuser un objet dans delete"
+            "the verifier must refuse an object in delete"
         );
     }
 
     #[test]
     fn gnmi_set_empty_unknown_arguments_and_ok_false_refused() {
         let case = [
-            ("set: {}", "opération"),
+            ("set: {}", "at least one operation"),
             ("get: {paths: [/a], surprise: true}", "inconnu"),
             ("capabilities: {}", "ok: false"),
         ];
@@ -5776,7 +5729,7 @@ echo ok
                     .verify()
                     .iter()
                     .any(|p| p.message.contains(expected)),
-                "validation attendue pour {command}: {expected}"
+                "validation expected for {command}: {expected}"
             );
         }
     }

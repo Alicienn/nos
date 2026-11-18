@@ -798,7 +798,7 @@ impl SetRequest {
                             ControlValue::Text(t) => t.len(),
                             _ => 0,
                         };
-                        line.push_str(&format!(" <octets {size}>"));
+                        line.push_str(&format!(" <bytes {size}>"));
                     }
                 }
             }

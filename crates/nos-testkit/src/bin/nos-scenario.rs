@@ -8,7 +8,7 @@
 //! `<path>` is a scenario file or a folder (files `*.yaml`, non-recursive, in
 //! alphabetical order). With `--verify`, the scenarios are only read and
 //! checked: no network or environment access. Otherwise they are
-//! played: one line per scenario on standard output, `OK <name>` or `ECHEC <name> étape <étape> : <reason>`.
+//! played: one line per scenario on standard output, `OK <name>` or `FAILED <name> step <step>: <reason>`.
 //!
 //! The captures of a scenario go into `<folder>/<name>/` (default: `target/nos-scenario/<name>/`). `--report`
 //! writes a YAML file: a list of reports, one per scenario
@@ -65,7 +65,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{name} attend une valeur"))
+                .ok_or_else(|| format!("{name} expects a value"))
         };
         match option.as_str() {
             "--verify" => a.verify = true,
@@ -79,7 +79,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                     other => return Err(format!("unknown filter: {other} (bench or standalone)")),
                 });
             }
-            other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
+            other if other.starts_with("--") => return Err(format!("unknown option: {other}")),
             path => a.paths.push(PathBuf::from(path)),
         }
     }
@@ -245,7 +245,7 @@ async fn main() -> ExitCode {
     if let (Some(file), false) = (&arguments.report, arguments.verify)
         && let Err(e) = std::fs::write(file, reports_in_yaml(&reports))
     {
-        eprintln!("écriture de {} impossible : {e}", file.display());
+        eprintln!("cannot write {}: {e}", file.display());
         code = code.max(3);
     }
     ExitCode::from(u8::try_from(code).unwrap_or(3))
