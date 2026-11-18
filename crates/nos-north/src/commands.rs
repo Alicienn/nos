@@ -7346,8 +7346,8 @@ mod tests {
             difference: Difference::empty(Arc::clone(&ctx)),
         }));
         let txt_verify = error_text(&err_verify, &[]);
-        assert!(txt_verify.contains("vérification échouée"));
-        assert!(txt_verify.contains("la relecture diffère de la config voulue"));
+        assert!(txt_verify.contains("verification failed"));
+        assert!(txt_verify.contains("the re-read differs from the wanted config"));
 
         // DeviceFailure with step
         let conn_err = Box::new(nos_connect::errors::ConnectionError::Network {
@@ -8811,7 +8811,7 @@ mod tests {
 
         assert_eq!(code, ExitCode::ExpiredPlan);
         let err_str = String::from_utf8_lossy(&err);
-        assert!(err_str.contains("empreinte"));
+        assert!(err_str.contains("fingerprint"));
         assert_eq!(engine.state.lock().expect("lock").apply_plan_calls.len(), 1);
     }
 

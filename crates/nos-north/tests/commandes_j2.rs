@@ -2717,7 +2717,7 @@ defaults_mode: explicit
         );
         assert!(s.err.contains("r1"), "device not named : {}", s.err);
         assert!(
-            s.err.contains("changement manuel"),
+            s.err.contains("manual change detected"),
             "manual change not reported : {}",
             s.err
         );
@@ -3210,7 +3210,7 @@ defaults_mode: explicit
             );
         }
         assert!(!s.out.contains("--- r3"), "r3 has no plan : {}", s.out);
-        let line = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        let line = format!("r3 : ignoré (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == line),
             "expected line « {line} » : {}",
@@ -3250,7 +3250,7 @@ defaults_mode: explicit
             "expected line « {line} » : {}",
             s.out
         );
-        let ignore = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        let ignore = format!("r3 : ignoré (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == ignore),
             "expected line « {ignore} » : {}",
@@ -3348,7 +3348,7 @@ defaults_mode: explicit
         let r3_before = bench.running("r3");
         let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
         assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
-        let ignore = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        let ignore = format!("r3 : ignoré (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == ignore),
             "expected line « {ignore} » : {}",

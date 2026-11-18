@@ -42,7 +42,7 @@ fn schemas() -> Arc<dyn SchemasProvider> {
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
         author: "testeur".into(),
-        message: "changement de test".into(),
+        message: "test change".into(),
         timestamp: Timestamp(123),
         changes,
     }
@@ -90,7 +90,7 @@ fn rj_encoding_deterministic_and_round_trip() {
     let entries = [
         ReplicatedEntry::Empty,
         ReplicatedEntry::Join { members: vec![] },
-        record("edge-a", "fiche-échantillon".as_bytes()).unwrap(),
+        record("edge-a", "sample-record".as_bytes()).unwrap(),
         ReplicatedEntry::ProtocolActivation(2),
         ReplicatedEntry::ReadOnly(true),
         ReplicatedEntry::Scope {
@@ -310,7 +310,7 @@ fn rj_apply_identical_write_to_local_commit() {
 fn rj_apply_twice_idempotent() {
     let store = Arc::new(Store::in_memory().unwrap());
     let machine = StateMachine::new_value(Arc::clone(&store), schemas());
-    let value = record("idem", b"valeur").unwrap();
+    let value = record("idem", b"value").unwrap();
     assert_eq!(
         apply(&machine, 0, &value).unwrap(),
         ApplicationResult::WasApplied
@@ -329,7 +329,7 @@ fn rj_apply_gap_refused_nothing_written() {
     let store = Arc::new(Store::in_memory().unwrap());
     let machine = StateMachine::new_value(Arc::clone(&store), schemas());
     let outcome = apply(&machine, 5, &ReplicatedEntry::Empty);
-    assert!(matches!(outcome, Err(StorageError::Engine { message }) if message.contains("trou")));
+    assert!(matches!(outcome, Err(StorageError::Engine { message }) if message.contains("gap")));
     assert_eq!(store.last_commit().unwrap(), None);
 }
 
@@ -828,13 +828,13 @@ fn rj_no_regression_validate_commit_without_replication() {
     let number_value = store
         .validate_commit(commit(vec![DeviceChange::Record {
             device: DeviceId::new("local").unwrap(),
-            record: Some(b"fiche".to_vec()),
+            record: Some(b"record".to_vec()),
         }]))
         .unwrap();
     assert_eq!(number_value, CommitNumber(1));
     assert_eq!(
         store.read_record(&DeviceId::new("local").unwrap()).unwrap(),
-        Some(b"fiche".to_vec())
+        Some(b"record".to_vec())
     );
     assert_eq!(
         store.log(&LogFilter::default()).unwrap()[0].number_value,

@@ -62,9 +62,9 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn compile(text: &str) -> Arc<YangContext> {
     let b = succeeded(
         ContextBuilder::new().add_module_text(text, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 fn ctx() -> Arc<YangContext> {
@@ -113,7 +113,7 @@ fn tree_with(schema: Arc<YangContext>, m: &Model) -> DataTree {
     for (name, leaves) in m {
         for (leaf, value) in leaves {
             let path = cur_path(&format!("{ROOT}/interface[name='{name}']/{leaf}"));
-            succeeded(a.define_text(&path, value), "définir une feuille");
+            succeeded(a.define_text(&path, value), "define a leaf");
         }
     }
     a
@@ -130,7 +130,7 @@ fn leaf(interface: &str, name: &str) -> DataPath {
 /// Applies a diff to a copy of the tree.
 fn applied(tree: &DataTree, d: &Difference) -> DataTree {
     let mut copy = tree.clone();
-    succeeded(apply(&mut copy, d), "application de la différence");
+    succeeded(apply(&mut copy, d), "applying the difference");
     copy
 }
 
@@ -165,7 +165,7 @@ struct Bench {
 impl Bench {
     fn new() -> Bench {
         Bench {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             last: 0,
             versions: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -195,7 +195,7 @@ impl Bench {
             if !self.records.contains(*e) {
                 changes.push(DeviceChange::Record {
                     device: id(e),
-                    record: Some(format!("fiche {e}").into_bytes()),
+                    record: Some(format!("record {e}").into_bytes()),
                 });
                 self.records.insert((*e).to_owned());
             }
@@ -204,12 +204,12 @@ impl Bench {
             changes.push(DeviceChange::Config {
                 device: id(e),
                 base: self.versions.get(*e).copied().map(CommitNumber),
-                difference: succeeded(diff(&prior, &tree_of(m)), "différence"),
+                difference: succeeded(diff(&prior, &tree_of(m)), "difference"),
             });
             self.versions.insert((*e).to_owned(), number_value);
             self.models.insert((*e).to_owned(), m.clone());
         }
-        self.validate("commit de test", changes)
+        self.validate("test commit", changes)
     }
 
     /// A commit that removes the device's record (and therefore its config).
@@ -230,10 +230,10 @@ impl Bench {
     fn restore_record(&mut self, e: &str) -> CommitNumber {
         self.records.insert(e.to_owned());
         self.validate(
-            "fiche remise",
+            "record returned",
             vec![DeviceChange::Record {
                 device: id(e),
-                record: Some(b"fiche remise".to_vec()),
+                record: Some(b"record returned".to_vec()),
             }],
         )
     }
@@ -264,7 +264,7 @@ impl Bench {
             "read_version",
         ) {
             Some(a) => a,
-            None => panic!("{e} n'a pas de config à la version {k}"),
+            None => panic!("{e} has no config at version {k}"),
         }
     }
 
@@ -380,17 +380,17 @@ fn return_prepared_reverts_to_target() {
     assert!(p.ignored_fields.is_empty());
     for r in &p.devices {
         let e = r.device.to_string();
-        assert_eq!(r.current_version, n(3), "version actuelle de {e}");
+        assert_eq!(r.current_version, n(3), "current version of {e}");
         let desired = b.has_version(&e, 1);
-        assert_eq!(r.target, desired, "cible de {e}");
+        assert_eq!(r.target, desired, "target of {e}");
         assert_eq!(
             applied(&b.present(&e), &r.difference),
             desired,
-            "appliquer(actuelle, difference) pour {e}"
+            "apply(current, difference) for {e}"
         );
         assert!(
             !r.difference.is_empty(),
-            "{e} a changé depuis v1 : la différence n'est pas vide"
+            "{e} changed since v1: the difference is not empty"
         );
     }
     // Same result on a snapshot.
@@ -413,7 +413,7 @@ fn return_application_new_version_history_intact() {
     let v2_r2 = b.has_version("r2", 2);
     let v3_r2 = b.has_version("r2", 3);
     let p = b.prepare(1, &everything());
-    assert_eq!(return_message(n(1)), "retour vers la version 1");
+    assert_eq!(return_message(n(1)), "return to version 1");
     let number_value = b.write_differences(&return_message(n(1)), return_operations(&p));
     assert_eq!(number_value, n(4));
     assert_eq!(b.has_version("r1", 4), b.has_version("r1", 1));
@@ -428,7 +428,7 @@ fn return_application_new_version_history_intact() {
     // The log goes from newest to oldest: the rollback commit is at the head, the old history
     // is intact as a suffix.
     assert_eq!(after_log[0].number_value, n(4));
-    assert_eq!(after_log[0].message, "retour vers la version 1");
+    assert_eq!(after_log[0].message, "return to version 1");
     assert_eq!(after_log[1..], before_log[..]);
 }
 
@@ -441,7 +441,7 @@ fn return_partial_one_device() {
     assert_eq!(device_names(&p), vec!["r1"]);
     assert!(
         p.ignored_fields.is_empty(),
-        "r2 est hors portée : pas listé"
+        "r2 is out of scope: not listed"
     );
     let number_value = b.write_differences(&return_message(n(1)), return_operations(&p));
     assert_eq!(b.has_version("r1", number_value.0), b.has_version("r1", 1));
@@ -455,7 +455,7 @@ fn return_to_empty_current_version() {
     let p = b.prepare(3, &everything());
     assert_eq!(device_names(&p), vec!["r1", "r2"]);
     assert!(p.devices.iter().all(|r| r.difference.is_empty()));
-    assert!(p.is_empty(), "rien à appliquer");
+    assert!(p.is_empty(), "nothing to apply");
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn return_device_added_then_removed_absent() {
     b.remove("r4");
     let p = b.prepare(1, &everything());
     assert_eq!(device_names(&p), vec!["r1"]);
-    assert!(p.ignored_fields.is_empty(), "r4 est absent du résultat");
+    assert!(p.ignored_fields.is_empty(), "r4 is absent from the result");
     let r = b.store.prepare_return(n(1), &devices(&["r4"]), &ctx());
     assert!(
         matches!(&r, Err(StorageError::RollbackImpossible { device, .. }) if *device == id("r4")),
@@ -596,15 +596,12 @@ fn return_freshness_unchanged() {
     // exigence: NSO-TXN-CONCURRENCE-02
     let b = three_versions();
     let p = b.prepare(1, &everything());
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert_eq!(targets.len(), 2);
     for (c, r) in targets.iter().zip(&p.devices) {
         assert_eq!(c.device, r.device);
         assert_eq!(c.base, r.current_version);
-        assert_eq!(
-            c.target, r.target,
-            "version inchangée : cible de la préparation"
-        );
+        assert_eq!(c.target, r.target, "version unchanged: preparation target");
     }
 }
 
@@ -637,7 +634,7 @@ fn return_conflict_same_branch() {
                 "branches : {branches:?}"
             );
         }
-        other => panic!("conflit attendu : {other:?}"),
+        other => panic!("expected conflict: {other:?}"),
     }
 }
 
@@ -655,11 +652,11 @@ fn return_write_elsewhere_accepted() {
             ("eth7", &[("mtu", "9")]),
         ]),
     )]);
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert_eq!(targets.len(), 1);
     let c = &targets[0];
     assert_eq!(c.device, id("r1"));
-    assert_eq!(c.base, v4, "base = la version trouvée");
+    assert_eq!(c.base, v4, "base = the version found");
     // The target contains the rollback AND the write elsewhere.
     let expected = model(&[
         ("eth0", &[("description", "a1")]),
@@ -669,7 +666,7 @@ fn return_write_elsewhere_accepted() {
     assert_eq!(c.target, tree_of(&expected));
     // We write it as M4 does: diff(base re-read, target), with the base.
     let base_reread = b.has_version("r1", c.base.0);
-    let d = succeeded(diff(&base_reread, &c.target), "différence");
+    let d = succeeded(diff(&base_reread, &c.target), "difference");
     let v5 = b.write_differences(&return_message(n(1)), vec![(c.device.clone(), c.base, d)]);
     assert_eq!(b.has_version("r1", v5.0), tree_of(&expected));
 }
@@ -685,12 +682,12 @@ fn return_write_elsewhere_then_return_guard() {
         ("eth9", &[("description", "ecrit ailleurs")]),
     ]);
     b.write(&[("r1", elsewhere)]);
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     let c = &targets[0];
     // The target stale from preparation does not contain the write elsewhere: sending it would erase it.
     assert_ne!(c.target, p.devices[0].target);
     let base_reread = b.has_version("r1", c.base.0);
-    let d = succeeded(diff(&base_reread, &c.target), "différence");
+    let d = succeeded(diff(&base_reread, &c.target), "difference");
     let v = b.write_differences(&return_message(n(1)), vec![(c.device.clone(), c.base, d)]);
     let expected = model(&[
         ("eth0", &[("description", "a1")]),
@@ -700,7 +697,7 @@ fn return_write_elsewhere_then_return_guard() {
     assert_eq!(
         b.has_version("r1", v.0),
         tree_of(&expected),
-        "l'écriture ailleurs reste"
+        "the write elsewhere remains"
     );
 }
 
@@ -718,9 +715,9 @@ fn return_target_rendered_guards_return_difference() {
             ("eth9", &[("mtu", "1")]),
         ]),
     )]);
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     let found_entry = b.present("r1");
-    let d = succeeded(diff(&found_entry, &targets[0].target), "différence");
+    let d = succeeded(diff(&found_entry, &targets[0].target), "difference");
     assert_eq!(d.touched_paths(), p.devices[0].difference.touched_paths());
     assert_eq!(
         applied(&found_entry, &p.devices[0].difference),
@@ -734,13 +731,13 @@ fn return_write_other_device_accepted() {
     let mut b = three_versions();
     let p = b.prepare(1, &devices(&["r1"]));
     b.write(&[("r2", model(&[("eth0", &[("description", "autre")])]))]);
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].device, id("r1"));
     assert_eq!(
         targets[0].base,
         n(3),
-        "r1 n'a pas bougé : sa version d'origine"
+        "r1 did not move: its original version"
     );
     assert_eq!(targets[0].target, p.devices[0].target);
 }
@@ -766,7 +763,7 @@ fn return_modifies_nothing() {
     let log = b.log();
     let r1 = b.present("r1");
     let p = b.prepare(1, &everything());
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert_eq!(targets.len(), 2);
     assert_eq!(b.last_commit(), last);
     assert_eq!(b.last_commit(), Some(n(3)));
@@ -782,7 +779,7 @@ fn return_empty_scope() {
     assert!(p.devices.is_empty());
     assert!(p.ignored_fields.is_empty());
     assert!(p.is_empty());
-    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "fraîcheur");
+    let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert!(targets.is_empty());
 }
 
@@ -818,23 +815,23 @@ fn return_incompatible_schema() {
     let other = tree_with(ctx_other(), &m1);
     let empty_other = DataTree::new(ctx_other());
     b.validate(
-        "autre schéma",
+        "other schema",
         vec![
             DeviceChange::Record {
                 device: id("r1"),
-                record: Some(b"fiche r1".to_vec()),
+                record: Some(b"record r1".to_vec()),
             },
             DeviceChange::Config {
                 device: id("r1"),
                 base: None,
-                difference: succeeded(diff(&empty_other, &other), "différence"),
+                difference: succeeded(diff(&empty_other, &other), "difference"),
             },
         ],
     );
     // v2: r1 removed then recreated with the current schema, in the same commit.
     let m2 = model(&[("eth0", &[("description", "a2")])]);
     b.validate(
-        "schéma courant",
+        "current schema",
         vec![
             DeviceChange::Record {
                 device: id("r1"),
@@ -842,12 +839,12 @@ fn return_incompatible_schema() {
             },
             DeviceChange::Record {
                 device: id("r1"),
-                record: Some(b"fiche r1".to_vec()),
+                record: Some(b"record r1".to_vec()),
             },
             DeviceChange::Config {
                 device: id("r1"),
                 base: None,
-                difference: succeeded(diff(&DataTree::new(ctx()), &tree_of(&m2)), "différence"),
+                difference: succeeded(diff(&DataTree::new(ctx()), &tree_of(&m2)), "difference"),
             },
         ],
     );
@@ -859,7 +856,7 @@ fn return_incompatible_schema() {
     let view = succeeded(b.store.reading(), "lecture");
     let r = view.prepare_return(n(1), &devices(&["r1"]), &ctx());
     assert!(matches!(r, Err(StorageError::SchemaIncompatible { .. })));
-    assert_eq!(b.last_commit(), Some(n(2)), "rien n'a été écrit");
+    assert_eq!(b.last_commit(), Some(n(2)), "nothing was written");
 }
 
 #[test]
@@ -891,7 +888,7 @@ fn return_current_version_is_device_version() {
     assert_eq!(b.last_commit(), Some(n(4)));
     let p = b.prepare(1, &everything());
     assert_eq!(p.devices[0].device, id("r1"));
-    assert_eq!(p.devices[0].current_version, n(3), "r1 n'a pas bougé en v4");
+    assert_eq!(p.devices[0].current_version, n(3), "r1 did not move in v4");
     assert_eq!(p.devices[1].device, id("r2"));
     assert_eq!(p.devices[1].current_version, n(4));
 }

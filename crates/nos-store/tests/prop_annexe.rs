@@ -44,19 +44,19 @@ fn ctx() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let b = succeeded(
             ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
-            "module de test",
+            "test module",
         );
-        Arc::new(succeeded(b.compile(), "compilation du module de test"))
+        Arc::new(succeeded(b.compile(), "test module compilation"))
     }))
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "identifiant d'équipement")
+    succeeded(DeviceId::new(text), "device identifier")
 }
 
 fn tree(host: &str) -> DataTree {
     let mut a = DataTree::new(ctx());
-    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "chemin");
+    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "path");
     succeeded(a.define_text(&c, host), "feuille");
     a
 }
@@ -82,7 +82,7 @@ fn initial(m: &Store) -> CommitNumber {
             DeviceChange::Config {
                 device: id("pe1"),
                 base: None,
-                difference: succeeded(diff(&empty, &tree("h0")), "différence"),
+                difference: succeeded(diff(&empty, &tree("h0")), "difference"),
             },
         ])),
         "commit initial",
@@ -106,7 +106,7 @@ fn change_annex() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
 
 fn read(m: &Store) -> BTreeMap<String, Vec<u8>> {
     let mut seen = BTreeMap::new();
-    for key in succeeded(m.annex_keys(""), "clés") {
+    for key in succeeded(m.annex_keys(""), "keys") {
         if let Some(bytes) = succeeded(m.read_annex(&key), "lecture") {
             seen.insert(key, bytes);
         }
@@ -125,7 +125,7 @@ proptest! {
             1..6,
         ),
     ) {
-        let m = succeeded(Store::in_memory(), "magasin");
+        let m = succeeded(Store::in_memory(), "store");
         let mut version = initial(&m);
         let mut host = 0u32;
         let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -138,7 +138,7 @@ proptest! {
                 list.push(DeviceChange::Config {
                     device: id("pe1"),
                     base: Some(version),
-                    difference: succeeded(diff(&old, &new), "différence"),
+                    difference: succeeded(diff(&old, &new), "difference"),
                 });
             }
             if refused {
@@ -196,10 +196,10 @@ proptest! {
         };
         let schemas = ctx();
         let bytes = succeeded(encode_entry_with_annexes(&entry, &annexes), "encodage");
-        let (reread_entry, annexes_relues) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
+        let (reread_entry, annexes_relues) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "decoding");
         prop_assert_eq!(&reread_entry, &entry);
         prop_assert_eq!(&annexes_relues, &annexes);
-        let still = succeeded(encode_entry_with_annexes(&reread_entry, &annexes_relues), "ré-encodage");
+        let still = succeeded(encode_entry_with_annexes(&reread_entry, &annexes_relues), "re-encoding");
         prop_assert_eq!(still, bytes);
     }
 
@@ -210,10 +210,10 @@ proptest! {
         during in prop::collection::vec(change_annex(), 1..4),
         genre_echec in 0usize..3,
     ) {
-        let m = succeeded(Store::in_memory(), "magasin");
+        let m = succeeded(Store::in_memory(), "store");
         let version = initial(&m);
         let list: Vec<DeviceChange> = prior.iter().map(|(c, o)| annex(*c, o)).collect();
-        succeeded(m.validate_commit(commit(list)), "annexes de départ");
+        succeeded(m.validate_commit(commit(list)), "starting annexes");
         let etat_avant = read(&m);
         let dernier_avant = succeeded(m.last_commit(), "dernier");
 
@@ -226,13 +226,13 @@ proptest! {
             1 => DeviceChange::Config {
                 device: id("pe1"),
                 base: Some(CommitNumber(version.0 + 50)),
-                difference: succeeded(diff(&empty, &tree("zz")), "différence"),
+                difference: succeeded(diff(&empty, &tree("zz")), "difference"),
             },
             // unknown device
             _ => DeviceChange::Config {
-                device: id("inconnu"),
+                device: id("unknown"),
                 base: None,
-                difference: succeeded(diff(&empty, &tree("zz")), "différence"),
+                difference: succeeded(diff(&empty, &tree("zz")), "difference"),
             },
         });
         let outcome = m.validate_commit(commit(list));

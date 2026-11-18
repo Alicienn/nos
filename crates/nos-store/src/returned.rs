@@ -83,7 +83,7 @@ pub enum IgnoreReason {
 ///
 /// ```no_run
 /// # use nos_store::returned::IgnoredDevice;
-/// # fn example(i: &IgnoredDevice) { println!("{} ignoré : {:?}", i.device, i.reason); }
+/// # fn example(i: &IgnoredDevice) { println!("{} ignored: {:?}", i.device, i.reason); }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoredDevice {
@@ -138,7 +138,7 @@ pub struct ReturnTarget {
     pub device: DeviceId,
     /// Version of the config on which `target` is computed.
     pub base: CommitNumber,
-    /// Desired config: `apply(config trouvée à base, difference du returned)`.
+    /// Desired config: `apply(config found at base, difference of the returned)`.
     pub target: DataTree,
 }
 
@@ -177,7 +177,7 @@ impl PrepareReturn {
     ///
     /// M4 calls this function **under the device locks, just before the
     /// commit**: a check made earlier could be stale. `target` =
-    /// `appliquer(config trouvée, difference)` ; if the current version did not move the step, it is `RetourEquipement::cible`.
+    /// `apply(config found, difference)`; if the current version did not move the step, it is `RetourEquipement::cible`.
     ///
     /// For each device of `devices` (sorted order), the first conflict stops the check.
     /// Rule: if the version of the config has not changed since `current_version`, it is fine.
@@ -229,7 +229,7 @@ impl PrepareReturn {
             let Some(config) = present else {
                 return Err(StorageError::RollbackImpossible {
                     device: returned.device.clone(),
-                    reason: "la configuration a été retirée depuis la préparation".to_owned(),
+                    reason: "the configuration was removed since preparation".to_owned(),
                 });
             };
 
@@ -282,7 +282,7 @@ impl PrepareReturn {
 /// assert_eq!(return_message(CommitNumber(1)), "return to version 1");
 /// ```
 pub fn return_message(target: CommitNumber) -> String {
-    format!("retour vers la version {target}")
+    format!("return to version {target}")
 }
 
 impl Snapshot<'_> {
@@ -361,7 +361,7 @@ impl Snapshot<'_> {
                 if named_entry {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: format!("aucune configuration à la version {target}"),
+                        reason: format!("no configuration at version {target}"),
                     });
                 }
                 if fingerprint_current.is_some() {
@@ -376,7 +376,7 @@ impl Snapshot<'_> {
                 if named_entry {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
+                        reason: "the configuration was removed since the target version".to_owned(),
                     });
                 }
                 ignored_fields.push(IgnoredDevice {
@@ -408,7 +408,7 @@ impl Snapshot<'_> {
                 if matches!(scope, ReturnScope::Devices(_)) {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
+                        reason: "the configuration was removed since the target version".to_owned(),
                     });
                 }
                 ignored_fields.push(IgnoredDevice {
@@ -422,14 +422,14 @@ impl Snapshot<'_> {
                 .ok_or_else(|| StorageError::Corrupted {
                     table: "versions".to_owned(),
                     key: format!("({}, {})", device, target),
-                    reason: "empreinte de schéma présente mais configuration absente".to_owned(),
+                    reason: "schema fingerprint present but configuration absent".to_owned(),
                 })?;
             let difference = diff(&present.tree, &tree_target).map_err(StorageError::Data)?;
             let fingerprint_current = fingerprint_tree(&present.tree, &DataPath::root())
                 .ok_or_else(|| StorageError::Corrupted {
                     table: "configs".to_owned(),
                     key: device.to_string(),
-                    reason: "l'empreinte de la racine de la configuration est absente".to_owned(),
+                    reason: "the fingerprint of the configuration root is absent".to_owned(),
                 })?;
             results.push(DeviceRollback {
                 device,
@@ -501,9 +501,9 @@ mod tests {
         Arc::new(
             ContextBuilder::new()
                 .add_module_text(&text, FormatSource::Yang)
-                .expect("ajouter le schéma")
+                .expect("add the schema")
                 .compile()
-                .expect("compiler le schéma"),
+                .expect("compile the schema"),
         )
     }
 
@@ -520,24 +520,21 @@ mod tests {
 
     #[test]
     fn return_message_includes_target_number() {
-        assert_eq!(
-            return_message(CommitNumber(42)),
-            "retour vers la version 42"
-        );
+        assert_eq!(return_message(CommitNumber(42)), "return to version 42");
     }
 
     #[test]
     fn return_impossible_precedes_schema_errors() {
         let old = context("2026-01-01");
         let current = context("2026-02-01");
-        let store = Store::in_memory().expect("magasin en mémoire");
+        let store = Store::in_memory().expect("in-memory store");
         let r1 = DeviceId::new("r1").expect("identifiant r1");
         let tree_old = DataTree::new(Arc::clone(&old));
-        let difference_old = diff(&tree_old, &tree_old).expect("différence ancienne");
+        let difference_old = diff(&tree_old, &tree_old).expect("old difference");
         store
             .validate_commit(NewCommit {
                 author: "test".to_owned(),
-                message: "ajout r1 en ancien schéma".to_owned(),
+                message: "add r1 in old schema".to_owned(),
                 timestamp: Timestamp(1),
                 changes: vec![
                     DeviceChange::Record {
@@ -554,11 +551,11 @@ mod tests {
             .expect("premier commit");
 
         let tree_current = DataTree::new(Arc::clone(&current));
-        let difference_current = diff(&tree_current, &tree_current).expect("différence actuelle");
+        let difference_current = diff(&tree_current, &tree_current).expect("current difference");
         store
             .validate_commit(NewCommit {
                 author: "test".to_owned(),
-                message: "réécriture de r1 en nouveau schéma".to_owned(),
+                message: "rewrite of r1 in new schema".to_owned(),
                 timestamp: Timestamp(2),
                 changes: vec![
                     DeviceChange::Record {
@@ -587,7 +584,7 @@ mod tests {
                 ]),
                 &current,
             )
-            .expect_err("r9 est impossible à retourner");
+            .expect_err("r9 cannot be returned");
         assert!(matches!(
             error,
             crate::errors::StorageError::RollbackImpossible { device, .. }

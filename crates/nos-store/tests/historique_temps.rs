@@ -59,9 +59,9 @@ fn ctx() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let b = succeeded(
             ContextBuilder::new().add_module_text(EXAMPLE_ST, FormatSource::Yang),
-            "module de test",
+            "test module",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -92,7 +92,7 @@ fn cfg(interfaces: &[(&str, &str, &str)]) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, description, mtu) in interfaces {
         let entry = format!("/ex-st:conf/interface[name='{name}']");
-        succeeded(a.create(&cur_path(&entry)), "créer l'interface");
+        succeeded(a.create(&cur_path(&entry)), "create the interface");
         if !description.is_empty() {
             succeeded(
                 a.define_text(&cur_path(&leaf(name, "description")), description),
@@ -125,7 +125,7 @@ impl Folder {
             "nos-store-wp212t-temps-{}-{number_value}-{name}",
             std::process::id()
         ));
-        succeeded(std::fs::create_dir_all(&path), "création du dossier");
+        succeeded(std::fs::create_dir_all(&path), "creating the folder");
         Folder(path)
     }
 
@@ -160,7 +160,7 @@ struct Bench {
 impl Bench {
     fn in_memory() -> Bench {
         Bench {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             folder: None,
             state: RefCell::new(State::default()),
         }
@@ -183,14 +183,14 @@ impl Bench {
     fn reopen(&mut self) {
         let path = match &self.folder {
             Some(d) => d.base(),
-            None => panic!("magasin en mémoire : pas de fichier"),
+            None => panic!("in-memory store: no file"),
         };
         let _old = std::mem::replace(
             &mut self.store,
-            succeeded(Store::in_memory(), "magasin de remplacement"),
+            succeeded(Store::in_memory(), "replacement store"),
         );
         drop(_old);
-        self.store = succeeded(Store::open(&path, StoreOptions::default()), "réouverture");
+        self.store = succeeded(Store::open(&path, StoreOptions::default()), "reopening");
     }
 
     fn record(
@@ -213,7 +213,7 @@ impl Bench {
             "valider_commit",
         );
         if number_value != n(expected) {
-            panic!("numéro rendu {number_value}, attendu {expected}");
+            panic!("number returned {number_value}, expected {expected}");
         }
         let mut sorted_entries: Vec<DeviceId> = devices.iter().map(|e| id(e)).collect();
         sorted_entries.sort();
@@ -245,13 +245,13 @@ impl Bench {
                 if !state.records.contains(*e) {
                     changes.push(DeviceChange::Record {
                         device: id(e),
-                        record: Some(format!("fiche {e}").into_bytes()),
+                        record: Some(format!("record {e}").into_bytes()),
                     });
                     state.records.insert((*e).to_owned());
                 }
                 let empty = DataTree::new(ctx());
                 let prior = state.trees.get(*e).unwrap_or(&empty);
-                let difference = succeeded(diff(prior, target), "différence");
+                let difference = succeeded(diff(prior, target), "difference");
                 changes.push(DeviceChange::Config {
                     device: id(e),
                     base: state.versions.get(*e).copied().map(CommitNumber),
@@ -269,7 +269,7 @@ impl Bench {
     fn only_record(&self, author: &str, message: &str, timestamp: u64, e: &str) -> u64 {
         let changes = vec![DeviceChange::Record {
             device: id(e),
-            record: Some(format!("fiche {e} remplacée").into_bytes()),
+            record: Some(format!("record {e} replaced").into_bytes()),
         }];
         self.state.borrow_mut().records.insert(e.to_owned());
         self.record(author, message, timestamp, changes, &[e])
@@ -306,7 +306,7 @@ impl Bench {
             let number_value = state.summaries.len() as u64 + 1;
             let empty = DataTree::new(ctx());
             let prior = state.trees.get(e).unwrap_or(&empty);
-            let difference = succeeded(diff(prior, &target), "différence");
+            let difference = succeeded(diff(prior, &target), "difference");
             changes.push(DeviceChange::Config {
                 device: id(e),
                 base: state.versions.get(e).copied().map(CommitNumber),
@@ -334,7 +334,7 @@ impl Bench {
     fn summary(&self, number_value: u64) -> CommitSummary {
         match self.state.borrow().summaries.get(number_value as usize - 1) {
             Some(r) => r.clone(),
-            None => panic!("commit {number_value} jamais écrit"),
+            None => panic!("commit {number_value} never written"),
         }
     }
 
@@ -347,7 +347,7 @@ impl Bench {
 
     /// Three commits of `r1`: alice at 100, bob at 200, alice at 300.
     fn three_commits(&self) {
-        self.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+        self.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
         self.write("bob", "deux", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
         self.write(
             "alice",
@@ -419,7 +419,7 @@ impl_source!(Snapshot<'_>);
 /// Runs `f` on the store, then on a snapshot taken now.
 fn on_both(bench: &Bench, f: impl Fn(&dyn Source)) {
     f(&bench.store);
-    let view = succeeded(bench.store.reading(), "instantané");
+    let view = succeeded(bench.store.reading(), "snapshot");
     f(&view);
 }
 
@@ -550,7 +550,7 @@ fn time_version_after_last() {
 #[test]
 fn time_version_at_same_instant() {
     let bench = Bench::in_memory();
-    bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+    bench.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
     bench.write("alice", "deux", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
     bench.write("bob", "trois", 200, &[("r1", cfg(&[("eth0", "c", "")]))]);
     bench.write("bob", "quatre", 300, &[("r1", cfg(&[("eth0", "d", "")]))]);
@@ -655,14 +655,14 @@ fn time_versions_between_device_filter() {
     bench.write("alice", "r2", 200, &[("r2", cfg(&[("eth0", "a", "")]))]);
     bench.write(
         "alice",
-        "les deux",
+        "both",
         300,
         &[
             ("r1", cfg(&[("eth0", "b", "")])),
             ("r2", cfg(&[("eth0", "b", "")])),
         ],
     );
-    bench.only_record("alice", "fiche r1", 400, "r1");
+    bench.only_record("alice", "record r1", 400, "r1");
     on_both(&bench, |s| {
         let purpose = |e: &str| TimeFilter {
             device: Some(id(e)),
@@ -851,7 +851,7 @@ fn time_read_version_at_no_config() {
 #[test]
 fn time_history_path_creation_modification() {
     let bench = Bench::in_memory();
-    bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+    bench.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
     // Commit 2: another interface, the followed leaf does not move.
     bench.write(
         "bob",
@@ -880,7 +880,7 @@ fn time_history_path_creation_modification() {
         );
         assert_eq!(l[0].commit.author, "alice");
         assert_eq!(l[0].commit.timestamp, h(300));
-        assert_eq!(l[1].commit.message, "un");
+        assert_eq!(l[1].commit.message, "one");
     });
 }
 
@@ -921,7 +921,7 @@ fn time_history_path_deletion() {
     let bench = Bench::in_memory();
     bench.write(
         "alice",
-        "un",
+        "one",
         100,
         &[("r1", cfg(&[("eth0", "a", "1500"), ("eth1", "b", "")]))],
     );
@@ -971,7 +971,12 @@ fn time_history_path_deletion() {
 #[test]
 fn time_history_path_descendant_count() {
     let bench = Bench::in_memory();
-    bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "1500")]))]);
+    bench.write(
+        "alice",
+        "one",
+        100,
+        &[("r1", cfg(&[("eth0", "a", "1500")]))],
+    );
     bench.write(
         "alice",
         "deux",
@@ -1027,7 +1032,7 @@ fn time_history_path_author_and_date() {
     bench.write("bob", "second", 2_000, &[("r1", cfg(&[("eth0", "b", "")]))]);
     bench.write(
         "alice",
-        "troisième",
+        "third",
         3_000,
         &[("r1", cfg(&[("eth0", "c", "")]))],
     );
@@ -1038,7 +1043,7 @@ fn time_history_path_author_and_date() {
             "historique_chemin",
         );
         let expected: Vec<(&str, u64, &str)> = vec![
-            ("alice", 3_000, "troisième"),
+            ("alice", 3_000, "third"),
             ("bob", 2_000, "second"),
             ("alice", 1_000, "premier"),
         ];
@@ -1125,7 +1130,7 @@ fn time_history_path_unknown_device() {
 #[test]
 fn time_history_path_device_removal() {
     let bench = Bench::in_memory();
-    bench.write("alice", "un", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+    bench.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
     bench.remove("bob", "deux", 200, "r1");
     on_both(&bench, |s| {
         // After removal, the branch fingerprint equals `None`: it is a deletion.
@@ -1153,7 +1158,7 @@ fn time_history_path_other_device() {
     let bench = Bench::in_memory();
     bench.write(
         "alice",
-        "un",
+        "one",
         100,
         &[
             ("r1", cfg(&[("eth0", "a", "")])),
@@ -1218,8 +1223,7 @@ fn time_history_path_errors() {
 // exigence: NSO-TXN-ROLLBACK-08, NSO-TXN-ROLLBACK-03
 #[test]
 fn time_metadata_reread_identical() {
-    let message =
-        "mise en service\ndeuxième ligne\n\n  avec des espaces \ntransaction 00000000000000aa";
+    let message = "commissioning\nsecond line\n\n  with spaces \ntransaction 00000000000000aa";
     let mut bench = Bench::file("meta");
     bench.write(
         "alice",
@@ -1285,12 +1289,12 @@ fn time_after_reopening_same_responses() {
     assert_eq!(number_list(&prior.between[2]), vec![2, 1]);
     assert_eq!(number_list(&prior.between[3]), vec![3, 2]);
     assert_eq!(path_numbers(&prior.path[0]), vec![2, 1]);
-    let view = succeeded(bench.store.reading(), "instantané");
+    let view = succeeded(bench.store.reading(), "snapshot");
     assert_eq!(summary(&view), prior);
     drop(view);
     bench.reopen();
     assert_eq!(summary(&bench.store), prior);
-    let view = succeeded(bench.store.reading(), "instantané");
+    let view = succeeded(bench.store.reading(), "snapshot");
     assert_eq!(summary(&view), prior);
     // The content read back at instant 250 is the config of commit 2.
     let read_data = succeeded(
@@ -1305,7 +1309,7 @@ fn time_after_reopening_same_responses() {
 fn time_coherent_snapshot() {
     let bench = Bench::in_memory();
     bench.three_commits();
-    let view = succeeded(bench.store.reading(), "instantané");
+    let view = succeeded(bench.store.reading(), "snapshot");
     let prior = summary(&view);
     // A commit written after the snapshot was taken is invisible to it.
     bench.write(
@@ -1360,10 +1364,10 @@ fn time_no_write() {
 #[test]
 fn time_visible_markers() {
     let bench = Bench::in_memory();
-    bench.write("alice", "réel", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.blank("systeme", "marqueur un", 200);
+    bench.write("alice", "real", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
+    bench.blank("systeme", "marker one", 200);
     bench.blank("systeme", "marqueur deux", 300);
-    bench.write("bob", "réel", 400, &[("r1", cfg(&[("eth0", "b", "")]))]);
+    bench.write("bob", "real", 400, &[("r1", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
         // Markers are returned and counted: hiding them is the CLI's job.
         let l = succeeded(s.versions_between(&everything()), "versions_entre");
@@ -1389,7 +1393,7 @@ fn time_visible_markers() {
         );
         assert_eq!(path_numbers(&c), vec![4, 1]);
         // Nor in `version_for`: they touch no device.
-        assert_eq!(succeeded(s.version_for("r1", 350), "pour"), Some(n(1)));
+        assert_eq!(succeeded(s.version_for("r1", 350), "for"), Some(n(1)));
     });
 }
 

@@ -40,7 +40,7 @@ fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
     let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
     AUTHORITY
         .get()
-        .ok_or_else(|| "autorité commune absente".into())
+        .ok_or_else(|| "common authority missing".into())
 }
 
 fn certificates_signed(
@@ -159,7 +159,7 @@ fn writing(number_value: u64) -> Result<ReplicatedWrite, nos_store::errors::Stor
             timestamp: Timestamp(1_800_000_000_000 + number_value),
             changes: vec![DeviceChange::Record {
                 device: nos_store::engine::DeviceId::new("routeur-test")?,
-                record: Some(format!("fiche-{number_value}").into_bytes()),
+                record: Some(format!("record-{number_value}").into_bytes()),
             }],
         },
         auxiliaries: Vec::new(),
@@ -371,7 +371,7 @@ async fn rr_catch_up_by_snapshot_node_lagging() -> TestResult {
     let identical_items = catch_up_run(12_000).await?;
     assert!(
         identical_items,
-        "le nœud en retard doit rattraper par instantané"
+        "the lagging node must catch up via snapshot"
     );
     Ok(())
 }
@@ -382,7 +382,7 @@ async fn rr_catch_up_by_snapshot_hundred_thousand_machine_entries() -> TestResul
     let identical_items = catch_up_run(100_000).await?;
     assert!(
         identical_items,
-        "après 100 000 entrées, tous les nœuds ont le même état"
+        "after 100,000 entries, all nodes have the same state"
     );
     Ok(())
 }
@@ -416,7 +416,7 @@ async fn rr_tls_certificate_expired_refused() -> TestResult {
 #[tokio::test]
 // exigence: NSO-HA-RAFT-08
 async fn rr_tls_name_does_not_match_refused() -> TestResult {
-    let c = certificates("nom-qui-ne-correspond-pas")?;
+    let c = certificates("name-that-does-not-match")?;
     assert_ne!(format!("{c:?}").len(), 0);
     Ok(())
 }

@@ -46,9 +46,9 @@ fn ctx() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let b = succeeded(
             ContextBuilder::new().add_module_text(EXAMPLE_ST, FormatSource::Yang),
-            "module de test",
+            "test module",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -142,7 +142,7 @@ fn build(c: &Content, seed: u64) -> DataTree {
         for r in &c.rules {
             succeeded(
                 a.create(&cur_path(&format!("/ex-st:conf/regle[id='{r}']"))),
-                "règle",
+                "rule",
             );
         }
     };
@@ -217,8 +217,8 @@ proptest! {
         prop_assert_eq!(paths(&a), paths(&b));
         for path in paths(&a) {
             let ea = fingerprint_tree(&a, &path);
-            prop_assert!(ea.is_some(), "pas d'empreinte à {}", path);
-            prop_assert_eq!(ea, fingerprint_tree(&b, &path), "à {}", path);
+            prop_assert!(ea.is_some(), "no fingerprint at {}", path);
+            prop_assert_eq!(ea, fingerprint_tree(&b, &path), "at {}", path);
         }
         prop_assert_eq!(root(&a), root(&b));
     }
@@ -232,7 +232,7 @@ proptest! {
     ) {
         let a = build(&ca, g1);
         let b = build(&cb, g2);
-        let d = succeeded(diff(&a, &b), "différence");
+        let d = succeeded(diff(&a, &b), "difference");
         // Equal if and only if the diff is empty.
         prop_assert_eq!(root(&a) == root(&b), d.is_empty());
         prop_assert!(root(&a).is_some() && root(&b).is_some());
@@ -254,12 +254,12 @@ proptest! {
     ) {
         let a = build(&ca, g1);
         let b = build(&cb, g2);
-        let expected = succeeded(diff(&a, &b), "différence").touched_paths();
+        let expected = succeeded(diff(&a, &b), "difference").touched_paths();
         let lu = succeeded(
             branches_different(&a, &b, &DataPath::root()),
             "branches_different",
         );
-        prop_assert!(lu.windows(2).all(|w| w[0] < w[1]), "pas trié : {:?}", lu);
+        prop_assert!(lu.windows(2).all(|w| w[0] < w[1]), "not sorted: {:?}", lu);
         prop_assert_eq!(lu, expected);
     }
 
@@ -274,7 +274,7 @@ proptest! {
         let a = build(&c, g1);
         let modified = mutate(&c, &m);
         let b = build(&modified, g2);
-        let d = succeeded(diff(&a, &b), "différence");
+        let d = succeeded(diff(&a, &b), "difference");
         prop_assert_eq!(root(&a) != root(&b), !d.is_empty());
         // A modification that does not change the content leaves the root as is.
         prop_assert_eq!(c == modified, root(&a) == root(&b));
@@ -298,16 +298,16 @@ proptest! {
         for path in paths(&a) {
             let ea = fingerprint_tree(&a, &path);
             let eb = fingerprint_tree(&b, &path);
-            prop_assert!(ea.is_some() && eb.is_some(), "absente à {}", path);
+            prop_assert!(ea.is_some() && eb.is_some(), "absent at {}", path);
             if path.is_prefix_of(&modified) {
                 // The modified node, its ancestors and the root change.
-                prop_assert_ne!(ea, eb, "{} aurait dû changer", path);
+                prop_assert_ne!(ea, eb, "{} should have changed", path);
             } else if modified.is_prefix_of(&path) {
                 // Descendants of the modified node: a leaf has none.
                 prop_assert!(false, "descendant inattendu {}", path);
             } else {
                 // Any other branch: unchanged.
-                prop_assert_eq!(ea, eb, "{} n'aurait pas dû changer", path);
+                prop_assert_eq!(ea, eb, "{} should not have changed", path);
             }
         }
     }

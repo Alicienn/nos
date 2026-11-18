@@ -126,7 +126,7 @@ fn a_base_that_cannot_be_repaired_says_what_to_do() {
         .unwrap_or_else(|| panic!("garbage must not open"));
     let text = error.to_string();
     assert!(
-        text.contains("base redb") && text.contains("restaurer"),
+        text.contains("redb database") && text.contains("restore"),
         "{text}"
     );
     let _ = std::fs::remove_dir_all(&folder);

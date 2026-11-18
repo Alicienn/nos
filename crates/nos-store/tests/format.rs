@@ -68,7 +68,7 @@ fn succeeded<T, E: Debug>(r: Result<T, E>, what: &str) -> T {
 fn error<T: Debug, E>(r: Result<T, E>, what: &str) -> E {
     match r {
         Err(e) => e,
-        Ok(v) => panic!("{what} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{what}: unexpected success ({v:?})"),
     }
 }
 
@@ -79,7 +79,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
             "module t-store",
         );
-        Arc::new(succeeded(b.compile(), "compilation de t-store"))
+        Arc::new(succeeded(b.compile(), "compiling t-store"))
     }))
 }
 
@@ -95,7 +95,7 @@ fn ctx_other() -> Arc<YangContext> {
             b.add_module_text(T_OTHER, FormatSource::Yang),
             "module t-autre",
         );
-        Arc::new(succeeded(b.compile(), "compilation de t-store + t-autre"))
+        Arc::new(succeeded(b.compile(), "compiling t-store + t-autre"))
     }))
 }
 
@@ -109,7 +109,7 @@ impl SchemasProvider for NoneValue {
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "identifiant d'équipement")
+    succeeded(DeviceId::new(text), "device identifier")
 }
 
 fn tree(nodes: &[(&str, Option<&str>)]) -> DataTree {
@@ -147,7 +147,7 @@ fn tree_rich() -> DataTree {
 }
 
 fn record_of(device: &str) -> Vec<u8> {
-    format!("fiche-{device}").into_bytes()
+    format!("record-{device}").into_bytes()
 }
 
 fn config_recorded(
@@ -160,7 +160,7 @@ fn config_recorded(
         device: id(device),
         base: base.map(CommitNumber),
         fingerprint_schema: ctx().fingerprint(),
-        difference: succeeded(diff(old, new), "différence"),
+        difference: succeeded(diff(old, new), "difference"),
     }
 }
 
@@ -197,7 +197,7 @@ fn rich_entry() -> LogEntry {
 }
 
 fn encoder(e: &LogEntry) -> Vec<u8> {
-    succeeded(encode_entry(e), "encodage d'une entrée")
+    succeeded(encode_entry(e), "encoding an entry")
 }
 
 fn decoder(bytes: &[u8]) -> Result<LogEntry, StorageError> {
@@ -310,7 +310,7 @@ fn format_exact_bytes_version_1() {
     );
     // And decoding returns the original entry.
     assert_eq!(
-        succeeded(decoder(&bytes), "décodage"),
+        succeeded(decoder(&bytes), "decoding"),
         expected_record_entry()
     );
 }
@@ -338,10 +338,10 @@ fn format_deterministic_encoding() {
         ("/t-store:systeme/nom-hote", Some("r1")),
         ("/t-store:systeme/actif", Some("true")),
     ]);
-    assert!(x == y, "les deux arbres sont égaux");
+    assert!(x == y, "the two trees are equal");
     assert_eq!(
-        succeeded(encode_tree(&x), "arbre x"),
-        succeeded(encode_tree(&y), "arbre y")
+        succeeded(encode_tree(&x), "tree x"),
+        succeeded(encode_tree(&y), "tree y")
     );
     let example = entry(1, vec![config_recorded("r1", None, &empty(), &x)]);
     let ey = entry(1, vec![config_recorded("r1", None, &empty(), &y)]);
@@ -368,8 +368,8 @@ fn format_significant_order_written_as_is() {
     );
     let (oab, oba) = (encoder(&ab), encoder(&ba));
     assert_ne!(oab, oba);
-    assert_eq!(succeeded(decoder(&oab), "décodage ab"), ab);
-    assert_eq!(succeeded(decoder(&oba), "décodage ba"), ba);
+    assert_eq!(succeeded(decoder(&oab), "decoding ab"), ab);
+    assert_eq!(succeeded(decoder(&oba), "decoding ba"), ba);
     // The order of a `ordered-by user` leaf-list is kept by the encoding of a tree.
     let ab = tree(&[
         ("/t-store:interface[nom='e']/groupes[.='a']", None),
@@ -384,8 +384,8 @@ fn format_significant_order_written_as_is() {
         succeeded(encode_tree(&ba), "ba"),
     );
     assert_ne!(oab, oba);
-    assert!(succeeded(decode_tree(&oab, &ctx()), "décodage ab") == ab);
-    assert!(succeeded(decode_tree(&oba, &ctx()), "décodage ba") == ba);
+    assert!(succeeded(decode_tree(&oab, &ctx()), "decoding ab") == ab);
+    assert!(succeeded(decode_tree(&oba, &ctx()), "decoding ba") == ba);
 }
 
 // exigence: BRIEF-TECH-8
@@ -393,7 +393,7 @@ fn format_significant_order_written_as_is() {
 fn format_round_trip() {
     let e = rich_entry();
     let bytes = encoder(&e);
-    let decoded = succeeded(decoder(&bytes), "décodage");
+    let decoded = succeeded(decoder(&bytes), "decoding");
     assert_eq!(decoded, e);
     // Decoding then re-encoding gives the same bytes (M5).
     assert_eq!(encoder(&decoded), bytes);
@@ -407,29 +407,24 @@ fn format_round_trip() {
 #[test]
 fn format_tree_round_trip() {
     let a = tree_rich();
-    let bytes = succeeded(encode_tree(&a), "encodage");
-    let b = succeeded(decode_tree(&bytes, &ctx()), "décodage");
-    assert!(a == b, "l'arbre relu doit être égal à l'arbre écrit");
-    assert_eq!(succeeded(encode_tree(&b), "ré-encodage"), bytes);
+    let bytes = succeeded(encode_tree(&a), "encoding");
+    let b = succeeded(decode_tree(&bytes, &ctx()), "decoding");
+    assert!(a == b, "the re-read tree must equal the written tree");
+    assert_eq!(succeeded(encode_tree(&b), "re-encoding"), bytes);
     // Empty tree.
-    let empty_bytes = succeeded(encode_tree(&empty()), "encodage de l'arbre vide");
-    assert!(
-        succeeded(
-            decode_tree(&empty_bytes, &ctx()),
-            "décodage de l'arbre vide"
-        ) == empty()
-    );
+    let empty_bytes = succeeded(encode_tree(&empty()), "encoding the empty tree");
+    assert!(succeeded(decode_tree(&empty_bytes, &ctx()), "decoding the empty tree") == empty());
 }
 
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_tree_truncated_bytes() {
-    let bytes = succeeded(encode_tree(&tree_rich()), "encodage");
+    let bytes = succeeded(encode_tree(&tree_rich()), "encoding");
     for n in 0..bytes.len() {
         let r = decode_tree(&bytes[..n], &ctx());
         assert!(
             r.is_err(),
-            "le préfixe de {n} octets sur {} doit être refusé",
+            "the prefix of {n} bytes out of {} must be refused",
             bytes.len()
         );
     }
@@ -442,7 +437,7 @@ fn format_config_round_trip_and_bytes() {
     let fingerprint = ctx().fingerprint();
     let bytes = succeeded(
         encoder_config(CommitNumber(42), fingerprint, &a),
-        "encodage",
+        "encoding",
     );
     // Framing (§4.2) and start of body (§4.7): version u64, tag, 32 bytes of fingerprint.
     assert_eq!(&bytes[0..2], &VERSION_FORMAT.to_le_bytes());
@@ -462,14 +457,14 @@ fn format_config_round_trip_and_bytes() {
         checksum_control(&bytes[..n - 4])
     );
     // Round trip.
-    let config = succeeded(decoder_config(&id("r1"), &bytes, &ctx()), "décodage");
+    let config = succeeded(decoder_config(&id("r1"), &bytes, &ctx()), "decoding");
     assert_eq!(config.version, CommitNumber(42));
     assert_eq!(config.fingerprint_schema, fingerprint);
     assert!(config.tree == a);
     // Different schema fingerprint.
     let e = error(
         decoder_config(&id("r1"), &bytes, &ctx_other()),
-        "autre schéma",
+        "other schema",
     );
     match e {
         StorageError::SchemaIncompatible {
@@ -481,7 +476,7 @@ fn format_config_round_trip_and_bytes() {
             assert_eq!(stored, fingerprint);
             assert_eq!(requested, ctx_other().fingerprint());
         }
-        other => panic!("SchemaIncompatible attendu, obtenu : {other:?}"),
+        other => panic!("SchemaIncompatible expected, got: {other:?}"),
     }
     // A corrupted byte is detected.
     let mut damaged = bytes.clone();
@@ -491,7 +486,7 @@ fn format_config_round_trip_and_bytes() {
     for n in 0..bytes.len() {
         assert!(
             decoder_config(&id("r1"), &bytes[..n], &ctx()).is_err(),
-            "préfixe {n}"
+            "prefix {n}"
         );
     }
 }
@@ -517,7 +512,7 @@ fn format_version_unknown() {
         redo_crc(&mut w);
         w
     }] {
-        match error(decoder(&attempt), "version inconnue") {
+        match error(decoder(&attempt), "unknown version") {
             StorageError::UnknownFormat {
                 found_entry,
                 expected_value,
@@ -525,14 +520,14 @@ fn format_version_unknown() {
                 assert_eq!(found_entry, unknown_entry);
                 assert_eq!(expected_value, VERSION_FORMAT);
             }
-            other => panic!("FormatInconnu attendu, obtenu : {other:?}"),
+            other => panic!("UnknownFormat expected, got: {other:?}"),
         }
     }
     // The version is also checked before the length (order of the contract checks).
     let mut truncated = v;
     truncated.truncate(truncated.len() - 3);
     assert!(matches!(
-        error(decoder(&truncated), "version inconnue, octets tronqués"),
+        error(decoder(&truncated), "unknown version, truncated bytes"),
         StorageError::UnknownFormat { .. }
     ));
 }
@@ -542,20 +537,20 @@ fn format_version_unknown() {
 fn format_truncated_bytes() {
     let bytes = encoder(&rich_entry());
     for n in 0..bytes.len() {
-        let e = error(decoder(&bytes[..n]), "préfixe strict");
-        assert!(is_corrupted(&e), "préfixe de {n} octets : {e:?}");
+        let e = error(decoder(&bytes[..n]), "strict prefix");
+        assert!(is_corrupted(&e), "prefix of {n} bytes: {e:?}");
         assert!(
             decode_summary(&bytes[..n]).is_err(),
-            "résumé du préfixe de {n} octets"
+            "summary of the prefix of {n} bytes"
         );
     }
     // Extra bytes: also refused (the length must match exactly).
     let mut more = bytes.clone();
     more.push(0);
-    assert!(is_corrupted(&error(decoder(&more), "octet en trop")));
+    assert!(is_corrupted(&error(decoder(&more), "extra byte")));
     // Fewer than 10 bytes: `Corrupted`, even with an unknown version.
-    let e = error(decoder(&[0xFF; 9]), "9 octets");
-    assert!(is_corrupted(&e), "obtenu : {e:?}");
+    let e = error(decoder(&[0xFF; 9]), "9 bytes");
+    assert!(is_corrupted(&e), "got: {e:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -567,7 +562,7 @@ fn format_byte_altered_detected() {
         damaged[i] ^= 0x01;
         assert!(
             decoder(&damaged).is_err(),
-            "l'altération de l'octet {i} doit être détectée"
+            "altering byte {i} must be detected"
         );
     }
 }
@@ -580,32 +575,32 @@ fn format_incoherent_fields_refused() {
     let mut o = a.bytes.clone();
     o[a.offset_term] = 1;
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "terme 1")));
+    assert!(is_corrupted(&error(decoder(&o), "term 1")));
     // Header device list different from that of the changes.
     let mut o = a.bytes.clone();
     o[a.offset_device_header + 1] = b'2';
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "en-tête incohérent")));
+    assert!(is_corrupted(&error(decoder(&o), "inconsistent header")));
     // Unknown change tag.
     let mut o = a.bytes.clone();
     o[a.offset_tag] = 0x03;
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "balise inconnue")));
+    assert!(is_corrupted(&error(decoder(&o), "unknown tag")));
     // `option` that is neither 0 nor 1.
     let mut o = a.bytes.clone();
     o[a.offset_option] = 2;
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "option invalide")));
+    assert!(is_corrupted(&error(decoder(&o), "invalid option")));
     // Text that is not UTF-8.
     let mut o = a.bytes.clone();
     o[a.offset_author] = 0xFF;
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "UTF-8 invalide")));
+    assert!(is_corrupted(&error(decoder(&o), "invalid UTF-8")));
     // Field length greater than the remaining bytes: refused without allocation.
     let mut o = a.bytes.clone();
     o[a.offset_record_length..a.offset_record_length + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     redo_crc(&mut o);
-    assert!(is_corrupted(&error(decoder(&o), "longueur démesurée")));
+    assert!(is_corrupted(&error(decoder(&o), "excessive length")));
     // The summary checks the framing and the CRC.
     let mut o = a.bytes.clone();
     let n = o.len();
@@ -622,11 +617,11 @@ fn format_label_unknown_fingerprint_refused() {
     let position = bytes
         .windows(label.len())
         .position(|w| w == label)
-        .unwrap_or_else(|| panic!("l'étiquette d'empreinte doit être écrite avec l'empreinte"));
+        .unwrap_or_else(|| panic!("the fingerprint label must be written with the fingerprint"));
     bytes[position + label.len() - 1] = b'2';
     redo_crc(&mut bytes);
-    let error = error(decoder(&bytes), "étiquette inconnue");
-    assert!(is_corrupted(&error), "obtenu : {error:?}");
+    let error = error(decoder(&bytes), "unknown label");
+    assert!(is_corrupted(&error), "got: {error:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -635,7 +630,7 @@ fn format_encoder_rejects_incoherent_entry() {
     // term different from 0.
     let mut e = expected_record_entry();
     e.term = 1;
-    assert!(is_corrupted(&error(encode_entry(&e), "terme 1")));
+    assert!(is_corrupted(&error(encode_entry(&e), "term 1")));
     // Written fingerprint different from that of the difference.
     let mut e = entry(
         1,
@@ -643,17 +638,17 @@ fn format_encoder_rejects_incoherent_entry() {
             device: id("r1"),
             base: None,
             fingerprint_schema: ctx_other().fingerprint(),
-            difference: succeeded(diff(&empty(), &tree_rich()), "différence"),
+            difference: succeeded(diff(&empty(), &tree_rich()), "difference"),
         }],
     );
     assert!(is_corrupted(&error(
         encode_entry(&e),
-        "empreinte incohérente"
+        "inconsistent fingerprint"
     )));
     e.commit.changes.clear();
     // An entry without change is valid (an empty commit is recorded).
     let bytes = encoder(&e);
-    assert_eq!(succeeded(decoder(&bytes), "décodage"), e);
+    assert_eq!(succeeded(decoder(&bytes), "decoding"), e);
 }
 
 // exigence: BRIEF-TECH-8
@@ -661,14 +656,14 @@ fn format_encoder_rejects_incoherent_entry() {
 fn format_schema_absent() {
     let e = entry(1, vec![config_recorded("r1", None, &empty(), &tree_rich())]);
     let bytes = encoder(&e);
-    match error(decode_entry(&bytes, &NoneValue), "aucun schéma connu") {
+    match error(decode_entry(&bytes, &NoneValue), "no known schema") {
         StorageError::SchemaAbsent { fingerprint } => assert_eq!(fingerprint, ctx().fingerprint()),
-        other => panic!("SchemaAbsent attendu, obtenu : {other:?}"),
+        other => panic!("SchemaAbsent expected, got: {other:?}"),
     }
     // An entry of records only needs no schema.
     let bytes = encoder(&expected_record_entry());
     assert_eq!(
-        succeeded(decode_entry(&bytes, &NoneValue), "décodage"),
+        succeeded(decode_entry(&bytes, &NoneValue), "decoding"),
         expected_record_entry()
     );
 }
@@ -684,7 +679,7 @@ fn format_summary_without_schema() {
             record_saved("r1", None),
         ],
     );
-    let summary = succeeded(decode_summary(&encoder(&e)), "résumé");
+    let summary = succeeded(decode_summary(&encoder(&e)), "summary");
     assert_eq!(summary.number_value, CommitNumber(9));
     assert_eq!(summary.author, "ann");
     assert_eq!(summary.message, "m");
@@ -697,23 +692,23 @@ fn format_summary_without_schema() {
 #[test]
 fn format_index_first_is_one() {
     // First write validated in a new database: commit 1.
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
-    assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
+    let m = succeeded(Store::in_memory(), "in-memory store");
+    assert_eq!(succeeded(m.last_commit(), "last_commit"), None);
     let number_value = succeeded(
         m.validate_commit(NewCommit {
             author: "ann".to_owned(),
-            message: "premier".to_owned(),
+            message: "first".to_owned(),
             timestamp: Timestamp(1),
             changes: vec![DeviceChange::Record {
                 device: id("r1"),
                 record: Some(vec![1]),
             }],
         }),
-        "premier commit",
+        "first commit",
     );
     assert_eq!(number_value, CommitNumber(1));
     assert_eq!(
-        succeeded(m.last_commit(), "dernier_commit"),
+        succeeded(m.last_commit(), "last_commit"),
         Some(CommitNumber(1))
     );
     // The replay starts at 1: index 0 is refused, index 1 accepted.
@@ -723,7 +718,7 @@ fn format_index_first_is_one() {
         state.apply(&entry(0, vec![record_saved("r1", Some(vec![1]))]), &ctx()),
         "index 0",
     );
-    assert!(is_corrupted(&e), "obtenu : {e:?}");
+    assert!(is_corrupted(&e), "got: {e:?}");
     assert_eq!(state.last_index(), 0);
     assert!(state.records().is_empty());
     succeeded(
@@ -750,8 +745,8 @@ fn format_index_with_gap_refused() {
             record_saved("r2", Some(vec![8])),
         ],
     );
-    let e = error(state.apply(&gap, &ctx()), "index avec un trou");
-    assert!(is_corrupted(&e), "obtenu : {e:?}");
+    let e = error(state.apply(&gap, &ctx()), "index with a gap");
+    assert!(is_corrupted(&e), "got: {e:?}");
     assert_eq!(state.last_index(), 1);
     assert_eq!(state.records().len(), 1);
     assert_eq!(state.records().get(&id("r1")), Some(&vec![1u8]));
@@ -778,15 +773,15 @@ fn format_index_replayed_refused() {
     // Index entry `last` again, with different content: refused, state unchanged.
     let e = error(
         state.apply(&entry(2, vec![record_saved("r2", Some(vec![99]))]), &ctx()),
-        "index rejoué",
+        "replayed index",
     );
-    assert!(is_corrupted(&e), "obtenu : {e:?}");
+    assert!(is_corrupted(&e), "got: {e:?}");
     // An older index too.
     let e = error(
         state.apply(&entry(1, vec![record_saved("r1", Some(vec![99]))]), &ctx()),
-        "index ancien",
+        "old index",
     );
-    assert!(is_corrupted(&e), "obtenu : {e:?}");
+    assert!(is_corrupted(&e), "got: {e:?}");
     assert_eq!(state.last_index(), 2);
     assert_eq!(state.records().get(&id("r1")), Some(&vec![1u8]));
     assert_eq!(state.records().get(&id("r2")), Some(&vec![2u8]));
@@ -810,7 +805,7 @@ fn initial_values(device: &str, config: &DataTree) -> Vec<DeviceChange> {
         DeviceChange::Config {
             device: id(device),
             base: None,
-            difference: succeeded(diff(&empty(), config), "différence initiale"),
+            difference: succeeded(diff(&empty(), config), "initial difference"),
         },
     ]
 }
@@ -819,7 +814,7 @@ fn sequence(device: &str, base: u64, old: &DataTree, new: &DataTree) -> Vec<Devi
     vec![DeviceChange::Config {
         device: id(device),
         base: Some(CommitNumber(base)),
-        difference: succeeded(diff(old, new), "différence"),
+        difference: succeeded(diff(old, new), "difference"),
     }]
 }
 
@@ -833,12 +828,9 @@ fn replay(commits: &[NewCommit]) -> AppliedState {
             commit: RecordedCommit::from_commit(c),
         };
         let bytes = encoder(&e);
-        let reread_entry = succeeded(decoder(&bytes), "décodage d'une entrée du journal");
+        let reread_entry = succeeded(decoder(&bytes), "decoding a log entry");
         assert_eq!(reread_entry, e);
-        succeeded(
-            state.apply(&reread_entry, &ctx()),
-            "application d'une entrée",
-        );
+        succeeded(state.apply(&reread_entry, &ctx()), "applying an entry");
     }
     state
 }
@@ -846,8 +838,8 @@ fn replay(commits: &[NewCommit]) -> AppliedState {
 fn compare(state: &AppliedState, m: &Store, devices: &[String]) {
     assert_eq!(
         state.last_index(),
-        succeeded(m.last_commit(), "dernier_commit").map_or(0, |n| n.0),
-        "dernier index"
+        succeeded(m.last_commit(), "last_commit").map_or(0, |n| n.0),
+        "last index"
     );
     assert_eq!(
         state.configs().len(),
@@ -855,20 +847,20 @@ fn compare(state: &AppliedState, m: &Store, devices: &[String]) {
     );
     for name in devices {
         let i = id(name);
-        let read_data = succeeded(m.read_config(&i, &ctx()), "lecture de la config");
+        let read_data = succeeded(m.read_config(&i, &ctx()), "reading the config");
         match (state.configs().get(&i), read_data) {
             (None, None) => {}
             (Some(replayed), Some(stored)) => {
-                assert!(replayed.tree == stored.tree, "config de {name} différente");
-                assert_eq!(replayed.version, stored.version, "version de {name}");
+                assert!(replayed.tree == stored.tree, "config of {name} differs");
+                assert_eq!(replayed.version, stored.version, "version of {name}");
                 assert_eq!(replayed.fingerprint_schema, stored.fingerprint_schema);
             }
-            _ => panic!("config de {name} présente d'un seul côté"),
+            _ => panic!("config of {name} present on one side only"),
         }
         assert_eq!(
             state.records().get(&i).cloned(),
-            succeeded(m.read_record(&i), "lecture de la fiche"),
-            "fiche de {name}"
+            succeeded(m.read_record(&i), "reading the record"),
+            "record of {name}"
         );
     }
 }
@@ -890,7 +882,7 @@ fn format_replay_equal_state() {
         new_commit(sequence("r2", 2, &r2a, &r2b), 4),
         new_commit(sequence("r1", 3, &r1b, &r1a), 5),
     ];
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     for (i, c) in commits.iter().enumerate() {
         let number_value = succeeded(m.validate_commit(c.clone()), "commit");
         assert_eq!(number_value, CommitNumber(i as u64 + 1));
@@ -899,10 +891,7 @@ fn format_replay_equal_state() {
     compare(&state, &m, &["r1".to_owned(), "r2".to_owned()]);
     assert_eq!(state.last_index(), 5);
     // The store checks S1 itself.
-    succeeded(
-        m.rebuild_from_log(&ctx()),
-        "reconstruction depuis le journal",
-    );
+    succeeded(m.rebuild_from_log(&ctx()), "rebuilding from the log");
     // Prefix replay: the state at commit 3.
     let etat3 = replay(&commits[..3]);
     assert_eq!(etat3.last_index(), 3);
@@ -1059,7 +1048,7 @@ proptest! {
         prop_assert_eq!(&bytes, &encoder(&e));
         // Round trip.
         let reread_entry = decoder(&bytes);
-        prop_assert!(reread_entry.is_ok(), "décodage : {:?}", reread_entry);
+        prop_assert!(reread_entry.is_ok(), "decoding: {:?}", reread_entry);
         let reread_entry = reread_entry.unwrap_or_else(|_| unreachable!());
         prop_assert_eq!(&reread_entry, &e);
         // Decoding then re-encoding yields the same bytes (M5).
@@ -1101,7 +1090,7 @@ proptest! {
         n_equipements in 1usize..=3,
         operations in proptest::collection::vec(operation(), 1..=20),
     ) {
-        let m = succeeded(Store::in_memory(), "magasin en mémoire");
+        let m = succeeded(Store::in_memory(), "in-memory store");
         let mut current: Vec<Option<(DataTree, u64)>> = vec![None, None, None];
         let mut commits = Vec::new();
         for (k, (e, s)) in operations.iter().enumerate() {
@@ -1140,7 +1129,7 @@ fn prop_format_round_trip_tree() {
         let bytes = encode_tree(&a);
         prop_assert!(bytes.is_ok());
         let bytes = bytes.unwrap_or_else(|_| unreachable!());
-        prop_assert_eq!(&bytes, &succeeded(encode_tree(&a), "second encodage"));
+        prop_assert_eq!(&bytes, &succeeded(encode_tree(&a), "second encoding"));
         let b = decode_tree(&bytes, &ctx());
         prop_assert!(b.is_ok());
         let b = b.unwrap_or_else(|_| unreachable!());

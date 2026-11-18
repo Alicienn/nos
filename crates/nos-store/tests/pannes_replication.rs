@@ -107,7 +107,7 @@ fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
     let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
     AUTHORITY
         .get()
-        .ok_or_else(|| "autorité commune absente".into())
+        .ok_or_else(|| "common authority missing".into())
 }
 
 fn certificates_signed(
@@ -163,7 +163,7 @@ fn writing(n: u64) -> Result<ReplicatedWrite, nos_store::errors::StorageError> {
             timestamp: Timestamp(1_800_000_000_000 + n),
             changes: vec![DeviceChange::Record {
                 device: nos_store::engine::DeviceId::new("routeur-test")?,
-                record: Some(format!("fiche-{n}").into_bytes()),
+                record: Some(format!("record-{n}").into_bytes()),
             }],
         },
         auxiliaries: Vec::new(),

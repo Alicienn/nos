@@ -70,7 +70,7 @@ fn label_type(ctx: &YangContext, path: &DataPath) -> String {
             TypeKind::Union => "union",
             TypeKind::InstanceIdentifier => "instance-identifier",
         })
-        .unwrap_or("nœud")
+        .unwrap_or("node")
         .to_owned()
 }
 
@@ -291,14 +291,14 @@ fn do_load(store: &Store) -> Result<Persistence, StorageError> {
         return Err(StorageError::Corrupted {
             table: "annexes".into(),
             key: "migration/etat".into(),
-            reason: "état de migration trop volumineux".into(),
+            reason: "migration state too large".into(),
         });
     }
     let state: Persistence =
         serde_json::from_slice(&auxiliary.bytes).map_err(|_| StorageError::Corrupted {
             table: "annexes".into(),
             key: "migration/etat".into(),
-            reason: "état de migration invalide".into(),
+            reason: "invalid migration state".into(),
         })?;
     if state.version != 1
         || state.ids.len() > DEVICE_CAP
@@ -309,7 +309,7 @@ fn do_load(store: &Store) -> Result<Persistence, StorageError> {
         return Err(StorageError::Corrupted {
             table: "annexes".into(),
             key: "migration/etat".into(),
-            reason: "bornes de l'état de migration invalides".into(),
+            reason: "migration state bounds invalid".into(),
         });
     }
     Ok(state)
@@ -321,13 +321,12 @@ fn persist(
     state: &Persistence,
     expected: Option<u64>,
 ) -> Result<CommitNumber, StorageError> {
-    let bytes = serde_json::to_vec(state)
-        .map_err(|_| error("encodage de l'état de migration impossible"))?;
+    let bytes = serde_json::to_vec(state).map_err(|_| error("migration state encoding failed"))?;
     let timestamp = state.done_batches.saturating_add(state.cursor as u64);
     store.validate_commit_with(
         NewCommit {
             author: AUTHOR.into(),
-            message: "lot de migration de schéma".into(),
+            message: "schema migration batch".into(),
             timestamp: Timestamp(timestamp),
             changes,
         },
@@ -494,15 +493,15 @@ impl OptionsMigration {
             || self.pause_between_batches > Duration::from_secs(86_400)
         {
             return Err(error(
-                "options de migration invalides : lot entre 1 et 1000, durée positive et pause au plus 24 heures",
+                "invalid migration options: batch between 1 and 1000, positive duration and pause of at most 24 hours",
             ));
         }
         Instant::now()
             .checked_add(self.batch_max_duration)
-            .ok_or_else(|| error("échéance du lot de migration hors limites"))?;
+            .ok_or_else(|| error("batch deadline of migration out of bounds"))?;
         Instant::now()
             .checked_add(self.pause_between_batches)
-            .ok_or_else(|| error("échéance de pause de migration hors limites"))?;
+            .ok_or_else(|| error("migration pause deadline out of bounds"))?;
         Ok(())
     }
 }
@@ -568,13 +567,13 @@ impl Migration {
     ) -> Result<Self, StorageError> {
         if plan.old != old.fingerprint() || plan.new != new.fingerprint() {
             return Err(error(
-                "empreintes de schéma du plan différentes des contextes fournis",
+                "plan schema fingerprints differ from the provided contexts",
             ));
         }
         for r in &plan.renames {
             if new.node(&r.to.to_string()).is_err() {
                 return Err(error(format!(
-                    "renommage vers un chemin absent du nouveau schéma : {}",
+                    "rename to a path absent from the new schema: {}",
                     r.to
                 )));
             }
@@ -584,9 +583,7 @@ impl Migration {
             MigrationScope::Devices(ids) => ids.clone(),
         };
         if ids.len() > DEVICE_CAP {
-            return Err(error(
-                "périmètre de migration supérieur à un million d'équipements",
-            ));
+            return Err(error("migration scope above one million devices"));
         }
         let mut changes = Vec::new();
         let mut problems = Vec::new();
@@ -768,7 +765,7 @@ impl Migration {
         let end = start.saturating_add(p.batch_size).min(p.ids.len());
         let deadline = Instant::now()
             .checked_add(self.options.batch_max_duration)
-            .ok_or_else(|| error("échéance de lot hors limites"))?;
+            .ok_or_else(|| error("batch deadline out of bounds"))?;
         let mut changes = Vec::new();
         let mut processed = start;
         let mut cache = CacheSchema::default();
