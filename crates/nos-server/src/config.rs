@@ -806,7 +806,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
     let text = std::str::from_utf8(&content).context("configuration not UTF-8")?;
     let text = expand_variables(text)?;
     let raw: DocumentJ4 = yaml_serde::from_str(&text)
-        .with_context(|| format!("analyse YAML de {}", path.display()))?;
+        .with_context(|| format!("parsing YAML of {}", path.display()))?;
     if raw.version != 1 {
         bail!("configuration {} : version must be 1", path.display());
     }
@@ -885,7 +885,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         || raw.fleet.max_parallelism == 0
     {
         bail!(
-            "flotte : budget out of bounds (memory 1..544 MiB, connections and parallelism positive)"
+            "fleet : budget out of bounds (memory 1..544 MiB, connections and parallelism positive)"
         );
     }
     if raw.server.control_socket.as_os_str().is_empty() {
@@ -2037,7 +2037,7 @@ mod tests {
                 ("HOME", "/tmp/home"),
             ]),
         )
-        .expect("configuration valide");
+        .expect("valid configuration");
         assert_eq!(config.data, PathBuf::from("option-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/option-cache"));
         assert_eq!(config.profiles, PathBuf::from("option-profils"));
@@ -2067,7 +2067,7 @@ mod tests {
                 ("HOME", "/tmp/home"),
             ]),
         )
-        .expect("variables valides");
+        .expect("valid variables");
         assert_eq!(config.data, PathBuf::from("env-data"));
         assert_eq!(config.cache_schemas, PathBuf::from("/tmp/cache"));
         assert_eq!(config.profiles, PathBuf::from("env-profils"));
@@ -2186,7 +2186,7 @@ mod tests {
             .is_err()
         );
         let file = folder_test.join("not-a-folder");
-        std::fs::write(&file, "contenu").expect("temporary file created");
+        std::fs::write(&file, "content").expect("temporary file created");
         assert!(
             load_j2(&[
                 String::from("--packages"),
