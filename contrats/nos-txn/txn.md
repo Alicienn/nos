@@ -2,7 +2,7 @@
 
 Proposition à recopier par l'humain dans `contrats/nos-txn/` après validation. Les signatures Rust font foi dans `crates/nos-txn/src/{erreurs,plan,application,suivi}.rs` (corps `unimplemented!()`, sauf accesseurs, constructeurs triviaux et `IdTransaction::nouveau`, voir §11) ; la documentation `///` de chaque fonction contient les règles détaillées et un exemple (`no_run` quand il ouvre une connexion). Ce document donne la vue d'ensemble, la séquence exacte, les pannes, les invariants, les exemples d'affichage, les choix, et les points qui demandent une décision humaine.
 
-Consommateurs : M8 `nos-north` (WP107, WP125 : commandes `plan`, `appliquer`, `check-sync`), `nos-server` (WP127), tests d'intégration (WP128). Réalisation : WP123 (`plan.rs`), WP124 (`application.rs`, `suivi.rs`, `erreurs.rs` : corps). Tests : WP123T, WP124T. Dépendances : contrats acceptés `nos-yang`, `nos-data`, `nos-store`, `nos-connect` (WP104) et la proposition `nos-devices` (WP105, `e042ecb`).
+Consommateurs : M8 `nos-north` (WP107, WP125 : commandes `plan`, `apply`, `check-sync`), `nos-server` (WP127), tests d'intégration (WP128). Réalisation : WP123 (`plan.rs`), WP124 (`application.rs`, `suivi.rs`, `erreurs.rs` : corps). Tests : WP123T, WP124T. Dépendances : contrats acceptés `nos-yang`, `nos-data`, `nos-store`, `nos-connect` (WP104) et la proposition `nos-devices` (WP105, `e042ecb`).
 
 ## 1. Rôle et frontières
 
@@ -167,9 +167,9 @@ transaction <id> : clôture (<raison>)                            clôture expli
 
 `transactions_inachevees(magasin, equipement)` rend les transactions **à résoudre**, du plus récent au plus ancien : début sans fin (`Ouverte`) ; échec d'effet `incertain` (`EchecIncertain`) ou `modifie` (`EchecModifie`) non clos. Un succès, une clôture ou un échec d'effet `inchange` termine. Aucun texte comme `sync-from` ne clôt. `appliquer_plan` refuse (`TransactionInachevee`) tant qu'il en reste pour l'équipement.
 
-**Clôture explicite** : `cloturer_transactions_inachevees(magasin, equipement, auteur, horodatage, raison)` écrit un commit sans changement `transaction <id> : clôture (<raison>)` par transaction à résoudre de l'équipement, et rend les numéros écrits (aucun commit s'il n'y a rien : idempotente). Elle est appelée par la commande `sync-from` de WP125 **après un `synchroniser_depuis` réussi, y compris « inchangé »**, et par la commande d'acquittement manuel `equipement <id> acquitter`. `check-sync` combiné à `transactions_inachevees` se fait dans `nos-north` (WP125), pas dans `nos-devices` ; il signale toutes les `Ouverte` et la dernière transaction `EchecIncertain` / `EchecModifie` (première de la liste). Le remède d'une transaction à résoudre est donc le même que pour un écart : `sync-from`.
+**Clôture explicite** : `cloturer_transactions_inachevees(magasin, equipement, auteur, horodatage, raison)` écrit un commit sans changement `transaction <id> : clôture (<raison>)` par transaction à résoudre de l'équipement, et rend les numéros écrits (aucun commit s'il n'y a rien : idempotente). Elle est appelée par la commande `sync-from` de WP125 **après un `synchroniser_depuis` réussi, y compris « inchangé »**, et par la commande d'acquittement manuel `device <id> acknowledge`. `check-sync` combiné à `transactions_inachevees` se fait dans `nos-north` (WP125), pas dans `nos-devices` ; il signale toutes les `Ouverte` et la dernière transaction `EchecIncertain` / `EchecModifie` (première de la liste). Le remède d'une transaction à résoudre est donc le même que pour un écart : `sync-from`.
 
-**Numéros de version** (accepté par l'orchestrateur) : le marqueur consomme un numéro de commit ; une transaction réussie fait passer la version de la config de `n` à `n + 2`. La commande `historique` **sans `--equipement` masque les commits-marqueurs** (début, échec, clôture) sauf option ; avec `--equipement` ils restent visibles. Aucun test ne code « version `n + 1` ». Le marqueur ne change pas la version de la config de l'équipement (`PlanPerime` n'est pas affecté). Coût : un `fsync` de plus par transaction (point ouvert 4).
+**Numéros de version** (accepté par l'orchestrateur) : le marqueur consomme un numéro de commit ; une transaction réussie fait passer la version de la config de `n` à `n + 2`. La commande `history` **sans `--device` masque les commits-marqueurs** (début, échec, clôture) sauf option ; avec `--device` ils restent visibles. Aucun test ne code « version `n + 1` ». Le marqueur ne change pas la version de la config de l'équipement (`PlanPerime` n'est pas affecté). Coût : un `fsync` de plus par transaction (point ouvert 4).
 
 Messages envoyés : `hello` (`None`), un par étape (`Some`, `ControlerSynchro` compris), la relecture (`None`) insérée après le point d'effet, `close-session` (`None`) ; l'`<edit-config>` contient `plan.charge` octet pour octet dans `<config>` (P1) ; `default-operation` est écrit hors de `<config>`.
 
@@ -217,7 +217,7 @@ Le magasin de config est écrit **en dernier**, après la confirmation de l'équ
 | `unlock` du plan échoue (après la relecture) | modifié, vérifié | écrite | succès + avertissement | aucun |
 | magasin : `BaseObsolete`, `Donnees`, `SchemaIncompatible` | modifié, vérifié | **certainement** inchangée | `CopieNonEnregistree` | `sync-from` |
 | magasin : disque plein, `Moteur` « à rouvrir », `Io` | modifié, vérifié | **à relire** après réouverture (ancienne ou nouvelle, jamais intermédiaire, contrat M3 §6.3) | `CopieNonEnregistree` (`copie_certainement_inchangee() == false`) | rouvrir, `check-sync` |
-| arrêt brutal entre la confirmation et le commit final | modifié | inchangée | rien (processus mort) ; marqueur de début sans fin (`Ouverte`) | `check-sync` (signale), `sync-from` (clôt) ou `equipement <id> acquitter` ; `appliquer_plan` refuse tant que c'est à résoudre |
+| arrêt brutal entre la confirmation et le commit final | modifié | inchangée | rien (processus mort) ; marqueur de début sans fin (`Ouverte`) | `check-sync` (signale), `sync-from` (clôt) ou `device <id> acknowledge` ; `appliquer_plan` refuse tant que c'est à résoudre |
 | futur abandonné après le point d'effet | peut-être modifié | inchangée | garde `Drop` : événement `ERROR` `effet=incertain` ; pas de fin ; marqueur `Ouverte` | idem |
 | deux `appliquer_plan` simultanés, même équipement | le second : `lock` refusé | inchangée par le second | `EchecEquipement(verrou)` ; ou `TransactionInachevee` si le marqueur du premier est déjà écrit ; ou `CopieNonEnregistree(BaseObsolete)` (cible `running` sans verrou) | relancer |
 
@@ -228,10 +228,10 @@ Le commit final est un appel bloquant sans point d'attente : une annulation ne p
 ## 5. Suivi (`BRIEF-SIG-4`, `NSO-TXN-PROGRESSION-03`)
 
 - `IdTransaction` : `u64`, `Display` sur 16 chiffres hexadécimaux, strictement croissant dans le processus ; valeur = (32 bits mélangeant les nanosecondes Unix de la première demande et le pid) × 2^32 + compteur : unicité garantie dans le processus, pas de collision pratique entre deux commandes lancées dans la même seconde.
-- Étendue racine `transaction` : `transaction_id`, `equipement`, `empreinte_plan` ; champ `resultat` rempli à la fin (`applique`, `rien à faire`, `echec`).
+- Étendue racine `transaction` : `transaction_id`, `device`, `empreinte_plan` ; champ `resultat` rempli à la fin (`applique`, `rien à faire`, `echec`).
 - Étendues enfants, une par étape réellement exécutée : `controle_plan`, `connexion`, `verrou`, `controle_synchro` (ajout), `envoi`, `validation`, `commit`, `deverrouillage`, `relecture`, `enregistrement` ; **ajout** `abandon` (`discard-changes` de nettoyage) ; constantes `ETENDUE_*`, et le champ `etape` des erreurs et des événements est l'une d'elles.
 - Un **seul** span `connexion` par application (l'ouverture de la session) ; `cible_ssh`, local, est dans `controle_plan`.
-- Échec : événement `ERROR` dans l'étendue de l'étape, champs `equipement`, `etape`, `error_tag` (si une `<rpc-error>` existe), `effet` (ajout). Nettoyage qui échoue : `WARN`.
+- Échec : événement `ERROR` dans l'étendue de l'étape, champs `device`, `etape`, `error_tag` (si une `<rpc-error>` existe), `effet` (ajout). Nettoyage qui échoue : `WARN`.
 - Aucun secret, aucun octet de configuration : tailles, empreintes, noms, étiquettes.
 - `Chronologie(Vec<EvenementSuivi>)` : étapes dans l'ordre de début, avec `debut`, `duree`, `resultat`.
 
@@ -332,7 +332,7 @@ P1 à P6 deviendront `prop_plan` (WP123T) et `prop_plan_applique` (WP124T) ; P7 
 
 1. Cible `running` : sans `error-option rollback-on-error`, l'atomicité de l'`edit-config` n'est pas garantie (effet `Incertain` déclaré) ; J2.
 2. Relecture sur une session coupée : pas de reconnexion automatique en J1 (`ApplicationNonVerifiee` → `sync-from`).
-3. La clôture est explicite : si la commande `sync-from` de WP125 oublie d'appeler `cloturer_transactions_inachevees`, la transaction reste à résoudre (sûr, mais gênant) ; `equipement <id> acquitter` est le recours manuel.
+3. La clôture est explicite : si la commande `sync-from` de WP125 oublie d'appeler `cloturer_transactions_inachevees`, la transaction reste à résoudre (sûr, mais gênant) ; `device <id> acknowledge` est le recours manuel.
 4. Le marqueur ajoute un commit et un `fsync` par transaction (budget `BRIEF-PERF-3`) ; à mesurer en WP124/WP128.
 5. `transactions_inachevees` parcourt le log : `O(commits)` (index à prévoir).
 6. `ControlerSynchro` compare la copie entière aux racines du profil, lues en un `get-config` ; coût d'un aller-retour et d'un décodage de plus.

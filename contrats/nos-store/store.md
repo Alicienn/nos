@@ -17,7 +17,7 @@ Exigences : BRIEF-SIG-3, BRIEF-TECH-7, BRIEF-TECH-8, RFC8342-5.1.3-MUST-1, RFC83
 
 Hors contrat (EXCLU par la spec) : recherche par date et par auteur, « qui a changé ce chemin », empreintes par branche, retour en arrière (J2 : WP202, WP212, WP213) ; export Git et audit (J7) ; réplication, instantanés Raft, migration de format (J8 : WP801, WP810 à WP812) ; banc `redb` / RocksDB (WP218).
 
-Le magasin ne **valide pas** les configs (RFC 8342 §5.1.3 : `<running>` doit toujours être un arbre valide) : la validation est faite par M2/M4 avant le commit. Ce que le magasin garantit, c'est qu'un lecteur ne voit **jamais** un état partiel (invariants M1 et M2 ci-dessous), et que la différence appliquée s'accorde exactement à l'état précédent (concurrence optimiste, strictness de `appliquer`).
+Le magasin ne **valide pas** les configs (RFC 8342 §5.1.3 : `<running>` doit toujours être un arbre valide) : la validation est faite par M2/M4 avant le commit. Ce que le magasin garantit, c'est qu'un lecteur ne voit **jamais** un état partiel (invariants M1 et M2 ci-dessous), et que la différence appliquée s'accorde exactement à l'état précédent (concurrence optimiste, strictness de `apply`).
 
 ## 2. Modèle
 
@@ -93,8 +93,8 @@ Total : `L + 10` octets. Le CRC est le CRC-32 ISO-HDLC (zlib) : polynôme réfl�
 
 `changement` commence par une balise `u8` :
 
-- `0x01` Config : `equipement texte`, `base option<u64>`, `empreinte` (étiquette + 32 octets), `difference` (§4.6).
-- `0x02` Fiche : `equipement texte`, `fiche option<octets>`.
+- `0x01` Config : `device text`, `base option<u64>`, `empreinte` (étiquette + 32 octets), `difference` (§4.6).
+- `0x02` Fiche : `device text`, `fiche option<octets>`.
 
 Toute autre balise : `Corrompu`.
 
@@ -110,7 +110,7 @@ Toute autre balise : `Corrompu`.
 | `meta` | `&str` | `"version_format"` : `u16` (2 octets) ; `"dernier_index"` : `u64` (8 octets), absente tant que le journal est vide |
 | `versions` | (`&str` identifiant, `u64` index du commit) | balise `u8` (voir ci-dessous) |
 
-`versions` est la **seule table ajoutée** à la liste de la spec (voir §9, point 3). Elle contient une ligne pour chaque (équipement, commit) où l'équipement est touché ; elle sert à `lire_version` (retrouver sans lire tout le journal la dernière écriture ≤ n) et au filtre `equipement` de `journal`. Balise :
+`versions` est la **seule table ajoutée** à la liste de la spec (voir §9, point 3). Elle contient une ligne pour chaque (équipement, commit) où l'équipement est touché ; elle sert à `lire_version` (retrouver sans lire tout le journal la dernière écriture ≤ n) et au filtre `device` de `journal`. Balise :
 
 - `0` : la config est modifiée par application d'une différence (le journal contient la différence) ;
 - `1` : idem, et **instantané** : la balise est suivie de la config complète après le commit (enregistrement de config encadré, §4.7). Formule exacte (avec `N = max(1, OptionsMagasin::intervalle_instantanes)`) : la ligne de config d'un équipement dans un commit est un **instantané** (balise 1) si et seulement si (a) c'est la première ligne de config de l'équipement, ou la première après un retrait (balise 2), ou le commit retire puis recrée la config de cet équipement, ou (b) `N − 1` lignes de balise 0 ont suivi le dernier instantané (les lignes de balise 3 ne comptent pas). Sinon la balise est 0. Les instantanés tombent donc aux lignes de config n° 1, N + 1, 2N + 1… de chaque période de vie de la config. Cas : **N = 1** : toutes les lignes sont des instantanés, jamais de différence à rejouer ; **N = 16** (défaut) : instantanés aux lignes 1, 17, 33…, au plus 15 différences à rejouer ; **N = 17** : lignes 1, 18, 35…, au plus 16 différences. (`intervalle_instantanes = 0` est traité comme 1.) ;
@@ -161,7 +161,7 @@ Encadrement §4.2 ; corps : `version u64` (numéro du commit qui a écrit la con
 | `fiches` | Triées par identifiant. |
 | `devices` | Équipements qui ont une config, triés. |
 | `reconstruire_depuis_journal` | Lit toutes les entrées d'un instantané, les applique à un `EtatApplique` vide, compare à `configs`, `fiches` et `versions` (et à `meta.dernier_index`) ; `Corrompu { table, cle, .. }` au premier écart. Ne modifie rien. |
-| `journal` | Du plus récent au plus ancien. Filtre `equipement` : lignes de `versions` de cet équipement ; sinon parcours à rebours du journal. `depuis` : numéros ≥ (`NumeroCommit(0)` équivaut à 1 ; une valeur plus grande que le dernier commit donne une liste vide, sans erreur). `limite` : appliquée après (`Some(0)` donne une liste vide). Équipement inconnu : liste vide. Les résumés se lisent avec `decoder_resume` (pas besoin de schéma). |
+| `journal` | Du plus récent au plus ancien. Filtre `device` : lignes de `versions` de cet équipement ; sinon parcours à rebours du journal. `depuis` : numéros ≥ (`NumeroCommit(0)` équivaut à 1 ; une valeur plus grande que le dernier commit donne une liste vide, sans erreur). `limite` : appliquée après (`Some(0)` donne une liste vide). Équipement inconnu : liste vide. Les résumés se lisent avec `decoder_resume` (pas besoin de schéma). |
 | `detail_commit` | `Ok(None)` si le numéro n'existe pas. Utilise `decoder_entree` (donc les schémas). |
 | `lire_version` | Ordre des contrôles : (1) `CommitInconnu` si le numéro n'existe pas (0 ou > dernier), même pour un équipement inconnu ; (2) `Ok(None)` si l'équipement n'a pas de config à ce moment (aucun contrôle de schéma) ; (3) `SchemaIncompatible` si l'instantané ou les différences à rejouer portent une empreinte ≠ celle de `schema` ; (4) `Corrompu` / `Donnees` / `Moteur`. Voir §4.4. |
 

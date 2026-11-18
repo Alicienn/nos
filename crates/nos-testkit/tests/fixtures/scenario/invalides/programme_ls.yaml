@@ -1,12 +1,12 @@
 version: 1
 name: programme_ls
 description: A step launches a program that is not a nos-* binary (semantic defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: lister
-    programme:
+    program:
       name: ls
       arguments: ["-l"]

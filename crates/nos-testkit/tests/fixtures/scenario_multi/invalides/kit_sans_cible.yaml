@@ -1,8 +1,8 @@
 version: 1
 name: kit_sans_cible
 description: "kit step without target"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -13,4 +13,4 @@ steps:
   - name: etape_fautive
     kit:
       profile: profils/nominal
-      controles: [KIT-01]
+      checks: [KIT-01]

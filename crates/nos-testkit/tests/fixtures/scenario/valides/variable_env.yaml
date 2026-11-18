@@ -1,31 +1,31 @@
 version: 1
 name: variable_env
 description: ${VAR} references resolved at run time only; the static check does not read the environment
-exigences: [BRIEF-TEST-4, BRIEF-SEC-5]
-cibles:
+requirements: [BRIEF-TEST-4, BRIEF-SEC-5]
+targets:
   nso:
     type: netconf
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: "${NOS_X_PORT}"
     user: "${NOS_X_UTILISATEUR}"
-    mot_de_passe: "${NOS_X}"
+    password: "${NOS_X}"
     timeout_s: "${NOS_X_DELAI}"
   autre:
     type: netconf
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 2022
     user: admin
-    mot_de_passe: "${NOS_X}"
+    password: "${NOS_X}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     timeout_s: 30
 steps:
   - name: ouvrir
     target: nso
-    connecter: {}
+    connect: {}
     timeout_s: "${NOS_X_DELAI}"
   - name: ouvrir_autre
     target: autre
-    connecter: {}
+    connect: {}
   - name: patienter
     wait:
-      secondes: "${NOS_X_SECONDES}"
+      seconds: "${NOS_X_SECONDES}"

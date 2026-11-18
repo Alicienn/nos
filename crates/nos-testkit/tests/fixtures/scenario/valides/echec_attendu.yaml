@@ -1,20 +1,20 @@
 version: 1
 name: echec_attendu
 description: Valid for the static check but failing at run time (wrong expectation)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: lire
     target: sim
     get-config:
       source: running
     expected:
-      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
+      contains_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
   - name: fermer
     target: sim
     close-session: {}

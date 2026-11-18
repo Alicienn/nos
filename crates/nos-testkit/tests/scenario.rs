@@ -32,8 +32,8 @@ use nos_testkit::sim_store::{Datastore, ErrorOption, NodeXml, OperationDefault};
 /// write lock to be the only one opening sockets in the process.
 static LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-const HEADER: &str = "version: 1\ndescription: scénario de test\nexigences: [BRIEF-TEST-4]\n";
-const TARGET_SIM: &str = "cibles:\n  sim:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n";
+const HEADER: &str = "version: 1\ndescription: scénario de test\nrequirements: [BRIEF-TEST-4]\n";
+const TARGET_SIM: &str = "targets:\n  sim:\n    type: simulateur\n    initial_config: config_initiale.xml\n    schema: schema.yaml\n";
 
 // ---------------------------------------------------------------------------------------
 // General helpers (no unwrap or expect)
@@ -529,7 +529,7 @@ fn verify_invalid() {
     assert_eq!(p[0].step.as_deref(), Some("verifier_contenu"));
     assert!(
         cite(&p, "equal_xml") || cite(&p, "attendu_inexistant.xml"),
-        "le message doit nommer le champ ou le fichier : {:?}",
+        "le message doit nommer le champ ou le file : {:?}",
         messages(&p)
     );
 
@@ -537,7 +537,7 @@ fn verify_invalid() {
     let p = problems_of("exigence_mal_formee.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
-        cite(&p, "BRIEF-TEST-x") || cite(&p, "exigences"),
+        cite(&p, "BRIEF-TEST-x") || cite(&p, "requirements"),
         "le message doit nommer l'identifiant ou le champ : {:?}",
         messages(&p)
     );
@@ -546,7 +546,7 @@ fn verify_invalid() {
     let p = problems_of("mot_de_passe_litteral.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
     assert!(
-        cite(&p, "mot_de_passe") || cite(&p, "equipement"),
+        cite(&p, "password") || cite(&p, "equipement"),
         "le message doit nommer le champ ou la cible : {:?}",
         messages(&p)
     );
@@ -580,7 +580,7 @@ fn structural_problem(file: &str) -> Vec<Problem> {
 fn parse_invalid() {
     let p = structural_problem("exigences_vide.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
-    assert!(cite(&p, "exigences"), "{:?}", messages(&p));
+    assert!(cite(&p, "requirements"), "{:?}", messages(&p));
 
     let p = structural_problem("deux_actions.yaml");
     assert_eq!(p.len(), 1, "{:?}", messages(&p));
@@ -658,14 +658,14 @@ fn debug_target_masked() {
 
 const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: lire
     target: sim
     get-config:
       source: running
-      filtre: filtre_interfaces.xml
+      filter: filtre_interfaces.xml
     expected:
-      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
+      contains_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>1500</mtu></interface></interfaces>'
   - name: modifier
     target: sim
     edit-config:
@@ -681,7 +681,7 @@ const STEPS_SUCCEEDED: &str = r#"  - name: ouvrir
       equal_xml: attendu_e1_mtu_9000.xml
   - name: patienter
     wait:
-      secondes: 0
+      seconds: 0
   - name: fermer
     target: sim
     close-session: {}
@@ -737,13 +737,13 @@ async fn referenced_files() {
 async fn execute_failure_then_not_executed() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: lire
     target: sim
     get-config:
       source: running
     expected:
-      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
+      contains_xml: '<interfaces xmlns="urn:nos:test:ifs"/>'
   - name: verifier_mtu
     target: sim
     get-config:
@@ -787,11 +787,11 @@ async fn execute_failure_then_not_executed() {
 fn step_locks(session_2: &str, datastore: &str, expected: &str) -> String {
     let model = r#"  - name: ouvrir_1
     target: sim
-    connecter: {}
+    connect: {}
   - name: ouvrir_2
     target: sim
     session: s2
-    connecter: {}
+    connect: {}
   - name: verrou_1
     target: sim
     lock:
@@ -811,12 +811,12 @@ fn step_locks(session_2: &str, datastore: &str, expected: &str) -> String {
         .replace("@ATTENDU@", expected)
 }
 
-const ERROR_LOCK_DENIED: &str = "      erreur:\n        type: protocol\n        tag: lock-denied\n";
+const ERROR_LOCK_DENIED: &str = "      error:\n        type: protocol\n        tag: lock-denied\n";
 
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expected_error() {
-    let tmp = Temp::new("erreur");
+    let tmp = Temp::new("error");
 
     // the second lock is refused: the expected error is observed
     let text = yaml(
@@ -837,7 +837,7 @@ async fn expected_error() {
         &step_locks(
             "s2",
             "running",
-            "      erreur:\n        type: protocol\n        tag: in-use\n",
+            "      error:\n        type: protocol\n        tag: in-use\n",
         ),
     );
     let report = ok(play(&text, &[], tmp.path()).await, "exécution");
@@ -880,10 +880,11 @@ async fn expected_error() {
 }
 
 fn scenario_capabilities(capabilities_target: &str, expected_values: &str) -> String {
-    let targets =
-        format!("cibles:\n  sim:\n    type: simulateur\n    capacites: [{capabilities_target}]\n");
+    let targets = format!(
+        "targets:\n  sim:\n    type: simulateur\n    capabilities: [{capabilities_target}]\n"
+    );
     let steps = format!(
-        "  - name: ouvrir\n    target: sim\n    connecter: {{}}\n    expected:\n      capacites_contiennent: [{expected_values}]\n"
+        "  - name: ouvrir\n    target: sim\n    connect: {{}}\n    expected:\n      capabilities_contain: [{expected_values}]\n"
     );
     yaml("expected_capabilities", "", &targets, &steps)
 }
@@ -891,7 +892,7 @@ fn scenario_capabilities(capabilities_target: &str, expected_values: &str) -> St
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expected_capabilities() {
-    let tmp = Temp::new("capacites");
+    let tmp = Temp::new("capabilities");
 
     let present_entries = scenario_capabilities(
         "",
@@ -934,10 +935,10 @@ async fn expected_capabilities() {
 async fn capture_config() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: capturer_sim1
     target: sim
-    capturer:
+    capture:
       config:
         datastore: running
       to: nous/config/sim1.xml
@@ -964,7 +965,7 @@ async fn capture_config() {
 async fn capture_response_selector() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: ecrire_note
     target: sim
     edit-config:
@@ -979,11 +980,11 @@ async fn capture_response_selector() {
     expected:
       ok: true
   - name: capturer_note
-    capturer:
-      reponse:
-        etape: lire
-        selecteur: /data/note
-        texte_xml: true
+    capture:
+      response:
+        step: lire
+        selector: /data/note
+        xml_text: true
       to: nous/reponse/note.xml
 "#;
     let tmp = Temp::new("capture-reponse");
@@ -1009,14 +1010,14 @@ async fn capture_response_selector() {
 async fn capture_log() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: lire
     target: sim
     get-config:
       source: running
   - name: capturer_echanges
     target: sim
-    capturer:
+    capture:
       log: {}
       to: nous/echanges/sim1.yaml
 "#;
@@ -1084,16 +1085,16 @@ async fn capture_log() {
 // exigence: BRIEF-TEST-4
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capture_reused() {
-    let targets = "cibles:\n  a:\n    type: simulateur\n    config_initiale: config_initiale.xml\n    schema: schema.yaml\n  b:\n    type: simulateur\n    schema: schema.yaml\n";
+    let targets = "targets:\n  a:\n    type: simulateur\n    initial_config: config_initiale.xml\n    schema: schema.yaml\n  b:\n    type: simulateur\n    schema: schema.yaml\n";
     let steps = r#"  - name: ouvrir_a
     target: a
-    connecter: {}
+    connect: {}
   - name: ouvrir_b
     target: b
-    connecter: {}
+    connect: {}
   - name: capturer_a
     target: a
-    capturer:
+    capture:
       config:
         datastore: running
       to: a/config/s1.xml
@@ -1120,7 +1121,7 @@ async fn capture_reused() {
     // a capture never written is reported by the static check
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: reprendre
     target: sim
     edit-config:
@@ -1146,7 +1147,7 @@ async fn variables() {
     let supplement = "variables:\n  INTERFACE: e1\n  DOUBLE: depuis_variables\n";
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: modifier
     target: sim
     edit-config:
@@ -1162,7 +1163,7 @@ async fn variables() {
       equal_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e1</name><mtu>9000</mtu><description>depuis_variables</description></interface></interfaces>'
   - name: patienter
     wait:
-      secondes: "${NOS_SECONDES}"
+      seconds: "${NOS_SECONDES}"
 "#;
     let tmp = Temp::new("variables");
     let text = yaml("variables", supplement, TARGET_SIM, steps);
@@ -1185,7 +1186,7 @@ async fn variables() {
 async fn missing_variable() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: modifier
     target: sim
     edit-config:
@@ -1206,21 +1207,21 @@ async fn missing_variable() {
 
 fn scenario_netconf(name: &str, port: &str, fingerprint: &str, steps: &str) -> String {
     let targets = format!(
-        "cibles:\n  equip:\n    type: netconf\n    hote: 127.0.0.1\n    port: {port}\n    user: \"${{NOS_TEST_UTILISATEUR}}\"\n    mot_de_passe: \"${{NOS_TEST_MOT_DE_PASSE}}\"\n{fingerprint}    timeout_s: 10\n"
+        "targets:\n  equip:\n    type: netconf\n    host: 127.0.0.1\n    port: {port}\n    user: \"${{NOS_TEST_UTILISATEUR}}\"\n    password: \"${{NOS_TEST_MOT_DE_PASSE}}\"\n{fingerprint}    timeout_s: 10\n"
     );
     yaml(name, "", &targets, steps)
 }
 
 const OPEN_EXPECTED_FAILURE: &str = r#"  - name: ouvrir
     target: equip
-    connecter: {}
+    connect: {}
     expected:
-      echec_connexion: true
+      connection_failure: true
 "#;
 
 const OPEN_SIMPLE: &str = r#"  - name: ouvrir
     target: equip
-    connecter: {}
+    connect: {}
 "#;
 
 // exigence: BRIEF-TEST-4
@@ -1313,9 +1314,9 @@ async fn external_netconf_target() {
     // normal connection with the exact fingerprint
     let steps = r#"  - name: ouvrir
     target: equip
-    connecter: {}
+    connect: {}
     expected:
-      capacites_contiennent: ["urn:ietf:params:netconf:base:1.1"]
+      capabilities_contain: ["urn:ietf:params:netconf:base:1.1"]
   - name: lire
     target: equip
     get-config:
@@ -1378,17 +1379,17 @@ async fn external_netconf_target() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn program() {
     let steps = r#"  - name: demarrer_sans_identifiants
-    programme:
+    program:
       name: nos-sim
-      arguments: ["--ecoute", "127.0.0.1:0"]
+      arguments: ["--listen", "127.0.0.1:0"]
     expected:
-      code_sortie: 2
-      sortie_contient: ["NOS_SIM_MOT_DE_PASSE"]
+      exit_code: 2
+      output_contains: ["NOS_SIM_MOT_DE_PASSE"]
 "#;
-    let tmp = Temp::new("programme");
+    let tmp = Temp::new("program");
     // minimal environment (contract §15.3), independent of that of the test process
     let env = [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp")];
-    let text = yaml("programme", "", TARGET_SIM, steps);
+    let text = yaml("program", "", TARGET_SIM, steps);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
     assert!(
         report.succeeded,
@@ -1397,7 +1398,7 @@ async fn program() {
     );
 
     // an exit code different from the observed one makes the step fail
-    let bad_code = steps.replace("code_sortie: 2", "code_sortie: 0");
+    let bad_code = steps.replace("exit_code: 2", "exit_code: 0");
     let text = yaml("programme_mauvais_code", "", TARGET_SIM, &bad_code);
     let report = ok(play(&text, &env, tmp.path()).await, "exécution");
     assert!(!report.succeeded);
@@ -1424,7 +1425,7 @@ async fn program() {
 async fn operations_complete() {
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: verrouiller
     target: sim
     lock:
@@ -1450,7 +1451,7 @@ async fn operations_complete() {
     get-config:
       source: candidate
     expected:
-      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
+      contains_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
   - name: valider
     target: sim
     commit: {}
@@ -1460,7 +1461,7 @@ async fn operations_complete() {
     target: sim
     get: {}
     expected:
-      contient_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
+      contains_xml: '<interfaces xmlns="urn:nos:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'
   - name: modifier_encore
     target: sim
     edit-config:
@@ -1500,7 +1501,7 @@ async fn secret_not_disclosed() {
     let secret = random("secret");
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: verifier_secret
     target: sim
     get-config:
@@ -1594,10 +1595,10 @@ async fn released_resources() {
     let prior = listening_ports();
     let steps = r#"  - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: patienter
     wait:
-      secondes: 1
+      seconds: 1
   - name: verifier_echec
     target: sim
     get-config:
@@ -1936,7 +1937,7 @@ fn binary_execution() {
     let (code, text) = launch(
         nos_scenario()
             .current_dir(tmp.path())
-            .arg("--rapport")
+            .arg("--report")
             .arg(&report)
             .arg("--captures")
             .arg(&captures)

@@ -121,8 +121,8 @@ mod tests {
         match (inverse, format) {
             (false, FormatModifications::Cli) => "devices {\n    device r1 {\n        config {\n            ex:conf {\n                interface eth0 {\n                    mtu 9000;\n                }\n            }\n        }\n    }\n}\n".to_owned(),
             (true, FormatModifications::Cli) => "devices {\n    device r1 {\n        config {\n            ex:conf {\n                interface eth0 {\n                    - mtu 9000;\n                }\n            }\n        }\n    }\n}\n".to_owned(),
-            (false, FormatModifications::Xml) => "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"merge\">9000</mtu></interface></conf></config></edit-config>\n".to_owned(),
-            (true, FormatModifications::Xml) => "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"delete\"/></interface></conf></config></edit-config>\n".to_owned(),
+            (false, FormatModifications::Xml) => "<!-- device r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"merge\">9000</mtu></interface></conf></config></edit-config>\n".to_owned(),
+            (true, FormatModifications::Xml) => "<!-- device r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"delete\"/></interface></conf></config></edit-config>\n".to_owned(),
         }
     }
 
@@ -519,9 +519,9 @@ mod tests {
     #[test]
     fn parse_service_list() {
         // exigence: NSO-SERVICE-ACTION-01
-        let r = parse(&["service", "lister"]);
+        let r = parse(&["service", "list"]);
         assert!(matches!(r, Ok(ServiceCommand::Enumerate)));
-        let with_argument = parse(&["service", "lister", "en-trop"]);
+        let with_argument = parse(&["service", "list", "en-trop"]);
         assert!(matches!(with_argument, Err(NorthError::Usage { .. })));
     }
 
@@ -531,15 +531,15 @@ mod tests {
         let hex = hex_given();
         let r = parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "f.xml",
             "--message",
             "m",
-            "--auteur",
+            "--author",
             "a",
-            "--empreinte",
+            "--fingerprint",
             &hex,
         ]);
         assert_eq!(
@@ -556,22 +556,15 @@ mod tests {
             })
         );
         // `--meta-data` is accepted with or without `--plan`.
-        let without_plan = parse(&[
-            "service",
-            "creer",
-            "p1",
-            "--fichier",
-            "f.xml",
-            "--meta-donnees",
-        ]);
+        let without_plan = parse(&["service", "create", "p1", "--file", "f.xml", "--meta-data"]);
         let with_plan = parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "f.xml",
             "--plan",
-            "--meta-donnees",
+            "--meta-data",
         ]);
         assert!(matches!(
             without_plan,
@@ -592,11 +585,11 @@ mod tests {
         // A malformed fingerprint: transaction error (code 2, as in J1).
         let bad_value = parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "f.xml",
-            "--empreinte",
+            "--fingerprint",
             "pas-hexadecimal",
         ]);
         assert!(matches!(
@@ -608,7 +601,7 @@ mod tests {
     #[test]
     fn parse_create_plan_and_format() {
         // exigence: NSO-CLI-CONFIG-03, NSO-TXN-DRYRUN-02
-        let default_value = parse(&["service", "creer", "p1", "--fichier", "f.xml", "--plan"]);
+        let default_value = parse(&["service", "create", "p1", "--file", "f.xml", "--plan"]);
         assert!(matches!(
             default_value,
             Ok(ServiceCommand::Create {
@@ -618,14 +611,7 @@ mod tests {
             })
         ));
         let diff = parse(&[
-            "service",
-            "creer",
-            "p1",
-            "--fichier",
-            "f.xml",
-            "--plan",
-            "--format",
-            "diff",
+            "service", "create", "p1", "--file", "f.xml", "--plan", "--format", "diff",
         ]);
         assert!(matches!(
             diff,
@@ -636,14 +622,7 @@ mod tests {
             })
         ));
         let xml = parse(&[
-            "service",
-            "creer",
-            "p1",
-            "--fichier",
-            "f.xml",
-            "--plan",
-            "--format",
-            "xml",
+            "service", "create", "p1", "--file", "f.xml", "--plan", "--format", "xml",
         ]);
         assert!(matches!(
             xml,
@@ -653,7 +632,7 @@ mod tests {
             })
         ));
         // Without `--plan`, the format is `Native` and equals "no plan".
-        let without = parse(&["service", "creer", "p1", "--fichier", "f.xml"]);
+        let without = parse(&["service", "create", "p1", "--file", "f.xml"]);
         assert!(matches!(
             without,
             Ok(ServiceCommand::Create {
@@ -664,13 +643,7 @@ mod tests {
         ));
         // `--format` without `--plan`: usage "--format demande --plan".
         let without_plan = parse(&[
-            "service",
-            "creer",
-            "p1",
-            "--fichier",
-            "f.xml",
-            "--format",
-            "xml",
+            "service", "create", "p1", "--file", "f.xml", "--format", "xml",
         ]);
         let m = message_usage(without_plan).unwrap_or_default();
         assert!(
@@ -680,9 +653,9 @@ mod tests {
         // Unknown format: usage that lists the allowed choices, never the value given.
         let unknown = parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "f.xml",
             "--plan",
             "--format",
@@ -690,21 +663,14 @@ mod tests {
         ]);
         let m = message_usage(unknown).unwrap_or_default();
         assert!(
-            m.contains("natif") && m.contains("xml") && m.contains("diff"),
+            m.contains("native") && m.contains("xml") && m.contains("diff"),
             "message : {m}"
         );
         assert!(!m.contains("zzz-inconnu"), "valeur recopiée : {m}");
         // The same rules for `modify`, `delete` and `re-deploy`.
         for args in [
             vec![
-                "service",
-                "modifier",
-                "p1",
-                "c1",
-                "--fichier",
-                "f.xml",
-                "--format",
-                "diff",
+                "service", "modify", "p1", "c1", "--file", "f.xml", "--format", "diff",
             ],
             vec!["service", "delete", "p1", "c1", "--format", "diff"],
             vec!["service", "re-deploy", "p1", "c1", "--format", "diff"],
@@ -717,7 +683,7 @@ mod tests {
     #[test]
     fn parse_modify() {
         // exigence: NSO-CLI-COMMANDE-10
-        let r = parse(&["service", "modifier", "p1", "c1", "--fichier", "f.xml"]);
+        let r = parse(&["service", "modify", "p1", "c1", "--file", "f.xml"]);
         assert_eq!(
             r.ok(),
             Some(ServiceCommand::Modify {
@@ -732,10 +698,10 @@ mod tests {
                 author: None,
             })
         );
-        let without_file = parse(&["service", "modifier", "p1", "c1"]);
+        let without_file = parse(&["service", "modify", "p1", "c1"]);
         let m = message_usage(without_file).unwrap_or_default();
-        assert!(m.contains("--fichier"), "message : {m}");
-        let without_key = parse(&["service", "modifier", "p1", "--fichier", "f.xml"]);
+        assert!(m.contains("--file"), "message : {m}");
+        let without_key = parse(&["service", "modify", "p1", "--file", "f.xml"]);
         assert!(matches!(without_key, Err(NorthError::Usage { .. })));
     }
 
@@ -757,9 +723,9 @@ mod tests {
             })
         );
         // `--file` does not exist for `delete`.
-        let with_file = parse(&["service", "delete", "p1", "c1", "--fichier", "f.xml"]);
+        let with_file = parse(&["service", "delete", "p1", "c1", "--file", "f.xml"]);
         let m = message_usage(with_file).unwrap_or_default();
-        assert!(m.contains("--fichier"), "message : {m}");
+        assert!(m.contains("--file"), "message : {m}");
         assert!(!m.contains("f.xml"), "valeur recopiée : {m}");
         let without_key = parse(&["service", "delete", "p1"]);
         assert!(matches!(without_key, Err(NorthError::Usage { .. })));
@@ -802,11 +768,11 @@ mod tests {
         ));
         // No `--fingerprint` nor `--file` for `re-deploy`.
         let hex = hex_given();
-        let fingerprint = parse(&["service", "re-deploy", "p1", "c1", "--empreinte", &hex]);
+        let fingerprint = parse(&["service", "re-deploy", "p1", "c1", "--fingerprint", &hex]);
         let m = message_usage(fingerprint).unwrap_or_default();
-        assert!(m.contains("--empreinte"), "message : {m}");
+        assert!(m.contains("--fingerprint"), "message : {m}");
         assert!(!m.contains(&hex), "valeur recopiée : {m}");
-        let file = parse(&["service", "re-deploy", "p1", "c1", "--fichier", "f.xml"]);
+        let file = parse(&["service", "re-deploy", "p1", "c1", "--file", "f.xml"]);
         assert!(matches!(file, Err(NorthError::Usage { .. })));
     }
 
@@ -889,17 +855,17 @@ mod tests {
         assert!(m.contains("bidule"), "message : {m}");
         // `create` without a point, without `--file`.
         assert!(matches!(
-            parse(&["service", "creer"]),
+            parse(&["service", "create"]),
             Err(NorthError::Usage { .. })
         ));
-        let m = message_usage(parse(&["service", "creer", "p1"])).unwrap_or_default();
-        assert!(m.contains("--fichier"), "message : {m}");
+        let m = message_usage(parse(&["service", "create", "p1"])).unwrap_or_default();
+        assert!(m.contains("--file"), "message : {m}");
         // Unknown option: cited by its name, its value never repeated.
         let m = message_usage(parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "f.xml",
             "--bidon",
             "valeur-secrete",
@@ -910,22 +876,22 @@ mod tests {
         // Option given twice: named, none of the values repeated.
         let m = message_usage(parse(&[
             "service",
-            "creer",
+            "create",
             "p1",
-            "--fichier",
+            "--file",
             "premier.xml",
-            "--fichier",
+            "--file",
             "second.xml",
         ]))
         .unwrap_or_default();
-        assert!(m.contains("--fichier"), "message : {m}");
+        assert!(m.contains("--file"), "message : {m}");
         assert!(
             !m.contains("premier.xml") && !m.contains("second.xml"),
             "valeur recopiée : {m}"
         );
         // Missing value.
-        let m = message_usage(parse(&["service", "creer", "p1", "--fichier"])).unwrap_or_default();
-        assert!(m.contains("--fichier"), "message : {m}");
+        let m = message_usage(parse(&["service", "create", "p1", "--file"])).unwrap_or_default();
+        assert!(m.contains("--file"), "message : {m}");
         // Extra argument.
         assert!(matches!(
             parse(&["service", "delete", "p1", "c1", "en-trop"]),
@@ -957,7 +923,7 @@ mod tests {
         // exigence: NSO-SERVICE-ACTION-01
         let mut engine = TestEngine::new();
         engine.list = two_services();
-        let (code, output, errors) = launch(&["service", "lister"], &engine).await;
+        let (code, output, errors) = launch(&["service", "list"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(
             output,
@@ -966,13 +932,12 @@ mod tests {
         assert_eq!(errors, "");
         assert_eq!(engine.calls(), vec![Call::Enumerate]);
         // The global J1 options come before the command.
-        let (code, avec_globales, _) =
-            launch(&["--donnees", "d", "service", "lister"], &engine).await;
+        let (code, avec_globales, _) = launch(&["--data", "d", "service", "list"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(avec_globales, output);
         // No point nor package: empty output, code 0.
         let empty = TestEngine::new();
-        let (code, output, errors) = launch(&["service", "lister"], &empty).await;
+        let (code, output, errors) = launch(&["service", "list"], &empty).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!((output.as_str(), errors.as_str()), ("", ""));
     }
@@ -985,14 +950,7 @@ mod tests {
         let engine = TestEngine::new();
         let (code, output, errors) = launch(
             &[
-                "service",
-                "creer",
-                "vpn-p1",
-                "--fichier",
-                &f,
-                "--plan",
-                "--format",
-                "natif",
+                "service", "create", "vpn-p1", "--file", &f, "--plan", "--format", "native",
             ],
             &engine,
         )
@@ -1017,12 +975,12 @@ mod tests {
         let (code, _, _) = launch(
             &[
                 "service",
-                "creer",
+                "create",
                 "vpn-p1",
-                "--fichier",
+                "--file",
                 &f,
                 "--plan",
-                "--meta-donnees",
+                "--meta-data",
             ],
             &engine,
         )
@@ -1039,14 +997,7 @@ mod tests {
         let engine = TestEngine::new();
         let (_, _, _) = launch(
             &[
-                "service",
-                "creer",
-                "vpn-p1",
-                "--fichier",
-                &f,
-                "--plan",
-                "--format",
-                "diff",
+                "service", "create", "vpn-p1", "--file", &f, "--plan", "--format", "diff",
             ],
             &engine,
         )
@@ -1070,13 +1021,13 @@ mod tests {
         let (code, output, errors) = launch(
             &[
                 "service",
-                "creer",
+                "create",
                 "vpn-p1",
-                "--fichier",
+                "--file",
                 &f,
                 "--message",
                 "m",
-                "--auteur",
+                "--author",
                 "alice",
             ],
             &engine,
@@ -1119,7 +1070,7 @@ mod tests {
         );
         // Without `--message` nor `--author`: empty message, default author of the engine.
         let engine = TestEngine::new();
-        let (code, _, _) = launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
+        let (code, _, _) = launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert!(matches!(
             engine.calls().last(),
@@ -1132,11 +1083,11 @@ mod tests {
         let (code, _, _) = launch(
             &[
                 "service",
-                "creer",
+                "create",
                 "vpn-p1",
-                "--fichier",
+                "--file",
                 &f,
-                "--empreinte",
+                "--fingerprint",
                 &hex,
             ],
             &engine,
@@ -1157,7 +1108,7 @@ mod tests {
         let mut engine = TestEngine::new();
         engine.report.version = None;
         let (code, output, _) =
-            launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
+            launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert!(
             output.contains("(aucune version ; 0 équipement(s))"),
@@ -1178,7 +1129,7 @@ mod tests {
             }))
         });
         let (code, output, errors) =
-            launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
+            launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         // Different fingerprint: code 5, nothing is announced as applied, the plan stays displayed.
         assert_eq!(code, ExitCode::ExpiredPlan);
         assert_eq!(output, NATIVE_TEXT);
@@ -1195,10 +1146,10 @@ mod tests {
         let (code, output, errors) = launch(
             &[
                 "service",
-                "modifier",
+                "modify",
                 "vpn-p1",
                 "v1",
-                "--fichier",
+                "--file",
                 &f,
                 "--message",
                 "maj",
@@ -1229,15 +1180,7 @@ mod tests {
         // With `--plan`: only the plan returned by the engine is displayed.
         let engine = TestEngine::new();
         let (code, output, _) = launch(
-            &[
-                "service",
-                "modifier",
-                "vpn-p1",
-                "v1",
-                "--fichier",
-                &f,
-                "--plan",
-            ],
+            &["service", "modify", "vpn-p1", "v1", "--file", &f, "--plan"],
             &engine,
         )
         .await;
@@ -1295,7 +1238,7 @@ mod tests {
                 "v1",
                 "--message",
                 "relance",
-                "--auteur",
+                "--author",
                 "bob",
             ],
             &engine,
@@ -1542,7 +1485,7 @@ mod tests {
             ))))
         });
         let (code, output, errors) = launch(
-            &["service", "modifier", "vpn-p1", "v1", "--fichier", &f],
+            &["service", "modify", "vpn-p1", "v1", "--file", &f],
             &engine,
         )
         .await;
@@ -1560,7 +1503,7 @@ mod tests {
             ))))
         });
         let (code, output, errors) =
-            launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
+            launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_eq!(output, "");
         assert!(errors.contains("inconnu"), "erreurs : {errors}");
@@ -1705,7 +1648,7 @@ mod tests {
             // exit with the contract code (§9.4), for a command that computes as for `list_entries`.
             let engine = TestEngine::new()
                 .with_error(move || number_error(n).map(|t| t.1).unwrap_or_else(not_expected));
-            let (code, output, errors) = launch(&["service", "lister"], &engine).await;
+            let (code, output, errors) = launch(&["service", "list"], &engine).await;
             assert_eq!(code.value(), expected, "variante {name} (lister)");
             assert_eq!(output, "", "variante {name}");
             assert!(
@@ -1730,16 +1673,16 @@ mod tests {
                 },
             ))))
         });
-        let (code, _, _) = launch(&["service", "lister"], &engine).await;
+        let (code, _, _) = launch(&["service", "list"], &engine).await;
         assert_eq!(code, ExitCode::ExpiredPlan);
         // Instance file read error: `Io`, code 2.
         let engine = TestEngine::new();
         let (code, _, _) = launch(
             &[
                 "service",
-                "creer",
+                "create",
                 "vpn-p1",
-                "--fichier",
+                "--file",
                 "/nos/inexistant/f.xml",
             ],
             &engine,
@@ -1755,11 +1698,8 @@ mod tests {
         // Unreadable file: `Io` (code 2), never any content, no call to the engine.
         let absent = path_text(&folder.path.join("absent.xml"));
         let engine = TestEngine::new();
-        let (code, output, errors) = launch(
-            &["service", "creer", "vpn-p1", "--fichier", &absent],
-            &engine,
-        )
-        .await;
+        let (code, output, errors) =
+            launch(&["service", "create", "vpn-p1", "--file", &absent], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
@@ -1796,7 +1736,7 @@ mod tests {
         for (name, factory, expected, extracted) in case {
             let engine = TestEngine::new().with_error(factory);
             let (code, output, errors) = launch(
-                &["service", "modifier", "vpn-p1", "c1", "--fichier", &f],
+                &["service", "modify", "vpn-p1", "c1", "--file", &f],
                 &engine,
             )
             .await;
@@ -1824,7 +1764,7 @@ mod tests {
             ))))
         });
         let (code, output, errors) =
-            launch(&["service", "creer", "vpn-p1", "--fichier", &f], &engine).await;
+            launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_eq!(output, "");
         assert!(errors.contains("t.xml:12:7"), "erreurs : {errors}");
@@ -1848,8 +1788,8 @@ mod tests {
             }],
         };
         let commands: [Vec<String>; 5] = [
-            a(&["service", "lister"]),
-            a(&["service", "creer", "vpn-p1", "--fichier", &f]),
+            a(&["service", "list"]),
+            a(&["service", "create", "vpn-p1", "--file", &f]),
             a(&["service", "re-deploy", "vpn-p1", "v1", "--plan"]),
             a(&["service", "check-sync", "vpn-p1", "v1"]),
             a(&[
@@ -1883,8 +1823,8 @@ mod tests {
         let folder = Folder::new().unwrap();
         let f = path_text(&folder.write("v1.xml", DATA_V1).unwrap());
         let commands: [Vec<String>; 6] = [
-            a(&["service", "lister"]),
-            a(&["service", "creer", "vpn-p1", "--fichier", &f, "--plan"]),
+            a(&["service", "list"]),
+            a(&["service", "create", "vpn-p1", "--file", &f, "--plan"]),
             a(&["service", "delete", "vpn-p1", "v1"]),
             a(&["service", "re-deploy", "vpn-p1", "v1"]),
             a(&["service", "check-sync", "vpn-p1", "v1"]),
@@ -1922,23 +1862,23 @@ mod tests {
         // exigence: NSO-CLI-COMMANDE-10
         // The wiring of `nos-server`: `service` and the help go to `execute_services`.
         for args in [
-            vec!["service", "lister"],
-            vec!["aide"],
+            vec!["service", "list"],
+            vec!["help"],
             vec!["--help"],
             vec!["-h"],
-            vec!["--donnees", "d", "aide"],
+            vec!["--data", "d", "help"],
         ] {
             assert!(is_service_command(&a(&args)), "{args:?}");
         }
         for args in [
-            vec!["equipements"],
-            vec!["transaction", "appliquer"],
-            vec!["retour"],
+            vec!["devices"],
+            vec!["transaction", "apply"],
+            vec!["rollback"],
         ] {
             assert!(!is_service_command(&a(&args)), "{args:?}");
         }
         let engine = TestEngine::new();
-        let (code, output, errors) = launch(&["aide"], &engine).await;
+        let (code, output, errors) = launch(&["help"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
         // The J3 help is that of J2, followed by `Commandes J3 :` and the seven contract lines.
@@ -1950,13 +1890,13 @@ mod tests {
         let remains = output.strip_prefix(&help_j2()).unwrap_or("");
         assert!(remains.contains("Commandes J3 :"), "reste : {remains}");
         let seven = [
-            "nos-server [globales] service lister",
-            "nos-server [globales] service creer <point> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service modifier <point> <cle> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service delete <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service re-deploy <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service check-sync <point> <cle>",
-            "nos-server [globales] service get-modifications <point> <cle> [--inverse] [--format cli|xml]",
+            "nos-server [globals] service list",
+            "nos-server [globals] service create <point> --file <data.xml> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service modify <point> <key> --file <data.xml> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service delete <point> <key> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service re-deploy <point> <key> [--plan [--format native|xml|diff]] [--meta-data] [--message <text>] [--author <name>]",
+            "nos-server [globals] service check-sync <point> <key>",
+            "nos-server [globals] service get-modifications <point> <key> [--inverse] [--format cli|xml]",
         ];
         let after_title = remains.split("Commandes J3 :").nth(1).unwrap_or("");
         for line in seven {
@@ -1971,7 +1911,7 @@ mod tests {
             assert_eq!(code, ExitCode::Success, "{option}");
             assert_eq!(other, output, "{option}");
         }
-        assert!(output.contains("equipement"));
+        assert!(output.contains("device"));
         assert!(output.contains(help().lines().next().unwrap_or("")));
         assert_eq!(engine.calls(), Vec::<Call>::new());
     }
@@ -2014,24 +1954,24 @@ mod tests {
             },
         ];
         let expected = "r1  192.0.2.10:830  nokia-sros\nr2  [2001:db8::2]:2022  netopeer2\n";
-        let (code, output, errors) = launch(&["equipements"], &engine).await;
+        let (code, output, errors) = launch(&["devices"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, expected);
         assert_eq!(errors, "");
-        let (_, synonyme, _) = launch(&["equipement", "lister"], &engine).await;
+        let (_, synonyme, _) = launch(&["device", "list"], &engine).await;
         assert_eq!(synonyme, expected);
-        let (_, avec_globales, _) = launch(&["--donnees", "d", "equipements"], &engine).await;
+        let (_, avec_globales, _) = launch(&["--data", "d", "devices"], &engine).await;
         assert_eq!(avec_globales, expected);
         // `remove`: one line, the engine's commit number.
-        let (code, output, _) = launch(&["equipement", "r1", "retirer"], &engine).await;
+        let (code, output, _) = launch(&["device", "r1", "remove"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "r1 : retiré (commit 7)\n");
         // `history_log --device r1` shows only the commits that touch r1.
-        let (code, output, _) = launch(&["historique", "--equipement", "r1"], &engine).await;
+        let (code, output, _) = launch(&["history", "--device", "r1"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
         // J1 usage errors: code 2, on the error output.
-        let (code, output, errors) = launch(&["equipement"], &engine).await;
+        let (code, output, errors) = launch(&["device"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");

@@ -142,7 +142,7 @@ pub fn completer_equipements(
         if mode == ModeCli::Configuration {
             if permitted_writing {
                 proposals.extend(complete(
-                    &["address", "port", "profil", "identifiants"],
+                    &["address", "port", "profile", "credentials"],
                     path_prefix,
                     ProposalKind::Node,
                 ));
@@ -186,7 +186,7 @@ pub fn line_sensitive(line: &str) -> bool {
     m.len() > start + 3
         && m[start].eq_ignore_ascii_case("devices")
         && m[start + 1].eq_ignore_ascii_case("device")
-        && m[start + 3].eq_ignore_ascii_case("identifiants")
+        && m[start + 3].eq_ignore_ascii_case("credentials")
         && m[start + 4..].iter().any(|a| !valid_variable_name(a))
 }
 
@@ -309,7 +309,7 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     }
     let word = word?;
     let kind = match word.as_str() {
-        "address" | "port" | "profil" | "identifiants" | "ssh" | "sync-from" | "check-sync"
+        "address" | "port" | "profile" | "credentials" | "ssh" | "sync-from" | "check-sync"
         | "compare-config" | "generate-profile" => word.as_str(),
         _ => return None,
     };
@@ -339,13 +339,13 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             },
             _ => Err(usage("devices device <nom> port <1-65535>")),
         },
-        "profil" => match args {
+        "profile" => match args {
             [value] if !value.is_empty() && value.len() <= 64 => {
                 field(DeviceField::Profile((*value).to_owned()))
             }
-            _ => Err(usage("devices device <nom> profil <profil>")),
+            _ => Err(usage("devices device <nom> profile <profil>")),
         },
-        "identifiants" => match args {
+        "credentials" => match args {
             [u, p] if valid_variable_name(u) && valid_variable_name(p) => {
                 field(DeviceField::Credentials((*u).to_owned(), (*p).to_owned()))
             }
@@ -354,7 +354,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                     .to_owned(),
             ),
             _ => Err(usage(
-                "devices device <nom> identifiants <VARIABLE_UTILISATEUR> <VARIABLE_MOT_DE_PASSE>",
+                "devices device <nom> credentials <VARIABLE_UTILISATEUR> <VARIABLE_MOT_DE_PASSE>",
             )),
         },
         "ssh" => match args {
@@ -488,10 +488,10 @@ impl Waiting {
                         parts.push(format!("port {p}"));
                     }
                     if let Some(p) = &f.profile {
-                        parts.push(format!("profil {p}"));
+                        parts.push(format!("profile {p}"));
                     }
                     if let Some((u, m)) = &f.identifiers {
-                        parts.push(format!("identifiants {u} {m}"));
+                        parts.push(format!("credentials {u} {m}"));
                     }
                     s.push_str(&format!("devices device {id} : {}\r\n", parts.join(", ")));
                 }
@@ -566,8 +566,8 @@ mod tests {
 
     #[test]
     fn line_sensitive_only_if_argument_invalid() {
-        assert!(line_sensitive("devices device r1 identifiants U hunter2!"));
-        assert!(!line_sensitive("devices device r1 identifiants U P"));
+        assert!(line_sensitive("devices device r1 credentials U hunter2!"));
+        assert!(!line_sensitive("devices device r1 credentials U P"));
         assert!(!line_sensitive("devices device r1 address x"));
     }
 

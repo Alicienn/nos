@@ -1,6 +1,6 @@
 # Entry points
 
-The `nos-server servir` daemon opens four entry points. They all go through the same core: the same request
+The `nos-server serve` daemon opens four entry points. They all go through the same core: the same request
 gives the same result whichever entry point is used (scenario `05_quatre_portes_meme_resultat`).
 
 | Entry point | Transport | Default port | Code |
@@ -15,8 +15,8 @@ gives the same result whichever entry point is used (scenario `05_quatre_portes_
 
 ## Authentication
 
-- **Password**: users are created with `nos-server utilisateur ajouter`. HTTPS uses `Basic` authentication.
-- **SSH key**: `nos-server utilisateur ajouter-cle <name> --fichier <public-key>`.
+- **Password**: users are created with `nos-server user add`. HTTPS uses `Basic` authentication.
+- **SSH key**: `nos-server user add-key <name> --file <public-key>`.
 - **TLS client certificate**: `listeners.restconf.client_certificate: exiger` (or `accepter`), with
   `client_authority` and `certificate_rules` that map a certificate to a user.
 

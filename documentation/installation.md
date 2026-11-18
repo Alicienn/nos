@@ -65,18 +65,18 @@ The `/var/lib/nos` volume keeps the data. More details: `deploiement/docker/READ
 
 The server is used in two ways:
 
-- **as one-shot commands**: `nos-server equipement r1 sync-from`. Each command opens the store, does its work
+- **as one-shot commands**: `nos-server device r1 sync-from`. Each command opens the store, does its work
   and returns;
-- **as a daemon**: `nos-server servir --config config.yaml`. The server opens its RESTCONF, JSON-RPC, NETCONF
+- **as a daemon**: `nos-server serve --config config.yaml`. The server opens its RESTCONF, JSON-RPC, NETCONF
   and CLI entry points and stays in service.
 
 ### 1. Choose the folders
 
 | Folder | Option | Variable | Default |
 |---|---|---|---|
-| Data (store, history) | `--donnees` | `NOS_DONNEES` | `./nos-donnees` |
-| Device profiles | `--profils` | `NOS_PROFILS` | `./profils` |
-| YANG schema cache | `--cache-schemas` | `NOS_CACHE_SCHEMAS` | outside the repository |
+| Data (store, history) | `--data` | `NOS_DONNEES` | `./nos-donnees` |
+| Device profiles | `--profiles` | `NOS_PROFILS` | `./profils` |
+| YANG schema cache | `--schema-cache` | `NOS_CACHE_SCHEMAS` | outside the repository |
 
 The schema cache is refused if it is inside the repository: it receives the YANG models downloaded from the
 devices, which must never enter git.
@@ -101,22 +101,22 @@ password; the server reads them when it connects.
 export NOS_R1_UTILISATEUR=admin
 export NOS_R1_MOT_DE_PASSE='...'
 
-nos-server equipement r1 ajouter \
-  --hote 192.0.2.10 --port 830 \
-  --profil nokia-sros \
-  --empreinte-hote <sha256-of-the-host-key> \
-  --var-utilisateur NOS_R1_UTILISATEUR \
-  --var-mot-de-passe NOS_R1_MOT_DE_PASSE
+nos-server device r1 add \
+  --host 192.0.2.10 --port 830 \
+  --profile nokia-sros \
+  --host-fingerprint <sha256-of-the-host-key> \
+  --var-user NOS_R1_UTILISATEUR \
+  --var-password NOS_R1_MOT_DE_PASSE
 ```
 
 ### 4. Read, plan, apply
 
 ```sh
-nos-server equipement r1 charger-modeles   # downloads the YANG models of the device
-nos-server equipement r1 sync-from         # reads its configuration
-nos-server equipement r1 show-config       # shows the copy kept by the server
-nos-server equipement r1 plan --set "/ex-conf:conf/description=new"
-nos-server equipement r1 appliquer --set "/ex-conf:conf/description=new" --message "trial"
+nos-server device r1 load-models   # downloads the YANG models of the device
+nos-server device r1 sync-from         # reads its configuration
+nos-server device r1 show-config       # shows the copy kept by the server
+nos-server device r1 plan --set "/ex-conf:conf/description=new"
+nos-server device r1 apply --set "/ex-conf:conf/description=new" --message "trial"
 ```
 
 ### 5. Start the daemon
@@ -126,13 +126,13 @@ The daemon needs a configuration file, a TLS certificate and an SSH host key. Se
 
 ```sh
 nos-server --verify-config config.yaml   # checks the file without starting
-nos-server servir --config config.yaml
+nos-server serve --config config.yaml
 ```
 
 Create the first user before opening a session:
 
 ```sh
-nos-server utilisateur ajouter admin --mot-de-passe-stdin
+nos-server user add admin --password-stdin
 ```
 
 ## Trying it without a device
@@ -142,11 +142,11 @@ nos-server utilisateur ajouter admin --mot-de-passe-stdin
 ```sh
 export NOS_SIM_UTILISATEUR=admin
 export NOS_SIM_MOT_DE_PASSE='...'
-cargo run -p nos-testkit --bin nos-sim -- --ecoute 127.0.0.1:8300 --nom r1
+cargo run -p nos-testkit --bin nos-sim -- --listen 127.0.0.1:8300 --name r1
 ```
 
-Useful options: `--config-initiale <file.xml>`, `--schema <file.yaml>`, `--sans-candidate`,
-`--comportements <file.yaml>` (slowness, failures), `--flotte <n> --port-base <p>` (several devices).
+Useful options: `--initial-config <file.xml>`, `--schema <file.yaml>`, `--without-candidate`,
+`--behaviors <file.yaml>` (slowness, failures), `--fleet <n> --port-base <p>` (several devices).
 
 ## Published versions
 

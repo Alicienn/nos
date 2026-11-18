@@ -1,8 +1,8 @@
 //! Runs the performance measurements and detects regressions of more than 5%.
 //!
 //! ```text
-//! nos-bench (--petit|--gros) [--scenarios <fichier>] [--sortie <fichier>]
-//!           [--reference <fichier>] [--machine <nom>] [--commit <sha>]
+//! nos-bench (--small|--bulk) [--scenarios <file>] [--output <file>]
+//!           [--reference <file>] [--machine <name>] [--commit <sha>]
 //! ```
 //!
 //! Exit codes: 0 no regression (or no reference), 1 regression of more than 5%, 2 usage or

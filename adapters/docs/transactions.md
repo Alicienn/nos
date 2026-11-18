@@ -113,7 +113,7 @@ fingerprint) through the adapter and compares it with the stored one:
 - **Equal:** the device did not change. NOS closes the marker as already copied.
 - **Different, unreadable, or no stored fingerprint:** the device is left **`ToResolve`**, the
   marker stays open, and **nothing is guessed** and nothing is written to the device. The
-  operator reads the device with `equipement <id> sync-from`, or acknowledges it.
+  operator reads the device with `device <id> sync-from`, or acknowledges it.
 
 Limit: NOS does not recognize a device that already holds the **new** target. The fingerprint of
 the target is not recorded in the start marker, so a device that was fully committed before the crash

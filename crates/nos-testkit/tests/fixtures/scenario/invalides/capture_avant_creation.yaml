@@ -1,14 +1,14 @@
 version: 1
 name: capture_avant_creation
 description: A capture is read before the step that writes it (semantic defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: rejouer
     target: sim
     edit-config:
@@ -16,7 +16,7 @@ steps:
       config: capture:a/config/s1.xml
   - name: ecrire_apres
     target: sim
-    capturer:
+    capture:
       config:
         datastore: running
       to: a/config/s1.xml

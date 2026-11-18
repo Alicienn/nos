@@ -759,7 +759,7 @@ module ex-cli {
 
         fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
             let mut e = self.g();
-            e.calls.push("confirmer".to_owned());
+            e.calls.push("confirm".to_owned());
             if e.confirmation.take().is_some() {
                 e.confirmations += 1;
                 return ready(Ok(()));

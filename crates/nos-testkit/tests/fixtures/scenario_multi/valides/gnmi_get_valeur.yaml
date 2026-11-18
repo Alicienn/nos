@@ -1,11 +1,11 @@
 version: 1
 name: gnmi_get_valeur
 description: "gnmi get step: values read compared with the expected values, in path order"
-exigences: [BRIEF-TEST-4, gNMI-spec-3.3-MUST-1]
-cibles:
+requirements: [BRIEF-TEST-4, gNMI-spec-3.3-MUST-1]
+targets:
   eq:
     type: simulateur-gnmi
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -16,24 +16,24 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
         encoding: json_ietf
     expected:
-      valeurs: [1500]
+      values: [1500]
   - name: lire_deux_chemins_dans_l_ordre
     target: eq
     gnmi:
       get:
-        chemins:
+        paths:
           - "openconfig:/interfaces/interface[name=eth1]/config/description"
           - "openconfig:/interfaces/interface[name=eth1]/config/mtu"
     expected:
-      valeurs: ["lien", 1500]
+      values: ["lien", 1500]
   - name: lire_conteneur
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config"]
     expected:
-      valeurs:
+      values:
         - {name: eth1, mtu: 1500, description: lien}

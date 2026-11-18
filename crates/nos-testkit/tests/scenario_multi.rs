@@ -20,17 +20,17 @@
 //!     parses them without network (malformed
 //!     path: problem that names the step).
 //! - Expected result of a `gnmi` step (in addition to `ok`): `values` (list of JSON
-//!   values, one per requested path, in order), `code_grpc` (gRPC name: `NOT_FOUND`...), `grpc_contains_message`
-//!   (list of texts), `version_gnmi`, `encodings_contain`. An unknown code name, or an expectation that makes
+//!   values, one per requested path, in order), `grpc_code` (gRPC name: `NOT_FOUND`...), `grpc_contains_message`
+//!   (list of texts), `gnmi_version`, `encodings_contain`. An unknown code name, or an expectation that makes
 //!   no sense for the subcommand (`values` on a `set`), is refused by `Scenario::verify` (cautious
-//!   choice: the syntax check must catch everything without network). Without `code_grpc`,
-//!   a gRPC error makes the step fail; with `code_grpc`, a success makes the step fail. The
+//!   choice: the syntax check must catch everything without network). Without `grpc_code`,
+//!   a gRPC error makes the step fail; with `grpc_code`, a success makes the step fail. The
 //!   failure message names the expected code and the obtained code.
 //! - Step `kit`: `kit: {profile: <folder relative at scénario>, checks: [KIT-01, ...]}`, `target` mandatory. Partial audit (`OptionsAudit::checks`): a
-//!   partial audit does not touch the registry. Expected: `verdicts_kit` (code
+//!   partial audit does not touch the registry. Expected: `kit_verdicts` (code
 //!   -> `succeeded`|`echoue`|`non-applicable`) and `level_reached`. Without expectation, the step
 //!   succeeds if no requested check fails; otherwise it fails and its
-//!   message cites the code of the faulty check (`KIT-02`...). With `verdicts_kit`,
+//!   message cites the code of the faulty check (`KIT-02`...). With `kit_verdicts`,
 //!   each verdict must be equal; a drift names the check.
 //!
 //! Every target is an in-process simulator: everything happens in-process, on
@@ -192,12 +192,13 @@ fn file_problems(path: &Path) -> Vec<Problem> {
 // Scenario texts
 // ---------------------------------------------------------------------------------------
 
-const HEADER: &str = "version: 1\ndescription: \"scénario de test\"\nexigences: [BRIEF-TEST-4]\n";
+const HEADER: &str =
+    "version: 1\ndescription: \"scénario de test\"\nrequirements: [BRIEF-TEST-4]\n";
 
-const TARGET_DEVICE: &str = "cibles:
+const TARGET_DEVICE: &str = "targets:
   eq:
     type: simulateur-gnmi
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -214,14 +215,14 @@ fn scenario_text(name: &str, targets: &str, steps: &str) -> String {
 /// Step `get` on the MTU with the expectation `expected` (already indented by 6 spaces).
 fn get_mtu(name: &str, expected: &str) -> String {
     format!(
-        "  - name: {name}\n    target: eq\n    gnmi:\n      get:\n        chemins: [\"{MTU}\"]\n    expected:\n{expected}"
+        "  - name: {name}\n    target: eq\n    gnmi:\n      get:\n        paths: [\"{MTU}\"]\n    expected:\n{expected}"
     )
 }
 
 /// Step `set` that sets the MTU to `value`.
 fn set_mtu(name: &str, value: u32, expected: &str) -> String {
     format!(
-        "  - name: {name}\n    target: eq\n    gnmi:\n      set:\n        mettre_a_jour:\n          - {{path: \"{MTU}\", value: {value}}}\n    expected:\n{expected}"
+        "  - name: {name}\n    target: eq\n    gnmi:\n      set:\n        update:\n          - {{path: \"{MTU}\", value: {value}}}\n    expected:\n{expected}"
     )
 }
 
@@ -260,7 +261,7 @@ fn copy_nominal_profile(folder: &Path, name: &str) -> PathBuf {
 
 fn step_kit(name: &str, profile: &str, checks: &str, expected: &str) -> String {
     format!(
-        "  - name: {name}\n    target: eq\n    kit:\n      profile: {profile}\n      controles: [{checks}]\n{expected}"
+        "  - name: {name}\n    target: eq\n    kit:\n      profile: {profile}\n      checks: [{checks}]\n{expected}"
     )
 }
 
@@ -292,8 +293,8 @@ async fn g01_get_expected_value() {
     // A wrong expected value makes the faulty step fail; the following ones are not played.
     let steps = format!(
         "{}{}",
-        get_mtu("mauvaise_valeur", "      valeurs: [1501]\n"),
-        get_mtu("jamais_jouee", "      valeurs: [1500]\n"),
+        get_mtu("mauvaise_valeur", "      values: [1501]\n"),
+        get_mtu("jamais_jouee", "      values: [1500]\n"),
     );
     let report =
         play_text_without_verify(&scenario_text("valeur_fausse", TARGET_DEVICE, &steps)).await;
@@ -306,7 +307,7 @@ async fn g01_get_expected_value() {
 
     // Two requested paths: the order of the expected values matters.
     let step = format!(
-        "  - name: ordre_inverse\n    target: eq\n    gnmi:\n      get:\n        chemins:\n          - \"openconfig:/interfaces/interface[name=eth1]/config/description\"\n          - \"{MTU}\"\n    expected:\n      valeurs: [1500, \"lien\"]\n"
+        "  - name: ordre_inverse\n    target: eq\n    gnmi:\n      get:\n        paths:\n          - \"openconfig:/interfaces/interface[name=eth1]/config/description\"\n          - \"{MTU}\"\n    expected:\n      values: [1500, \"lien\"]\n"
     );
     let report =
         play_text_without_verify(&scenario_text("ordre_inverse", TARGET_DEVICE, &step)).await;
@@ -317,7 +318,7 @@ async fn g01_get_expected_value() {
     ));
 
     // A value of the wrong kind (text instead of a number) is not equal.
-    let step = get_mtu("mauvais_genre", "      valeurs: [\"1500\"]\n");
+    let step = get_mtu("mauvais_genre", "      values: [\"1500\"]\n");
     let report =
         play_text_without_verify(&scenario_text("mauvais_genre", TARGET_DEVICE, &step)).await;
     assert!(!report.succeeded);
@@ -354,7 +355,7 @@ async fn g02_set_then_get() {
     let steps = format!(
         "{}{}",
         set_mtu("ecrire", 9000, "      ok: true\n"),
-        get_mtu("relire_ancienne", "      valeurs: [1500]\n"),
+        get_mtu("relire_ancienne", "      values: [1500]\n"),
     );
     let report =
         play_text_without_verify(&scenario_text("effet_persistant", TARGET_DEVICE, &steps)).await;
@@ -370,7 +371,7 @@ async fn g02_set_then_get() {
     let step = set_mtu(
         "succes_inattendu",
         9000,
-        "      code_grpc: PERMISSION_DENIED\n",
+        "      grpc_code: PERMISSION_DENIED\n",
     );
     let report =
         play_text_without_verify(&scenario_text("succes_inattendu", TARGET_DEVICE, &step)).await;
@@ -404,11 +405,11 @@ async fn g03_grpc_error_expected() {
         report.steps
     );
 
-    let read_only = "cibles:
+    let read_only = "targets:
   eq:
     type: simulateur-gnmi
     mode_datastore: lecture-seule
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -420,8 +421,8 @@ async fn g03_grpc_error_expected() {
     // obtained.
     let steps = format!(
         "{}{}",
-        set_mtu("mauvais_code", 9000, "      code_grpc: NOT_FOUND\n"),
-        get_mtu("jamais_jouee", "      valeurs: [1500]\n"),
+        set_mtu("mauvais_code", 9000, "      grpc_code: NOT_FOUND\n"),
+        get_mtu("jamais_jouee", "      values: [1500]\n"),
     );
     let report = play_text_without_verify(&scenario_text("mauvais_code", read_only, &steps)).await;
     assert!(!report.succeeded);
@@ -441,7 +442,7 @@ async fn g03_grpc_error_expected() {
     );
 
     // Without any expectation, a gRPC error also fails the step.
-    let step = "  - name: sans_attendu\n    target: eq\n    gnmi:\n      get:\n        chemins: [\"openconfig:/interfaces/interface[name=eth9]/config/mtu\"]\n";
+    let step = "  - name: sans_attendu\n    target: eq\n    gnmi:\n      get:\n        paths: [\"openconfig:/interfaces/interface[name=eth9]/config/mtu\"]\n";
     let report =
         play_text_without_verify(&scenario_text("sans_attendu", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
@@ -455,7 +456,7 @@ async fn g03_grpc_error_expected() {
     let step = set_mtu(
         "message_absent",
         9000,
-        "      code_grpc: PERMISSION_DENIED\n      message_grpc_contient: [\"texte-qui-ne-peut-pas-etre-dans-le-message-9f3a\"]\n",
+        "      grpc_code: PERMISSION_DENIED\n      grpc_message_contains: [\"texte-qui-ne-peut-pas-etre-dans-le-message-9f3a\"]\n",
     );
     let report = play_text_without_verify(&scenario_text("message_absent", read_only, &step)).await;
     assert!(!report.succeeded);
@@ -474,7 +475,7 @@ async fn g04_expected_capabilities() {
     assert_eq!(report.steps[0].status, StepStatus::Successful);
 
     // Version or encoding that do not match: the step fails.
-    let step = "  - name: version_fausse\n    target: eq\n    gnmi:\n      capabilities: {}\n    expected:\n      version_gnmi: \"9.9.9\"\n";
+    let step = "  - name: version_fausse\n    target: eq\n    gnmi:\n      capabilities: {}\n    expected:\n      gnmi_version: \"9.9.9\"\n";
     let report =
         play_text_without_verify(&scenario_text("version_fausse", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
@@ -483,7 +484,7 @@ async fn g04_expected_capabilities() {
         StepStatus::Unsuccessful(_)
     ));
 
-    let step = "  - name: encodage_absent\n    target: eq\n    gnmi:\n      capabilities: {}\n    expected:\n      encodages_contiennent: [PROTO]\n";
+    let step = "  - name: encodage_absent\n    target: eq\n    gnmi:\n      capabilities: {}\n    expected:\n      encodings_contain: [PROTO]\n";
     let report =
         play_text_without_verify(&scenario_text("encodage_absent", TARGET_DEVICE, step)).await;
     assert!(!report.succeeded);
@@ -521,7 +522,7 @@ async fn k01_kit_profile_valid() {
         "verdict_faux",
         "profils/sain",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n",
+        "    expected:\n      kit_verdicts: {KIT-01: succeeded, KIT-02: echoue}\n",
     );
     let report = play_text(
         &scenario_text("verdict_faux", TARGET_DEVICE, &step),
@@ -551,7 +552,7 @@ async fn k02_kit_profile_invalid() {
     let steps = format!(
         "{}{}",
         step_kit("audit_fautif", "profils/avec_yang", "KIT-01, KIT-02", ""),
-        get_mtu("jamais_jouee", "      valeurs: [1500]\n"),
+        get_mtu("jamais_jouee", "      values: [1500]\n"),
     );
     let report = play_text(
         &scenario_text("profil_yang", TARGET_DEVICE, &steps),
@@ -572,7 +573,7 @@ async fn k02_kit_profile_invalid() {
     ok(
         std::fs::write(
             with_secret.join("profil.yaml"),
-            format!("{profile}mot_de_passe: valeur-de-test\n"),
+            format!("{profile}password: valeur-de-test\n"),
         ),
         "écriture du profil modifié",
     );
@@ -600,7 +601,7 @@ async fn k02_kit_profile_invalid() {
         "echec_attendu",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: echoue}\n      niveau_atteint: communautaire\n",
+        "    expected:\n      kit_verdicts: {KIT-01: succeeded, KIT-02: echoue}\n      level_reached: communautaire\n",
     );
     let report = play_text(
         &scenario_text("echec_attendu", TARGET_DEVICE, &step),
@@ -615,7 +616,7 @@ async fn k02_kit_profile_invalid() {
         "attente_fausse",
         "profils/avec_yang",
         "KIT-01, KIT-02",
-        "    expected:\n      verdicts_kit: {KIT-01: succeeded, KIT-02: succeeded}\n",
+        "    expected:\n      kit_verdicts: {KIT-01: succeeded, KIT-02: succeeded}\n",
     );
     let report = play_text(
         &scenario_text("attente_fausse", TARGET_DEVICE, &step),

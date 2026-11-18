@@ -216,7 +216,7 @@ async fn bench(label: &str, j7: &ConfigurationJ7) -> Bench {
     );
 
     let packages =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../banc/configs/lsa/packages-lower");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testbed/configs/lsa/packages-lower");
     let loader = Arc::new(Loader::new(ConfigLoader {
         state_directory: folder.join("state"),
         ..ConfigLoader::default()
@@ -262,8 +262,8 @@ async fn bench(label: &str, j7: &ConfigurationJ7) -> Bench {
         "configure".to_owned(),
         "devices device r1 address 127.0.0.1".to_owned(),
         format!("devices device r1 port {port}"),
-        "devices device r1 profil j10-sim".to_owned(),
-        "devices device r1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
+        "devices device r1 profile j10-sim".to_owned(),
+        "devices device r1 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
         "commit".to_owned(),
         "devices device r1 ssh fetch-host-keys".to_owned(),
         "devices device r1 sync-from".to_owned(),

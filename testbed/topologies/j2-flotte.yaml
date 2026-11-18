@@ -1,0 +1,40 @@
+# Hosts and ports injected by the testbed environment; no network address is fixed here.
+version: 1
+graine: 218
+devices:
+  - index: 0
+    name: sim-01
+    hote: ${NOS_J2_SIM01_HOTE}
+    port: ${NOS_J2_SIM01_PORT}
+    comportement: normal
+  - index: 1
+    name: sim-02
+    hote: ${NOS_J2_SIM02_HOTE}
+    port: ${NOS_J2_SIM02_PORT}
+    comportement: normal
+  - index: 2
+    name: sim-03
+    hote: ${NOS_J2_SIM03_HOTE}
+    port: ${NOS_J2_SIM03_PORT}
+    comportement: refuse
+    etape: edit-config
+  - index: 3
+    name: sim-04
+    hote: ${NOS_J2_SIM04_HOTE}
+    port: ${NOS_J2_SIM04_PORT}
+    comportement: coupure_connexion
+    etape: applique
+  - index: 4
+    name: sim-05
+    hote: ${NOS_J2_SIM05_HOTE}
+    port: ${NOS_J2_SIM05_PORT}
+    comportement: muet
+    etape: recu
+  - index: 6
+    name: sim-07
+    hote: ${NOS_J2_SIM07_HOTE}
+    port: ${NOS_J2_SIM07_PORT}
+    comportement: capacites_limitees
+    capacites:
+      - candidate
+      - validate

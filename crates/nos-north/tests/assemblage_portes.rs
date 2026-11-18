@@ -395,7 +395,7 @@ module ex {
         }
 
         fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
-            denial("confirmer")
+            denial("confirm")
         }
 
         fn cancel_confirmation(

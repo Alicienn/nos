@@ -1,14 +1,14 @@
 version: 1
 name: action_inconnue
 description: A step carries an action the format does not know (structural defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: inconnue
     target: sim
     teleporter: {}

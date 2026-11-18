@@ -1,11 +1,11 @@
 version: 1
 name: gnmi_set_puis_get
 description: "gnmi set step followed by get: the effect persists; delete goes before update"
-exigences: [BRIEF-TEST-4, gNMI-spec-3.4-MUST-1]
-cibles:
+requirements: [BRIEF-TEST-4, gNMI-spec-3.4-MUST-1]
+targets:
   eq:
     type: simulateur-gnmi
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -16,7 +16,7 @@ steps:
     target: eq
     gnmi:
       set:
-        mettre_a_jour:
+        update:
           - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
     expected:
       ok: true
@@ -24,14 +24,14 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
-      valeurs: [9000]
+      values: [9000]
   - name: remplacer_config
     target: eq
     gnmi:
       set:
-        remplacer:
+        replace:
           - path: "openconfig:/interfaces/interface[name=eth1]/config"
             value: {name: eth1, mtu: 1400}
     expected:
@@ -40,22 +40,22 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config"]
     expected:
-      valeurs:
+      values:
         - {name: eth1, mtu: 1400}
   - name: description_disparue
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/description"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/description"]
     expected:
-      code_grpc: NOT_FOUND
+      grpc_code: NOT_FOUND
   - name: supprimer_puis_ecrire
     target: eq
     gnmi:
       set:
-        mettre_a_jour:
+        update:
           - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9100}
         delete: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
@@ -64,9 +64,9 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
-      valeurs: [9100]
+      values: [9100]
   - name: supprimer_entree
     target: eq
     gnmi:
@@ -78,6 +78,6 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
-      code_grpc: NOT_FOUND
+      grpc_code: NOT_FOUND

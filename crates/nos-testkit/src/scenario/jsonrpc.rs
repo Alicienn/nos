@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn jsonrpc_request_body_is_written_to_capture() {
         let scenario = super::super::Scenario::parse(
-            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
+            "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let folder = std::env::temp_dir().join(format!("wp426-{}", std::process::id()));
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn value_retained_usable_in_plain_and_masked_on_display() {
         let scenario = super::super::Scenario::parse(
-            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
+            "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let options = super::super::OptionsExecution {
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn value_retained_short_does_not_distort_masking() {
         let scenario = super::super::Scenario::parse(
-            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
+            "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
         ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
         let options = super::super::OptionsExecution {
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn variables_resolved_in_jsonrpc_parameters() {
         let scenario = super::super::Scenario::parse(
-            "version: 1\nname: test\nexigences: [BRIEF-TEST-4]\ncibles: {}\nsteps: [{name: a, wait: {secondes: 1}}]\n",
+            "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
         ).expect("scénario de test valide");
         let options = super::super::OptionsExecution {

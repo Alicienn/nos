@@ -43,4 +43,4 @@ USER nos:nos
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
   CMD ["python", "-c", "import socket,sys; s=socket.socket(); s.settimeout(2); sys.exit(0 if s.connect_ex(('127.0.0.1',9464)) == 0 else 1)"]
 
-ENTRYPOINT ["nos-server", "servir", "--config", "/etc/nos/config.yaml", "--donnees", "/var/lib/nos"]
+ENTRYPOINT ["nos-server", "serve", "--config", "/etc/nos/config.yaml", "--data", "/var/lib/nos"]

@@ -1,7 +1,7 @@
 //! The YANG models of the loaded service packages are part of the schema the northbound gates
 //! serve (J10 bench, defect D1).
 //!
-//! The fixtures are the two invented packages of the J10 bench (`banc/configs/lsa/packages-lower`
+//! The fixtures are the two invented packages of the J10 bench (`testbed/configs/lsa/packages-lower`
 //! and `packages-top`). A server loads one of them, then:
 //! - its module is announced in the NETCONF `<hello>`;
 //! - `get-schema` serves the module and the module it only imports;
@@ -78,7 +78,7 @@ fn work_folder(label: &str) -> PathBuf {
 }
 
 fn bench_packages(which: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../banc/configs/lsa/{which}"))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../testbed/configs/lsa/{which}"))
 }
 
 /// Every `*.yang` text under `folder`, by module name (what `main` hands to the core for `get-schema`).

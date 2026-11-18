@@ -1,8 +1,8 @@
 version: 1
 name: kit_profil_absent
 description: "Profile folder missing"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -14,4 +14,4 @@ steps:
     target: eq
     kit:
       profile: profils/inexistant
-      controles: [KIT-01]
+      checks: [KIT-01]

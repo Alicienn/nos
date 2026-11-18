@@ -1,12 +1,12 @@
 version: 1
 name: gnmi_erreur_grpc
 description: "gnmi step: expected gRPC error codes (read-only, path absent, encoding absent)"
-exigences: [BRIEF-TEST-4, gNMI-spec-2.5-MUST-1]
-cibles:
+requirements: [BRIEF-TEST-4, gNMI-spec-2.5-MUST-1]
+targets:
   eq:
     type: simulateur-gnmi
     mode_datastore: lecture-seule
-    donnees_initiales:
+    initial_data:
       openconfig:
         interfaces:
           interface:
@@ -17,30 +17,30 @@ steps:
     target: eq
     gnmi:
       set:
-        mettre_a_jour:
+        update:
           - {path: "openconfig:/interfaces/interface[name=eth1]/config/mtu", value: 9000}
     expected:
-      code_grpc: PERMISSION_DENIED
-      message_grpc_contient: ["mtu"]
+      grpc_code: PERMISSION_DENIED
+      grpc_message_contains: ["mtu"]
   - name: mtu_inchange
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
     expected:
-      valeurs: [1500]
+      values: [1500]
   - name: chemin_absent
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/inexistant"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/inexistant"]
     expected:
-      code_grpc: NOT_FOUND
+      grpc_code: NOT_FOUND
   - name: encodage_absent
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
+        paths: ["openconfig:/interfaces/interface[name=eth1]/config/mtu"]
         encoding: proto
     expected:
-      code_grpc: UNIMPLEMENTED
+      grpc_code: UNIMPLEMENTED

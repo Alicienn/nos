@@ -16,7 +16,7 @@ done
 "$racine/demo/arreter.sh" >/dev/null 2>&1 || true
 rm -rf "$dossier"
 mkdir -p "$dossier"; chmod 700 "$dossier"
-"$racine/banc/scripts/certificats-j4.sh" "$dossier"
+"$racine/testbed/scripts/certificats-j4.sh" "$dossier"
 mkdir -p "$dossier/data" "$dossier/cache" "$dossier/profils"
 cp -R "$racine/profils/." "$dossier/profils/"
 mkdir -p "$dossier/profils/demo-routeur"
@@ -49,7 +49,7 @@ for nom in pe-paris pe-lyon pe-lille; do
   cat >"$dossier/$nom.xml" <<XML
 <data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - management loopback</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Access to the IP core</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Remote site network</description></route-statique></routage></data>
 XML
-  setsid "$cible/nos-sim" --ecoute 127.0.0.1:0 --nom "$nom" --schema "$dossier/schema.yaml" --config-initiale "$dossier/$nom.xml" --capacite 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$racine/demo/yang/demo-routeur.yang" </dev/null >"$dossier/$nom.out" 2>"$dossier/$nom.err" &
+  setsid "$cible/nos-sim" --listen 127.0.0.1:0 --name "$nom" --schema "$dossier/schema.yaml" --initial-config "$dossier/$nom.xml" --capability 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$racine/demo/yang/demo-routeur.yang" </dev/null >"$dossier/$nom.out" 2>"$dossier/$nom.err" &
   echo "$!" >"$dossier/$nom.pid"
 done
 for nom in pe-paris pe-lyon pe-lille; do
@@ -59,8 +59,8 @@ for nom in pe-paris pe-lyon pe-lille; do
 done
 for nom in pe-paris pe-lyon pe-lille; do
   read -r _ _ _ adresse empreinte < <(grep -m1 '^nos-sim pret ' "$dossier/$nom.out")
-  if [[ ! -f "$dossier/data/utilisateurs.json" ]]; then "$cible/nos-server" --data "$dossier/data" utilisateur ajouter demo --mot-de-passe-stdin <<< demo >/dev/null; fi
-  "$cible/nos-server" --data "$dossier/data" --profils "$dossier/profils" equipement "$nom" ajouter --hote "${adresse%:*}" --port "${adresse##*:}" --profil demo-routeur --empreinte-hote "$empreinte" --var-utilisateur NOS_SIM_UTILISATEUR --var-mot-de-passe NOS_SIM_MOT_DE_PASSE
+  if [[ ! -f "$dossier/data/utilisateurs.json" ]]; then "$cible/nos-server" --data "$dossier/data" user add demo --password-stdin <<< demo >/dev/null; fi
+  "$cible/nos-server" --data "$dossier/data" --profiles "$dossier/profils" device "$nom" add --host "${adresse%:*}" --port "${adresse##*:}" --profile demo-routeur --host-fingerprint "$empreinte" --var-user NOS_SIM_UTILISATEUR --var-password NOS_SIM_MOT_DE_PASSE
 done
 cat >"$dossier/serveur.yaml" <<YAML
 version: 1
@@ -126,7 +126,7 @@ git: {depot: /var/lib/nos/config-git, branche: main, intervalle_flush_ms: 1000}
 regles: {actives: false}
 vagues: {strategie: canari, rollback_automatique: true}
 YAML
-setsid env NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" servir --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
+setsid env NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" serve --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
 echo "$!" >"$dossier/serveur.pid"
 pret=0
 for _ in $(seq 1 200); do

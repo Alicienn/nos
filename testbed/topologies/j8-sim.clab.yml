@@ -1,0 +1,19 @@
+# J8 simulators-only testbed: ten nos-sim containers, 1,000 devices each.
+name: nos-banc-j8-sim
+
+mgmt:
+  network: nos-banc-j8
+  ipv4-subnet: 172.31.251.0/24
+
+topology:
+  nodes:
+    sim-01: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.11}
+    sim-02: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.12}
+    sim-03: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.13}
+    sim-04: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.14}
+    sim-05: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.15}
+    sim-06: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.16}
+    sim-07: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.17}
+    sim-08: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.18}
+    sim-09: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.19}
+    sim-10: {kind: linux, image: ${NOS_BENCH_SIM_IMAGE}, mgmt-ipv4: 172.31.251.20}

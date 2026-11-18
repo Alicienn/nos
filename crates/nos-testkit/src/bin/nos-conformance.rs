@@ -16,14 +16,14 @@ fn main() -> ExitCode {
         Err(e) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let secrets = secrets_environment(&args);
-            eprintln!("nos-conformite : {}", mask_short(&e.to_string(), &secrets));
+            eprintln!("nos-conformance : {}", mask_short(&e.to_string(), &secrets));
             ExitCode::from(2)
         }
     }
 }
 
 fn secrets_environment(args: &[String]) -> Vec<String> {
-    ["--variable-mot-de-passe", "--variable-jeton"]
+    ["--password-variable", "--token-variable"]
         .into_iter()
         .filter_map(|option| {
             args.windows(2)
@@ -119,10 +119,10 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
             })?;
         i += 1;
         match arg {
-            "--profil" => profile = Some(PathBuf::from(value)),
-            "--cible" => target = Some(value),
-            "--serveur" => server = value,
-            "--variable-jeton" => variable_token = value,
+            "--profile" => profile = Some(PathBuf::from(value)),
+            "--target" => target = Some(value),
+            "--server" => server = value,
+            "--token-variable" => variable_token = value,
             "--transport" => {
                 transport = match value.as_str() {
                     "gnmi" => TargetTransport::Gnmi,
@@ -134,14 +134,14 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
                     }
                 }
             }
-            "--adresse" => address = Some(value),
-            "--utilisateur" => user = Some(value),
-            "--variable-mot-de-passe" => variable_password = Some(value),
-            "--empreinte-tls" => fingerprint_tls = Some(value),
-            "--nom-tls" => tls_name = Some(value),
-            "--empreinte-cle-hote" => fingerprint_host_key = Some(value),
-            "--registre" => registry = Some(PathBuf::from(value)),
-            "--rapport" => report = Some(PathBuf::from(value)),
+            "--address" => address = Some(value),
+            "--user" => user = Some(value),
+            "--password-variable" => variable_password = Some(value),
+            "--tls-fingerprint" => fingerprint_tls = Some(value),
+            "--tls-name" => tls_name = Some(value),
+            "--host-key-fingerprint" => fingerprint_host_key = Some(value),
+            "--registry" => registry = Some(PathBuf::from(value)),
+            "--report" => report = Some(PathBuf::from(value)),
             _ => {
                 return Err(TestkitError::Configuration {
                     reason: format!("option inconnue : {arg}"),
@@ -150,16 +150,16 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
         }
     }
     let profile = profile.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --profil requise".into(),
+        reason: "option --profile requise".into(),
     })?;
     let target = target.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --cible requise".into(),
+        reason: "option --target requise".into(),
     })?;
     let (text_nature, reference) =
         target
             .split_once(':')
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "--cible attend nature:nom".into(),
+                reason: "--target attend nature:nom".into(),
             })?;
     let nature = match text_nature {
         "simulateur" => TargetNature::TestkitSimulator,
@@ -172,7 +172,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
         }
     };
     let address = address.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --adresse requise pour joindre la cible".into(),
+        reason: "option --address requise pour joindre la cible".into(),
     })?;
     let mut access = DeviceAccess::new("cible", transport, &address);
     access.user = user;
@@ -182,12 +182,12 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     if transport == TargetTransport::Gnmi {
         access.verification_tls = Some(TlsControlVerification::Fingerprint(
             fingerprint_tls.ok_or_else(|| TestkitError::Configuration {
-                reason: "option --empreinte-tls requise pour gNMI".into(),
+                reason: "option --tls-fingerprint requise pour gNMI".into(),
             })?,
         ));
     } else if access.fingerprint_host_key.is_none() {
         return Err(TestkitError::Configuration {
-            reason: "option --empreinte-cle-hote requise pour NETCONF".into(),
+            reason: "option --host-key-fingerprint requise pour NETCONF".into(),
         });
     }
     let driver = RestconfDriver::new(&server, "", &variable_token);
@@ -230,13 +230,13 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     });
     if !matches!(capabilities, Ok(Ok(_))) {
         eprintln!(
-            "nos-conformite : configuration : sonde de la cible indisponible ; registre non modifié"
+            "nos-conformance : configuration : sonde de la cible indisponible ; registre non modifié"
         );
         return Ok(4);
     }
     if !runtime.block_on(driver.available())? {
         eprintln!(
-            "nos-conformite : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
+            "nos-conformance : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
         );
         return Ok(3);
     }
@@ -298,7 +298,7 @@ where
         sequence()
     } else {
         eprintln!(
-            "nos-conformite : sonde de la cible indisponible après audit ; registre non modifié"
+            "nos-conformance : sonde de la cible indisponible après audit ; registre non modifié"
         );
         Ok(4)
     }
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn probe_unreachable_does_not_modify_certified_registry_signed_byte_by_byte() {
         let dir = std::env::temp_dir().join(format!(
-            "nos-conformite-cli-{}-{}",
+            "nos-conformance-cli-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -345,15 +345,15 @@ mod tests {
         );
         std::fs::write(&registry, &content).expect("registre fixture");
         let code = execute(vec![
-            "--profil".into(),
+            "--profile".into(),
             profile.display().to_string(),
-            "--cible".into(),
+            "--target".into(),
             "image:x".into(),
-            "--adresse".into(),
+            "--address".into(),
             "127.0.0.1:1".into(),
-            "--empreinte-tls".into(),
+            "--tls-fingerprint".into(),
             "0".repeat(64),
-            "--registre".into(),
+            "--registry".into(),
             registry.display().to_string(),
         ])
         .expect("erreur de configuration codée");
@@ -386,7 +386,7 @@ mod tests {
         )
         .await;
         let dir = std::env::temp_dir().join(format!(
-            "nos-conformite-caps-apres-{}-{}",
+            "nos-conformance-caps-apres-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));

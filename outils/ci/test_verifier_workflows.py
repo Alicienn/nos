@@ -94,7 +94,7 @@ def test_workflow_forbidden_secret(tmp_path):
 def test_workflow_secret_outside_env_in_nuit(tmp_path):
     d = copy_workflows(
         tmp_path,
-        **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --gros --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
+        **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
     )
     code, output = check_workflows(d)
     assert code == 1 and "env:" in output
@@ -116,25 +116,25 @@ def test_workflow_release_reads_only_github_token(tmp_path):
 
 # exigence: BRIEF-PERF-10, BRIEF-PERF-11
 def test_workflow_missing_command(tmp_path):
-    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("nos-bench --petit", "nos-bench --xxxxx")})
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("nos-bench --small", "nos-bench --xxxxx")})
     code, output = check_workflows(d)
     assert code == 1
-    assert "nos-bench --petit" in output
+    assert "nos-bench --small" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--gros", "--xxxx")})
+    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--bulk", "--xxxx")})
     code, output = check_workflows(d2)
     assert code == 1
-    assert "nos-bench --gros" in output
+    assert "nos-bench --bulk" in output
 
 
 # exigence: BRIEF-PERF-10
 def test_command_quoted_in_comment_does_not_count(tmp_path):
     def as_comment(t):
-        return t.replace("          nos-bench --petit --machine nos-mesures-1", "          # nos-bench --petit --machine nos-mesures-1")
+        return t.replace("          nos-bench --small --machine nos-mesures-1", "          # nos-bench --small --machine nos-mesures-1")
 
     d = copy_workflows(tmp_path, **{"ci.yml": as_comment})
     code, output = check_workflows(d)
-    assert code == 1 and "nos-bench --petit" in output
+    assert code == 1 and "nos-bench --small" in output
 
 
 # exigence: BRIEF-TEST-7
@@ -233,36 +233,36 @@ def test_folder_or_workflow_missing(tmp_path):
     assert code == 2 and "release.yml" in output
 
 
-BENCH = "          nos-bench --petit --machine nos-mesures-1"
+BENCH = "          nos-bench --small --machine nos-mesures-1"
 FORMAT = "        run: cargo fmt --all -- --check"
 
 
 # exigence: BRIEF-PERF-10
 def test_command_in_end_of_line_comment_does_not_count(tmp_path):
-    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true # nos-bench --petit --machine nos-mesures-1")})
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true # nos-bench --small --machine nos-mesures-1")})
     code, output = check_workflows(d)
-    assert code == 1 and "nos-bench --petit" in output
+    assert code == 1 and "nos-bench --small" in output
 
 
 # exigence: BRIEF-PERF-10
 def test_command_in_an_echo_or_a_string_does_not_count(tmp_path):
     for fake in (
-        '          echo "nos-bench --petit --machine nos-mesures-1"',
-        "          echo nos-bench --petit --machine nos-mesures-1",
-        "          printf '%s' 'nos-bench --petit --machine nos-mesures-1'",
-        '          X="nos-bench --petit --machine nos-mesures-1"',
+        '          echo "nos-bench --small --machine nos-mesures-1"',
+        "          echo nos-bench --small --machine nos-mesures-1",
+        "          printf '%s' 'nos-bench --small --machine nos-mesures-1'",
+        '          X="nos-bench --small --machine nos-mesures-1"',
     ):
         d = copy_workflows(tmp_path / str(abs(hash(fake))), **{"ci.yml": lambda t, fake=fake: t.replace(BENCH, fake)})
         code, output = check_workflows(d)
-        assert code == 1 and "nos-bench --petit" in output, fake
+        assert code == 1 and "nos-bench --small" in output, fake
 
 
 # exigence: BRIEF-PERF-10
 def test_command_outside_a_run_line_does_not_count(tmp_path):
     # the command is now only in the step name
-    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Mesures petit volume", "- name: nos-bench --petit --machine nos-mesures-1")})
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Mesures petit volume", "- name: nos-bench --small --machine nos-mesures-1")})
     code, output = check_workflows(d)
-    assert code == 1 and "nos-bench --petit" in output
+    assert code == 1 and "nos-bench --small" in output
 
 
 # exigence: BRIEF-TEST-7
@@ -293,7 +293,7 @@ def test_expected_jobs_of_nuit_and_release(tmp_path):
 
 # exigence: BRIEF-TEST-7
 def test_nuit_command_in_the_wrong_job(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("nos-bench --gros --machine nos-mesures-1", "nos-bench --xxx")})
+    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --xxx")})
     code, output = check_workflows(d)
     assert code == 1 and "mesures-gros" in output
 

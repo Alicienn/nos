@@ -1300,7 +1300,7 @@ fn binary_errors() {
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
         fixture_path("identiques/b"),
-        s("--regles"),
+        s("--rules"),
         fixture_path("regles/sans_raison.yaml"),
     ]);
     assert_eq!(code, 2, "règles invalides");
@@ -1314,7 +1314,7 @@ fn binary_errors() {
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
         fixture_path("identiques/b"),
-        s("--inconnue"),
+        s("--unknown"),
     ]);
     assert_eq!(code, 2, "option inconnue");
 
@@ -1341,10 +1341,10 @@ fn binary_options() {
     let (code, output) = nos_compare(&[
         a.clone(),
         b.clone(),
-        s("--regles"),
+        s("--rules"),
         fixture_path("regles/ignorer_horloge.yaml"),
     ]);
-    assert_eq!(code, 0, "--regles");
+    assert_eq!(code, 0, "--rules");
     assert!(output.contains(CLOCK_REASON), "sortie : {output}");
 
     let root = tmp("binary_options");
@@ -1355,10 +1355,10 @@ fn binary_options() {
     let (code, _) = nos_compare(&[
         a,
         b,
-        s("--rapport"),
+        s("--report"),
         report_differing.to_string_lossy().into_owned(),
     ]);
-    assert_eq!(code, 1, "--rapport sur des différences");
+    assert_eq!(code, 1, "--report sur des différences");
     let root_yaml = yaml(&read(&report_differing));
     assert_eq!(key(&root_yaml, "identique").as_bool(), Some(false));
     let differences = list(&root_yaml, "differences");
@@ -1370,10 +1370,10 @@ fn binary_options() {
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
         fixture_path("identiques/b"),
-        s("--rapport"),
+        s("--report"),
         report_identical.to_string_lossy().into_owned(),
     ]);
-    assert_eq!(code, 0, "--rapport sur des captures identiques");
+    assert_eq!(code, 0, "--report sur des captures identiques");
     let root_identical = yaml(&read(&report_identical));
     assert_eq!(key(&root_identical, "identique").as_bool(), Some(true));
     clean(&root);

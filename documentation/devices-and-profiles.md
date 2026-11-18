@@ -7,14 +7,14 @@ a profile, the fingerprint of the SSH host key and the **name** of the environme
 credentials.
 
 ```sh
-nos-server equipement r1 ajouter \
-  --hote 192.0.2.10 --port 830 --profil nokia-sros \
-  --empreinte-hote <sha256> \
-  --var-utilisateur NOS_R1_UTILISATEUR --var-mot-de-passe NOS_R1_MOT_DE_PASSE
+nos-server device r1 add \
+  --host 192.0.2.10 --port 830 --profile nokia-sros \
+  --host-fingerprint <sha256> \
+  --var-user NOS_R1_UTILISATEUR --var-password NOS_R1_MOT_DE_PASSE
 
-nos-server equipements
-nos-server equipement r1 modifier --hote 192.0.2.11
-nos-server equipement r1 retirer
+nos-server devices
+nos-server device r1 modify --host 192.0.2.11
+nos-server device r1 remove
 ```
 
 ### Credentials
@@ -26,20 +26,20 @@ nos-server equipement r1 retirer
 
 ### Host key
 
-The fingerprint given to `--empreinte-hote` is checked at every connection. A device that presents another key
+The fingerprint given to `--host-fingerprint` is checked at every connection. A device that presents another key
 is refused.
 
 ## The life cycle of a device
 
 | Step | Command | What happens |
 |---|---|---|
-| 1. Models | `charger-modeles` | The server downloads the YANG models from the device (`get-schema`) and caches them |
+| 1. Models | `load-models` | The server downloads the YANG models from the device (`get-schema`) and caches them |
 | 2. Read | `sync-from` | It reads the configuration and stores it as the copy |
 | 3. Plan | `plan` | It computes what would be sent. No connection |
-| 4. Apply | `appliquer` | It locks, writes, validates, commits, then reads back to check |
+| 4. Apply | `apply` | It locks, writes, validates, commits, then reads back to check |
 | 5. Watch | `check-sync`, `compare-config` | It detects what changed on the device outside of it |
 
-If the device was changed by hand, `appliquer` refuses to send anything: run `sync-from` again first, then
+If the device was changed by hand, `apply` refuses to send anything: run `sync-from` again first, then
 recompute the plan.
 
 ## Profiles
@@ -135,7 +135,7 @@ The full contract is in `contrats/nos-connect/connect.md`, section 6.
 4. Pass the **conformance kit**: every profile must pass it to be accepted.
 
 ```sh
-cargo run -p nos-testkit --bin nos-conformite -- --help
+cargo run -p nos-testkit --bin nos-conformance -- --help
 ```
 
 If the device speaks neither NETCONF nor gNMI, use an adapter instead of a profile alone

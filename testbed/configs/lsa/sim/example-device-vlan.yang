@@ -1,0 +1,20 @@
+module example-device-vlan {
+  yang-version 1.1;
+  namespace "urn:example:device-vlan";
+  prefix dvlan;
+  description "Invented device model served by the simulators of the J10 bench (VLAN list).";
+  revision 2026-11-01 { description "Bench model."; }
+
+  container vlans {
+    list vlan {
+      key "vlan-id";
+      leaf vlan-id {
+        type uint16 {
+          range "1..4094";
+        }
+      }
+      leaf name { type string; }
+      leaf port { type string; }
+    }
+  }
+}

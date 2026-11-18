@@ -23,11 +23,11 @@ sorted by `id`. No date: two writes of the same content give the same bytes.
 ## Commands
 
 ```sh
-cargo run --release -p nos-testkit --bin nos-bench -- --petit
-cargo run --release -p nos-testkit --bin nos-bench -- --gros --machine banc-1
+cargo run --release -p nos-testkit --bin nos-bench -- --small
+cargo run --release -p nos-testkit --bin nos-bench -- --bulk --machine banc-1
 ```
 
-Options: `--scenarios`, `--sortie` (default `bench/resultats/local/<profile>.yaml`),
+Options: `--scenarios`, `--output` (default `bench/resultats/local/<profile>.yaml`),
 `--reference` (default: `bench/resultats/j<N>/<profile>.yaml` with the largest `N`),
 `--machine` (default: the `NOS_BENCH_MACHINE` variable, otherwise the host name), `--commit`.
 

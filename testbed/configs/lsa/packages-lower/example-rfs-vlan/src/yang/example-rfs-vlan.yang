@@ -1,0 +1,26 @@
+module example-rfs-vlan {
+  yang-version 1.1;
+  namespace "urn:example:rfs-vlan";
+  prefix rfs;
+  import nos-services-stub { prefix nss; }
+  import example-rfs-types { prefix rfst; }
+  description "Invented resource-facing service model of a lower node (J10 bench), imported by the top node.";
+
+  list vlan-rfs {
+    key "name";
+    nss:servicepoint "vlan-rfs-p1";
+    leaf name {
+      type string {
+        length "1..64";
+      }
+    }
+    leaf vlan-id {
+      type rfst:vlan-number;
+    }
+    list member {
+      key "device";
+      leaf device { type string; }
+      leaf port { type string; }
+    }
+  }
+}

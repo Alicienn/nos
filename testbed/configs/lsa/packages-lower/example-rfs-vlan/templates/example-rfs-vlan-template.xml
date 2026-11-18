@@ -1,0 +1,20 @@
+<!-- Bench template written by the NOS project (WP1019). Invented content: for each member,
+     the lower node writes a VLAN into the invented device model example-device-vlan. -->
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="vlan-rfs-p1">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <?foreach {member}?>
+    <device>
+      <name>{device}</name>
+      <config>
+        <vlans xmlns="urn:example:device-vlan">
+          <vlan>
+            <vlan-id>{string(../vlan-id)}</vlan-id>
+            <name>{../name}</name>
+            <port>{port}</port>
+          </vlan>
+        </vlans>
+      </config>
+    </device>
+    <?end?>
+  </devices>
+</config-template>

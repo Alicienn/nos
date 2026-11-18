@@ -1,8 +1,8 @@
 version: 1
 name: gnmi_chemin_mal_forme
 description: "gNMI path whose bracket is not closed"
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   eq:
     type: simulateur-gnmi
 steps:
@@ -14,4 +14,4 @@ steps:
     target: eq
     gnmi:
       get:
-        chemins: ["openconfig:/interfaces/interface[name=eth1"]
+        paths: ["openconfig:/interfaces/interface[name=eth1"]

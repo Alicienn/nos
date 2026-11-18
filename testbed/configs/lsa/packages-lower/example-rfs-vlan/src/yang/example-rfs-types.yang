@@ -1,0 +1,13 @@
+module example-rfs-types {
+  yang-version 1.1;
+  namespace "urn:example:rfs-types";
+  prefix rfst;
+  description "Invented types module imported by the resource-facing VLAN model (J10 bench).";
+
+  typedef vlan-number {
+    type uint16 {
+      range "1..4094";
+    }
+    description "A VLAN number.";
+  }
+}

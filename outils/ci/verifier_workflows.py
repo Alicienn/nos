@@ -22,7 +22,7 @@ Rules (FIXED in the WP020 spec):
   permissions        `permissions:` at workflow level, `contents: read` only (ci, nuit); release: `construire`
                      read-only;
   self-hosted        the `if:` of the self-hosted job rejects PRs from third-party repositories;
-  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BANC_* / NOS_SIM_*
+  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BENCH_* / NOS_SIM_*
                      only through the `env:` of the `avec-banc.sh` steps;
   pinned-tool        `cargo install` and `pip install` at an exact version, no `curl|wget ... | sh`;
   nightly, toolchain
@@ -125,7 +125,7 @@ COMMANDS: Dict[str, List[Command]] = {
         ("fuzz-court", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
         ("python", "command", "python3 -m coverage run (Python coverage)", r"python3 -m coverage run", "run"),
         ("python", "command", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _literal("python3 outils/verif-rouge/mutation_python.py"), "run"),
-        ("outils", "command", "python3 -m pytest -q outils banc/scripts", _literal("python3 -m pytest -q outils banc/scripts"), "run"),
+        ("outils", "command", "python3 -m pytest -q outils testbed/scripts", _literal("python3 -m pytest -q outils testbed/scripts"), "run"),
         ("outils", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
         ("outils", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
         (
@@ -150,7 +150,7 @@ COMMANDS: Dict[str, List[Command]] = {
             _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout"),
             "run",
         ),
-        ("mesures-petit", "command", "nos-bench --petit --machine <name>", r"nos-bench --petit --machine \S+", "run"),
+        ("mesures-petit", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
     ],
     "nuit.yml": [
         (
@@ -170,19 +170,19 @@ COMMANDS: Dict[str, List[Command]] = {
             "run",
         ),
         ("fuzz-long", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
-        ("mesures-gros", "command", "nos-bench --gros --machine <name>", r"nos-bench --gros --machine \S+", "run"),
+        ("mesures-gros", "command", "nos-bench --bulk --machine <name>", r"nos-bench --bulk --machine \S+", "run"),
         (
             "banc",
             "command",
-            "banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
-            _literal("banc/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
+            "testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
+            _literal("testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
             "run",
         ),
         (
             "banc",
             "command",
-            "banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
-            _literal("banc/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
+            "testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
+            _literal("testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
             "run",
         ),
     ],
@@ -212,7 +212,7 @@ RE_PINNED = re.compile(r"@(v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?|[0-9a-f]{40})$")
 RE_DOCKER_PINNED = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 RE_SECRET = re.compile(r"secrets\.([A-Za-z0-9_]+)")
 RE_ENV_SECRET = re.compile(r"^\s*[A-Z][A-Z0-9_]*:\s*\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}\s*$")
-RE_SECRET_NIGHT = re.compile(r"^(NOS_BANC_|NOS_SIM_)[A-Z0-9_]+$")
+RE_SECRET_NIGHT = re.compile(r"^(NOS_BENCH_|NOS_SIM_)[A-Z0-9_]+$")
 RE_SECRET_SHOWN = re.compile(r"(echo|printf|tee|>>|>\s)")
 RE_EXPR = re.compile(r"\$\{\{(.*?)\}\}")
 # Expressions allowed in a run: line (values set by the repository or the workflow, never by a third party).

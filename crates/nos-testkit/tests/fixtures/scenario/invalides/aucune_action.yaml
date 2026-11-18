@@ -1,13 +1,13 @@
 version: 1
 name: aucune_action
 description: A step carries no action key (structural defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: vide
     target: sim

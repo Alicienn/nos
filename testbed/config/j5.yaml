@@ -1,0 +1,29 @@
+version: 1
+listeners:
+  restconf:
+    address: 127.0.0.1
+    port: 18888
+    certificate: ${NOS_J4_DOSSIER}/serveur.pem
+    key: ${NOS_J4_DOSSIER}/serveur.cle
+    jsonrpc_session_timeout_s: 1800
+    client_certificate: non
+  netconf:
+    address: 127.0.0.1
+    port: 1830
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+  cli:
+    address: 127.0.0.1
+    port: 12024
+    host_key: ${NOS_J4_DOSSIER}/hote.cle
+profiles: ./profils
+profile_registry: ./profils/registre.yaml
+admit_community_profiles: true
+limits:
+  max_size_mib: 16
+  sessions_max: 1000
+  jsonrpc_requests_per_session: 10000
+authentication:
+  cache_duration_s: 300
+metrics:
+  address: 127.0.0.1:19464
+  tls: false

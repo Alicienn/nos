@@ -6163,7 +6163,7 @@ mod tests {
             return;
         }
         let folder = std::env::temp_dir().join(format!(
-            "nos-conformite-secret-{}-{}",
+            "nos-conformance-secret-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -6217,7 +6217,7 @@ mod tests {
     #[tokio::test]
     async fn audit_image_refuses_fragments_without_return_or_expected() {
         let folder = std::env::temp_dir().join(format!(
-            "nos-conformite-fragment-incomplet-{}-{}",
+            "nos-conformance-fragment-incomplet-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

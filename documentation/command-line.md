@@ -5,7 +5,7 @@ nos-server [global options] <command> [arguments]
 ```
 
 The help of the binary is authoritative: `nos-server --help`. This page repeats it and explains it. The command
-words (`equipement`, `appliquer`, `servir`, `historique`, ...) are written here exactly as the binary reads them.
+words (`device`, `apply`, `serve`, `history`, ...) are written here exactly as the binary reads them.
 
 ## Common rules
 
@@ -22,137 +22,137 @@ They go **before** the command.
 | Option | Role |
 |---|---|
 | `--config <file>` | Server configuration file |
-| `--donnees <folder>` | Data folder (store) |
-| `--cache-schemas <folder>` | Cache folder of the YANG schemas |
-| `--profils <folder>` | Folder of the device profiles |
-| `--paquets <folder>` | Load the service packages at start |
-| `--substitut <file>` | Load the declarative service substitute |
-| `--delai-preparation <s>`, `--delai-decision <s>`, `--delai-confirmation <s>` | Transaction delays |
-| `--parallelisme <n>` | Number of devices handled at the same time |
-| `--delai-verrou <s>` | Maximum wait for a lock |
-| `--metriques-fichier <path>` | Write the metrics to a file at the end of the command |
+| `--data <folder>` | Data folder (store) |
+| `--schema-cache <folder>` | Cache folder of the YANG schemas |
+| `--profiles <folder>` | Folder of the device profiles |
+| `--packages <folder>` | Load the service packages at start |
+| `--service-substitute <file>` | Load the declarative service substitute |
+| `--prepare-timeout <s>`, `--decision-timeout <s>`, `--confirm-timeout <s>` | Transaction delays |
+| `--parallelism <n>` | Number of devices handled at the same time |
+| `--lock-timeout <s>` | Maximum wait for a lock |
+| `--metrics-file <path>` | Write the metrics to a file at the end of the command |
 | `--otlp <destination>` | Send the OpenTelemetry traces |
 
 ## General commands
 
 | Command | Role |
 |---|---|
-| `nos-server aide`, `--help`, `-h` | Show the help |
+| `nos-server help`, `--help`, `-h` | Show the help |
 | `nos-server --version`, `-V` | Show the version |
 | `nos-server --verify-config <file.yaml>` | Check a configuration file without starting |
-| `nos-server servir --config <file.yaml>` | Start RESTCONF, JSON-RPC, NETCONF and the CLI |
+| `nos-server serve --config <file.yaml>` | Start RESTCONF, JSON-RPC, NETCONF and the CLI |
 
-`servir` also accepts `--donnees`, `--cache-schemas` and `--profils`. The options `--with-package-reload`,
+`serve` also accepts `--data`, `--schema-cache` and `--profiles`. The options `--with-package-reload`,
 `--with-package-reload-force` and `--with-reload-packages` are accepted for script compatibility and have no
 effect: packages are read again at each start. The `SIGHUP` signal reloads the packages; `SIGINT` and `SIGTERM`
 stop the server cleanly.
 
 ## Changes
 
-The `plan` and `appliquer` commands take one or several changes:
+The `plan` and `apply` commands take one or several changes:
 
 ```text
-<change> := --set <path>=<value> | --delete <path> | --fichier <edit.xml>
+<change> := --set <path>=<value> | --delete <path> | --file <edit.xml>
 ```
 
 - `--set`: the path ends at the first `=` placed outside a `[...]` predicate and outside quotes. The value is
   parsed with the YANG type of the leaf.
 - `--delete`: the node must exist.
-- `--fichier`: an XML edit in the `edit-config` format.
+- `--file`: an XML edit in the `edit-config` format.
 
 ## Devices
 
 | Command | Role |
 |---|---|
-| `equipements` | List the inventory: `<id>  <host>:<port>  <profile>` |
-| `equipement <id> ajouter --hote <a> [--port <n>] --profil <name> --empreinte-hote <sha256> --var-utilisateur <VAR> --var-mot-de-passe <VAR>` | Add a device |
-| `equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <name>]` | Change its record |
-| `equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <name>]` | Change its credentials |
-| `equipement <id> retirer` | Remove it from the inventory |
-| `equipement <id> charger-modeles` | Download its YANG models |
-| `equipement <id> sync-from` | Read its configuration and update the copy |
-| `equipement <id> check-sync` | Tell whether the device is in step with the copy (code 0) or not (code 1) |
-| `equipement <id> compare-config` | Show the differences: `-` in the copy only, `+` on the device only |
-| `equipement <id> show-config [<path>] [--a <instant>] [--version <n>]` | Show the copy, now or in the past. No connection |
-| `equipement <id> plan <change>... [--format texte\|xml]` | Compute and show the plan. No connection |
-| `equipement <id> appliquer <change>... [--empreinte <hex>] [--message <text>] [--auteur <name>]` | Recompute the plan, show it, then apply it |
-| `equipement <id> acquitter [--raison <text>] [--confirmer] [--auteur <name>]` | Close by hand a transaction whose effect is uncertain |
+| `devices` | List the inventory: `<id>  <host>:<port>  <profile>` |
+| `device <id> add --host <address> [--port <n>] --profile <name> --host-fingerprint <sha256> --var-user <VAR> --var-password <VAR>` | Add a device |
+| `device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]` | Change its record |
+| `device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]` | Change its credentials |
+| `device <id> remove` | Remove it from the inventory |
+| `device <id> load-models` | Download its YANG models |
+| `device <id> sync-from` | Read its configuration and update the copy |
+| `device <id> check-sync` | Tell whether the device is in step with the copy (code 0) or not (code 1) |
+| `device <id> compare-config` | Show the differences: `-` in the copy only, `+` on the device only |
+| `device <id> show-config [<path>] [--to <instant>] [--version <n>]` | Show the copy, now or in the past. No connection |
+| `device <id> plan <change>... [--format text\|xml]` | Compute and show the plan. No connection |
+| `device <id> apply <change>... [--fingerprint <hex>] [--message <text>] [--author <name>]` | Recompute the plan, show it, then apply it |
+| `device <id> acknowledge [--reason <text>] [--confirm] [--author <name>]` | Close by hand a transaction whose effect is uncertain |
 
-`--empreinte` (the fingerprint of the plan) protects against a change between the plan you read and the plan
+`--fingerprint` (the fingerprint of the plan) protects against a change between the plan you read and the plan
 that is applied: if the recomputed plan has another fingerprint, nothing is sent (code 5).
 
 ## Transactions on several devices
 
 ```text
-<block> := --equipement <id> <change>...
+<block> := --device <id> <change>...
 ```
 
 | Command | Role |
 |---|---|
-| `transaction plan <block>... [--format texte\|xml]` | Plan on several devices |
-| `transaction appliquer <block>... [--empreinte <hex>] [--message <text>] [--auteur <name>] [--confirme [<seconds>]] [--persist <token>]` | All-or-nothing application |
-| `transaction confirmer [<id>] [--persist-id <token>] [--message <text>] [--auteur <name>]` | Confirm a confirmed commit |
-| `transaction annuler [<id>] [--persist-id <token>] [--auteur <name>]` | Cancel a confirmed commit |
-| `transaction etat [<id>]` | List the pending or expired confirmations |
-| `transaction reprendre [--auteur <name>] [--ecraser]` | Conclude an interrupted transaction |
+| `transaction plan <block>... [--format text\|xml]` | Plan on several devices |
+| `transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]` | All-or-nothing application |
+| `transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]` | Confirm a confirmed commit |
+| `transaction cancel [<id>] [--persist-id <token>] [--author <name>]` | Cancel a confirmed commit |
+| `transaction state [<id>]` | List the pending or expired confirmations |
+| `transaction resume [--author <name>] [--overwrite]` | Conclude an interrupted transaction |
 
-With `--confirme`, the devices go back to their previous state if the transaction is not confirmed before the
+With `--confirmed`, the devices go back to their previous state if the transaction is not confirmed before the
 delay ends.
 
 ```sh
 nos-server transaction plan \
-  --equipement r1 --set /ex-conf:conf/description=new \
-  --equipement r2 --set /ex-conf:conf/description=new
+  --device r1 --set /ex-conf:conf/description=new \
+  --device r2 --set /ex-conf:conf/description=new
 ```
 
 ## History and rollback
 
 | Command | Role |
 |---|---|
-| `historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <name>] [--chemin <path>] [--limite <n>] [--marqueurs]` | List the changes |
-| `historique <number> [--equipement <id>]` | Detail of one change |
-| `retour <number> [--equipement <id>]... [--plan] [--message <text>] [--auteur <name>]` | Restore an earlier version. `--plan` shows without applying |
+| `history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]` | List the changes |
+| `history <number> [--device <id>]` | Detail of one change |
+| `rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]` | Restore an earlier version. `--plan` shows without applying |
 
 ## Services
 
 | Command | Role |
 |---|---|
-| `service lister` | List the loaded service points |
-| `service creer <point> --fichier <data.xml>` | Create an instance |
-| `service modifier <point> <key> --fichier <data.xml>` | Change an instance |
+| `service list` | List the loaded service points |
+| `service create <point> --file <data.xml>` | Create an instance |
+| `service modify <point> <key> --file <data.xml>` | Change an instance |
 | `service supprimer <point> <key>` | Delete an instance and everything it created |
 | `service re-deploy <point> <key>` | Restore what the service must have configured |
 | `service check-sync <point> <key>` | Tell whether the devices still hold what the service created |
 | `service get-modifications <point> <key> [--inverse] [--format cli\|xml]` | Show what the service created |
 
-`creer`, `modifier`, `supprimer` and `re-deploy` accept `--plan [--format natif|xml|diff]` (preview without
-sending anything), `--meta-donnees`, `--message` and `--auteur`. `creer`, `modifier` and `supprimer` also accept
-`--empreinte <hex>`.
+`create`, `modify`, `delete` and `re-deploy` accept `--plan [--format native|xml|diff]` (preview without
+sending anything), `--meta-data`, `--message` and `--author`. `create`, `modify` and `delete` also accept
+`--fingerprint <hex>`.
 
 ## Users
 
 | Command | Role |
 |---|---|
-| `utilisateur lister` | List the users |
-| `utilisateur ajouter <name> (--mot-de-passe-stdin \| --mot-de-passe-fichier <file>)` | Create a user |
-| `utilisateur mot-de-passe <name> (--mot-de-passe-stdin \| --mot-de-passe-fichier <file>)` | Change a password |
-| `utilisateur supprimer <name>` | Delete a user |
-| `utilisateur ajouter-cle <name> --fichier <public-key>` | Add a public SSH key |
-| `utilisateur supprimer-cle <name> --empreinte <SHA256:...>` | Remove a key |
-| `utilisateur lister-cles <name>` | List its keys |
+| `user list` | List the users |
+| `user add <name> (--password-stdin \| --password-file <file>)` | Create a user |
+| `user password <name> (--password-stdin \| --password-file <file>)` | Change a password |
+| `user supprimer <name>` | Delete a user |
+| `user add-key <name> --file <public-key>` | Add a public SSH key |
+| `user supprimer-cle <name> --fingerprint <SHA256:...>` | Remove a key |
+| `user list-keys <name>` | List its keys |
 
 ## Packages and Python
 
 | Command | Role |
 |---|---|
-| `paquets lister` | List the loaded packages and their state |
-| `paquets recharger [--forcer]` | Reload the packages |
-| `python etat [--composants]` | State of the Python VMs |
+| `packages list` | List the loaded packages and their state |
+| `packages reload [--force]` | Reload the packages |
+| `python state [--components]` | State of the Python VMs |
 
 ## Scale (J8)
 
-The `nos-north` module also defines the families `file` (commit queue), `grappe` (status, adding and removing
-nodes, handing over the leader role) and `mise-a-jour` (start, status, cancel). They talk to a running server.
+The `nos-north` module also defines the families `file` (commit queue), `cluster` (status, adding and removing
+nodes, handing over the leader role) and `update` (start, status, cancel). They talk to a running server.
 Milestone J8 is not finished: check their availability in `nos-server --help` before relying on them.
 
 ## Layered architecture and adapters
@@ -181,6 +181,6 @@ settings rather than new `nos-server` command families: see [Layered architectur
 | 21 | Cluster unavailable or action refused |
 | 22 | Action error on a queue item |
 | 23 | Wait time of an item exceeded |
-| 130 | Stop requested during a command. If the effect is uncertain, run `transaction reprendre` |
+| 130 | Stop requested during a command. If the effect is uncertain, run `transaction resume` |
 
 The exact grammar and the output of each command are in `contrats/nos-north/commandes.md`.

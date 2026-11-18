@@ -1527,12 +1527,12 @@ impl Default for Configuration {
 ///
 /// Input: `args`, the command-line arguments (without the binary name).
 /// Output: the resolved [`Configuration`] and the slice of remaining arguments (the command).
-/// Errors: malformed global option, or `--cache-schemas` directory located inside the git repository.
+/// Errors: malformed global option, or `--schema-cache` directory located inside the git repository.
 ///
 /// ```no_run
 /// use nos_server::config::do_load;
 ///
-/// let args = vec!["--donnees".to_owned(), "/tmp/nos-d".to_owned(), "aide".to_owned()];
+/// let args = vec!["--data".to_owned(), "/tmp/nos-d".to_owned(), "help".to_owned()];
 /// let Ok((cfg, remains)) = do_load(&args) else { return; };
 /// assert_eq!(remains, &["help".to_owned()]);
 /// ```
@@ -1555,20 +1555,20 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--metriques"
+            "--metrics"
             | "--otlp"
-            | "--delai-preparation"
-            | "--delai-decision"
-            | "--delai-confirmation"
-            | "--delai-verrou"
-            | "--parallelisme"
-            | "--metriques-fichier"
-            | "--paquets"
-            | "--substitut"
+            | "--prepare-timeout"
+            | "--decision-timeout"
+            | "--confirm-timeout"
+            | "--lock-timeout"
+            | "--parallelism"
+            | "--metrics-file"
+            | "--packages"
+            | "--service-substitute"
             | "--config"
-            | "--donnees"
-            | "--cache-schemas"
-            | "--profils" => {
+            | "--data"
+            | "--schema-cache"
+            | "--profiles" => {
                 let option = args[i].as_str();
                 let value = args
                     .get(i + 1)
@@ -1576,14 +1576,14 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                 if value.starts_with("--") {
                     anyhow::bail!("l'option {option} attend une valeur");
                 }
-                if option == "--metriques" {
+                if option == "--metrics" {
                     if cli_metrics.is_some() {
-                        anyhow::bail!("l'option --metriques est donnée deux fois");
+                        anyhow::bail!("l'option --metrics est donnée deux fois");
                     }
                     cli_metrics = Some(
                         value
                             .parse::<SocketAddr>()
-                            .with_context(|| "--metriques attend une adresse IP:port")?,
+                            .with_context(|| "--metrics attend une adresse IP:port")?,
                     );
                 } else if option == "--otlp" {
                     if otlp_cli.is_some() {
@@ -1591,17 +1591,17 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                     }
                     verify_otlp_url(value)?;
                     otlp_cli = Some(value.clone());
-                } else if option == "--paquets" {
+                } else if option == "--packages" {
                     if packages_cli.replace(PathBuf::from(value)).is_some() {
-                        anyhow::bail!("l'option --paquets est donnée deux fois");
+                        anyhow::bail!("l'option --packages est donnée deux fois");
                     }
-                } else if option == "--substitut" {
+                } else if option == "--service-substitute" {
                     if substitute_cli.replace(PathBuf::from(value)).is_some() {
-                        anyhow::bail!("l'option --substitut est donnée deux fois");
+                        anyhow::bail!("l'option --service-substitute est donnée deux fois");
                     }
                 } else if matches!(
                     option,
-                    "--config" | "--donnees" | "--cache-schemas" | "--profils"
+                    "--config" | "--data" | "--schema-cache" | "--profiles"
                 ) {
                     base_globals.push(option.to_owned());
                     base_globals.push(value.clone());
@@ -1638,12 +1638,12 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     });
     if let Some(folder) = configuration.packages.as_deref() {
         let metadata = std::fs::metadata(folder)
-            .with_context(|| format!("lecture du dossier --paquets {}", folder.display()))?;
+            .with_context(|| format!("lecture du dossier --packages {}", folder.display()))?;
         if !metadata.is_dir() {
-            anyhow::bail!("--paquets doit désigner un dossier : {}", folder.display());
+            anyhow::bail!("--packages doit désigner un dossier : {}", folder.display());
         }
         std::fs::read_dir(folder)
-            .with_context(|| format!("dossier --paquets illisible : {}", folder.display()))?;
+            .with_context(|| format!("dossier --packages illisible : {}", folder.display()))?;
     }
     Ok((configuration, remains.to_vec()))
 }
@@ -2117,49 +2117,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder_test);
         std::fs::create_dir_all(folder_test.join("pkgs")).expect("dossier paquets créé");
         let args = [
-            "--paquets",
+            "--packages",
             folder_test.join("pkgs").to_str().expect("chemin UTF-8"),
-            "--substitut",
+            "--service-substitute",
             "s.yaml",
-            "--donnees",
+            "--data",
             "db",
             "service",
-            "lister",
+            "list",
         ]
         .map(str::to_owned);
         let (config, command) = load_j2(&args).expect("options J3 analysées");
         assert_eq!(config.packages, Some(folder_test.join("pkgs")));
         assert_eq!(config.substitute, Some(PathBuf::from("s.yaml")));
         assert_eq!(config.data, PathBuf::from("db"));
-        assert_eq!(command, vec!["service", "lister"]);
+        assert_eq!(command, vec!["service", "list"]);
         for args in [
-            vec!["--paquets".to_owned()],
+            vec!["--packages".to_owned()],
             vec![
-                "--paquets".to_owned(),
+                "--packages".to_owned(),
                 "a".to_owned(),
-                "--paquets".to_owned(),
+                "--packages".to_owned(),
                 "b".to_owned(),
             ],
             vec![
-                "--substitut".to_owned(),
+                "--service-substitute".to_owned(),
                 "a".to_owned(),
-                "--substitut".to_owned(),
+                "--service-substitute".to_owned(),
                 "b".to_owned(),
             ],
-            vec!["--donnees".to_owned(), "--profils".to_owned()],
+            vec!["--data".to_owned(), "--profiles".to_owned()],
             vec![
-                "--metriques".to_owned(),
+                "--metrics".to_owned(),
                 "127.0.0.1:0".to_owned(),
-                "--metriques".to_owned(),
+                "--metrics".to_owned(),
                 "127.0.0.1:1".to_owned(),
             ],
-            vec!["--metriques".to_owned(), "0.0.0.0:9464".to_owned()],
+            vec!["--metrics".to_owned(), "0.0.0.0:9464".to_owned()],
         ] {
             assert!(load_j2(&args).is_err());
         }
         assert!(
             load_j2(&[
-                String::from("--paquets"),
+                String::from("--packages"),
                 folder_test.join("absent").to_string_lossy().into_owned(),
             ])
             .is_err()
@@ -2168,16 +2168,16 @@ mod tests {
         std::fs::write(&file, "contenu").expect("fichier temporaire créé");
         assert!(
             load_j2(&[
-                String::from("--paquets"),
+                String::from("--packages"),
                 file.to_string_lossy().into_owned()
             ])
             .is_err()
         );
         let (avec_j2, _) = load_j2(&[
-            String::from("--parallelisme"),
+            String::from("--parallelism"),
             String::from("3"),
             String::from("service"),
-            String::from("lister"),
+            String::from("list"),
         ])
         .expect("option J2 transmise au parseur global");
         assert_eq!(avec_j2.transactions.parallelism, 3);
@@ -2231,19 +2231,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("dossier temporaire créé");
         let args = [
-            "--donnees".to_owned(),
+            "--data".to_owned(),
             root.join("donnees").to_string_lossy().into_owned(),
-            "--cache-schemas".to_owned(),
+            "--schema-cache".to_owned(),
             root.join("cache").to_string_lossy().into_owned(),
-            "--profils".to_owned(),
+            "--profiles".to_owned(),
             "profils".to_owned(),
             "service".to_owned(),
-            "lister".to_owned(),
+            "list".to_owned(),
         ];
         let (configuration, remains) = do_load(&args).expect("options globales valides");
         assert_eq!(configuration.data, root.join("donnees"));
-        assert_eq!(remains, &["service".to_owned(), "lister".to_owned()]);
-        assert!(do_load(&["--delai-verrou".to_owned(), "invalide".to_owned()]).is_err());
+        assert_eq!(remains, &["service".to_owned(), "list".to_owned()]);
+        assert!(do_load(&["--lock-timeout".to_owned(), "invalide".to_owned()]).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

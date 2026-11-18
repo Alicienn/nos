@@ -1,7 +1,7 @@
 //! Compares the results with those of NSO.
 //!
-//! `nos-compare <capture A> <capture B> [--regles <fichier.yaml>] [--aspects config,echanges,plan]
-//! [--rapport <fichier.yaml>]`
+//! `nos-compare <capture A> <capture B> [--rules <file.yaml>] [--aspects config,echanges,plan]
+//! [--report <file.yaml>]`
 //!
 //! Exit codes: 0 identical, 1 differences (excluding ignored ones), 2 error.
 
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use nos_testkit::comparison::{Aspect, Capture, ComparisonRules, compare_captures};
 
-const USAGE: &str = "usage: nos-compare <capture A> <capture B> [--regles <fichier.yaml>] \n[--aspects config,echanges,plan] [--rapport <fichier.yaml>]";
+const USAGE: &str = "usage: nos-compare <capture A> <capture B> [--rules <file.yaml>] \n[--aspects config,echanges,plan] [--report <file.yaml>]";
 
 struct Arguments {
     a: String,
@@ -50,9 +50,9 @@ fn read_arguments(arguments: &[String]) -> Result<Arguments, String> {
                 .ok_or_else(|| format!("{option} attend une valeur"))
         };
         match argument.as_str() {
-            "--regles" => rules = Some(value("--regles")?),
+            "--rules" => rules = Some(value("--rules")?),
             "--aspects" => aspects = read_aspects(&value("--aspects")?)?,
-            "--rapport" => report = Some(value("--rapport")?),
+            "--report" => report = Some(value("--report")?),
             option if option.starts_with("--") => {
                 return Err(format!("unknown option: {option}"));
             }

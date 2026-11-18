@@ -1,9 +1,9 @@
 # Configuration
 
-The daemon (`nos-server servir`) reads a YAML file. One-shot commands are tuned with options and environment
+The daemon (`nos-server serve`) reads a YAML file. One-shot commands are tuned with options and environment
 variables.
 
-Complete files serve as examples in `banc/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
+Complete files serve as examples in `testbed/config/`: `j4.yaml` (entry points), `j6.yaml` (packages and Python),
 `j7.yaml` (operations), `j8.yaml` (cluster and commit queue), `j10-top.yaml`, `j10-lower-1.yaml` and
 `j10-lower-2.yaml` (layered architecture).
 
@@ -43,7 +43,7 @@ metrics:
   address: 127.0.0.1:9464
 ```
 
-The three entry points (`restconf`, `netconf`, `cli`) are required by `servir`.
+The three entry points (`restconf`, `netconf`, `cli`) are required by `serve`.
 
 ## Sections
 
@@ -57,7 +57,7 @@ The three entry points (`restconf`, `netconf`, `cli`) are required by `servir`.
 | `profile_registry` | File of the profile registry | `registre.yaml` in the profiles folder |
 | `admit_community_profiles` | Accept the profiles of the `communautaire` level | `true` |
 
-The `--donnees`, `--cache-schemas` and `--profils` options of `servir` come before the file.
+The `--data`, `--schema-cache` and `--profiles` options of `serve` come before the file.
 
 ### `listeners.restconf` (RESTCONF and JSON-RPC, HTTPS)
 
@@ -94,7 +94,7 @@ The `--donnees`, `--cache-schemas` and `--profils` options of `servir` come befo
 |---|---|---|
 | `cache_duration_s` | Duration of the authentication cache, in seconds | `300` |
 
-Users are managed with the `nos-server utilisateur` command and kept in `utilisateurs.json` in the data folder.
+Users are managed with the `nos-server user` command and kept in `utilisateurs.json` in the data folder.
 Passwords are hashed with Argon2.
 
 ### `metrics`
@@ -126,7 +126,7 @@ See [Services and packages](services-and-packages.md).
 
 The sections `nacm`, `audit`, `alarms`, `git`, `rules` and `waves` are read and validated when the daemon
 starts. An unknown key, or a value out of range, stops the start with a message that names the section and the
-key (never the value). Reference example: `banc/config/j7.yaml`. The functions are described in
+key (never the value). Reference example: `testbed/config/j7.yaml`. The functions are described in
 [Operations](operations.md).
 
 | Section | Keys | Effect |
@@ -152,7 +152,7 @@ default settings, and no Git export and no security rule is active.
 | `update` | `restart_command` | empty |
 | `server` | `control_socket` | `./nos-controle.sock` |
 
-`default_mode` is `atomique` or `non-atomique`. `default_error_option` is `continuer`, `retour` or `arret`.
+`default_mode` is `atomique` or `non-atomique`. `default_error_option` is `continuer`, `rollback` or `arret`.
 
 Without a `cluster` section the server runs alone. With it, mutual TLS between nodes is required.
 
@@ -196,8 +196,8 @@ Delays are between 1 second and one day. Without an `adapters` section, no exter
 | `NOS_DONNEES`, `NOS_PROFILS`, `NOS_CACHE_SCHEMAS` | Folders (see above) |
 | `NOS_CLE_MAITRESSE` | Master key for credential encryption (32 bytes in base64) |
 | `NOS_CLE_MAITRESSE_FICHIER` | File, outside the repository, that holds the master key |
-| `NOS_PAQUETS` | Folder of the service packages (same as `--paquets`) |
-| `NOS_SUBSTITUT` | File of the declarative service substitute (same as `--substitut`) |
+| `NOS_PAQUETS` | Folder of the service packages (same as `--packages`) |
+| `NOS_SUBSTITUT` | File of the declarative service substitute (same as `--service-substitute`) |
 | `NOS_MODELES_NCS` | Folder of the compatibility YANG models, provided outside the repository |
 | `NOS_METRIQUES` | `IP:port` address of the Prometheus exporter for a one-shot command |
 | `NOS_METRIQUES_FICHIER` | File where to write the metrics at the end of a command |
@@ -208,11 +208,11 @@ Delays are between 1 second and one day. Without an `adapters` section, no exter
 
 | Variable | Option | Role |
 |---|---|---|
-| `NOS_DELAI_PREPARATION` | `--delai-preparation` | Delay of the prepare phase, in seconds |
-| `NOS_DELAI_DECISION` | `--delai-decision` | Delay of the decision phase |
-| `NOS_DELAI_CONFIRMATION` | `--delai-confirmation` | Default delay of a confirmed commit |
-| `NOS_PARALLELISME` | `--parallelisme` | Number of devices handled at the same time |
-| `NOS_DELAI_VERROU` | `--delai-verrou` | Maximum wait for a lock |
+| `NOS_DELAI_PREPARATION` | `--prepare-timeout` | Delay of the prepare phase, in seconds |
+| `NOS_DELAI_DECISION` | `--decision-timeout` | Delay of the decision phase |
+| `NOS_DELAI_CONFIRMATION` | `--confirm-timeout` | Default delay of a confirmed commit |
+| `NOS_PARALLELISME` | `--parallelism` | Number of devices handled at the same time |
+| `NOS_DELAI_VERROU` | `--lock-timeout` | Maximum wait for a lock |
 
 The command-line option wins over the variable, which wins over the default.
 

@@ -1,14 +1,14 @@
 version: 1
 name: egal_xml_absent
 description: The expected-result file does not exist (semantic defect)
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   sim:
     type: simulateur
 steps:
   - name: ouvrir
     target: sim
-    connecter: {}
+    connect: {}
   - name: verifier_contenu
     target: sim
     get-config:

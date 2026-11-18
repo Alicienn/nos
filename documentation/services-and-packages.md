@@ -13,20 +13,20 @@ several devices. The server keeps in **service memory** everything that each ins
 ## The commands
 
 ```sh
-nos-server --paquets ./paquets service lister
+nos-server --packages ./packages service list
 
 # Preview: nothing is sent
-nos-server --paquets ./paquets service creer <point> --fichier vpn1.xml --plan
+nos-server --packages ./packages service create <point> --file vpn1.xml --plan
 
 # Create
-nos-server --paquets ./paquets service creer <point> --fichier vpn1.xml --message "VPN customer A"
+nos-server --packages ./packages service create <point> --file vpn1.xml --message "VPN customer A"
 
 # Change, check, restore, delete
-nos-server --paquets ./paquets service modifier <point> <key> --fichier vpn1-v2.xml
-nos-server --paquets ./paquets service check-sync <point> <key>
-nos-server --paquets ./paquets service re-deploy <point> <key>
-nos-server --paquets ./paquets service get-modifications <point> <key>
-nos-server --paquets ./paquets service supprimer <point> <key>
+nos-server --packages ./packages service modify <point> <key> --file vpn1-v2.xml
+nos-server --packages ./packages service check-sync <point> <key>
+nos-server --packages ./packages service re-deploy <point> <key>
+nos-server --packages ./packages service get-modifications <point> <key>
+nos-server --packages ./packages service supprimer <point> <key>
 ```
 
 `<point>` is the service point declared by the package. `<key>` is the key of the instance.
@@ -72,8 +72,8 @@ compat:
   ned_id_profiles: {}
 ```
 
-- `paquets lister` shows the loaded packages and their state.
-- `paquets recharger` (or the `SIGHUP` signal) reads the folders again.
+- `packages list` shows the loaded packages and their state.
+- `packages reload` (or the `SIGHUP` signal) reads the folders again.
 - `ned_id_profiles` maps the NED identifier that a package expects to a device profile of the server. The
   server loads no NED: the generic connector and a profile are enough.
 
@@ -105,7 +105,7 @@ The library `crates/nos-compat/python/ncs/` follows the way of writing a service
 Requirements: Python 3.12, `grpcio` and `protobuf`.
 
 ```sh
-nos-server python etat --composants     # state of the Python VMs
+nos-server python etat --components     # state of the Python VMs
 ```
 
 ## Known limits

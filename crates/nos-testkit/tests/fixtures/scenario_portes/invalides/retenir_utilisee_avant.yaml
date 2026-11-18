@@ -1,27 +1,27 @@
 version: 1
 name: retenir_utilisee_avant
 description: Retained variable used before the step that retains it
-exigences: [BRIEF-TEST-4]
-cibles:
+requirements: [BRIEF-TEST-4]
+targets:
   nos:
     type: http
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 8888
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   routeur_cli:
     type: ssh
-    hote: 127.0.0.1
+    host: 127.0.0.1
     port: 2024
     user: admin
-    mot_de_passe: "${NOS_MOT_DE_PASSE}"
+    password: "${NOS_MOT_DE_PASSE}"
     fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 steps:
   - name: valider
     target: nos
-    jsonrpc: {methode: commit, parametres: {th: "${TH}"}}
+    jsonrpc: {method: commit, parameters: {th: "${TH}"}}
   - name: ouvrir_transaction
     target: nos
-    jsonrpc: {methode: new_trans, parametres: {db: running}}
-    retenir: {TH: "resultat.th"}
+    jsonrpc: {method: new_trans, parameters: {db: running}}
+    retain: {TH: "resultat.th"}

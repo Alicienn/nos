@@ -1,14 +1,14 @@
 version: 1
 name: comparer_deux_simulateurs
 description: Two simulators receive the same edit, their captures are compared.
-exigences: [BRIEF-TEST-5, BRIEF-BANC-3]
-banc: false
-cibles:
-  sim_a: {type: simulateur, config_initiale: initiale.xml, schema: schema.yaml}
-  sim_b: {type: simulateur, config_initiale: initiale.xml, schema: schema.yaml}
+requirements: [BRIEF-TEST-5, BRIEF-BANC-3]
+bench: false
+targets:
+  sim_a: {type: simulateur, initial_config: initiale.xml, schema: schema.yaml}
+  sim_b: {type: simulateur, initial_config: initiale.xml, schema: schema.yaml}
 steps:
-  - {name: ouvrir_a, target: sim_a, session: sa, connecter: {}, expected: {ok: true}}
-  - {name: ouvrir_b, target: sim_b, session: sb, connecter: {}, expected: {ok: true}}
+  - {name: ouvrir_a, target: sim_a, session: sa, connect: {}, expected: {ok: true}}
+  - {name: ouvrir_b, target: sim_b, session: sb, connect: {}, expected: {ok: true}}
   - name: editer_a
     target: sim_a
     session: sa
@@ -19,10 +19,10 @@ steps:
     session: sb
     edit-config: {target: running, config: '<interfaces xmlns="urn:exemple:test:ifs"><interface><name>e2</name><mtu>9000</mtu></interface></interfaces>'}
     expected: {ok: true}
-  - {name: capturer_config_a, target: sim_a, session: sa, capturer: {config: {datastore: running}, to: a/config/sim-00001.xml}}
-  - {name: capturer_config_b, target: sim_b, session: sb, capturer: {config: {datastore: running}, to: b/config/sim-00001.xml}}
-  - {name: capturer_journal_a, target: sim_a, session: sa, capturer: {log: {}, to: a/echanges/sim-00001.yaml}}
-  - {name: capturer_journal_b, target: sim_b, session: sb, capturer: {log: {}, to: b/echanges/sim-00001.yaml}}
+  - {name: capturer_config_a, target: sim_a, session: sa, capture: {config: {datastore: running}, to: a/config/sim-00001.xml}}
+  - {name: capturer_config_b, target: sim_b, session: sb, capture: {config: {datastore: running}, to: b/config/sim-00001.xml}}
+  - {name: capturer_journal_a, target: sim_a, session: sa, capture: {log: {}, to: a/echanges/sim-00001.yaml}}
+  - {name: capturer_journal_b, target: sim_b, session: sb, capture: {log: {}, to: b/echanges/sim-00001.yaml}}
   - name: comparer_a_b
-    comparer: {a: a, b: b, aspects: [config, echanges]}
-    expected: {identique: true}
+    compare: {a: a, b: b, aspects: [config, echanges]}
+    expected: {identical: true}

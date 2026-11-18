@@ -1447,7 +1447,7 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn span_service_takes_only_operation_transaction_and_point() {
-        let span = span_service("creer", "vpn");
+        let span = span_service("create", "vpn");
         assert_eq!(
             span.metadata().map(|metadata| metadata.name()),
             Some("service")
@@ -1462,7 +1462,7 @@ mod tests {
             .with_writer(buffer.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            let span = span_service("modifier", "pointB");
+            let span = span_service("modify", "pointB");
             span.record("transaction_id", "plan-reel-42");
             let _guard = span.enter();
             tracing::info!("application du plan");

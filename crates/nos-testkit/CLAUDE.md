@@ -23,7 +23,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 - `bin/nos-scenario.rs`
 - `bin/nos-compare.rs`
 - `bin/nos-bench.rs`
-- `bin/nos-conformite.rs`
+- `bin/nos-conformance.rs`
 - `build.rs` (racine de la crate, `fn main() {}` ici ; le code gRPC arrive avec WP511)
 
 ## Tests

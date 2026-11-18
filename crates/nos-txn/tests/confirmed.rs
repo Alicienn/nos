@@ -1771,15 +1771,15 @@ async fn confirmed_resumption_manual_change_refused() {
     );
     assert!(
         bench.running("r1") == bench.tree(&config_of("manuelle")),
-        "rien n'est écrasé sans --ecraser"
+        "rien n'est écrasé sans --overwrite"
     );
     assert_eq!(bench.unfinished_names(), ["r1"]);
     assert!(bench.running("r2") == bench.departure());
 
-    // with --ecraser: return to the copy
+    // with --overwrite: return to the copy
     ok(
         resume_transactions(&ctx, "alice", true).await,
-        "reprise --ecraser",
+        "reprise --overwrite",
     );
     assert!(bench.running("r1") == bench.departure());
     assert!(bench.unfinished().is_empty());

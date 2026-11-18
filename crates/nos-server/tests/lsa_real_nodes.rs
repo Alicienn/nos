@@ -4,9 +4,9 @@
 //! starts, in one process:
 //!
 //! - two lower servers (`ServerCore` plus a NETCONF/SSH listener each) holding the resource-facing
-//!   package of the bench (`banc/configs/lsa/packages-lower`), each with one NETCONF simulator as its
+//!   package of the bench (`testbed/configs/lsa/packages-lower`), each with one NETCONF simulator as its
 //!   device (`sim-a1`, `sim-b1`);
-//! - one top server holding the customer-facing package (`banc/configs/lsa/packages-top`) and the LSA
+//! - one top server holding the customer-facing package (`testbed/configs/lsa/packages-top`) and the LSA
 //!   placement map, whose devices are the two lower nodes reached over NETCONF/SSH.
 //!
 //! It covers what the J10 bench found: `sync-from` of an empty lower node, an ordinary commit and an
@@ -241,7 +241,7 @@ async fn open_node(
     };
     let server = Arc::new(Server::open(&configuration).unwrap_or_else(|e| panic!("server: {e}")));
     let packages = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../banc/configs/lsa")
+        .join("../../testbed/configs/lsa")
         .join(packages);
     let loader = Arc::new(Loader::new(ConfigLoader {
         state_directory: folder.join("state"),

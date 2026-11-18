@@ -7,28 +7,28 @@
 //!
 //! # Grammar
 //!
-//! Global options **before** the command (`--config`, `--data`, `--cache-schemas`, `--profiles`,
+//! Global options **before** the command (`--config`, `--data`, `--schema-cache`, `--profiles`,
 //! each once, value in the next argument):
 //!
 //! ```text
-//! nos-server [globals] aide | --help | -h
-//! nos-server [globals] equipements                  (synonyme : equipement lister)
-//! nos-server [globals] equipement <id> ajouter --hote <adresse> [--port <n>] --profil <nom>
-//!                       --empreinte-hote <sha256> --var-utilisateur <VARIABLE> --var-mot-de-passe <VARIABLE>
-//! nos-server [globals] equipement <id> retirer
-//! nos-server [globals] equipement <id> charger-modeles
-//! nos-server [globals] equipement <id> sync-from
-//! nos-server [globals] equipement <id> check-sync
-//! nos-server [globals] equipement <id> acquitter [--raison <texte>] [--confirm] [--auteur <nom>]
-//! nos-server [globals] equipement <id> compare-config
-//! nos-server [globals] equipement <id> show-config [<path>]
-//! nos-server [globals] equipement <id> plan <modification>... [--format texte|xml]
-//! nos-server [globals] equipement <id> appliquer <modification>... [--empreinte <hex>]
-//!                       [--message <texte>] [--auteur <nom>]
-//! nos-server [globals] historique [--equipement <id>] [--limite <n>] [--markers]
-//! nos-server [globals] historique <numero> [--equipement <id>]
+//! nos-server [globals] help | --help | -h
+//! nos-server [globals] devices                  (synonyme : device list)
+//! nos-server [globals] device <id> add --host <address> [--port <n>] --profile <name>
+//!                       --host-fingerprint <sha256> --var-user <VARIABLE> --var-password <VARIABLE>
+//! nos-server [globals] device <id> remove
+//! nos-server [globals] device <id> load-models
+//! nos-server [globals] device <id> sync-from
+//! nos-server [globals] device <id> check-sync
+//! nos-server [globals] device <id> acknowledge [--reason <text>] [--confirm] [--author <name>]
+//! nos-server [globals] device <id> compare-config
+//! nos-server [globals] device <id> show-config [<path>]
+//! nos-server [globals] device <id> plan <modification>... [--format text|xml]
+//! nos-server [globals] device <id> apply <modification>... [--fingerprint <hex>]
+//!                       [--message <texte>] [--author <nom>]
+//! nos-server [globals] history [--device <id>] [--limit <n>] [--markers]
+//! nos-server [globals] history <number> [--device <id>]
 //!
-//! <modification> := --set <chemin>=<valeur> | --delete <chemin> | --fichier <edition.xml>
+//! <modification> := --set <chemin>=<valeur> | --delete <chemin> | --file <edition.xml>
 //! ```
 //!
 //! # Common rules
@@ -50,7 +50,7 @@
 //! use nos_north::commands::{execute, Engine};
 //!
 //! # async fn exemple<M: Engine>(engine: &M) {
-//! let args: Vec<String> = ["--donnees", "./nos-donnees", "equipements"].map(String::from).to_vec();
+//! let args: Vec<String> = ["--data", "./nos-donnees", "devices"].map(String::from).to_vec();
 //! let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
 //! let code = execute(&args, engine, &mut stdout, &mut stderr).await;
 //! std::process::exit(i32::from(code.value()));
@@ -459,14 +459,14 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
         return Err(usage());
     };
     match root {
-        "aide" | "--help" | "-h" if args.len() == 1 => Ok(CommandJ8::Help),
-        "file" => {
+        "help" | "--help" | "-h" if args.len() == 1 => Ok(CommandJ8::Help),
+        "queue" => {
             let Some(action) = args.get(1).map(String::as_str) else {
                 return Err(usage());
             };
             let rest = &args[2..];
             match action {
-                "lister" => {
+                "list" => {
                     let mut filter = QueueFilter {
                         device: None,
                         state: None,
@@ -476,14 +476,14 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     while i < rest.len() {
                         let val = rest.get(i + 1).ok_or_else(usage)?;
                         match rest[i].as_str() {
-                            "--equipement" if filter.device.is_none() => {
+                            "--device" if filter.device.is_none() => {
                                 filter.device = Some(parse_device(val)?)
                             }
-                            "--etat" if filter.state.is_none() => {
+                            "--state" if filter.state.is_none() => {
                                 filter.state = Some(match val.as_str() {
-                                    "en-attente" => ItemState::Waiting { wait: Vec::new() },
-                                    "en-cours" => ItemState::InProgress,
-                                    "verrouille" => ItemState::Locked {
+                                    "waiting" => ItemState::Waiting { wait: Vec::new() },
+                                    "in-progress" => ItemState::InProgress,
+                                    "locked" => ItemState::Locked {
                                         reason: String::new(),
                                     },
                                     _ => return Err(usage()),
@@ -496,10 +496,10 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     Ok(CommandJ8::QueueList(filter))
                 }
                 "detail" if rest.len() == 1 => Ok(CommandJ8::QueueDetail(parse_id(&rest[0])?)),
-                "termines" => {
+                "completed" => {
                     let limit = if rest.is_empty() {
                         100
-                    } else if rest.len() == 2 && rest[0] == "--limite" {
+                    } else if rest.len() == 2 && rest[0] == "--limit" {
                         rest[1].parse().map_err(|_| usage())?
                     } else {
                         return Err(usage());
@@ -509,20 +509,18 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     }
                     Ok(CommandJ8::QueueTerminated(limit))
                 }
-                "delete" | "verrouiller" | "deverrouiller" | "reessayer" | "retour-arriere"
-                    if rest.len() == 1 =>
-                {
+                "delete" | "lock" | "unlock" | "retry" | "rollback" if rest.len() == 1 => {
                     let id = parse_id(&rest[0])?;
                     Ok(match action {
                         "delete" => CommandJ8::QueueDelete(id),
-                        "verrouiller" => CommandJ8::QueueLock(id),
-                        "deverrouiller" => CommandJ8::QueueUnlock(id),
-                        "reessayer" => CommandJ8::QueueRetry(id),
+                        "lock" => CommandJ8::QueueLock(id),
+                        "unlock" => CommandJ8::QueueUnlock(id),
+                        "retry" => CommandJ8::QueueRetry(id),
                         _ => CommandJ8::QueueRollback(id),
                     })
                 }
-                "vider" if rest.is_empty() => Ok(CommandJ8::QueueClear),
-                "purger" if !rest.is_empty() => {
+                "clear" if rest.is_empty() => Ok(CommandJ8::QueueClear),
+                "purge" if !rest.is_empty() => {
                     let mut ids = Vec::new();
                     for name in rest {
                         let id = parse_device(name)?;
@@ -532,16 +530,16 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     }
                     Ok(CommandJ8::QueuePurge(ids))
                 }
-                "atomique" if rest.len() == 2 => Ok(CommandJ8::QueueAtomic(
+                "atomic" if rest.len() == 2 => Ok(CommandJ8::QueueAtomic(
                     parse_id(&rest[0])?,
                     match rest[1].as_str() {
-                        "oui" => Mode::Atomic,
-                        "non" => Mode::NotAtomic,
+                        "yes" => Mode::Atomic,
+                        "no" => Mode::NotAtomic,
                         _ => return Err(usage()),
                     },
                 )),
-                "ajouter-verrou" => {
-                    let blocked = rest.last().is_some_and(|v| v == "--bloquant");
+                "add-lock" => {
+                    let blocked = rest.last().is_some_and(|v| v == "--blocking");
                     let names = if blocked {
                         &rest[..rest.len() - 1]
                     } else {
@@ -563,7 +561,7 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     let mut timeout = None;
                     let mut i = 0;
                     while i < rest.len() {
-                        if rest[i] == "--delai" && timeout.is_none() {
+                        if rest[i] == "--timeout" && timeout.is_none() {
                             let secs = rest
                                 .get(i + 1)
                                 .ok_or_else(usage)?
@@ -583,40 +581,40 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                 _ => Err(usage()),
             }
         }
-        "grappe" => {
+        "cluster" => {
             let action = args.get(1).map(String::as_str).ok_or_else(usage)?;
             let r = &args[2..];
             match action {
-                "statut" if r.is_empty() => Ok(CommandJ8::ClusterStatus),
-                "ajouter" if r.len() == 2 => {
+                "status" if r.is_empty() => Ok(CommandJ8::ClusterStatus),
+                "add" if r.len() == 2 => {
                     Ok(CommandJ8::ClusterAdd(parse_node(&r[0])?, r[1].clone()))
                 }
-                "retirer" if r.len() == 1 => Ok(CommandJ8::ClusterRemove(parse_node(&r[0])?)),
-                "transferer" if r.len() <= 1 => Ok(CommandJ8::ClusterTransfer(
+                "remove" if r.len() == 1 => Ok(CommandJ8::ClusterRemove(parse_node(&r[0])?)),
+                "transfer" if r.len() <= 1 => Ok(CommandJ8::ClusterTransfer(
                     r.first().map(|s| parse_node(s)).transpose()?,
                 )),
                 "reset" if r.is_empty() || r == ["--force"] => {
                     Ok(CommandJ8::ClusterReset(!r.is_empty()))
                 }
-                "lecture-seule" if r.len() == 1 => {
+                "read-only" if r.len() == 1 => {
                     Ok(CommandJ8::ClusterReadOnly(match r[0].as_str() {
-                        "oui" => true,
-                        "non" => false,
+                        "yes" => true,
+                        "no" => false,
                         _ => return Err(usage()),
                     }))
                 }
                 _ => Err(usage()),
             }
         }
-        "mise-a-jour" => match args.get(1).map(String::as_str) {
-            Some("lancer") if args.len() == 4 && args[2] == "--version" => Ok(
+        "update" => match args.get(1).map(String::as_str) {
+            Some("start") if args.len() == 4 && args[2] == "--version" => Ok(
                 CommandJ8::LaunchUpdate(args[3].parse().ok().filter(|v| *v > 0).ok_or_else(usage)?),
             ),
-            Some("statut") if args.len() == 2 => Ok(CommandJ8::UpdateStatus),
-            Some("annuler") if args.len() == 2 => Ok(CommandJ8::CancelUpdate),
+            Some("status") if args.len() == 2 => Ok(CommandJ8::UpdateStatus),
+            Some("cancel") if args.len() == 2 => Ok(CommandJ8::CancelUpdate),
             _ => Err(usage()),
         },
-        "appliquer" => {
+        "apply" => {
             let mut options = CliQueueOptions {
                 send: None,
                 mode: None,
@@ -628,8 +626,8 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
             let mut i = 1;
             while i < args.len() {
                 let name = args[i].as_str();
-                if name == "--verrou" || name == "--bloquer-les-autres" {
-                    let slot = if name == "--verrou" {
+                if name == "--lock" || name == "--block-the-others" {
+                    let slot = if name == "--lock" {
                         &mut options.lock
                     } else {
                         &mut options.block_the_others
@@ -641,28 +639,28 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
                     i += 1;
                     continue;
                 }
-                if ["--file", "--atomique", "--option-erreur"].contains(&name) {
+                if ["--queue", "--atomic", "--error-option"].contains(&name) {
                     let value = args.get(i + 1).ok_or_else(usage)?;
                     match name {
-                        "--file" if options.send.is_none() => {
+                        "--queue" if options.send.is_none() => {
                             options.send = Some(match value.as_str() {
-                                "asynchrone" => nos_txn::commit_queue::Dispatch::Asynchronous,
-                                "synchrone" => nos_txn::commit_queue::Dispatch::Synchronous,
+                                "asynchronous" => nos_txn::commit_queue::Dispatch::Asynchronous,
+                                "synchronous" => nos_txn::commit_queue::Dispatch::Synchronous,
                                 _ => return Err(usage()),
                             })
                         }
-                        "--atomique" if options.mode.is_none() => {
+                        "--atomic" if options.mode.is_none() => {
                             options.mode = Some(match value.as_str() {
-                                "oui" => Mode::Atomic,
-                                "non" => Mode::NotAtomic,
+                                "yes" => Mode::Atomic,
+                                "no" => Mode::NotAtomic,
                                 _ => return Err(usage()),
                             })
                         }
-                        "--option-erreur" if options.option_error.is_none() => {
+                        "--error-option" if options.option_error.is_none() => {
                             options.option_error = Some(match value.as_str() {
-                                "continuer" => ErrorOption::Continue,
-                                "retour" => ErrorOption::Rollback,
-                                "arret" => ErrorOption::Stop,
+                                "continue" => ErrorOption::Continue,
+                                "rollback" => ErrorOption::Rollback,
+                                "stop" => ErrorOption::Stop,
                                 _ => return Err(usage()),
                             })
                         }
@@ -980,7 +978,7 @@ fn write_error(w: &mut dyn Write, e: &NorthError, args: &[String]) -> ExitCode {
             CommitQueueError::TimeoutExceeded { id } => {
                 let timeout = args
                     .windows(2)
-                    .find(|pair| pair[0] == "--delai")
+                    .find(|pair| pair[0] == "--timeout")
                     .and_then(|pair| pair[1].parse::<u64>().ok())
                     .unwrap_or(0);
                 format!("délai dépassé ({timeout} s) en attendant l'élément {id}")
@@ -1045,7 +1043,7 @@ fn timestamp_age(h: Timestamp) -> u64 {
 }
 /// J8 command grammar.
 pub fn help_j8() -> String {
-    "Commandes J8 :\n  file lister|detail|termines|delete|verrouiller|deverrouiller|purger|vider|reessayer|atomique|ajouter-verrou|wait|retour-arriere\n  grappe statut|ajouter|retirer|transferer|reset|lecture-seule\n  mise-a-jour lancer|statut|annuler\n  appliquer <modifications> [--file synchrone|asynchrone] [--atomique oui|non] [--option-erreur continuer|retour] [--verrou] [--bloquer-les-autres]\n".to_owned()
+    "J8 commands:\n  queue list|detail|completed|delete|lock|unlock|purge|clear|retry|atomic|add-lock|wait|rollback\n  cluster status|add|remove|transfer|reset|read-only\n  update start|status|cancel\n  apply <changes> [--queue synchronous|asynchronous] [--atomic yes|no] [--error-option continue|rollback] [--lock] [--block-the-others]\n".to_owned()
 }
 
 use nos_store::replication::ClusterStatus;
@@ -1156,7 +1154,7 @@ pub struct GlobalOptions {
     pub config: Option<PathBuf>,
     /// `--data <folder>`.
     pub data: Option<PathBuf>,
-    /// `--cache-schemas <folder>`.
+    /// `--schema-cache <folder>`.
     pub cache_schemas: Option<PathBuf>,
     /// `--profiles <folder>`.
     pub profiles: Option<PathBuf>,
@@ -1517,19 +1515,19 @@ pub trait Engine {
 }
 
 /// Splits the global options from the command: reads, at the start of `args`, `--config`, `--data`,
-/// `--cache-schemas`, `--profiles` (each at most once, with its value) and returns the rest (which starts with the
+/// `--schema-cache`, `--profiles` (each at most once, with its value) and returns the rest (which starts with the
 /// command). Pure function, usable by `nos-server` for its configuration.
 ///
 /// # Errors
 ///
-/// `NorthError::Usage`: missing value (« option --donnees expects
+/// `NorthError::Usage`: missing value (« option --data expects
 /// a value »), global option given twice.
 ///
 /// ```no_run
 /// use nos_north::commands::separate_globals;
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["--donnees", "d", "equipements"].map(String::from).to_vec();
+/// let args: Vec<String> = ["--data", "d", "devices"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals(&args)?;
 /// assert_eq!(globals.data.as_deref(), Some(std::path::Path::new("d")));
 /// assert_eq!(remains, ["devices".to_owned()]);
@@ -1541,11 +1539,11 @@ pub fn separate_globals(args: &[String]) -> Result<(GlobalOptions, &[String]), N
     while i < args.len() {
         match args[i].as_str() {
             "--config" => read_opt_path(args, &mut i, "--config", &mut globals.config)?,
-            "--donnees" => read_opt_path(args, &mut i, "--donnees", &mut globals.data)?,
-            "--cache-schemas" => {
-                read_opt_path(args, &mut i, "--cache-schemas", &mut globals.cache_schemas)?
+            "--data" => read_opt_path(args, &mut i, "--data", &mut globals.data)?,
+            "--schema-cache" => {
+                read_opt_path(args, &mut i, "--schema-cache", &mut globals.cache_schemas)?
             }
-            "--profils" => read_opt_path(args, &mut i, "--profils", &mut globals.profiles)?,
+            "--profiles" => read_opt_path(args, &mut i, "--profiles", &mut globals.profiles)?,
             _ => break,
         }
     }
@@ -1666,10 +1664,10 @@ fn parse_modifications(
             *i += 2;
             Ok(true)
         }
-        "--fichier" => {
+        "--file" => {
             if *i + 1 >= args.len() {
                 return Err(NorthError::Usage {
-                    message: "l'option --fichier attend une valeur".to_owned(),
+                    message: "l'option --file attend une valeur".to_owned(),
                 });
             }
             modifications.push(Modification::File(PathBuf::from(&args[*i + 1])));
@@ -1708,7 +1706,7 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
     let mut i = 0;
     while i < sub_args.len() {
         match sub_args[i].as_str() {
-            "--hote" => read_value_option(sub_args, &mut i, "--hote", &mut host)?,
+            "--host" => read_value_option(sub_args, &mut i, "--host", &mut host)?,
             "--port" => {
                 if port.is_some() {
                     return Err(NorthError::Usage {
@@ -1729,15 +1727,16 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
                     port = Some(p);
                 }
             }
-            "--profil" => read_value_option(sub_args, &mut i, "--profil", &mut profile)?,
-            "--empreinte-hote" => {
-                read_value_option(sub_args, &mut i, "--empreinte-hote", &mut fingerprint_host)?
-            }
-            "--var-utilisateur" => {
-                read_value_option(sub_args, &mut i, "--var-utilisateur", &mut var_user)?
-            }
-            "--var-mot-de-passe" => {
-                read_value_option(sub_args, &mut i, "--var-mot-de-passe", &mut var_password)?
+            "--profile" => read_value_option(sub_args, &mut i, "--profile", &mut profile)?,
+            "--host-fingerprint" => read_value_option(
+                sub_args,
+                &mut i,
+                "--host-fingerprint",
+                &mut fingerprint_host,
+            )?,
+            "--var-user" => read_value_option(sub_args, &mut i, "--var-user", &mut var_user)?,
+            "--var-password" => {
+                read_value_option(sub_args, &mut i, "--var-password", &mut var_password)?
             }
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
@@ -1755,21 +1754,21 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
         }
     }
     let host = host.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --hote est manquante pour la commande ajouter".to_owned(),
+        message: "l'option obligatoire --host est manquante pour la commande ajouter".to_owned(),
     })?;
     let profile = profile.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --profil est manquante pour la commande ajouter".to_owned(),
+        message: "l'option obligatoire --profile est manquante pour la commande ajouter".to_owned(),
     })?;
     let fingerprint_host = fingerprint_host.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --empreinte-hote est manquante pour la commande ajouter"
+        message: "l'option obligatoire --host-fingerprint est manquante pour la commande ajouter"
             .to_owned(),
     })?;
     let var_user = var_user.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --var-utilisateur est manquante pour la commande ajouter"
+        message: "l'option obligatoire --var-user est manquante pour la commande ajouter"
             .to_owned(),
     })?;
     let var_password = var_password.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --var-mot-de-passe est manquante pour la commande ajouter"
+        message: "l'option obligatoire --var-password est manquante pour la commande ajouter"
             .to_owned(),
     })?;
     Ok(Command::Add {
@@ -1790,28 +1789,28 @@ fn parse_cmd_acknowledge(id: DeviceId, sub_args: &[String]) -> Result<Command, N
     let mut i = 0;
     while i < sub_args.len() {
         match sub_args[i].as_str() {
-            "--raison" => read_value_option(sub_args, &mut i, "--raison", &mut reason)?,
-            "--confirmer" => {
+            "--reason" => read_value_option(sub_args, &mut i, "--reason", &mut reason)?,
+            "--confirm" => {
                 if confirm {
                     return Err(NorthError::Usage {
-                        message: "l'option --confirmer est donnée deux fois".to_owned(),
+                        message: "l'option --confirm est donnée deux fois".to_owned(),
                     });
                 }
                 confirm = true;
                 i += 1;
             }
-            "--auteur" => read_value_option(sub_args, &mut i, "--auteur", &mut author)?,
+            "--author" => read_value_option(sub_args, &mut i, "--author", &mut author)?,
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande acquitter",
+                        "option inconnue « {} » pour la commande acknowledge",
                         option_name(opt)
                     ),
                 });
             }
             _ => {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande acquitter".to_owned(),
+                    message: "argument inattendu pour la commande acknowledge".to_owned(),
                 });
             }
         }
@@ -1822,7 +1821,7 @@ fn parse_cmd_acknowledge(id: DeviceId, sub_args: &[String]) -> Result<Command, N
             _ => {
                 return Err(NorthError::Usage {
                     message:
-                        "l'option --raison (non vide) est obligatoire avec --confirmer pour la commande acquitter"
+                        "l'option --reason (non vide) est obligatoire avec --confirm pour la commande acknowledge"
                             .to_owned(),
                 });
             }
@@ -1880,7 +1879,7 @@ fn parse_cmd_plan(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErr
                 read_value_option(sub_args, &mut i, "--format", &mut val)?;
                 if let Some(v) = val {
                     match v.as_str() {
-                        "texte" => format = OutputFormat::Text,
+                        "text" => format = OutputFormat::Text,
                         "xml" => format = OutputFormat::Xml,
                         _ => {
                             return Err(NorthError::Usage {
@@ -1909,9 +1908,8 @@ fn parse_cmd_plan(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErr
     }
     if modifications.is_empty() {
         return Err(NorthError::Usage {
-            message:
-                "plan : au moins une modification est nécessaire (--set, --delete ou --fichier)"
-                    .to_owned(),
+            message: "plan : au moins une modification est nécessaire (--set, --delete ou --file)"
+                .to_owned(),
         });
     }
     Ok(Command::Plan {
@@ -1932,14 +1930,14 @@ fn parse_cmd_apply(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthEr
             continue;
         }
         match sub_args[i].as_str() {
-            "--empreinte" => {
+            "--fingerprint" => {
                 if fingerprint.is_some() {
                     return Err(NorthError::Usage {
-                        message: "l'option --empreinte est donnée deux fois".to_owned(),
+                        message: "l'option --fingerprint est donnée deux fois".to_owned(),
                     });
                 }
                 let mut val = None;
-                read_value_option(sub_args, &mut i, "--empreinte", &mut val)?;
+                read_value_option(sub_args, &mut i, "--fingerprint", &mut val)?;
                 if let Some(v) = val {
                     let fp = v
                         .parse::<PlanFingerprint>()
@@ -1948,18 +1946,18 @@ fn parse_cmd_apply(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthEr
                 }
             }
             "--message" => read_value_option(sub_args, &mut i, "--message", &mut message)?,
-            "--auteur" => read_value_option(sub_args, &mut i, "--auteur", &mut author)?,
+            "--author" => read_value_option(sub_args, &mut i, "--author", &mut author)?,
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande appliquer",
+                        "option inconnue « {} » pour la commande apply",
                         option_name(opt)
                     ),
                 });
             }
             _ => {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande appliquer".to_owned(),
+                    message: "argument inattendu pour la commande apply".to_owned(),
                 });
             }
         }
@@ -1967,7 +1965,7 @@ fn parse_cmd_apply(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthEr
     if modifications.is_empty() {
         return Err(NorthError::Usage {
             message:
-                "appliquer : au moins une modification est nécessaire (--set, --delete ou --fichier)"
+                "appliquer : au moins une modification est nécessaire (--set, --delete ou --file)"
                     .to_owned(),
         });
     }
@@ -1988,14 +1986,14 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
     let mut i = 0;
     while i < sub_args.len() {
         match sub_args[i].as_str() {
-            "--equipement" => {
+            "--device" => {
                 if device.is_some() {
                     return Err(NorthError::Usage {
-                        message: "l'option --equipement est donnée deux fois".to_owned(),
+                        message: "l'option --device est donnée deux fois".to_owned(),
                     });
                 }
                 let mut val = None;
-                read_value_option(sub_args, &mut i, "--equipement", &mut val)?;
+                read_value_option(sub_args, &mut i, "--device", &mut val)?;
                 if let Some(v) = val {
                     let eq = DeviceId::new(&v).map_err(|e| NorthError::Usage {
                         message: format!("l'argument <id> est invalide : {e}"),
@@ -2003,30 +2001,30 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
                     device = Some(eq);
                 }
             }
-            "--limite" => {
+            "--limit" => {
                 if limit.is_some() {
                     return Err(NorthError::Usage {
-                        message: "l'option --limite est donnée deux fois".to_owned(),
+                        message: "l'option --limit est donnée deux fois".to_owned(),
                     });
                 }
                 let mut val = None;
-                read_value_option(sub_args, &mut i, "--limite", &mut val)?;
+                read_value_option(sub_args, &mut i, "--limit", &mut val)?;
                 if let Some(v) = val {
                     let n: usize = v.parse().map_err(|_| NorthError::Usage {
-                        message: "l'option --limite attend un entier positif (≥ 1)".to_owned(),
+                        message: "l'option --limit attend un entier positif (≥ 1)".to_owned(),
                     })?;
                     if n == 0 {
                         return Err(NorthError::Usage {
-                            message: "l'option --limite attend un entier positif (≥ 1)".to_owned(),
+                            message: "l'option --limit attend un entier positif (≥ 1)".to_owned(),
                         });
                     }
                     limit = Some(n);
                 }
             }
-            "--marqueurs" => {
+            "--markers" => {
                 if markers {
                     return Err(NorthError::Usage {
-                        message: "l'option --marqueurs est donnée deux fois".to_owned(),
+                        message: "l'option --markers est donnée deux fois".to_owned(),
                     });
                 }
                 markers = true;
@@ -2035,7 +2033,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande historique",
+                        "option inconnue « {} » pour la commande history",
                         option_name(opt)
                     ),
                 });
@@ -2043,7 +2041,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
             arg => {
                 if number_value.is_some() {
                     return Err(NorthError::Usage {
-                        message: "argument inattendu pour la commande historique".to_owned(),
+                        message: "argument inattendu pour la commande history".to_owned(),
                     });
                 }
                 let n: u64 = arg.parse().map_err(|_| NorthError::Usage {
@@ -2063,7 +2061,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
         if limit.is_some() || markers {
             return Err(NorthError::Usage {
                 message:
-                    "les options --limite et --marqueurs ne sont pas autorisées avec un numéro de commit"
+                    "les options --limit et --markers ne sont pas autorisées avec un numéro de commit"
                         .to_owned(),
             });
         }
@@ -2092,7 +2090,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
 /// - missing or invalid identifier (`DeviceId::new`): `Usage` naming the argument `<id>`;
 /// - unknown, repeated, or valueless option, or extra argument:
 ///   `Usage` naming the option and the command; missing mandatory
-///   option (`add`: `--host`, `--profile`, `--fingerprint-host`, `--var-user`, `--var-word-de-password`): `Usage` naming it;
+///   option (`add`: `--host`, `--profile`, `--host-fingerprint`, `--var-user`, `--var-password`): `Usage` naming it;
 /// - `--port`: integer from 1 to 65535; `--limit`: integer ≥ 1; history number: integer ≥ 1;
 ///   `--format`: `text` or `xml`; otherwise `Usage`;
 /// - `--set` without `=`, malformed path (`DataPath::parse`): `Usage` quoting the path;
@@ -2109,7 +2107,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
 /// use nos_north::commands::{parse_arguments, Command};
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["equipement", "r1", "sync-from"].map(String::from).to_vec();
+/// let args: Vec<String> = ["device", "r1", "sync-from"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments(&args)?, Command::SyncFrom { .. }));
 /// # Ok(()) }
 /// ```
@@ -2122,30 +2120,30 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
     }
 
     match remains[0].as_str() {
-        "aide" | "--help" | "-h" => {
+        "help" | "--help" | "-h" => {
             if remains.len() > 1 {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande aide".to_owned(),
+                    message: "argument inattendu pour la commande help".to_owned(),
                 });
             }
             Ok(Command::Help)
         }
-        "equipements" => {
+        "devices" => {
             if remains.len() > 1 {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande equipements".to_owned(),
+                    message: "argument inattendu pour la commande devices".to_owned(),
                 });
             }
             Ok(Command::Devices)
         }
-        "equipement" => {
+        "device" => {
             if remains.len() == 1 {
                 return Err(NorthError::Usage {
                     message: "l'argument <id> (nom de l'équipement) est manquant pour equipement"
                         .to_owned(),
                 });
             }
-            if remains.len() == 2 && remains[1] == "lister" {
+            if remains.len() == 2 && remains[1] == "list" {
                 return Ok(Command::Devices);
             }
             let id = DeviceId::new(&remains[1]).map_err(|e| NorthError::Usage {
@@ -2159,13 +2157,13 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
             let sub = &remains[2];
             let sub_args = &remains[3..];
             match sub.as_str() {
-                "ajouter" => parse_cmd_add(id, sub_args),
-                "retirer" => {
-                    verify_no_argument(sub_args, "retirer")?;
+                "add" => parse_cmd_add(id, sub_args),
+                "remove" => {
+                    verify_no_argument(sub_args, "remove")?;
                     Ok(Command::Remove { id })
                 }
-                "charger-modeles" => {
-                    verify_no_argument(sub_args, "charger-modeles")?;
+                "load-models" => {
+                    verify_no_argument(sub_args, "load-models")?;
                     Ok(Command::LoadModels { id })
                 }
                 "sync-from" => {
@@ -2176,14 +2174,14 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
                     verify_no_argument(sub_args, "check-sync")?;
                     Ok(Command::CheckSync { id })
                 }
-                "acquitter" => parse_cmd_acknowledge(id, sub_args),
+                "acknowledge" => parse_cmd_acknowledge(id, sub_args),
                 "compare-config" => {
                     verify_no_argument(sub_args, "compare-config")?;
                     Ok(Command::CompareConfig { id })
                 }
                 "show-config" => parse_cmd_show_config(id, sub_args),
                 "plan" => parse_cmd_plan(id, sub_args),
-                "appliquer" => parse_cmd_apply(id, sub_args),
+                "apply" => parse_cmd_apply(id, sub_args),
                 other => {
                     let name = if other.starts_with("--") {
                         option_name(other)
@@ -2196,7 +2194,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
                 }
             }
         }
-        "historique" => parse_cmd_history(&remains[1..]),
+        "history" => parse_cmd_history(&remains[1..]),
         other => {
             let name = if other.starts_with("--") {
                 option_name(other)
@@ -2215,7 +2213,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
 /// proposal WP107. Written by `execute` to standard output for `Command::Help` (code 0).
 ///
 /// ```no_run
-/// assert!(nos_north::commands::help().contains("equipement"));
+/// assert!(nos_north::commands::help().contains("device"));
 /// ```
 pub fn help() -> String {
     r#"nos-server : gestion de configuration d'équipements réseau
@@ -2224,38 +2222,38 @@ Usage : nos-server [options globales] <commande> [arguments]
 
 Options globales (avant la commande) :
   --config <fichier>          Fichier de configuration du serveur
-  --donnees <dossier>         Dossier des données (magasin)
-  --cache-schemas <dossier>   Dossier de cache des schémas YANG
-  --profils <dossier>         Dossier des profils d'équipements
+  --data <dossier>         Dossier des données (magasin)
+  --schema-cache <dossier>   Dossier de cache des schémas YANG
+  --profiles <dossier>         Dossier des profils d'équipements
 
 Commandes :
-  nos-server [globales] aide | --help | -h
-  nos-server [globales] equipements
-  nos-server [globales] equipement <id> ajouter --hote <adresse> [--port <n>] --profil <nom> --empreinte-hote <sha256> --var-utilisateur <VARIABLE> --var-mot-de-passe <VARIABLE>
-  nos-server [globales] equipement <id> retirer
-  nos-server [globales] equipement <id> charger-modeles
-  nos-server [globales] equipement <id> sync-from
-  nos-server [globales] equipement <id> check-sync
-  nos-server [globales] equipement <id> acquitter [--raison <texte>] [--confirmer] [--auteur <nom>]
-  nos-server [globales] equipement <id> compare-config
-  nos-server [globales] equipement <id> show-config [<chemin>]
-  nos-server [globales] equipement <id> plan <modification>... [--format texte|xml]
-  nos-server [globales] equipement <id> appliquer <modification>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>]
-  nos-server [globales] historique [--equipement <id>] [--limite <n>] [--marqueurs]
-  nos-server [globales] historique <numero> [--equipement <id>]
+  nos-server [globals] help | --help | -h
+  nos-server [globals] devices
+  nos-server [globals] device <id> add --host <address> [--port <n>] --profile <name> --host-fingerprint <sha256> --var-user <VARIABLE> --var-password <VARIABLE>
+  nos-server [globals] device <id> remove
+  nos-server [globals] device <id> load-models
+  nos-server [globals] device <id> sync-from
+  nos-server [globals] device <id> check-sync
+  nos-server [globals] device <id> acknowledge [--reason <text>] [--confirm] [--author <name>]
+  nos-server [globals] device <id> compare-config
+  nos-server [globals] device <id> show-config [<path>]
+  nos-server [globals] device <id> plan <modification>... [--format text|xml]
+  nos-server [globals] device <id> apply <modification>... [--fingerprint <hex>] [--message <text>] [--author <name>]
+  nos-server [globals] history [--device <id>] [--limit <n>] [--markers]
+  nos-server [globals] history <number> [--device <id>]
 
-<modification> := --set <chemin>=<valeur> | --delete <chemin> | --fichier <edition.xml>
+<modification> := --set <path>=<value> | --delete <path> | --file <edition.xml>
 
 Exemples :
-  nos-server equipements
-  nos-server equipement r1 sync-from
-  nos-server equipement r1 check-sync
-  nos-server equipement r1 compare-config
-  nos-server equipement r1 show-config
-  nos-server equipement r1 plan --set "/ex-conf:conf/description=nouvelle"
-  nos-server equipement r1 appliquer --set "/ex-conf:conf/description=nouvelle"
-  nos-server equipement r1 acquitter --confirmer --raison "vérification manuelle"
-  nos-server historique --equipement r1
+  nos-server devices
+  nos-server device r1 sync-from
+  nos-server device r1 check-sync
+  nos-server device r1 compare-config
+  nos-server device r1 show-config
+  nos-server device r1 plan --set "/ex-conf:conf/description=nouvelle"
+  nos-server device r1 apply --set "/ex-conf:conf/description=nouvelle"
+  nos-server device r1 acknowledge --confirm --reason "vérification manuelle"
+  nos-server history --device r1
 "#
     .to_owned()
 }
@@ -2449,14 +2447,14 @@ fn transaction_j2_failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> E
                 for id in devices {
                     let _ = writeln!(
                         errors,
-                        "{id} : à résoudre (lancer equipement {id} sync-from ou transaction reprendre)"
+                        "{id} : à résoudre (lancer device {id} sync-from ou transaction resume)"
                     );
                 }
                 return e.exit_code();
             }
             TxnError::UnrecordedCopy { .. } => {
                 let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
-                let _ = writeln!(errors, "remède : transaction reprendre");
+                let _ = writeln!(errors, "remède : transaction resume");
                 return e.exit_code();
             }
             _ => {}
@@ -2732,7 +2730,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     if !to_signal.is_empty() {
         let _ = writeln!(
             errors,
-            "{id} : remède : equipement {id} sync-from (ou equipement {id} acquitter --raison <texte> --confirmer)"
+            "{id} : remède : device {id} sync-from (ou device {id} acknowledge --reason <texte> --confirm)"
         );
     }
 
@@ -2795,7 +2793,7 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     }
                     let _ = writeln!(
                         errors,
-                        "erreur : rien n'a été clos : relancer avec --raison <texte> --confirmer pour les clore"
+                        "erreur : rien n'a été clos : relancer avec --reason <texte> --confirm pour les clore"
                     );
                     ExitCode::Usage
                 }
@@ -3233,8 +3231,8 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 /// - `Transaction(UnfinishedTransaction)`: the text names the device, the **state** of the transaction
 ///   (`arrêt brutal`, `effect uncertain`, `effect modifié`, taken from `to_resolve` at the error's identifier;
 ///   `état unknown` if it is no longer there), its identifier, its commit, that nothing was
-///   sent, and the remedy: `check-sync`, then `sync-from`, or `equipement <id> acquitter --raison
-///   <texte> --confirmer`.
+///   sent, and the remedy: `check-sync`, then `sync-from`, or `device <id> acknowledge --reason
+///   <texte> --confirm`.
 ///
 /// An `DeviceFailure` with effect `Uncertain` or `Modified` already says to run `check-sync` (text of
 /// `nos-txn`). For usage errors (other than unknown commit), a final line `voir : nos-server help`.
@@ -3260,7 +3258,7 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
                     .map(|t| state_as_text(t.state))
                     .unwrap_or("état inconnu");
                 format!(
-                    "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close : {state_str} ; rien n'a été envoyé ; lancer « equipement {device} check-sync », puis « equipement {device} sync-from », ou « equipement {device} acquitter --raison <texte> --confirmer »"
+                    "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close : {state_str} ; rien n'a été envoyé ; lancer « device {device} check-sync », puis « device {device} sync-from », ou « device {device} acknowledge --reason <texte> --confirm »"
                 )
             }
             TxnError::OutOfSync { difference, .. }
@@ -3449,19 +3447,19 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 // J2 grammar (exact text of `help_j2`, see the proposal §7):
 //
 // ```text
-// nos-server [globals] transaction plan <bloc>... [--format texte|xml]
-// nos-server [globals] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<seconds>]] [--persist <jeton>]
-// nos-server [globals] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]
-// nos-server [globals] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]
-// nos-server [globals] transaction etat [<id>]
-// nos-server [globals] transaction reprendre [--auteur <nom>] [--overwrite]
-// nos-server [globals] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]
-// nos-server [globals] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]
-// nos-server [globals] equipement <id> show-config [<path>] [--a <instant>] [--version <n>]
-// nos-server [globals] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--markers]
-// nos-server [globals] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]
-// <bloc> := --equipement <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
-// [globales J2] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>
+// nos-server [globals] transaction plan <block>... [--format text|xml]
+// nos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]
+// nos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]
+// nos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]
+// nos-server [globals] transaction state [<id>]
+// nos-server [globals] transaction resume [--author <name>] [--overwrite]
+// nos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]
+// nos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]
+// nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]
+// nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]
+// nos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]
+// <bloc> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
+// [globales J2] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <chemin>
 // ```
 
 /// A `--device <id> <modification>...` block of a transaction: the changes to
@@ -3512,7 +3510,7 @@ pub enum ConfirmedTimeout {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalOptionsJ2 {
-    /// J1 options (`--config`, `--data`, `--cache-schemas`, `--profiles`).
+    /// J1 options (`--config`, `--data`, `--schema-cache`, `--profiles`).
     pub base: GlobalOptions,
     /// `--timeout-preparation <s>` (integer ≥ 1, seconds).
     pub prepare_timeout: Option<std::time::Duration>,
@@ -3540,7 +3538,7 @@ pub struct GlobalOptionsJ2 {
 pub struct HistoryFilter {
     /// `--since <instant>`.
     pub since: Option<Timestamp>,
-    /// `--jusqu-a <instant>`.
+    /// `--until <instant>`.
     pub until: Option<Timestamp>,
     /// `--device <id>`.
     pub device: Option<DeviceId>,
@@ -3624,12 +3622,12 @@ pub enum CommandJ2 {
         port: Option<u16>,
         /// `--profile`.
         profile: Option<String>,
-        /// `--fingerprint-host`.
+        /// `--host-fingerprint`.
         fingerprint_host: Option<String>,
         /// `--author`.
         author: Option<String>,
     },
-    /// `device <id> identifiers --var-user <VAR> --var-word-de-password <VAR>`: reads the
+    /// `device <id> identifiers --var-user <VAR> --var-password <VAR>`: reads the
     /// variables **at command time**, encrypts, saves. No secret as argument.
     DeviceCredentials {
         /// Device.
@@ -3641,19 +3639,19 @@ pub enum CommandJ2 {
         /// `--author`.
         author: Option<String>,
     },
-    /// `device <id> show-config [<path>] [--a <instant>] [--version <n>]` (at least `--a` or
+    /// `device <id> show-config [<path>] [--to <instant>] [--version <n>]` (at least `--to` or
     /// `--version`, not both): no connection.
     ShowConfigJ2 {
         /// Device.
         id: DeviceId,
         /// Subtree.
         path: Option<DataPath>,
-        /// `--a <instant>`: version active at this instant.
+        /// `--to <instant>`: version active at this instant.
         a: Option<Timestamp>,
         /// `--version <n>`.
         version: Option<CommitNumber>,
     },
-    /// `history_log` with at least one J2 option (`--since`, `--jusqu-a`, `--author`, `--path`).
+    /// `history_log` with at least one J2 option (`--since`, `--until`, `--author`, `--path`).
     HistoryJ2 {
         /// Filter.
         filter: HistoryFilter,
@@ -3887,16 +3885,16 @@ fn parse_blocks(
     let mut format = OutputFormat::Text;
     while *i < args.len() {
         match args[*i].as_str() {
-            "--equipement" => {
-                let name = read_j2(args, i, "--equipement")?;
+            "--device" => {
+                let name = read_j2(args, i, "--device")?;
                 blocks.push(DeviceBlock {
                     id: id_arg(name)?,
                     modifications: Vec::new(),
                 });
             }
-            "--set" | "--delete" | "--fichier" => {
+            "--set" | "--delete" | "--file" => {
                 if blocks.is_empty() {
-                    return Err(usage("une modification doit suivre --equipement"));
+                    return Err(usage("une modification doit suivre --device"));
                 }
                 let opt = args[*i].clone();
                 let val = read_j2(args, i, &opt)?.to_owned();
@@ -3924,7 +3922,7 @@ fn parse_blocks(
             "--format" if option_format => {
                 let val = read_j2(args, i, "--format")?;
                 format = match val {
-                    "texte" => OutputFormat::Text,
+                    "text" => OutputFormat::Text,
                     "xml" => OutputFormat::Xml,
                     _ => return Err(usage("--format attend texte ou xml")),
                 };
@@ -3936,12 +3934,10 @@ fn parse_blocks(
         }
     }
     if blocks.is_empty() {
-        return Err(usage("au moins un bloc --equipement est nécessaire"));
+        return Err(usage("au moins un bloc --device est nécessaire"));
     }
     if blocks.iter().any(|b| b.modifications.is_empty()) {
-        return Err(usage(
-            "chaque bloc --equipement doit contenir une modification",
-        ));
+        return Err(usage("chaque bloc --device doit contenir une modification"));
     }
     Ok((blocks, format))
 }
@@ -3974,10 +3970,10 @@ fn parse_modify_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthErro
         let opt = args[i].as_str();
         let v = read_j2(args, &mut i, opt)?;
         match opt {
-            "--hote" => singleton(&mut host, v, opt)?,
-            "--profil" => singleton(&mut profile, v, opt)?,
-            "--empreinte-hote" => singleton(&mut fingerprint, v, opt)?,
-            "--auteur" => singleton(&mut author, v, opt)?,
+            "--host" => singleton(&mut host, v, opt)?,
+            "--profile" => singleton(&mut profile, v, opt)?,
+            "--host-fingerprint" => singleton(&mut fingerprint, v, opt)?,
+            "--author" => singleton(&mut author, v, opt)?,
             "--port" => {
                 if port.is_some() {
                     return Err(usage("--port est donnée deux fois"));
@@ -4013,17 +4009,17 @@ fn parse_credentials_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, Nort
         let opt = args[i].as_str();
         let v = read_j2(args, &mut i, opt)?;
         match opt {
-            "--var-utilisateur" => singleton(&mut user, v, opt)?,
-            "--var-mot-de-passe" => singleton(&mut password, v, opt)?,
-            "--auteur" => singleton(&mut author, v, opt)?,
+            "--var-user" => singleton(&mut user, v, opt)?,
+            "--var-password" => singleton(&mut password, v, opt)?,
+            "--author" => singleton(&mut author, v, opt)?,
             _ => return Err(usage(format!("option inconnue « {} »", option_name(opt)))),
         }
     }
     let var_user = user
-        .ok_or_else(|| usage("l'option --var-utilisateur est obligatoire"))?
+        .ok_or_else(|| usage("l'option --var-user est obligatoire"))?
         .to_owned();
     let var_password = password
-        .ok_or_else(|| usage("l'option --var-mot-de-passe est obligatoire"))?
+        .ok_or_else(|| usage("l'option --var-password est obligatoire"))?
         .to_owned();
     Ok(CommandJ2::DeviceCredentials {
         id,
@@ -4038,10 +4034,10 @@ fn parse_show_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthError>
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--a" => {
-                let v = read_j2(args, &mut i, "--a")?;
+            "--to" => {
+                let v = read_j2(args, &mut i, "--to")?;
                 if a.is_some() {
-                    return Err(usage("--a est donnée deux fois"));
+                    return Err(usage("--to est donnée deux fois"));
                 }
                 a = Some(parse_instant(v)?);
             }
@@ -4072,7 +4068,7 @@ fn parse_show_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthError>
     }
     if a.is_some() && version.is_some() {
         return Err(usage(
-            "--a et --version ne peuvent pas être utilisés ensemble",
+            "--to et --version ne peuvent pas être utilisés ensemble",
         ));
     }
     Ok(CommandJ2::ShowConfigJ2 {
@@ -4090,9 +4086,9 @@ fn parse_history_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     let mut i = 0;
     while i < args.len() {
         let opt = args[i].as_str();
-        if opt == "--marqueurs" {
+        if opt == "--markers" {
             if markers {
-                return Err(usage("--marqueurs est donné deux fois"));
+                return Err(usage("--markers est donné deux fois"));
             }
             markers = true;
             i += 1;
@@ -4100,48 +4096,48 @@ fn parse_history_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
         }
         let v = read_j2(args, &mut i, opt)?;
         match opt {
-            "--depuis" => {
+            "--since" => {
                 if since.is_some() {
-                    return Err(usage("--depuis est donné deux fois"));
+                    return Err(usage("--since est donné deux fois"));
                 }
                 since = Some(parse_instant(v)?);
             }
-            "--jusqu-a" => {
+            "--until" => {
                 if until.is_some() {
-                    return Err(usage("--jusqu-a est donné deux fois"));
+                    return Err(usage("--until est donné deux fois"));
                 }
                 until = Some(parse_instant(v)?);
             }
-            "--equipement" => {
+            "--device" => {
                 if device.is_some() {
-                    return Err(usage("--equipement est donné deux fois"));
+                    return Err(usage("--device est donné deux fois"));
                 }
                 device = Some(id_arg(v)?);
             }
-            "--auteur" => singleton(&mut author, v, opt)?,
-            "--chemin" => {
+            "--author" => singleton(&mut author, v, opt)?,
+            "--path" => {
                 if path.is_some() {
-                    return Err(usage("--chemin est donné deux fois"));
+                    return Err(usage("--path est donné deux fois"));
                 }
                 path =
                     Some(DataPath::parse(v).map_err(|e| usage(format!("chemin invalide : {e}")))?);
             }
-            "--limite" => {
+            "--limit" => {
                 if limit.is_some() {
-                    return Err(usage("--limite est donné deux fois"));
+                    return Err(usage("--limit est donné deux fois"));
                 }
                 let n = v
                     .parse::<usize>()
                     .ok()
                     .filter(|n| *n > 0)
-                    .ok_or_else(|| usage("--limite attend un entier ≥ 1"))?;
+                    .ok_or_else(|| usage("--limit attend un entier ≥ 1"))?;
                 limit = Some(n);
             }
             _ => return Err(usage(format!("option inconnue « {} »", option_name(opt)))),
         }
     }
     if path.is_some() && device.is_none() {
-        return Err(usage("--chemin exige --equipement"));
+        return Err(usage("--path exige --device"));
     }
     Ok(CommandJ2::HistoryJ2 {
         filter: HistoryFilter {
@@ -4169,8 +4165,8 @@ fn parse_return_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--equipement" => {
-                let v = read_j2(args, &mut i, "--equipement")?;
+            "--device" => {
+                let v = read_j2(args, &mut i, "--device")?;
                 devices.push(id_arg(v)?);
             }
             "--plan" => {
@@ -4184,9 +4180,9 @@ fn parse_return_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 let v = read_j2(args, &mut i, "--message")?;
                 singleton(&mut message, v, "--message")?;
             }
-            "--auteur" => {
-                let v = read_j2(args, &mut i, "--auteur")?;
-                singleton(&mut author, v, "--auteur")?;
+            "--author" => {
+                let v = read_j2(args, &mut i, "--author")?;
+                singleton(&mut author, v, "--author")?;
             }
             x => return Err(usage(format!("option inconnue « {} »", option_name(x)))),
         }
@@ -4212,7 +4208,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
             let (blocks, format) = parse_blocks(rest, &mut i, true)?;
             Ok(CommandJ2::TransactionPlan { blocks, format })
         }
-        "appliquer" => {
+        "apply" => {
             let mut blocks = Vec::new();
             let mut fingerprint = None;
             let mut message = None;
@@ -4223,16 +4219,16 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
             while i < rest.len() {
                 let option = rest[i].clone();
                 match option.as_str() {
-                    "--equipement" => {
-                        let name = read_j2(rest, &mut i, "--equipement")?;
+                    "--device" => {
+                        let name = read_j2(rest, &mut i, "--device")?;
                         blocks.push(DeviceBlock {
                             id: id_arg(name)?,
                             modifications: Vec::new(),
                         });
                     }
-                    "--set" | "--delete" | "--fichier" => {
+                    "--set" | "--delete" | "--file" => {
                         if blocks.is_empty() {
-                            return Err(usage("une modification doit suivre --equipement"));
+                            return Err(usage("une modification doit suivre --device"));
                         }
                         let opt = rest[i].clone();
                         let value = read_j2(rest, &mut i, &opt)?.to_owned();
@@ -4259,10 +4255,10 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                             block.modifications.push(modification);
                         }
                     }
-                    "--empreinte" => {
-                        let v = read_j2(rest, &mut i, "--empreinte")?;
+                    "--fingerprint" => {
+                        let v = read_j2(rest, &mut i, "--fingerprint")?;
                         if fingerprint.is_some() {
-                            return Err(usage("--empreinte est donnée deux fois"));
+                            return Err(usage("--fingerprint est donnée deux fois"));
                         }
                         fingerprint = Some(
                             v.parse::<PlanFingerprint>()
@@ -4275,10 +4271,10 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                             return Err(usage("--message est donnée deux fois"));
                         }
                     }
-                    "--auteur" => {
-                        let v = read_j2(rest, &mut i, "--auteur")?;
+                    "--author" => {
+                        let v = read_j2(rest, &mut i, "--author")?;
                         if author.replace(v.to_owned()).is_some() {
-                            return Err(usage("--auteur est donnée deux fois"));
+                            return Err(usage("--author est donnée deux fois"));
                         }
                     }
                     "--persist" => {
@@ -4298,15 +4294,15 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                         }
                         persist = Some(v);
                     }
-                    "--confirme" => {
+                    "--confirmed" => {
                         if confirmed.is_some() {
-                            return Err(usage("--confirme est donnée deux fois"));
+                            return Err(usage("--confirmed est donnée deux fois"));
                         }
                         i += 1;
                         if rest.get(i).is_some_and(|v| !v.starts_with("--")) {
                             confirmed = Some(ConfirmedTimeout::Seconds(timeout_j2(
                                 &rest[i],
-                                "--confirme",
+                                "--confirmed",
                             )?));
                             i += 1;
                         } else {
@@ -4322,12 +4318,10 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 }
             }
             if blocks.is_empty() {
-                return Err(usage("au moins un bloc --equipement est nécessaire"));
+                return Err(usage("au moins un bloc --device est nécessaire"));
             }
             if blocks.iter().any(|b| b.modifications.is_empty()) {
-                return Err(usage(
-                    "chaque bloc --equipement doit contenir une modification",
-                ));
+                return Err(usage("chaque bloc --device doit contenir une modification"));
             }
             Ok(CommandJ2::TransactionApply {
                 blocks,
@@ -4338,13 +4332,13 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 persist,
             })
         }
-        "confirmer" | "annuler" => {
+        "confirm" | "cancel" => {
             let mut id = None;
             let (mut persist_id, mut message, mut author) = (None, None, None);
             let mut i = 0;
             while i < rest.len() {
                 let arg = rest[i].as_str();
-                if arg == "--persist-id" || arg == "--message" || arg == "--auteur" {
+                if arg == "--persist-id" || arg == "--message" || arg == "--author" {
                     i += 1;
                     let v = rest
                         .get(i)
@@ -4373,10 +4367,10 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                     return Err(usage("argument inattendu pour transaction"));
                 }
             }
-            if sub == "annuler" && message.is_some() {
+            if sub == "cancel" && message.is_some() {
                 return Err(usage("--message n'est pas autorisée avec annuler"));
             }
-            if sub == "confirmer" {
+            if sub == "confirm" {
                 Ok(CommandJ2::TransactionConfirm {
                     id,
                     persist_id,
@@ -4391,9 +4385,9 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 })
             }
         }
-        "etat" => {
+        "state" => {
             if rest.len() > 1 {
-                return Err(usage("transaction etat accepte au plus un identifiant"));
+                return Err(usage("transaction state accepte au plus un identifiant"));
             }
             Ok(CommandJ2::TransactionState {
                 id: rest
@@ -4405,20 +4399,20 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                     .transpose()?,
             })
         }
-        "reprendre" => {
+        "resume" => {
             let (mut author, mut overwrite) = (None, false);
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
-                    "--auteur" => {
+                    "--author" => {
                         if author.is_some() {
-                            return Err(usage("--auteur est donnée deux fois"));
+                            return Err(usage("--author est donnée deux fois"));
                         }
-                        author = Some(read_j2(rest, &mut i, "--auteur")?.to_owned());
+                        author = Some(read_j2(rest, &mut i, "--author")?.to_owned());
                     }
-                    "--ecraser" => {
+                    "--overwrite" => {
                         if overwrite {
-                            return Err(usage("--ecraser est donné deux fois"));
+                            return Err(usage("--overwrite est donné deux fois"));
                         }
                         overwrite = true;
                         i += 1;
@@ -4446,7 +4440,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
 /// use nos_north::commands::separate_globals_j2;
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["--delai-decision", "60", "transaction", "etat"].map(String::from).to_vec();
+/// let args: Vec<String> = ["--decision-timeout", "60", "transaction", "state"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals_j2(&args)?;
 /// assert_eq!(globals.decision_timeout.map(|d| d.as_secs()), Some(60));
 /// assert_eq!(remains.len(), 2);
@@ -4458,10 +4452,10 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
     while i < args.len() {
         let opt = args[i].as_str();
         let slot = match opt {
-            "--delai-preparation" => Some(&mut out.prepare_timeout),
-            "--delai-decision" => Some(&mut out.decision_timeout),
-            "--delai-confirmation" => Some(&mut out.confirmation_timeout),
-            "--delai-verrou" => Some(&mut out.lock_timeout),
+            "--prepare-timeout" => Some(&mut out.prepare_timeout),
+            "--decision-timeout" => Some(&mut out.decision_timeout),
+            "--confirm-timeout" => Some(&mut out.confirmation_timeout),
+            "--lock-timeout" => Some(&mut out.lock_timeout),
             _ => None,
         };
         if let Some(slot) = slot {
@@ -4474,33 +4468,31 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
             let n = value
                 .parse::<u64>()
                 .map_err(|_| usage(format!("l'option {opt} attend un entier ≥ 1")))?;
-            if n == 0 && opt != "--delai-verrou" {
+            if n == 0 && opt != "--lock-timeout" {
                 return Err(usage(format!("l'option {opt} attend un entier ≥ 1")));
             }
             *slot = Some(std::time::Duration::from_secs(n));
             i += 2;
             continue;
         }
-        if opt == "--parallelisme" {
+        if opt == "--parallelism" {
             if out.parallelism.is_some() {
-                return Err(usage("l'option --parallelisme est donnée deux fois"));
+                return Err(usage("l'option --parallelism est donnée deux fois"));
             }
             let value = args
                 .get(i + 1)
-                .ok_or_else(|| usage("l'option --parallelisme attend une valeur"))?;
+                .ok_or_else(|| usage("l'option --parallelism attend une valeur"))?;
             let n = value
                 .parse::<usize>()
-                .map_err(|_| usage("l'option --parallelisme attend un entier de 1 à 1024"))?;
+                .map_err(|_| usage("l'option --parallelism attend un entier de 1 à 1024"))?;
             if !(1..=1024).contains(&n) {
-                return Err(usage(
-                    "l'option --parallelisme attend un entier de 1 à 1024",
-                ));
+                return Err(usage("l'option --parallelism attend un entier de 1 à 1024"));
             }
             out.parallelism = Some(n);
             i += 2;
             continue;
         }
-        if opt == "--metriques-fichier" {
+        if opt == "--metrics-file" {
             read_opt_path(args, &mut i, opt, &mut out.file_metrics)?;
             continue;
         }
@@ -4527,7 +4519,7 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
 /// use nos_north::commands::{parse_arguments_j2, CommandJ2};
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments_j2(&args)?, CommandJ2::TransactionState { id: None }));
 /// # Ok(()) }
 /// ```
@@ -4538,25 +4530,22 @@ pub fn parse_arguments_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     if args[0] == "transaction" {
         return parse_transaction_j2(&args[1..]);
     }
-    if args[0] == "retour" {
+    if args[0] == "rollback" {
         return parse_return_j2(&args[1..]);
     }
-    if args[0] == "equipement" && args.len() >= 3 {
+    if args[0] == "device" && args.len() >= 3 {
         let id = id_arg(&args[1])?;
         match args[2].as_str() {
-            "modifier" => return parse_modify_j2(id, &args[3..]),
-            "identifiants" => return parse_credentials_j2(id, &args[3..]),
+            "modify" => return parse_modify_j2(id, &args[3..]),
+            "credentials" => return parse_credentials_j2(id, &args[3..]),
             "show-config" => return parse_show_j2(id, &args[3..]),
             _ => {}
         }
     }
-    if args[0] == "historique"
-        && args[1..].iter().any(|s| {
-            matches!(
-                s.as_str(),
-                "--depuis" | "--jusqu-a" | "--auteur" | "--chemin"
-            )
-        })
+    if args[0] == "history"
+        && args[1..]
+            .iter()
+            .any(|s| matches!(s.as_str(), "--since" | "--until" | "--author" | "--path"))
     {
         return parse_history_j2(&args[1..]);
     }
@@ -4699,12 +4688,12 @@ fn days_since_1970(y: i64, m: u32, d: u32) -> i64 {
 /// in the proposal (§7.1) and one example per family.
 ///
 /// ```no_run
-/// assert!(nos_north::commands::help_j2().contains("transaction appliquer"));
+/// assert!(nos_north::commands::help_j2().contains("transaction apply"));
 /// ```
 pub fn help_j2() -> String {
     let mut s = help();
     s.push_str("\nCommandes J2 :\n");
-    s.push_str("nos-server [globales] transaction plan <bloc>... [--format texte|xml]\nnos-server [globales] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<secondes>]] [--persist <jeton>]\nnos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]\nnos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]\nnos-server [globales] transaction etat [<id>]\nnos-server [globales] transaction reprendre [--auteur <nom>] [--ecraser]\nnos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]\nnos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]\nnos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]\nnos-server [globales] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--marqueurs]\nnos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]\n<bloc> := --equipement <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)\n[globales de J2, lues avant la commande] --delai-preparation <s> --delai-decision <s> --delai-confirmation <s> --parallelisme <n> --delai-verrou <s> --metriques-fichier <chemin>\n\nExemples :\n  nos-server transaction plan --equipement r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction appliquer --equipement r1 --set /ex-conf:conf/description=nouvelle\n  nos-server retour 12 --plan\n");
+    s.push_str("nos-server [globals] transaction plan <block>... [--format text|xml]\nnos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]\nnos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]\nnos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]\nnos-server [globals] transaction state [<id>]\nnos-server [globals] transaction resume [--author <name>] [--overwrite]\nnos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]\nnos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]\nnos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]\nnos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]\nnos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]\n<bloc> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)\n[globales de J2, lues avant la commande] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>\n\nExemples :\n  nos-server transaction plan --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction apply --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server rollback 12 --plan\n");
     s
 }
 
@@ -4749,7 +4738,7 @@ pub fn line_confirmation(_confirmation: &nos_txn::confirmed::ConfirmationInProgr
 /// use nos_north::commands::{execute_j2, TransactionsEngine};
 ///
 /// # async fn exemple<M: TransactionsEngine>(engine: &M) {
-/// let args: Vec<String> = ["transaction", "etat"].map(String::from).to_vec();
+/// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_j2(&args, engine, &mut output, &mut errors).await;
 /// std::process::exit(i32::from(code.value()));
@@ -4971,7 +4960,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 }) {
                     let _ = writeln!(
                         errors,
-                        "avertissement : une transaction reste à résoudre ; lancer transaction reprendre"
+                        "avertissement : une transaction reste à résoudre ; lancer transaction resume"
                     );
                     return ExitCode::UnknownEffect;
                 }
@@ -5616,16 +5605,16 @@ pub trait ServicesEngine: Engine {
 /// ```
 /// use nos_north::commands::is_service_command;
 ///
-/// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// assert!(is_service_command(&args));
-/// let help: Vec<String> = ["aide"].map(String::from).to_vec();
+/// let help: Vec<String> = ["help"].map(String::from).to_vec();
 /// assert!(is_service_command(&help));
 /// ```
 pub fn is_service_command(args: &[String]) -> bool {
     match separate_globals_j2(args) {
         Ok((_, remains)) => matches!(
             remains.first().map(String::as_str),
-            Some("service" | "aide" | "--help" | "-h")
+            Some("service" | "help" | "--help" | "-h")
         ),
         Err(_) => false,
     }
@@ -5642,13 +5631,13 @@ pub fn help_services() -> String {
         "{}Commandes J3 :\n{}\n",
         help_j2(),
         [
-            "nos-server [globales] service lister",
-            "nos-server [globales] service creer <point> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service modifier <point> <cle> --fichier <donnees.xml> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service delete <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--empreinte <hex>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service re-deploy <point> <cle> [--plan [--format natif|xml|diff]] [--meta-donnees] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] service check-sync <point> <cle>",
-            "nos-server [globales] service get-modifications <point> <cle> [--inverse] [--format cli|xml]",
+            "nos-server [globals] service list",
+            "nos-server [globals] service create <point> --file <data.xml> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service modify <point> <key> --file <data.xml> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service delete <point> <key> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
+            "nos-server [globals] service re-deploy <point> <key> [--plan [--format native|xml|diff]] [--meta-data] [--message <text>] [--author <name>]",
+            "nos-server [globals] service check-sync <point> <key>",
+            "nos-server [globals] service get-modifications <point> <key> [--inverse] [--format cli|xml]",
         ]
         .join("\n")
     )
@@ -5667,7 +5656,7 @@ pub fn help_services() -> String {
 /// use nos_north::commands::{parse_arguments_services, ServiceCommand};
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_services(&args)?, ServiceCommand::Enumerate);
 /// # Ok(()) }
 /// ```
@@ -5683,9 +5672,9 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
         return Err(usage("sous-commande manquante après service"));
     };
     let positional = match sous_commande {
-        "lister" => 0,
-        "creer" => 1,
-        "modifier" | "delete" | "re-deploy" | "check-sync" | "get-modifications" => 2,
+        "list" => 0,
+        "create" => 1,
+        "modify" | "delete" | "re-deploy" | "check-sync" | "get-modifications" => 2,
         other => {
             return Err(usage(format!(
                 "sous-commande inconnue « {} »",
@@ -5695,7 +5684,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
     };
     if remains.len() < 1 + positional {
         let name = match (sous_commande, remains.len().saturating_sub(1)) {
-            ("creer", _) => "<point>",
+            ("create", _) => "<point>",
             (_, 0) => "<point>",
             _ => "<cle>",
         };
@@ -5722,7 +5711,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
     let mut inverse = false;
     let mut format_modifications = FormatModifications::Cli;
     let mut seen_items = std::collections::HashSet::new();
-    let command_has_plan = matches!(sous_commande, "creer" | "modifier" | "delete" | "re-deploy");
+    let command_has_plan = matches!(sous_commande, "create" | "modify" | "delete" | "re-deploy");
     let mut i = 1 + positional;
     while i < remains.len() {
         let option = remains[i].as_str();
@@ -5732,11 +5721,11 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
             )));
         }
         let known_entry = match option {
-            "--fichier" => matches!(sous_commande, "creer" | "modifier"),
-            "--plan" | "--meta-donnees" => command_has_plan,
+            "--file" => matches!(sous_commande, "create" | "modify"),
+            "--plan" | "--meta-data" => command_has_plan,
             "--format" => command_has_plan || sous_commande == "get-modifications",
-            "--empreinte" => matches!(sous_commande, "creer" | "modifier" | "delete"),
-            "--message" | "--auteur" => command_has_plan,
+            "--fingerprint" => matches!(sous_commande, "create" | "modify" | "delete"),
+            "--message" | "--author" => command_has_plan,
             "--inverse" => sous_commande == "get-modifications",
             _ => false,
         };
@@ -5746,12 +5735,12 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
                 option_name(option)
             )));
         }
-        if option == "--meta-donnees" || option == "--plan" || option == "--inverse" {
+        if option == "--meta-data" || option == "--plan" || option == "--inverse" {
             if !seen_items.insert(option.to_owned()) {
                 return Err(usage(format!("l'option {option} est donnée deux fois")));
             }
             match option {
-                "--meta-donnees" => meta_data = true,
+                "--meta-data" => meta_data = true,
                 "--plan" => plan = true,
                 "--inverse" => inverse = true,
                 _ => {}
@@ -5766,10 +5755,10 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
             .get(i + 1)
             .ok_or_else(|| usage(format!("l'option {option} attend une valeur")))?;
         match option {
-            "--fichier" => file = Some(PathBuf::from(value)),
+            "--file" => file = Some(PathBuf::from(value)),
             "--message" => message = Some(value.clone()),
-            "--auteur" => author = Some(value.clone()),
-            "--empreinte" => {
+            "--author" => author = Some(value.clone()),
+            "--fingerprint" => {
                 fingerprint = Some(value.parse::<PlanFingerprint>().map_err(|_| {
                     NorthError::Transaction(Box::new(TxnError::InvalidFingerprint {
                         text: "valeur masquée".to_owned(),
@@ -5790,12 +5779,12 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
             }
             "--format" => {
                 format_preview = match value.as_str() {
-                    "natif" => PreviewFormat::Native,
+                    "native" => PreviewFormat::Native,
                     "xml" => PreviewFormat::Xml,
                     "diff" => PreviewFormat::Diff,
                     _ => {
                         return Err(usage(
-                            "format de prévisualisation invalide ; choix : natif, xml, diff",
+                            "format de prévisualisation invalide ; choix : native, xml, diff",
                         ));
                     }
                 };
@@ -5804,21 +5793,21 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
         }
         i += 2;
     }
-    if matches!(sous_commande, "creer" | "modifier") && file.is_none() {
+    if matches!(sous_commande, "create" | "modify") && file.is_none() {
         return Err(usage(format!(
-            "l'option --fichier est obligatoire pour service {sous_commande}"
+            "l'option --file est obligatoire pour service {sous_commande}"
         )));
     }
     if seen_items.contains("--format") && command_has_plan && !plan {
         return Err(usage("--format demande --plan"));
     }
     if plan && fingerprint.is_some() {
-        return Err(usage("--empreinte est incompatible avec --plan"));
+        return Err(usage("--fingerprint est incompatible avec --plan"));
     }
     let (point, key) = (point.unwrap_or_default(), key.unwrap_or_default());
     Ok(match sous_commande {
-        "lister" => ServiceCommand::Enumerate,
-        "creer" => ServiceCommand::Create {
+        "list" => ServiceCommand::Enumerate,
+        "create" => ServiceCommand::Create {
             point,
             file: file.unwrap_or_default(),
             plan,
@@ -5828,7 +5817,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
             message,
             author,
         },
-        "modifier" => ServiceCommand::Modify {
+        "modify" => ServiceCommand::Modify {
             point,
             key,
             file: file.unwrap_or_default(),
@@ -5880,7 +5869,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
 /// use nos_north::commands::{execute_services, ServicesEngine};
 ///
 /// # async fn exemple<M: ServicesEngine>(engine: &M) {
-/// let args: Vec<String> = ["service", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_services(&args, engine, &mut output, &mut errors).await;
 /// std::process::exit(i32::from(code.value()));
@@ -5898,7 +5887,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
     };
     if matches!(
         remains.first().map(String::as_str),
-        Some("aide" | "--help" | "-h")
+        Some("help" | "--help" | "-h")
     ) {
         let _ = write!(output, "{}", help_services());
         return ExitCode::Success;
@@ -5916,7 +5905,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
         return failure(
             errors,
             usage(
-                "les options globales J2 (--delai-*, --parallelisme, --metriques-fichier) ne sont pas prises en charge par les commandes service",
+                "les options globales J2 (--delai-*, --parallelism, --metrics-file) ne sont pas prises en charge par les commandes service",
             ),
         );
     }
@@ -6158,9 +6147,9 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasswordSource {
-    /// `--word-de-password-stdin`: first line of standard input (without the line ending).
+    /// `--password-stdin`: first line of standard input (without the line ending).
     Stdin,
-    /// `--word-de-password-file <f>`: first line of the file (`0600` rights required).
+    /// `--password-file <f>`: first line of the file (`0600` rights required).
     File(PathBuf),
 }
 
@@ -6175,7 +6164,7 @@ pub enum PasswordSource {
 pub enum UserCommand {
     /// `user list_entries`: one name per line, sorted.
     Enumerate,
-    /// `user add <name> (--word-de-password-stdin | --word-de-password-file <f>)`.
+    /// `user add <name> (--password-stdin | --password-file <f>)`.
     Add {
         /// Name of the new user.
         name: String,
@@ -6187,7 +6176,7 @@ pub enum UserCommand {
         /// Name to remove.
         name: String,
     },
-    /// `user word-de-password <name> (--word-de-password-stdin | --word-de-password-file <f>)`.
+    /// `user password <name> (--password-stdin | --password-file <f>)`.
     Password {
         /// User name.
         name: String,
@@ -6281,14 +6270,14 @@ pub trait UsersEngine: ServicesEngine {
 /// ```
 /// use nos_north::commands::is_user_command;
 ///
-/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["user", "list"].map(String::from).to_vec();
 /// assert!(is_user_command(&args));
 /// ```
 pub fn is_user_command(args: &[String]) -> bool {
     match separate_globals_j2(args) {
         Ok((_, remains)) => matches!(
             remains.first().map(String::as_str),
-            Some("utilisateur" | "aide" | "--help" | "-h")
+            Some("user" | "help" | "--help" | "-h")
         ),
         Err(_) => false,
     }
@@ -6298,20 +6287,20 @@ pub fn is_user_command(args: &[String]) -> bool {
 /// Function written.
 ///
 /// ```
-/// assert!(nos_north::commands::help_users().contains("utilisateur ajouter"));
+/// assert!(nos_north::commands::help_users().contains("user add"));
 /// ```
 pub fn help_users() -> String {
     format!(
         "{}Commandes J4 :\n{}\n",
         help_services(),
         [
-            "nos-server [globales] utilisateur lister",
-            "nos-server [globales] utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
-            "nos-server [globales] utilisateur delete <nom>",
-            "nos-server [globales] utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
-            "nos-server [globales] utilisateur ajouter-cle <nom> --fichier <cle-publique>",
-            "nos-server [globales] utilisateur delete-cle <nom> --empreinte <SHA256:...>",
-            "nos-server [globales] utilisateur lister-cles <nom>",
+            "nos-server [globals] user list",
+            "nos-server [globals] user add <name> (--password-stdin | --password-file <file>)",
+            "nos-server [globals] user delete <name>",
+            "nos-server [globals] user password <name> (--password-stdin | --password-file <file>)",
+            "nos-server [globals] user add-key <name> --file <public-key>",
+            "nos-server [globals] user delete-key <name> --fingerprint <SHA256:...>",
+            "nos-server [globals] user list-keys <name>",
         ]
         .join("\n")
     )
@@ -6320,7 +6309,7 @@ pub fn help_users() -> String {
 /// Parses a line `user ...` **without** the global options. Pure function. Rules: those of
 /// J1 (option value = next argument; unknown option named without its value; repeated option;
 /// missing value; extra argument); exactly one password source for `add` and
-/// `word-de-password`, none for `list_entries`, `delete` and the key commands; `--file` for
+/// `password`, none for `list_entries`, `delete` and the key commands; `--file` for
 /// `add-key`, `--fingerprint` for `delete-key`. Name validity is checked at run time
 /// (`validate_name`). Body: WP425.
 ///
@@ -6332,42 +6321,42 @@ pub fn help_users() -> String {
 /// use nos_north::commands::{parse_arguments_users, UserCommand};
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["utilisateur", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["user", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_users(&args)?, UserCommand::Enumerate);
 /// # Ok(()) }
 /// ```
 pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError> {
     let Some(sub) = args.get(1).map(String::as_str) else {
-        return Err(usage_user("utilisateur attend une sous-commande"));
+        return Err(usage_user("user attend une sous-commande"));
     };
     let name = args.get(2).cloned();
     match sub {
-        "lister" if args.len() == 2 => Ok(UserCommand::Enumerate),
+        "list" if args.len() == 2 => Ok(UserCommand::Enumerate),
         "delete" if args.len() == 3 => Ok(UserCommand::Delete {
             name: name.unwrap_or_default(),
         }),
-        "ajouter" | "mot-de-passe" if args.len() >= 3 => {
+        "add" | "password" if args.len() >= 3 => {
             let name = name.unwrap_or_default();
             let mut source = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--mot-de-passe-stdin" => {
+                    "--password-stdin" => {
                         if source.is_some() {
                             return Err(usage_user("une seule source de mot de passe est permise"));
                         }
                         source = Some(PasswordSource::Stdin);
                         i += 1;
                     }
-                    "--mot-de-passe-fichier" => {
+                    "--password-file" => {
                         if source.is_some() {
                             return Err(usage_user("une seule source de mot de passe est permise"));
                         }
                         let Some(v) = args.get(i + 1) else {
-                            return Err(usage_user("--mot-de-passe-fichier attend un fichier"));
+                            return Err(usage_user("--password-file attend un fichier"));
                         };
                         if v.starts_with('-') {
-                            return Err(usage_user("--mot-de-passe-fichier attend un fichier"));
+                            return Err(usage_user("--password-file attend un fichier"));
                         }
                         source = Some(PasswordSource::File(PathBuf::from(v)));
                         i += 2;
@@ -6377,39 +6366,42 @@ pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError>
             }
             let source =
                 source.ok_or_else(|| usage_user("une source de mot de passe est requise"))?;
-            if sub == "ajouter" {
+            if sub == "add" {
                 Ok(UserCommand::Add { name, source })
             } else {
                 Ok(UserCommand::Password { name, source })
             }
         }
-        "ajouter-cle" if args.len() == 5 && args[3] == "--fichier" => Ok(UserCommand::AddKey {
+        "add-key" if args.len() == 5 && args[3] == "--file" => Ok(UserCommand::AddKey {
             name: name.unwrap_or_default(),
             file: PathBuf::from(&args[4]),
         }),
-        "ajouter-cle" if args.len() >= 4 => {
-            if args.get(3).is_some_and(|v| v != "--fichier") {
+        "add-key" if args.len() >= 4 => {
+            if args.get(3).is_some_and(|v| v != "--file") {
                 Err(usage_option_user(&args[3]))
             } else {
-                Err(usage_user("--fichier attend un chemin"))
+                Err(usage_user("--file attend un chemin"))
             }
         }
-        "delete-cle" if args.len() == 5 && args[3] == "--empreinte" => Ok(UserCommand::DeleteKey {
-            name: name.unwrap_or_default(),
-            fingerprint: args[4].clone(),
-        }),
-        "delete-cle" if args.len() >= 4 => {
-            if args.get(3).is_some_and(|v| v != "--empreinte") {
+        "delete-key" if args.len() == 5 && args[3] == "--fingerprint" => {
+            Ok(UserCommand::DeleteKey {
+                name: name.unwrap_or_default(),
+                fingerprint: args[4].clone(),
+            })
+        }
+        "delete-key" if args.len() >= 4 => {
+            if args.get(3).is_some_and(|v| v != "--fingerprint") {
                 Err(usage_option_user(&args[3]))
             } else {
-                Err(usage_user("--empreinte attend une valeur"))
+                Err(usage_user("--fingerprint attend une valeur"))
             }
         }
-        "lister-cles" if args.len() == 3 => Ok(UserCommand::EnumerateKeys {
+        "list-keys" if args.len() == 3 => Ok(UserCommand::EnumerateKeys {
             name: name.unwrap_or_default(),
         }),
-        "lister" | "delete" | "ajouter" | "mot-de-passe" | "ajouter-cle" | "delete-cle"
-        | "lister-cles" => Err(usage_user("nombre d'arguments invalide")),
+        "list" | "delete" | "add" | "password" | "add-key" | "delete-key" | "list-keys" => {
+            Err(usage_user("nombre d'arguments invalide"))
+        }
         _ => Err(usage_user("sous-commande utilisateur inconnue")),
     }
 }
@@ -6447,12 +6439,12 @@ pub async fn execute_users<
     };
     if matches!(
         command_args.first().map(String::as_str),
-        Some("aide" | "--help" | "-h")
+        Some("help" | "--help" | "-h")
     ) {
         let _ = output.write_all(help_users().as_bytes());
         return ExitCode::Success;
     }
-    if command_args.first().is_none_or(|s| s != "utilisateur") {
+    if command_args.first().is_none_or(|s| s != "user") {
         return execute_services(args, engine, output, errors).await;
     }
     let command = match parse_arguments_users(command_args) {
@@ -6869,7 +6861,7 @@ pub trait PackagesEngine: UsersEngine {
 /// ```
 /// use nos_north::commands::is_packages_command;
 ///
-/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["packages", "list"].map(String::from).to_vec();
 /// assert!(is_packages_command(&args));
 /// let other: Vec<String> = ["devices"].map(String::from).to_vec();
 /// assert!(!is_packages_command(&other));
@@ -6878,7 +6870,7 @@ pub fn is_packages_command(args: &[String]) -> bool {
     match separate_globals_j2(args) {
         Ok((_, remains)) => matches!(
             remains.first().map(String::as_str),
-            Some("paquets" | "python" | "aide" | "--help" | "-h")
+            Some("packages" | "python" | "help" | "--help" | "-h")
         ),
         Err(_) => false,
     }
@@ -6888,16 +6880,16 @@ pub fn is_packages_command(args: &[String]) -> bool {
 /// `packages ...` and `python ...`, **as written** in the WP601 proposal (§ 4).
 ///
 /// ```no_run
-/// assert!(nos_north::commands::help_packages().contains("paquets recharger"));
+/// assert!(nos_north::commands::help_packages().contains("packages reload"));
 /// ```
 pub fn help_packages() -> String {
     format!(
         "{}Commandes J6 :\n{}\n",
         help_users(),
         [
-            "nos-server [globales] paquets lister",
-            "nos-server [globales] paquets recharger [--forcer]",
-            "nos-server [globales] python etat [--composants]",
+            "nos-server [globals] packages list",
+            "nos-server [globals] packages reload [--force]",
+            "nos-server [globals] python state [--components]",
         ]
         .join("\n")
     )
@@ -6915,7 +6907,7 @@ pub fn help_packages() -> String {
 /// use nos_north::commands::{parse_arguments_packages, PackageCommand};
 ///
 /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
-/// let args: Vec<String> = ["paquets", "recharger", "--forcer"].map(String::from).to_vec();
+/// let args: Vec<String> = ["packages", "reload", "--force"].map(String::from).to_vec();
 /// assert_eq!(
 ///     parse_arguments_packages(&args)?,
 ///     PackageCommand::ReloadPackages { force: true }
@@ -6927,35 +6919,35 @@ pub fn parse_arguments_packages(args: &[String]) -> Result<PackageCommand, North
         return Err(usage_packages("commande manquante (paquets ou python)"));
     };
     match (command, args.get(1).map(String::as_str)) {
-        ("paquets", Some("lister")) if args.len() == 2 => Ok(PackageCommand::ListPackages),
-        ("paquets", Some("lister")) => match args.get(2) {
+        ("packages", Some("list")) if args.len() == 2 => Ok(PackageCommand::ListPackages),
+        ("packages", Some("list")) => match args.get(2) {
             Some(option) if option.starts_with('-') => {
-                Err(option_unknown_packages("paquets lister", option))
+                Err(option_unknown_packages("packages list", option))
             }
             _ => Err(usage_packages(
-                "argument inattendu pour la commande paquets lister",
+                "argument inattendu pour la commande packages list",
             )),
         },
-        ("paquets", Some("recharger")) => {
+        ("packages", Some("reload")) => {
             let mut force = false;
             for option in args.iter().skip(2) {
-                if option == "--forcer" {
+                if option == "--force" {
                     if force {
-                        return Err(usage_packages("l'option --forcer est donnée deux fois"));
+                        return Err(usage_packages("l'option --force est donnée deux fois"));
                     }
                     force = true;
                 } else {
-                    return Err(option_unknown_packages("paquets recharger", option));
+                    return Err(option_unknown_packages("packages reload", option));
                 }
             }
             Ok(PackageCommand::ReloadPackages { force })
         }
-        ("python", Some("etat")) => {
+        ("python", Some("state")) => {
             let mut components = false;
             for option in args.iter().skip(2) {
-                if option == "--composants" {
+                if option == "--components" {
                     if components {
-                        return Err(usage_packages("l'option --composants est donnée deux fois"));
+                        return Err(usage_packages("l'option --components est donnée deux fois"));
                     }
                     components = true;
                 } else {
@@ -6964,10 +6956,10 @@ pub fn parse_arguments_packages(args: &[String]) -> Result<PackageCommand, North
             }
             Ok(PackageCommand::PythonState { components })
         }
-        ("paquets", None) => Err(usage_packages("paquets attend une sous-commande")),
+        ("packages", None) => Err(usage_packages("packages attend une sous-commande")),
         ("python", None) => Err(usage_packages("python attend une sous-commande")),
-        ("paquets", Some(sub)) => Err(usage_packages(&format!(
-            "sous-commande inconnue « {sub} » pour paquets"
+        ("packages", Some(sub)) => Err(usage_packages(&format!(
+            "sous-commande inconnue « {sub} » pour packages"
         ))),
         ("python", Some(sub)) => Err(usage_packages(&format!(
             "sous-commande inconnue « {sub} » pour python"
@@ -7011,7 +7003,7 @@ pub const OUTPUT_TEXT_LENGTH_MAX: usize = 200;
 /// use nos_north::commands::{execute_packages, PackagesEngine};
 ///
 /// # async fn exemple<M: PackagesEngine>(engine: &M) {
-/// let args: Vec<String> = ["paquets", "lister"].map(String::from).to_vec();
+/// let args: Vec<String> = ["packages", "list"].map(String::from).to_vec();
 /// let (mut entry, mut output, mut errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
 /// let code = execute_packages(&args, engine, &mut entry, &mut output, &mut errors).await;
 /// std::process::exit(i32::from(code.value()));
@@ -7038,14 +7030,14 @@ pub async fn execute_packages<
     };
     if matches!(
         command_args.first().map(String::as_str),
-        Some("aide" | "--help" | "-h")
+        Some("help" | "--help" | "-h")
     ) {
         let _ = output.write_all(help_packages().as_bytes());
         return ExitCode::Success;
     }
     if !matches!(
         command_args.first().map(String::as_str),
-        Some("paquets" | "python")
+        Some("packages" | "python")
     ) {
         return execute_users(args, engine, entry, output, errors).await;
     }
@@ -7401,7 +7393,7 @@ mod tests {
         let txt_open = error_text(&err, std::slice::from_ref(&t_open));
         assert!(txt_open.contains("arrêt brutal"));
         assert!(txt_open.contains("sync-from"));
-        assert!(txt_open.contains("acquitter"));
+        assert!(txt_open.contains("acknowledge"));
 
         let mut t_uncertain = t_open.clone();
         t_uncertain.state = TransactionState::UncertainFailure;
@@ -7459,21 +7451,21 @@ mod tests {
     #[test]
     fn test_parse_arguments_globals() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
-        let args = a(&["--donnees", "mon-dossier", "aide"]);
+        let args = a(&["--data", "mon-dossier", "help"]);
         let (glob, remains) = separate_globals(&args).expect("globales valides");
         assert_eq!(
             glob.data.as_deref(),
             Some(std::path::Path::new("mon-dossier"))
         );
-        assert_eq!(remains, ["aide"]);
+        assert_eq!(remains, ["help"]);
 
-        let args_duplicate = a(&["--donnees", "d1", "--donnees", "d2", "aide"]);
+        let args_duplicate = a(&["--data", "d1", "--data", "d2", "help"]);
         match separate_globals(&args_duplicate) {
             Err(NorthError::Usage { message }) => assert!(message.contains("donnée deux fois")),
             other => panic!("attendu erreur doublon, obtenu {other:?}"),
         }
 
-        let args_missing = a(&["--donnees"]);
+        let args_missing = a(&["--data"]);
         match separate_globals(&args_missing) {
             Err(NorthError::Usage { message }) => assert!(message.contains("attend une valeur")),
             other => panic!("attendu erreur valeur manquante, obtenu {other:?}"),
@@ -7485,37 +7477,36 @@ mod tests {
     fn test_parse_command_arguments() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
 
-        assert_eq!(parse_arguments(&a(&["aide"])).expect("aide"), Command::Help);
+        assert_eq!(parse_arguments(&a(&["help"])).expect("aide"), Command::Help);
         assert_eq!(
             parse_arguments(&a(&["--help"])).expect("help"),
             Command::Help
         );
         assert_eq!(parse_arguments(&a(&["-h"])).expect("-h"), Command::Help);
         assert_eq!(
-            parse_arguments(&a(&["equipements"])).expect("equipements"),
+            parse_arguments(&a(&["devices"])).expect("equipements"),
             Command::Devices
         );
         assert_eq!(
-            parse_arguments(&a(&["equipement", "lister"])).expect("equipement lister"),
+            parse_arguments(&a(&["device", "list"])).expect("equipement lister"),
             Command::Devices
         );
 
-        let c_sync = parse_arguments(&a(&["equipement", "r1", "sync-from"])).expect("sync-from");
+        let c_sync = parse_arguments(&a(&["device", "r1", "sync-from"])).expect("sync-from");
         assert!(matches!(c_sync, Command::SyncFrom { .. }));
 
-        let c_check = parse_arguments(&a(&["equipement", "r1", "check-sync"])).expect("check-sync");
+        let c_check = parse_arguments(&a(&["device", "r1", "check-sync"])).expect("check-sync");
         assert!(matches!(c_check, Command::CheckSync { .. }));
 
         let c_cmp =
-            parse_arguments(&a(&["equipement", "r1", "compare-config"])).expect("compare-config");
+            parse_arguments(&a(&["device", "r1", "compare-config"])).expect("compare-config");
         assert!(matches!(c_cmp, Command::CompareConfig { .. }));
 
-        let c_show =
-            parse_arguments(&a(&["equipement", "r1", "show-config"])).expect("show-config");
+        let c_show = parse_arguments(&a(&["device", "r1", "show-config"])).expect("show-config");
         assert!(matches!(c_show, Command::ShowConfig { path: None, .. }));
 
         let c_plan = parse_arguments(&a(&[
-            "equipement",
+            "device",
             "r1",
             "plan",
             "--set",
@@ -7525,22 +7516,22 @@ mod tests {
         assert!(matches!(c_plan, Command::Plan { .. }));
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan"])),
+            parse_arguments(&a(&["device", "r1", "plan"])),
             "au moins une modification",
         );
 
-        let c_acq = parse_arguments(&a(&["equipement", "r1", "acquitter"])).expect("acquitter");
+        let c_acq = parse_arguments(&a(&["device", "r1", "acknowledge"])).expect("acquitter");
         assert!(matches!(c_acq, Command::Acknowledge { confirm: false, .. }));
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "--confirmer"])),
-            "--raison",
+            parse_arguments(&a(&["device", "r1", "acknowledge", "--confirm"])),
+            "--reason",
         );
 
-        let c_history = parse_arguments(&a(&["historique"])).expect("historique");
+        let c_history = parse_arguments(&a(&["history"])).expect("historique");
         assert!(matches!(c_history, Command::History { .. }));
 
-        let c_h_number = parse_arguments(&a(&["historique", "14"])).expect("historique 14");
+        let c_h_number = parse_arguments(&a(&["history", "14"])).expect("historique 14");
         assert!(matches!(
             c_h_number,
             Command::CommitHistory {
@@ -7550,8 +7541,8 @@ mod tests {
         ));
 
         assert_usage(
-            parse_arguments(&a(&["historique", "14", "--limite", "5"])),
-            "--limite",
+            parse_arguments(&a(&["history", "14", "--limit", "5"])),
+            "--limit",
         );
         assert_usage(
             parse_arguments(&a(&["bidule"])),
@@ -7670,18 +7661,18 @@ mod tests {
     fn test_help_and_separate_globals() {
         let text = help();
         assert!(text.contains("nos-server"));
-        assert!(text.contains("equipement"));
+        assert!(text.contains("device"));
         assert!(text.contains("--set"));
 
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
         let binding = a(&[
             "--config",
             "cfg.yaml",
-            "--cache-schemas",
+            "--schema-cache",
             "cache",
-            "--profils",
+            "--profiles",
             "prof",
-            "aide",
+            "help",
         ]);
         let (glob, remains) = separate_globals(&binding).expect("globales");
         assert_eq!(
@@ -7693,38 +7684,38 @@ mod tests {
             Some(std::path::Path::new("cache"))
         );
         assert_eq!(glob.profiles.as_deref(), Some(std::path::Path::new("prof")));
-        assert_eq!(remains, ["aide"]);
+        assert_eq!(remains, ["help"]);
 
         assert_usage(
             separate_globals(&a(&["--config"])).map(|_| Command::Help),
             "attend une valeur",
         );
         assert_usage(
-            separate_globals(&a(&["--cache-schemas"])).map(|_| Command::Help),
+            separate_globals(&a(&["--schema-cache"])).map(|_| Command::Help),
             "attend une valeur",
         );
         assert_usage(
-            separate_globals(&a(&["--profils"])).map(|_| Command::Help),
+            separate_globals(&a(&["--profiles"])).map(|_| Command::Help),
             "attend une valeur",
         );
         assert_usage(
-            separate_globals(&a(&["--config", "c1", "--config", "c2", "aide"]))
+            separate_globals(&a(&["--config", "c1", "--config", "c2", "help"]))
                 .map(|_| Command::Help),
             "donnée deux fois",
         );
         assert_usage(
             separate_globals(&a(&[
-                "--cache-schemas",
+                "--schema-cache",
                 "c1",
-                "--cache-schemas",
+                "--schema-cache",
                 "c2",
-                "aide",
+                "help",
             ]))
             .map(|_| Command::Help),
             "donnée deux fois",
         );
         assert_usage(
-            separate_globals(&a(&["--profils", "p1", "--profils", "p2", "aide"]))
+            separate_globals(&a(&["--profiles", "p1", "--profiles", "p2", "help"]))
                 .map(|_| Command::Help),
             "donnée deux fois",
         );
@@ -7736,165 +7727,158 @@ mod tests {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--profil",
+                "add",
+                "--profile",
                 "p",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
-            "obligatoire --hote",
+            "obligatoire --host",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
-            "obligatoire --profil",
+            "obligatoire --profile",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
-                "--profil",
+                "--profile",
                 "p",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
-            "obligatoire --empreinte-hote",
+            "obligatoire --host-fingerprint",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
-                "--profil",
+                "--profile",
                 "p",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
-            "obligatoire --var-utilisateur",
+            "obligatoire --var-user",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
-                "--profil",
+                "--profile",
                 "p",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
             ])),
-            "obligatoire --var-mot-de-passe",
+            "obligatoire --var-password",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
                 "--port",
                 "0",
-                "--profil",
+                "--profile",
                 "p",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
             "attend un entier de 1 à 65535",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "h",
                 "--port",
                 "abc",
-                "--profil",
+                "--profile",
                 "p",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "s",
-                "--var-utilisateur",
+                "--var-user",
                 "U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "P",
             ])),
             "attend un entier de 1 à 65535",
         );
         assert_usage(
-            parse_arguments(&a(&[
-                "equipement",
-                "r1",
-                "ajouter",
-                "--hote",
-                "h",
-                "--port",
-            ])),
+            parse_arguments(&a(&["device", "r1", "add", "--host", "h", "--port"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "ajouter", "--inconnu"])),
-            "option inconnue « --inconnu »",
+            parse_arguments(&a(&["device", "r1", "add", "--unknown"])),
+            "option inconnue « --unknown »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "ajouter", "inattendu"])),
+            parse_arguments(&a(&["device", "r1", "add", "inattendu"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "ajouter", "--hote"])),
+            parse_arguments(&a(&["device", "r1", "add", "--host"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "ajouter", "--profil"])),
+            parse_arguments(&a(&["device", "r1", "add", "--profile"])),
             "attend une valeur",
         );
 
         let base = &[
-            "equipement",
+            "device",
             "r1",
-            "ajouter",
-            "--hote",
+            "add",
+            "--host",
             "h",
-            "--profil",
+            "--profile",
             "p",
-            "--empreinte-hote",
+            "--host-fingerprint",
             "s",
-            "--var-utilisateur",
+            "--var-user",
             "U",
-            "--var-mot-de-passe",
+            "--var-password",
             "P",
         ];
         let with = |extra: &[&str]| -> Vec<String> {
@@ -7903,23 +7887,23 @@ mod tests {
             v
         };
         assert_usage(
-            parse_arguments(&with(&["--hote", "h2"])),
+            parse_arguments(&with(&["--host", "h2"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&with(&["--profil", "p2"])),
+            parse_arguments(&with(&["--profile", "p2"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&with(&["--empreinte-hote", "s2"])),
+            parse_arguments(&with(&["--host-fingerprint", "s2"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&with(&["--var-utilisateur", "U2"])),
+            parse_arguments(&with(&["--var-user", "U2"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&with(&["--var-mot-de-passe", "P2"])),
+            parse_arguments(&with(&["--var-password", "P2"])),
             "donnée deux fois",
         );
         assert_usage(
@@ -7932,186 +7916,174 @@ mod tests {
     #[test]
     fn test_parse_arguments_errors_other_commands() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
-        assert_usage(parse_arguments(&a(&["equipement"])), "argument <id>");
+        assert_usage(parse_arguments(&a(&["device"])), "argument <id>");
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1"])),
+            parse_arguments(&a(&["device", "r1"])),
             "sous-commande manquante",
         );
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "retirer", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "remove", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "retirer", "extra"])),
+            parse_arguments(&a(&["device", "r1", "remove", "extra"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "charger-modeles", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "load-models", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "charger-modeles", "extra"])),
+            parse_arguments(&a(&["device", "r1", "load-models", "extra"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "sync-from", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "sync-from", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "sync-from", "extra"])),
+            parse_arguments(&a(&["device", "r1", "sync-from", "extra"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "check-sync", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "check-sync", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "check-sync", "extra"])),
+            parse_arguments(&a(&["device", "r1", "check-sync", "extra"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "compare-config", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "compare-config", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "compare-config", "extra"])),
+            parse_arguments(&a(&["device", "r1", "compare-config", "extra"])),
             "argument inattendu",
         );
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "show-config", "--extra"])),
+            parse_arguments(&a(&["device", "r1", "show-config", "--extra"])),
             "option inconnue « --extra »",
         );
         assert_usage(
-            parse_arguments(&a(&[
-                "equipement",
-                "r1",
-                "show-config",
-                "/mod:c1",
-                "/mod:c2",
-            ])),
+            parse_arguments(&a(&["device", "r1", "show-config", "/mod:c1", "/mod:c2"])),
             "argument inattendu",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "show-config", "chemin invalide"])),
+            parse_arguments(&a(&["device", "r1", "show-config", "chemin invalide"])),
             "chemin invalide",
         );
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "--raison"])),
+            parse_arguments(&a(&["device", "r1", "acknowledge", "--reason"])),
             "attend une valeur",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "acquitter",
-                "--raison",
+                "acknowledge",
+                "--reason",
                 "r1",
-                "--raison",
+                "--reason",
                 "r2",
             ])),
             "donnée deux fois",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "acquitter",
-                "--confirmer",
-                "--confirmer",
+                "acknowledge",
+                "--confirm",
+                "--confirm",
             ])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "--auteur"])),
+            parse_arguments(&a(&["device", "r1", "acknowledge", "--author"])),
             "attend une valeur",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "acquitter",
-                "--auteur",
+                "acknowledge",
+                "--author",
                 "a1",
-                "--auteur",
+                "--author",
                 "a2",
             ])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "--inconnu"])),
-            "option inconnue « --inconnu »",
+            parse_arguments(&a(&["device", "r1", "acknowledge", "--unknown"])),
+            "option inconnue « --unknown »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "inattendu"])),
+            parse_arguments(&a(&["device", "r1", "acknowledge", "inattendu"])),
             "argument inattendu",
         );
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--format"])),
+            parse_arguments(&a(&["device", "r1", "plan", "--format"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--format", "invalide"])),
+            parse_arguments(&a(&["device", "r1", "plan", "--format", "invalide"])),
             "doit être texte ou xml",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
-                "r1",
-                "plan",
-                "--format",
-                "texte",
-                "--format",
-                "xml",
+                "device", "r1", "plan", "--format", "text", "--format", "xml",
             ])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--set"])),
+            parse_arguments(&a(&["device", "r1", "plan", "--set"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--delete"])),
+            parse_arguments(&a(&["device", "r1", "plan", "--delete"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--fichier"])),
+            parse_arguments(&a(&["device", "r1", "plan", "--file"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "--inconnu"])),
-            "option inconnue « --inconnu »",
+            parse_arguments(&a(&["device", "r1", "plan", "--unknown"])),
+            "option inconnue « --unknown »",
         );
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "plan", "inattendu"])),
+            parse_arguments(&a(&["device", "r1", "plan", "inattendu"])),
             "argument inattendu",
         );
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "appliquer"])),
+            parse_arguments(&a(&["device", "r1", "apply"])),
             "au moins une modification",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--set",
                 "/mod:c=1",
-                "--empreinte",
+                "--fingerprint",
             ])),
             "attend une valeur",
         );
         match parse_arguments(&a(&[
-            "equipement",
+            "device",
             "r1",
-            "appliquer",
+            "apply",
             "--set",
             "/mod:c=1",
-            "--empreinte",
+            "--fingerprint",
             "abc",
         ])) {
             Err(NorthError::Transaction(e)) => match *e {
@@ -8122,9 +8094,9 @@ mod tests {
         }
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--set",
                 "/mod:c=1",
                 "--message",
@@ -8133,31 +8105,26 @@ mod tests {
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
-                "r1",
-                "appliquer",
-                "--set",
-                "/mod:c=1",
-                "--auteur",
+                "device", "r1", "apply", "--set", "/mod:c=1", "--author",
             ])),
             "attend une valeur",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--set",
                 "/mod:c=1",
-                "--inconnu",
+                "--unknown",
             ])),
-            "option inconnue « --inconnu »",
+            "option inconnue « --unknown »",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--set",
                 "/mod:c=1",
                 "inattendu",
@@ -8166,52 +8133,46 @@ mod tests {
         );
 
         assert_usage(
-            parse_arguments(&a(&["historique", "--equipement"])),
+            parse_arguments(&a(&["history", "--device"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&[
-                "historique",
-                "--equipement",
-                "r1",
-                "--equipement",
-                "r2",
-            ])),
+            parse_arguments(&a(&["history", "--device", "r1", "--device", "r2"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--limite"])),
+            parse_arguments(&a(&["history", "--limit"])),
             "attend une valeur",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--limite", "0"])),
+            parse_arguments(&a(&["history", "--limit", "0"])),
             "positif (≥ 1)",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--limite", "abc"])),
+            parse_arguments(&a(&["history", "--limit", "abc"])),
             "positif (≥ 1)",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--limite", "5", "--limite", "6"])),
+            parse_arguments(&a(&["history", "--limit", "5", "--limit", "6"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--marqueurs", "--marqueurs"])),
+            parse_arguments(&a(&["history", "--markers", "--markers"])),
             "donnée deux fois",
         );
         assert_usage(
-            parse_arguments(&a(&["historique", "--inconnu"])),
-            "option inconnue « --inconnu »",
+            parse_arguments(&a(&["history", "--unknown"])),
+            "option inconnue « --unknown »",
         );
-        assert_usage(parse_arguments(&a(&["historique", "0"])), "positif (≥ 1)");
-        assert_usage(parse_arguments(&a(&["historique", "abc"])), "positif (≥ 1)");
+        assert_usage(parse_arguments(&a(&["history", "0"])), "positif (≥ 1)");
+        assert_usage(parse_arguments(&a(&["history", "abc"])), "positif (≥ 1)");
         assert_usage(
-            parse_arguments(&a(&["historique", "1", "2"])),
+            parse_arguments(&a(&["history", "1", "2"])),
             "argument inattendu",
         );
 
         assert_usage(
-            parse_arguments(&a(&["aide", "--donnees", "d"])),
+            parse_arguments(&a(&["help", "--data", "d"])),
             "argument inattendu",
         );
     }
@@ -8404,11 +8365,11 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[test]
     fn test_security_arguments_option_two_positions() {
-        let res1 = parse_arguments(&a(&["equipement", "r1", "--mot-de-passe=secret_interdit"]));
+        let res1 = parse_arguments(&a(&["device", "r1", "--password=secret_interdit"]));
         match res1 {
             Err(NorthError::Usage { message }) => {
                 assert!(
-                    message.contains("commande inconnue « --mot-de-passe »"),
+                    message.contains("commande inconnue « --password »"),
                     "{message}"
                 );
                 assert!(
@@ -8419,11 +8380,11 @@ mod tests {
             other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
         }
 
-        let res2 = parse_arguments(&a(&["--mot-de-passe=secret_interdit", "equipements"]));
+        let res2 = parse_arguments(&a(&["--password=secret_interdit", "devices"]));
         match res2 {
             Err(NorthError::Usage { message }) => {
                 assert!(
-                    message.contains("commande inconnue « --mot-de-passe »"),
+                    message.contains("commande inconnue « --password »"),
                     "{message}"
                 );
                 assert!(
@@ -8457,7 +8418,7 @@ mod tests {
         let engine = TestEngine::new(ctx);
         let mut output: Box<dyn std::io::Write> = Box::new(Vec::new());
         let mut errors: Box<dyn std::io::Write> = Box::new(Vec::new());
-        let code = execute(&a(&["aide"]), &engine, output.as_mut(), errors.as_mut()).await;
+        let code = execute(&a(&["help"]), &engine, output.as_mut(), errors.as_mut()).await;
         assert_eq!(code, ExitCode::Success);
     }
 
@@ -8695,16 +8656,20 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         assert_eq!(
-            execute(&a(&["aide"]), &engine, &mut out, &mut err).await,
+            execute(&a(&["help"]), &engine, &mut out, &mut err).await,
             ExitCode::Success
         );
         assert_eq!(
-            execute(&a(&["equipements"]), &engine, &mut out, &mut err).await,
+            execute(&a(&["devices"]), &engine, &mut out, &mut err).await,
+            ExitCode::Success
+        );
+        assert_eq!(
+            execute(&a(&["device", "r1", "remove"]), &engine, &mut out, &mut err).await,
             ExitCode::Success
         );
         assert_eq!(
             execute(
-                &a(&["equipement", "r1", "retirer"]),
+                &a(&["device", "r1", "load-models"]),
                 &engine,
                 &mut out,
                 &mut err
@@ -8714,7 +8679,7 @@ mod tests {
         );
         assert_eq!(
             execute(
-                &a(&["equipement", "r1", "charger-modeles"]),
+                &a(&["device", "r1", "sync-from"]),
                 &engine,
                 &mut out,
                 &mut err
@@ -8724,17 +8689,7 @@ mod tests {
         );
         assert_eq!(
             execute(
-                &a(&["equipement", "r1", "sync-from"]),
-                &engine,
-                &mut out,
-                &mut err
-            )
-            .await,
-            ExitCode::Success
-        );
-        assert_eq!(
-            execute(
-                &a(&["equipement", "r1", "compare-config"]),
+                &a(&["device", "r1", "compare-config"]),
                 &engine,
                 &mut out,
                 &mut err
@@ -8744,7 +8699,7 @@ mod tests {
         );
         assert_eq!(
             execute(
-                &a(&["equipement", "r1", "show-config"]),
+                &a(&["device", "r1", "show-config"]),
                 &engine,
                 &mut out,
                 &mut err
@@ -8753,12 +8708,12 @@ mod tests {
             ExitCode::Success
         );
         assert_eq!(
-            execute(&a(&["historique", "99"]), &engine, &mut out, &mut err).await,
+            execute(&a(&["history", "99"]), &engine, &mut out, &mut err).await,
             ExitCode::Usage
         );
         assert_eq!(
             execute(
-                &a(&["historique", "--limite", "5"]),
+                &a(&["history", "--limit", "5"]),
                 &engine,
                 &mut out,
                 &mut err
@@ -8840,12 +8795,12 @@ mod tests {
         let mut err = Vec::new();
         let code = execute(
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--delete",
                 "/ex-conf:conf/interface[nom='eth0']",
-                "--empreinte",
+                "--fingerprint",
                 "1111111111111111111111111111111111111111111111111111111111111111",
             ]),
             &engine,
@@ -8884,7 +8839,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = execute(
-            &a(&["equipement", "r1", "check-sync"]),
+            &a(&["device", "r1", "check-sync"]),
             &engine,
             &mut out,
             &mut err,
@@ -8922,7 +8877,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = execute(
-            &a(&["equipement", "r1", "sync-from"]),
+            &a(&["device", "r1", "sync-from"]),
             &engine,
             &mut out,
             &mut err,
@@ -8948,16 +8903,11 @@ mod tests {
     fn test_point_4_secrets_not_disclosed_in_errors() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
 
-        let res = parse_arguments(&a(&[
-            "equipement",
-            "r1",
-            "ajouter",
-            "--mot-de-passe=supersecret123",
-        ]));
+        let res = parse_arguments(&a(&["device", "r1", "add", "--password=supersecret123"]));
         match res {
             Err(NorthError::Usage { message }) => {
                 assert!(
-                    message.contains("option inconnue « --mot-de-passe »"),
+                    message.contains("option inconnue « --password »"),
                     "{message}"
                 );
                 assert!(
@@ -8986,19 +8936,19 @@ mod tests {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
 
         assert_usage(
-            parse_arguments(&a(&["equipement", "r1", "acquitter", "--confirmer"])),
-            "--raison",
+            parse_arguments(&a(&["device", "r1", "acknowledge", "--confirm"])),
+            "--reason",
         );
         assert_usage(
             parse_arguments(&a(&[
-                "equipement",
+                "device",
                 "r1",
-                "acquitter",
-                "--confirmer",
-                "--raison",
+                "acknowledge",
+                "--confirm",
+                "--reason",
                 "   ",
             ])),
-            "--raison",
+            "--reason",
         );
 
         let ctx = Arc::new(
@@ -9027,7 +8977,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = execute(
-            &a(&["equipement", "r1", "acquitter"]),
+            &a(&["device", "r1", "acknowledge"]),
             &engine,
             &mut out,
             &mut err,
@@ -9049,13 +8999,13 @@ mod tests {
         err.clear();
         let code_ok = execute(
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "acquitter",
-                "--confirmer",
-                "--raison",
+                "acknowledge",
+                "--confirm",
+                "--reason",
                 "verification manuelle",
-                "--auteur",
+                "--author",
                 "bob",
             ]),
             &engine,
@@ -9100,17 +9050,17 @@ mod tests {
 
     #[test]
     fn j3_refuses_values_in_unknown_names_optional_keys_and_fingerprint_with_plan() {
-        let error = parse_arguments_services(&a(&["service", "lister", "--message=mot-de-passe"]))
+        let error = parse_arguments_services(&a(&["service", "list", "--message=mot-de-passe"]))
             .expect_err("option inconnue attendue");
         let text = error.to_string();
         assert!(text.contains("--message"));
-        assert!(!text.contains("mot-de-passe"));
+        assert!(!text.contains("password"));
 
         let error = parse_arguments_services(&a(&["service", "--message=mot-de-passe"]))
             .expect_err("sous-commande inconnue attendue");
         let text = error.to_string();
         assert!(text.contains("--message"));
-        assert!(!text.contains("mot-de-passe"));
+        assert!(!text.contains("password"));
 
         let error = parse_arguments_services(&a(&["service", "delete", "vpn", "--plan"]))
             .expect_err("clé manquante attendue");
@@ -9123,7 +9073,7 @@ mod tests {
             "vpn",
             "instance",
             "--plan",
-            "--empreinte",
+            "--fingerprint",
             &fingerprint,
         ]))
         .expect_err("combinaison plan/empreinte refusée");
@@ -9148,7 +9098,7 @@ mod tests {
         let code = service_failure(&mut output, error);
         let text = String::from_utf8(output).expect("texte UTF-8");
         assert_eq!(code, ExitCode::Storage);
-        assert!(text.contains("remède : transaction reprendre"));
+        assert!(text.contains("remède : transaction resume"));
     }
 
     #[test]
@@ -9188,13 +9138,7 @@ mod tests {
 
     #[test]
     fn parse_user_refused_secret_in_argument() {
-        let outcome = parse_arguments_users(&a(&[
-            "utilisateur",
-            "ajouter",
-            "alice",
-            "--mot-de-passe",
-            "secret",
-        ]));
+        let outcome = parse_arguments_users(&a(&["user", "add", "alice", "--password", "secret"]));
         assert!(matches!(outcome, Err(NorthError::Usage { .. })));
     }
 
@@ -9211,9 +9155,9 @@ mod tests {
     #[test]
     fn j6_repeated_options_are_refused() {
         // exigence: BRIEF-TEST-7
-        let force = parse_arguments_packages(&a(&["paquets", "recharger", "--forcer", "--forcer"]));
+        let force = parse_arguments_packages(&a(&["packages", "reload", "--force", "--force"]));
         let components =
-            parse_arguments_packages(&a(&["python", "etat", "--composants", "--composants"]));
+            parse_arguments_packages(&a(&["python", "state", "--components", "--components"]));
         assert!(matches!(force, Err(NorthError::Usage { .. })));
         assert!(matches!(components, Err(NorthError::Usage { .. })));
     }
@@ -9536,7 +9480,7 @@ pub fn normalize_alias_j7(
         && arguments[1] == "alarms"
         && arguments[2] == "alarm-list"
     {
-        return Ok(vec!["alarmes".to_owned(), "lister".to_owned()]);
+        return Ok(vec!["alarmes".to_owned(), "list".to_owned()]);
     }
     Ok(arguments.to_vec())
 }
@@ -9622,7 +9566,7 @@ fn category_command_j7(command: &CommandJ7) -> &'static str {
         | CommandJ7::AlarmPurge { .. }
         | CommandJ7::AlarmsCompress => "alarmes",
         CommandJ7::AuditList { .. } | CommandJ7::AuditVerify => "audit",
-        CommandJ7::HistoryWho { .. } => "historique",
+        CommandJ7::HistoryWho { .. } => "history",
         CommandJ7::WaveLaunch { .. }
         | CommandJ7::WaveStatus { .. }
         | CommandJ7::WavePause { .. }
@@ -9650,7 +9594,7 @@ fn parameters_command_j7(command: &CommandJ7) -> serde_json::Value {
         } => json!({
             "actives": filter.active_set,
             "gravite": filter.severity,
-            "equipement": filter.device,
+            "device": filter.device,
             "type_alarme": filter.alarm_type,
             "page": { "debut": filter.page.start, "limite": filter.page.limit },
             "json": sortie_json,
@@ -9664,8 +9608,8 @@ fn parameters_command_j7(command: &CommandJ7) -> serde_json::Value {
         CommandJ7::AuditList { filter } => json!({
             "depuis": filter.since,
             "jusqua": filter.up_to,
-            "utilisateur": filter.user,
-            "equipement": filter.device,
+            "user": filter.user,
+            "device": filter.device,
             "porte": filter.listener,
             "page": { "debut": filter.page.start, "limite": filter.page.limit },
         }),
@@ -9933,7 +9877,7 @@ mod tests_j7 {
         ];
         assert_eq!(
             normalize_alias_j7(&alias),
-            Ok(vec!["alarmes".to_owned(), "lister".to_owned()])
+            Ok(vec!["alarmes".to_owned(), "list".to_owned()])
         );
 
         let too_long = vec!["x".repeat(16 * 1024 + 1)];
@@ -10007,7 +9951,7 @@ mod tests_j7 {
         assert_eq!(value["statut"], "acceptee");
         assert_eq!(value["commande"], "alarmes lister");
         assert_eq!(value["parametres"]["page"]["debut"], 4);
-        assert_eq!(value["parametres"]["equipement"], "routeur-7");
+        assert_eq!(value["parametres"]["device"], "routeur-7");
     }
 }
 
