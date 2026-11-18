@@ -1758,7 +1758,14 @@ struct LowerJob {
     /// The configuration of the devices before the item, recorded before each device is changed.
     previous: Vec<(DeviceId, DataTree)>,
     /// Annexes written to the store when every device took the change (service memory and data).
-    annexes: Vec<(String, Option<Vec<u8>>)>,
+    annexes: Vec<crate::lsa_durable::JobAnnex>,
+}
+
+/// What an item changes: the wanted configuration of each device, and the annexes written with it.
+#[derive(Default)]
+struct LowerPayload {
+    targets: Vec<(DeviceId, DataTree)>,
+    annexes: Vec<crate::lsa_durable::JobAnnex>,
 }
 
 /// State shared between the facade and the scheduler task of the lower queue.
@@ -2280,9 +2287,9 @@ impl ServerCore {
         message: String,
         mode: nos_txn::commit_queue::Mode,
         option_error: nos_txn::commit_queue::ErrorOption,
-        targets: Vec<(DeviceId, DataTree)>,
-        annexes: Vec<(String, Option<Vec<u8>>)>,
+        payload: LowerPayload,
     ) -> Result<u64, NorthError> {
+        let LowerPayload { targets, annexes } = payload;
         let plan = self
             .server
             .schedule_transaction(
@@ -2540,7 +2547,7 @@ impl ServerCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let (targets, annexes) = if let Some(wanted) = &service_wanted {
+        let payload = if let Some(wanted) = &service_wanted {
             // The candidate holds service data: the service is planned now, the plan of its devices
             // is queued, and its memory is written with the item.
             if !candidates.is_empty() {
@@ -2554,13 +2561,13 @@ impl ServerCore {
                     "candidate holds no device configuration",
                 ));
             }
-            (
-                candidates
+            LowerPayload {
+                targets: candidates
                     .iter()
                     .map(|(id, state)| (id.clone(), state.tree.clone()))
                     .collect(),
-                Vec::new(),
-            )
+                annexes: Vec::new(),
+            }
         };
         // No freshness check against running: the item is planned again when it is executed, and an
         // older queued item may still be waiting to change the same devices (the candidate is then
@@ -2584,8 +2591,7 @@ impl ServerCore {
                 message,
                 mode,
                 queue_error_option(request.error_option),
-                targets,
-                annexes,
+                payload,
             )
             .await?;
         // The candidate is consumed by the deposit, as by a direct commit.
@@ -2737,8 +2743,10 @@ impl ServerCore {
             format!("queue-item-rollback {item_id}"),
             nos_txn::commit_queue::Mode::Atomic,
             nos_txn::commit_queue::ErrorOption::Rollback,
-            previous,
-            Vec::new(),
+            LowerPayload {
+                targets: previous,
+                annexes: Vec::new(),
+            },
         )
         .await
     }

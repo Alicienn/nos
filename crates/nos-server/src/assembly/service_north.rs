@@ -644,14 +644,14 @@ impl ServerCore {
     pub(super) async fn lsa_service_targets(
         &self,
         wanted: &DataTree,
-    ) -> Result<(Vec<(DeviceId, DataTree)>, Vec<(String, Option<Vec<u8>>)>), NorthError> {
+    ) -> Result<LowerPayload, NorthError> {
         let requests = self
             .requests_towards(wanted)?
             .into_iter()
             .map(|(request, _)| request)
             .collect::<Vec<_>>();
         if requests.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(LowerPayload::default());
         }
         if self.service_groups(&requests)?.len() > 1 {
             return Err(operation_failed(
@@ -681,7 +681,7 @@ impl ServerCore {
             .map(|annex| (annex.key, Some(annex.bytes)))
             .collect::<Vec<_>>();
         annexes.extend(stored.removals.into_iter().map(|key| (key, None)));
-        Ok((targets, annexes))
+        Ok(LowerPayload { targets, annexes })
     }
 
     /// Registers a confirmed commit of services and starts its timer.

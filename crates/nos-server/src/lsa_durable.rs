@@ -49,6 +49,9 @@ const LABEL_TAG: &[u8; 4] = b"LL01";
 /// A device name and the encoded bytes of a configuration tree.
 pub(crate) type DeviceBlob = (String, Vec<u8>);
 
+/// An annex of the node store: its key and its new content (`None` removes it).
+pub(crate) type JobAnnex = (String, Option<Vec<u8>>);
+
 /// What the executor needs to apply one queue item, in a form that can be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JobRecord {
@@ -61,7 +64,7 @@ pub(crate) struct JobRecord {
     pub(crate) previous: Vec<DeviceBlob>,
     /// Annexes of the node store written when the item ended well (the memory and the data of the
     /// service instances of a service commit); `None` removes the annex.
-    pub(crate) annexes: Vec<(String, Option<Vec<u8>>)>,
+    pub(crate) annexes: Vec<JobAnnex>,
 }
 
 /// What a finished item left behind.
@@ -153,7 +156,7 @@ impl<'a> Reader<'a> {
         Ok(blobs)
     }
 
-    fn annexes(&mut self) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+    fn annexes(&mut self) -> Result<Vec<JobAnnex>, String> {
         let count = self.count()?;
         let mut annexes = Vec::with_capacity(count);
         for _ in 0..count {
