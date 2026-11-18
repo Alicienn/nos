@@ -20,9 +20,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nos_compat::loader::{ConfigLoader, Loader};
+use nos_north::cli_interactive::session::SessionCli;
 use nos_north::errors::NorthError;
 use nos_north::netconf_server::operations::OperationsNetconf;
-use nos_north::netconf_server::session::{ConfigSsh, HostKey, RpcProcessing};
+use nos_north::netconf_server::session::{ConfigSsh, HostKey, RpcProcessing, TerminalParameters};
 use nos_north::tls::{
     Authenticator, Core, DeviceRequest, Identity, InfoSession, Listener, ListenerLimits,
     ListenersContext, Method, NorthDeviceRecord,
@@ -202,14 +203,18 @@ async fn start_sim(name: &str, refuse_poison: bool) -> SimulatorHandle {
 
 fn write_profiles(folder: &Path) -> PathBuf {
     let profiles = folder.join("profils");
-    for (name, text) in [("j10-sim", SIM_PROFILE), ("nos-lower", LOWER_PROFILE)] {
+    for (name, text) in [
+        ("j10-sim", SIM_PROFILE),
+        ("j10-sros-sim", SROS_PROFILE),
+        ("nos-lower", LOWER_PROFILE),
+    ] {
         std::fs::create_dir_all(profiles.join(name)).unwrap_or_else(|e| panic!("profiles: {e}"));
         std::fs::write(profiles.join(name).join("profil.yaml"), text)
             .unwrap_or_else(|e| panic!("profile: {e}"));
     }
     std::fs::write(
         profiles.join("registre.yaml"),
-        "version_format: 1\nprofiles:\n  j10-sim:\n    level: communautaire\n  nos-lower:\n    level: communautaire\n",
+        "version_format: 1\nprofiles:\n  j10-sim:\n    level: communautaire\n  j10-sros-sim:\n    level: communautaire\n  nos-lower:\n    level: communautaire\n",
     )
     .unwrap_or_else(|e| panic!("registry: {e}"));
     profiles
@@ -410,6 +415,7 @@ impl Lower {
 }
 
 struct Top {
+    core: Arc<ServerCore>,
     ops: OperationsNetconf,
     session: InfoSession,
     _wiring: Arc<TopWiring>,
@@ -464,6 +470,7 @@ impl Top {
         };
         Top {
             ops: OperationsNetconf::new_items(context_of(&core)),
+            core,
             session,
             _wiring: wiring,
             _server: server,
@@ -484,6 +491,22 @@ impl Top {
             "<edit-config><target><candidate/></target><config>{config}</config></edit-config>"
         ))
         .await
+    }
+
+    /// A `devices device <name> ...` command of the CLI, as the interactive session sends it.
+    async fn device_request(&self, request: DeviceRequest) -> nos_north::tls::DeviceResult {
+        self.core
+            .manage_device(&session_identity(1), request)
+            .await
+            .unwrap_or_else(|e| panic!("device command: {e:?}"))
+    }
+
+    /// The deep form (`check-sync deep`, `compare-config deep`) of a `devices device` command.
+    async fn device_request_deep(&self, request: DeviceRequest) -> nos_north::tls::DeviceResult {
+        self.core
+            .manage_device_deep(&session_identity(1), request)
+            .await
+            .unwrap_or_else(|e| panic!("deep device command: {e:?}"))
     }
 
     async fn devices_action(&self, action: &str, device: Option<&str>) -> String {
@@ -775,4 +798,344 @@ async fn a_confirmed_service_commit_on_a_lower_node_is_undone_unless_it_is_confi
         .await,
     );
     assert!(w.low_a.running().contains("7/1/1"), "{}", w.low_a.running());
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-19
+// D12: with `error-option rollback`, the element is not `failed` before the lower node that had
+// accepted the service is back to its starting state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_with_rollback_has_brought_the_other_lower_node_back_when_the_item_ends() {
+    let mut w = world().await;
+    let top = &w.top;
+    let reply = top.devices_action("sync-from", None).await;
+    assert!(!reply.contains("rpc-error"), "sync-from: {reply}");
+    let before = w.low_a.running();
+
+    // sim-a1 (lower node 1) accepts, sim-b1 (lower node 2) refuses.
+    assert_ok(
+        &top.edit(&cfs(
+            "rb",
+            400,
+            &[("sim-a1", "4/1/1"), ("sim-b1", "poison-port")],
+        ))
+        .await,
+    );
+    let reply = top
+        .rpc(&format!(
+            "<commit-queued xmlns=\"{LSA_NS}\"><error-option>rollback</error-option><atomic>true</atomic></commit-queued>"
+        ))
+        .await;
+    assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+    let item = between(&reply, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no item id in {reply}"));
+    let mut last = String::new();
+    for _ in 0..400 {
+        last = top
+            .rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(last.contains(">failed<"), "{last}");
+    assert!(last.contains(">sim-b1<"), "{last}");
+
+    // No waiting: the moment the item is `failed`, lower node 1 is already back.
+    let after = w.low_a.running();
+    assert!(
+        !after.contains("4/1/1"),
+        "lower node 1 must be rolled back when the element is failed: {after}"
+    );
+    assert!(!after.contains("vlan-id"), "no VLAN entry is left: {after}");
+    let _ = before;
+    let ops = w.low_a.operations(31);
+    let held = rpc_on(
+        &ops,
+        "<get-config><source><running/></source><filter type=\"subtree\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></filter></get-config>",
+    )
+    .await;
+    assert!(
+        !held.contains("<name>rb</name>"),
+        "the service instance is gone from lower node 1: {held}"
+    );
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+// exigence: NSO-DEVICE-CHECKSYNC-03
+// D13: a device below a lower node that changed behind its back is seen by the deep check of the top
+// node (`check-sync deep`), also when the configuration does not make the deep form the default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lower_device_out_of_sync_is_seen_by_the_deep_check_of_the_top() {
+    let mut w = world().await;
+    let top = &w.top;
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+
+    // Nothing changed yet: both forms say `in-sync`.
+    let deep = top
+        .device_request_deep(DeviceRequest::CheckSync(lower_id("nos-low-2")))
+        .await;
+    assert!(deep.succeeded, "{}", deep.text);
+    assert!(
+        deep.text.contains("nos-low-2/sim-b1") && deep.text.contains("in-sync"),
+        "{}",
+        deep.text
+    );
+
+    // The simulator below lower node 2 is changed out of band.
+    let changed = NodeXml::parse(&format!(
+        "<data xmlns=\"{BASE_NS}\"><vlans xmlns=\"urn:example:device-vlan\"><vlan><vlan-id>999</vlan-id><port>9/9/9</port></vlan></vlans></data>"
+    ))
+    .unwrap_or_else(|e| panic!("out-of-band config: {e}"));
+    w.low_b.sim.replace_config(Datastore::Running, changed);
+
+    // The shallow form only looks at the lower node itself: its service tree has not changed.
+    let shallow = top
+        .device_request(DeviceRequest::CheckSync(lower_id("nos-low-2")))
+        .await;
+    assert!(
+        !shallow.text.contains("out-of-sync"),
+        "the shallow check does not read the devices below: {}",
+        shallow.text
+    );
+    // The deep form reads them: the device is reported, qualified by its lower node.
+    let deep = top
+        .device_request_deep(DeviceRequest::CheckSync(lower_id("nos-low-2")))
+        .await;
+    assert!(!deep.succeeded, "{}", deep.text);
+    assert!(
+        deep.text.contains("nos-low-2/sim-b1") && deep.text.contains("out-of-sync"),
+        "{}",
+        deep.text
+    );
+    // The other lower node is untouched.
+    let other = top
+        .device_request_deep(DeviceRequest::CheckSync(lower_id("nos-low-1")))
+        .await;
+    assert!(other.succeeded, "{}", other.text);
+    // And `compare-config deep` shows what differs.
+    let compare = top
+        .device_request_deep(DeviceRequest::CompareConfig(lower_id("nos-low-2")))
+        .await;
+    assert!(compare.text.contains("999"), "{}", compare.text);
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+fn lower_id(name: &str) -> nos_store::engine::DeviceId {
+    nos_store::engine::DeviceId::new(name).unwrap_or_else(|e| panic!("device id: {e}"))
+}
+
+fn assert_ok_text(reply: &str) {
+    assert!(!reply.contains("rpc-error"), "{reply}");
+    assert!(!reply.contains(">error<"), "{reply}");
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-19
+// D14: `show commit list` prints the commits of the store with their number, date, author, label
+// and comment (BRIEF-TRACE-1: the author of the top commit is visible on the lower node).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn show_commit_list_prints_number_date_author_label_and_comment() {
+    let mut w = world().await;
+    let ops = w.low_a.operations(41);
+    let edit =
+        format!("<edit-config><target><candidate/></target><config>{RFS}</config></edit-config>");
+    assert_ok(&rpc_on(&ops, &edit).await);
+
+    let info = InfoSession {
+        id: 42,
+        identity: Identity::new_value(
+            "alice",
+            Method::Password,
+            IpAddr::from([127, 0, 0, 1]),
+            Listener::Cli,
+        )
+        .with_session(42),
+        opened_at: Timestamp(0),
+        rpc_received: 0,
+        rpc_in_error: 0,
+    };
+    let mut cli = SessionCli::new_value(
+        context_of(&w.low_a.core),
+        info,
+        TerminalParameters::by_default(),
+    );
+    let _ = cli.opening_bytes();
+    let mut run = async |line: &str| {
+        let out = cli.receive_bytes(format!("{line}\r").as_bytes()).await;
+        String::from_utf8_lossy(&out.bytes).into_owned()
+    };
+    let _ = run("configure").await;
+    let committed = run("commit comment add-v7 label ticket-7").await;
+    assert!(committed.contains("Commit terminé"), "{committed}");
+
+    let list = run("show commit list").await;
+    let lines: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let header = lines
+        .iter()
+        .find(|l| l.contains("Numero"))
+        .unwrap_or_else(|| panic!("no header in {list}"));
+    for title in ["Numero", "Date", "Auteur", "Label", "Commentaire"] {
+        assert!(header.contains(title), "{header}");
+    }
+    let row = lines
+        .iter()
+        .find(|l| l.contains("ticket-7"))
+        .unwrap_or_else(|| panic!("the commit is not listed: {list}"));
+    assert!(row.contains("alice"), "author: {row}");
+    assert!(row.contains("add-v7"), "comment: {row}");
+    // The date is a UTC date and time of this year.
+    assert!(
+        row.split_whitespace()
+            .any(|w| w.len() == 10 && w.starts_with("20") && w.matches('-').count() == 2),
+        "date: {row}"
+    );
+    // The number is the first column and is a commit number.
+    let number = row
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse::<u64>().ok());
+    assert!(number.is_some_and(|n| n >= 1), "number: {row}");
+
+    // One commit only, and the other spelling of the command.
+    let one = run("show configuration commit list 1").await;
+    assert_eq!(
+        one.lines().filter(|l| l.contains("alice")).count(),
+        1,
+        "{one}"
+    );
+    let wrong = run("show commit list x").await;
+    assert!(wrong.contains("usage"), "{wrong}");
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+const SROS_NS: &str = "urn:nokia.com:sros:ns:yang:sr:conf";
+
+/// A stand-in for the SR OS node used by `example-rfs-sros`: the same namespace and the same path
+/// (`/configure/system/location`), written here only for this test. The real model of the SR OS is
+/// never kept in the repository: the lower node downloads it from the device.
+const SROS_STAND_IN: &str = r#"module stand-in-sros-conf {
+  yang-version 1.1;
+  namespace "urn:nokia.com:sros:ns:yang:sr:conf";
+  prefix sr;
+  revision 2026-11-17;
+  container configure {
+    container system {
+      leaf location { type string; }
+    }
+  }
+}
+"#;
+
+const SROS_PROFILE: &str = r#"name: j10-sros-sim
+brand: nos
+model: nos-sim
+family: nos
+software_versions: ["0.1"]
+support_level: simulateur
+recognition:
+  - "urn:nokia.com:sros:ns:yang:sr:conf*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure: ["stand-in-sros-conf"]
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+read_filters:
+  - '<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"/>'
+write_strategy:
+  type: candidate-commit
+"#;
+
+async fn start_sros_sim(name: &str) -> SimulatorHandle {
+    let (user, secret) = credentials();
+    let mut sim = ConfigSimulator::new_j2(
+        name,
+        Authentication::Password {
+            user,
+            password: secret,
+        },
+    );
+    sim.capabilities_additional.push(format!(
+        "{SROS_NS}?module=stand-in-sros-conf&revision=2026-11-17"
+    ));
+    sim.modules.push(ModuleYang {
+        name: "stand-in-sros-conf".to_owned(),
+        revision: "2026-11-17".to_owned(),
+        namespace_names: SROS_NS.to_owned(),
+        text: SROS_STAND_IN.to_owned(),
+    });
+    sim.config_initial = Some(Arc::new(
+        NodeXml::parse(&format!(
+            "<data xmlns=\"{BASE_NS}\"><configure xmlns=\"{SROS_NS}\"/></data>"
+        ))
+        .unwrap_or_else(|e| panic!("initial config: {e}")),
+    ));
+    Simulator::start(sim)
+        .await
+        .unwrap_or_else(|e| panic!("simulator: {e}"))
+}
+
+// exigence: NSO-HA-LSA-03
+// L9: the SR OS service of the bench (`example-cfs-sros` on top, `example-rfs-sros` below) writes
+// `/configure/system/location` of the device through the lower node, and removes it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sros_location_service_reaches_the_device_through_the_lower_node() {
+    let mut w = world().await;
+    let sros = start_sros_sim("sim-a2").await;
+    declare_and_sync(
+        &w.low_a.core,
+        "sim-a2",
+        sros.address().port(),
+        "j10-sros-sim",
+    )
+    .await
+    .unwrap_or_else(|e| panic!("sros device: {e}"));
+    let top = &w.top;
+    assert_ok_text(&top.devices_action("sync-from", None).await);
+
+    let create = "<sros-location-cfs xmlns=\"urn:example:cfs-sros\"><name>s1</name><device>sim-a2</device><location>j10-nos-location</location></sros-location-cfs>";
+    assert_ok(&top.edit(create).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    let running = format!("{:?}", sros.config(Datastore::Running));
+    assert!(running.contains("j10-nos-location"), "{running}");
+
+    // Read back through the lower node.
+    let ops = w.low_a.operations(51);
+    let held = rpc_on(
+        &ops,
+        "<get-config><source><running/></source><filter type=\"subtree\"><sros-location-rfs xmlns=\"urn:example:rfs-sros\"/></filter></get-config>",
+    )
+    .await;
+    assert!(
+        held.contains(">j10-nos-location<") && held.contains(">sim-a2<"),
+        "{held}"
+    );
+
+    // Deleting the service takes the node away again.
+    let delete = format!(
+        "<sros-location-cfs xmlns=\"urn:example:cfs-sros\" xmlns:nc=\"{BASE_NS}\" nc:operation=\"delete\"><name>s1</name></sros-location-cfs>"
+    );
+    assert_ok(&top.edit(&delete).await);
+    assert_ok(&top.rpc("<commit/>").await);
+    let running = format!("{:?}", sros.config(Datastore::Running));
+    assert!(!running.contains("j10-nos-location"), "{running}");
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+    sros.stop().await;
 }

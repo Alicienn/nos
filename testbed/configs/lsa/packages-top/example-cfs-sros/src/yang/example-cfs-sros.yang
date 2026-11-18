@@ -1,0 +1,21 @@
+module example-cfs-sros {
+  yang-version 1.1;
+  namespace "urn:example:cfs-sros";
+  prefix cfss;
+  import nos-services-stub { prefix nss; }
+  description "Invented customer-facing service model of the top node (J10 bench, SR OS): sets the system location of one SR OS device.";
+
+  list sros-location-cfs {
+    key "name";
+    nss:servicepoint "sros-location-cfs-p1";
+    leaf name { type string; }
+    leaf device {
+      type string;
+      mandatory true;
+    }
+    leaf location {
+      type string;
+      mandatory true;
+    }
+  }
+}

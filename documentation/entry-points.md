@@ -109,6 +109,13 @@ The CLI has two modes.
 
 `commit` accepts `dry-run` to see the plan without applying it, and `confirmed` for a confirmed commit.
 
+`show commit list [<n>]` prints the latest commits of the store, newest first, with their number, date (UTC), author,
+label and comment (the label and the comment come from `commit label <label> comment <text>`). It reads the
+history of the store, not the history of the session (`show history`).
+
+`devices device <lower node> check-sync deep` and `compare-config deep` read the devices below a lower node of a
+layered deployment (see [Layered architecture](lsa.md)).
+
 ```text
 nos# configure
 nos(config)# devices device r1 config ...

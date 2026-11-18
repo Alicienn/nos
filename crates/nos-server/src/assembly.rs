@@ -1641,6 +1641,22 @@ impl nos_north::tls::Core for ServerCore {
         Ok(())
     }
 
+    fn manage_device_deep(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::DeviceResult> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .manage_internal_device_with(&identity, request, Some(true))
+                .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
     fn manage_device(
         &self,
         identity: &nos_north::tls::Identity,
@@ -3169,6 +3185,18 @@ impl ServerCore {
         identity: &nos_north::tls::Identity,
         request: nos_north::tls::DeviceRequest,
     ) -> Result<nos_north::tls::DeviceResult, NorthError> {
+        self.manage_internal_device_with(identity, request, None)
+            .await
+    }
+
+    /// [`Self::manage_internal_device`] with the depth of a lower node check: `None` takes
+    /// `deep_by_default` of the configuration.
+    async fn manage_internal_device_with(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+        deep: Option<bool>,
+    ) -> Result<nos_north::tls::DeviceResult, NorthError> {
         use nos_north::tls::{AccessAction, DeviceRequest, DeviceResult};
         let target = nos_north::tls::NorthboundTarget::Device {
             id: request.device().clone(),
@@ -3209,7 +3237,7 @@ impl ServerCore {
                 )
                 .await?;
             let outcome = top
-                .run_action(action, target, &author, None)
+                .run_action(action, target, &author, deep)
                 .await
                 .map_err(|error| NorthError::Usage {
                     message: describe_failure(&error),

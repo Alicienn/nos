@@ -576,9 +576,8 @@ impl Listeners {
     }
     /// Stops the three listeners.
     pub async fn stop(self) {
-        self.cli.stop().await;
-        self.netconf.stop().await;
-        self.https.stop().await;
+        // At the same time: each one may wait for its sessions, and the total must stay short.
+        tokio::join!(self.cli.stop(), self.netconf.stop(), self.https.stop());
     }
 }
 
