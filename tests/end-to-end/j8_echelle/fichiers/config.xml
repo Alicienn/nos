@@ -1,0 +1,6 @@
+<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces">
+  <interface>
+    <name>nos-j8-echelle</name>
+    <description>common request for the queue comparison</description>
+  </interface>
+</interfaces>

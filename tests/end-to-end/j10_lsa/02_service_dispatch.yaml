@@ -1,0 +1,249 @@
+# J10 L3 - one top service (vlan-cfs) on sim-a1, sim-a2, sim-b1, sim-b2.
+# Plain (synchronous) commit of the top node: each lower node is a normal NETCONF device (contract section 8).
+# Needs scenario 01 done (models of the lower nodes loaded in the top node).
+version: 1
+name: j10_service_dispatch
+description: "L3: a service of the upper node on four devices writes to the right lower node, which applies it to its simulators; deleting the service removes everything."
+requirements: [NSO-HA-LSA-03, NSO-SERVICE-DELETE-01, NSO-TXN-ATOMIQUE-01]
+# exigence: NSO-HA-LSA-03
+# exigence: NSO-SERVICE-DELETE-01
+# exigence: NSO-TXN-ATOMIQUE-01
+bench: true
+variables: {}
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  low1:
+    type: netconf
+    host: "${NOS_J10_LOW1_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW1_FINGERPRINT}"
+    timeout_s: 60
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+  sim_a1:
+    type: netconf
+    host: "${NOS_J10_SIM_A1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_A1_FINGERPRINT}"
+    timeout_s: 60
+  sim_a2:
+    type: netconf
+    host: "${NOS_J10_SIM_A2_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_A2_FINGERPRINT}"
+    timeout_s: 60
+  sim_b1:
+    type: netconf
+    host: "${NOS_J10_SIM_B1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B1_FINGERPRINT}"
+    timeout_s: 60
+  sim_b2:
+    type: netconf
+    host: "${NOS_J10_SIM_B2_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B2_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low1"
+    target: "low1"
+    connect: {}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+  - name: "ouvrir_sim_a1"
+    target: "sim_a1"
+    connect: {}
+  - name: "ouvrir_sim_a2"
+    target: "sim_a2"
+    connect: {}
+  - name: "ouvrir_sim_b1"
+    target: "sim_b1"
+    connect: {}
+  - name: "ouvrir_sim_b2"
+    target: "sim_b2"
+    connect: {}
+  - name: "abandon_prealable"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "capturer_avant_low1"
+    target: "low1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "avant/config/low1.xml"
+  - name: "capturer_avant_low2"
+    target: "low2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "avant/config/low2.xml"
+  - name: "capturer_avant_sim_a1"
+    target: "sim_a1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "avant/config/sim_a1.xml"
+  - name: "capturer_avant_sim_a2"
+    target: "sim_a2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "avant/config/sim_a2.xml"
+  - name: "capturer_avant_sim_b1"
+    target: "sim_b1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "avant/config/sim_b1.xml"
+  - name: "capturer_avant_sim_b2"
+    target: "sim_b2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "avant/config/sim_b2.xml"
+  - name: "creer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_creer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_service"
+    target: "top"
+    commit: {}
+    expected: {ok: true}
+  - name: "bas_1_porte_a1"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-a1</device><port>eth1</port></member></vlan-rfs>'}
+  - name: "bas_1_porte_a2"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-a2</device><port>eth2</port></member></vlan-rfs>'}
+  - name: "bas_2_porte_b1"
+    target: "low2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-b1</device><port>eth3</port></member></vlan-rfs>'}
+  - name: "bas_2_porte_b2"
+    target: "low2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-b2</device><port>eth4</port></member></vlan-rfs>'}
+  - name: "simulateur_a1"
+    target: "sim_a1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth1</port></vlan></vlans>'}
+  - name: "simulateur_a2"
+    target: "sim_a2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth2</port></vlan></vlans>'}
+  - name: "simulateur_b1"
+    target: "sim_b1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth3</port></vlan></vlans>'}
+  - name: "simulateur_b2"
+    target: "sim_b2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth4</port></vlan></vlans>'}
+  - name: "supprimer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_supprimer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_suppression"
+    target: "top"
+    commit: {}
+    expected: {ok: true}
+  - name: "capturer_apres_suppression_low1"
+    target: "low1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "apres_suppression/config/low1.xml"
+  - name: "capturer_apres_suppression_low2"
+    target: "low2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "apres_suppression/config/low2.xml"
+  - name: "capturer_apres_suppression_sim_a1"
+    target: "sim_a1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "apres_suppression/config/sim_a1.xml"
+  - name: "capturer_apres_suppression_sim_a2"
+    target: "sim_a2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "apres_suppression/config/sim_a2.xml"
+  - name: "capturer_apres_suppression_sim_b1"
+    target: "sim_b1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "apres_suppression/config/sim_b1.xml"
+  - name: "capturer_apres_suppression_sim_b2"
+    target: "sim_b2"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "apres_suppression/config/sim_b2.xml"
+  - name: "retour_a_l_etat_initial_sim_b2"
+    compare:
+      a: "avant"
+      b: "apres_suppression"
+      aspects: ["config"]
+    expected: {identical: true}

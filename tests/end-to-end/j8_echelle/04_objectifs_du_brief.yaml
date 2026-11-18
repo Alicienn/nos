@@ -1,0 +1,40 @@
+version: 1
+name: j8_objectifs_du_brief
+description: "Runs the heavy profile and checks the thirteen figures of milestone J8 on the measurement machine."
+requirements: [BRIEF-PERF-1, BRIEF-PERF-2, BRIEF-PERF-3, BRIEF-PERF-4, BRIEF-PERF-5, BRIEF-PERF-6, BRIEF-PERF-7, BRIEF-PERF-8, BRIEF-PERF-9, BRIEF-SIG-5]
+# exigence: BRIEF-PERF-1
+# exigence: BRIEF-PERF-2
+# exigence: BRIEF-PERF-3
+# exigence: BRIEF-PERF-4
+# exigence: BRIEF-PERF-5
+# exigence: BRIEF-PERF-6
+# exigence: BRIEF-PERF-7
+# exigence: BRIEF-PERF-8
+# exigence: BRIEF-PERF-9
+# exigence: BRIEF-SIG-5
+bench: true
+variables: {}
+targets: {}
+steps:
+  - name: mesurer_tous_les_objectifs_j8
+    program:
+      name: nos-bench
+      arguments: [--bulk, --scenarios, bench/scenarios/j8/gros.yaml, --objectives, bench/objectifs.yaml, --milestone, J8, --output, "${NOS_J8_CAPTURE_OBJECTIVES}"]
+    timeout_s: 86400
+    expected:
+      exit_code: 0
+      output_contains:
+        - ecarts_10000_inchanges
+        - synchro_1000x50000_lignes
+        - synchro_surcout_outil
+        - transaction_petite_surcout
+        - service_deploiement_500
+        - service_modif_parametre_500
+        - service_modif_equipements_non_concernes_touches
+        - demarrage_10000
+        - maj_structure_coupures
+        - memoire_depassement_plafond
+        - nso_ratio_ecarts
+        - nso_ratio_modif_service
+        - nso_ratio_minimum_autres
+        - atteint

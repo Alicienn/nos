@@ -149,8 +149,8 @@ impl Default for CommitQueueJ8 {
             activated_by_default: false,
             retry_delay_s: 30,
             parallelism: 16,
-            default_mode: "atomique".to_owned(),
-            default_error_option: "continuer".to_owned(),
+            default_mode: "atomic".to_owned(),
+            default_error_option: "continue".to_owned(),
         }
     }
 }
@@ -538,8 +538,8 @@ impl Default for CommitQueueYaml {
             activated_by_default: false,
             retry_delay_s: 30,
             parallelism: 16,
-            default_mode: "atomique".to_owned(),
-            default_error_option: "continuer".to_owned(),
+            default_mode: "atomic".to_owned(),
+            default_error_option: "continue".to_owned(),
         }
     }
 }
@@ -778,7 +778,7 @@ fn inactivity_jsonrpc_default() -> u64 {
     1800
 }
 fn client_certificate_default() -> String {
-    "non".to_owned()
+    "none".to_owned()
 }
 fn admit_community_defaults() -> bool {
     true
@@ -873,8 +873,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .transpose()?;
     if raw.commit_queue.retry_delay_s == 0
         || raw.commit_queue.parallelism == 0
-        || !["atomique", "non-atomique"].contains(&raw.commit_queue.default_mode.as_str())
-        || !["continuer", "retour", "arret"]
+        || !["atomic", "non-atomic"].contains(&raw.commit_queue.default_mode.as_str())
+        || !["continue", "rollback", "stop"]
             .contains(&raw.commit_queue.default_error_option.as_str())
     {
         bail!("file_commits: invalid settings");
@@ -901,7 +901,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         let address = parse_address(&c.address, "portes.restconf")?;
         let cert = c.certificate.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat is required: HTTPS cannot start in clear text"))?;
         let key = c.key.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle is required: HTTPS cannot start in clear text"))?;
-        if !["exiger", "accepter", "non"].contains(&c.client_certificate.as_str()) { bail!("portes.restconf.certificat_client must be exiger, accepter or non"); }
+        if !["require", "accept", "none"].contains(&c.client_certificate.as_str()) { bail!("ports.restconf.client_certificate must be require, accept or none"); }
         let certificate_rules = c
             .certificate_rules
             .into_iter()
@@ -929,7 +929,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                 _ => bail!("each regle_certificat must define exactly one recognized rule"),
             })
             .collect::<Result<Vec<_>>>()?;
-        if c.client_certificate != "non" && c.client_authority.is_none() {
+        if c.client_certificate != "none" && c.client_authority.is_none() {
             bail!("portes.restconf.autorite_clients is required if client certificates are enabled");
         }
         if c.client_authority.is_some() && certificate_rules.is_empty() {

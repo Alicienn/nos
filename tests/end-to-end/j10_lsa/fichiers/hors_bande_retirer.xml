@@ -1,0 +1,1 @@
+<vlans xmlns="urn:example:device-vlan"><vlan xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" nc:operation="remove"><vlan-id>999</vlan-id></vlan></vlans>

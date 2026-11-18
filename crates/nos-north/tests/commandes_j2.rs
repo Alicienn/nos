@@ -100,7 +100,7 @@ mod tests {
     const ETH1: &str = "/ex-conf:conf/interface[nom='eth1']";
     /// Test time: 2023-11-14T22:13:20Z.
     const T0: u64 = 1_700_000_000_000;
-    const VAR_CHILD: &str = "NOS_J2_ENFANT";
+    const VAR_CHILD: &str = "NOS_J2_CHILD";
     const VAR_KEY: &str = "NOS_CLE_MAITRESSE";
     const VAR_KEY_FILE: &str = "NOS_CLE_MAITRESSE_FICHIER";
 
@@ -1316,9 +1316,9 @@ defaults_mode: explicit
                 "--host-fingerprint",
                 "SHA256:abc",
                 "--var-user",
-                "NOS_J2_ANC_U",
+                "NOS_J2_OLD_U",
                 "--var-password",
-                "NOS_J2_ANC_P",
+                "NOS_J2_OLD_P",
             ]),
         )
         .await;
@@ -1430,9 +1430,9 @@ defaults_mode: explicit
                 "--host-fingerprint",
                 "SHA256:abc",
                 "--var-user",
-                "NOS_J2_ANC_U",
+                "NOS_J2_OLD_U",
                 "--var-password",
-                "NOS_J2_ANC_P",
+                "NOS_J2_OLD_P",
             ]),
         )
         .await;

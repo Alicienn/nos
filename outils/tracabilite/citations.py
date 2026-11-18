@@ -30,7 +30,7 @@ NONE_VALUES = {"—", "–", "-", "aucune"}
 def is_test(file: str) -> bool:
     """True if a citation in this file (relative path) counts as coverage: a test, not production code.
 
-    These cover: `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`, `outils/**/test_*.py` and
+    These cover: `crates/**/tests/**`, `fuzz/**`, `tests/end-to-end/**`, `outils/**/test_*.py` and
     `crates/nos-compat/python/tests/**`. Everything in `crates/**/src/**` is production code (the
     `#[cfg(test)]` modules of `src/` are not distinguished).
     """
@@ -42,7 +42,7 @@ def is_test(file: str) -> bool:
 PATTERNS = {
     "rust": ["crates/**/tests/**/*.rs", "crates/**/src/**/*.rs", "fuzz/fuzz_targets/*.rs"],
     "python": ["outils/**/test_*.py", "crates/nos-compat/python/tests/**/*.py"],
-    "yaml": ["tests/bout-en-bout/**/*.yaml"],
+    "yaml": ["tests/end-to-end/**/*.yaml"],
 }
 
 _MARK = {"rust": r"//[/!]*", "python": r"#", "yaml": r"#"}

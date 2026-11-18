@@ -1,0 +1,1 @@
+<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><router><router-name>Base</router-name><interface><interface-name>nos-j1-lo1</interface-name><description>nos j1 bis</description></interface></router></configure>

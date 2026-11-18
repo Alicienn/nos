@@ -117,14 +117,14 @@ fn read_map_text(path: &Path) -> Result<String> {
 /// A default mode or error option that this module does not know.
 pub fn lsa_settings(config: &LsaConfig, queue: &CommitQueueJ8) -> Result<LsaSettings> {
     let default_mode = match queue.default_mode.as_str() {
-        "atomique" => Mode::Atomic,
-        "non-atomique" => Mode::NotAtomic,
+        "atomic" => Mode::Atomic,
+        "non-atomic" => Mode::NotAtomic,
         _ => bail!("unknown file_commits.default_mode for the two-stage queue"),
     };
     let default_error_option = match queue.default_error_option.as_str() {
-        "continuer" => ErrorOption::Continue,
-        "retour" => ErrorOption::Rollback,
-        "arret" => ErrorOption::Stop,
+        "continue" => ErrorOption::Continue,
+        "rollback" => ErrorOption::Rollback,
+        "stop" => ErrorOption::Stop,
         _ => bail!("unknown file_commits.default_error_option for the two-stage queue"),
     };
     Ok(LsaSettings {
@@ -1451,8 +1451,8 @@ mod tests {
     fn lsa_wiring_queue_settings_follow_the_commit_queue_section() {
         let path = map_file(MAP);
         let queue = CommitQueueJ8 {
-            default_mode: "non-atomique".to_owned(),
-            default_error_option: "arret".to_owned(),
+            default_mode: "non-atomic".to_owned(),
+            default_error_option: "stop".to_owned(),
             retry_delay_s: 7,
             parallelism: 3,
             ..CommitQueueJ8::default()

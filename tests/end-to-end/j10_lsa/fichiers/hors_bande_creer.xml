@@ -1,0 +1,1 @@
+<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>999</vlan-id><name>hors-bande</name><port>eth9</port></vlan></vlans>

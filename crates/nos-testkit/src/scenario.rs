@@ -602,7 +602,7 @@ impl Scenario {
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenario = Scenario::do_load(Path::new("tests/bout-en-bout/j0_exemple/lecture.yaml"));
+    /// let scenario = Scenario::do_load(Path::new("tests/end-to-end/j0_exemple/lecture.yaml"));
     /// assert!(scenario.is_ok());
     /// ```
     pub fn do_load(path: &Path) -> Result<Scenario, ScenarioError> {
@@ -679,7 +679,7 @@ impl Scenario {
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::scenario::Scenario;
-    /// let scenarios = Scenario::load_folder(Path::new("tests/bout-en-bout/j0_exemple"));
+    /// let scenarios = Scenario::load_folder(Path::new("tests/end-to-end/j0_exemple"));
     /// assert!(scenarios.is_ok());
     /// ```
     pub fn load_folder(folder: &Path) -> Result<Vec<Scenario>, ScenarioError> {
@@ -1567,7 +1567,7 @@ fn read_step(rank: usize, value: &Value, reading: &mut Read) -> Option<Step> {
     let target = reading.text(table, "target", &context, false);
     let session = reading
         .text(table, "session", &context, false)
-        .unwrap_or_else(|| "principale".to_string());
+        .unwrap_or_else(|| "main".to_string());
     let capture_sub = reading.text(table, "capture_as", &context, false);
     let timeout_s = match table.get("timeout_s") {
         Some(value) => reading.count::<u64>(value, &format!("{context}, « timeout_s »")),
@@ -2106,7 +2106,7 @@ fn read_parallel(table: &Mapping, context: &str, reading: &mut Read) -> Option<A
             let session = m
                 .get("session")
                 .and_then(text_of)
-                .unwrap_or_else(|| "principale".into());
+                .unwrap_or_else(|| "main".into());
             let expected = m.get("expected").and_then(|v| {
                 let action = ["restconf", "jsonrpc", "cli_ssh"]
                     .into_iter()
@@ -5078,7 +5078,7 @@ mod tests {
 
     #[test]
     fn verification_accepted() {
-        let steps = "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, session: s2, connect: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_of: principale}}\n  - {name: d, target: sim, capture: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capture: {log: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capture_as: x/r.xml}\n  - {name: g, compare: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capture: {log: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capture: {response: {step: f, selector: '/data'}, to: 'y/${Z}'}}\n  - {name: m, compare: {a: 'dyn/${Q}', b: y}}\n";
+        let steps = "  - {name: a, target: sim, connect: {}}\n  - {name: b, target: sim, session: s2, connect: {}}\n  - {name: c, target: sim, session: s2, kill-session: {session_of: main}}\n  - {name: d, target: sim, capture: {config: {datastore: running}, to: 'x/c.xml'}}\n  - {name: e, target: sim, capture: {log: {}, to: x/j.yaml}}\n  - {name: f, target: sim, rpc: {xml: '<get/>'}, capture_as: x/r.xml}\n  - {name: g, compare: {a: 'capture:x', b: x/}}\n  - {name: h, target: sim, close-session: {}}\n  - {name: i, target: sim, capture: {log: {}, to: j2}}\n  - {name: k, target: sim, session: s2, edit-config: {target: running, config: 'capture:x/c.xml'}}\n  - {name: l, capture: {response: {step: f, selector: '/data'}, to: 'y/${Z}'}}\n  - {name: m, compare: {a: 'dyn/${Q}', b: y}}\n";
         let p = problems_of(&with(&format!("{steps}\n")));
         // h closes the main session, but 'i' only reads its log; k uses s2
         assert!(p.is_empty(), "{}", messages(&p));
@@ -5579,7 +5579,7 @@ echo ok
             steps: vec![Step {
                 name: "appel".into(),
                 target: Some("http".into()),
-                session: "principale".into(),
+                session: "main".into(),
                 action: Action::Restconf {
                     method: "GET".into(),
                     path: "/".into(),

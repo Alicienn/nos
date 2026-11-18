@@ -1,0 +1,121 @@
+# J10 L6 - HUMAN GESTURE during the step pause_geste_humain (60 s window, see README.md):
+# restart the container of the top node (docker restart $NOS_J10_CONTAINER_TOP) right after the step deposer_element.
+# A scenario cannot restart a container. The step rouvrir_session_haut waits for the NETCONF port to answer again.
+# ITEM is the queue item of the top node (numbering: see 03_queue_async_and_sync.yaml).
+version: 1
+name: j10_restart_during_queue
+description: "L6: human gesture, restart of the upper container during a queue item; on resume no node is sent twice and the item completes."
+requirements: [NSO-TXN-COMMITQUEUE-06, BRIEF-TEST-4]
+# exigence: NSO-TXN-COMMITQUEUE-06
+# exigence: BRIEF-TEST-4
+bench: true
+variables:
+  ITEM: "4"
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  low1:
+    type: netconf
+    host: "${NOS_J10_LOW1_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW1_FINGERPRINT}"
+    timeout_s: 60
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+  sim_a1:
+    type: netconf
+    host: "${NOS_J10_SIM_A1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_A1_FINGERPRINT}"
+    timeout_s: 60
+  sim_b1:
+    type: netconf
+    host: "${NOS_J10_SIM_B1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B1_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low1"
+    target: "low1"
+    connect: {}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+  - name: "ouvrir_sim_a1"
+    target: "sim_a1"
+    connect: {}
+  - name: "ouvrir_sim_b1"
+    target: "sim_b1"
+    connect: {}
+  - name: "abandon_prealable"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "preparer_element"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_creer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "deposer_element"
+    target: "top"
+    rpc:
+      xml: '<commit-queued xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><error-option>rollback</error-option><atomic>true</atomic><label>j10-restart</label></commit-queued>'
+    expected: {ok: true}
+  - name: "pause_geste_humain"
+    wait: {seconds: 10}
+  - name: "fermer_session_haut"
+    target: "top"
+    close-session: {}
+    expected: {ok: true}
+  - name: "rouvrir_session_haut"
+    target: "top"
+    session: "apres_redemarrage"
+    timeout_s: 120
+    connect: {}
+    expected: {ok: true}
+  - name: "laisser_reprendre"
+    wait: {seconds: 30}
+  - name: "etat_apres_reprise"
+    target: "top"
+    session: "apres_redemarrage"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM}</item-id></queue-item-status>'
+    expected: {contains_xml: '<state xmlns="urn:nos:params:xml:ns:yang:nos-lsa">completed</state>'}
+  - name: "bas_1_une_seule_fois"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-a1</device><port>eth1</port></member></vlan-rfs>'}
+  - name: "bas_2_une_seule_fois"
+    target: "low2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-b1</device><port>eth3</port></member></vlan-rfs>'}
+  - name: "simulateur_a1"
+    target: "sim_a1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth1</port></vlan></vlans>'}

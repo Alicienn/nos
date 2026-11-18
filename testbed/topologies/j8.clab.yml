@@ -1,9 +1,9 @@
 # J8 testbed: three server instances, compatibility target and ten simulators.
 # The images are imposed by the operator, with fixed tags, never latest.
-name: nos-banc-j8
+name: nos-testbed-j8
 
 mgmt:
-  network: nos-banc-j8
+  network: nos-testbed-j8
   ipv4-subnet: 172.31.251.0/24
 
 topology:

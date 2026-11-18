@@ -1,0 +1,147 @@
+# J10 L4 - asynchronous commit through the two-stage queue (commit-queued), then a synchronous commit.
+# ITEM is the identifier of the queue item of the top node. On a freshly started bench the items are numbered 1, 2, 3...
+# in the order of the scenarios 03, 04, 05 (see README.md); restart the bench before a second run.
+version: 1
+name: j10_queue_async_and_sync
+description: "L4: commit through the two-stage queue in asynchronous mode then synchronous commit; item state and per-node order."
+requirements: [NSO-TXN-COMMITQUEUE-06, NSO-TXN-COMMITQUEUE-10, NSO-TXN-COMMITQUEUE-13]
+# exigence: NSO-TXN-COMMITQUEUE-06
+# exigence: NSO-TXN-COMMITQUEUE-10
+# exigence: NSO-TXN-COMMITQUEUE-13
+bench: true
+variables:
+  ITEM: "1"
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  low1:
+    type: netconf
+    host: "${NOS_J10_LOW1_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW1_FINGERPRINT}"
+    timeout_s: 60
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+  sim_a1:
+    type: netconf
+    host: "${NOS_J10_SIM_A1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_A1_FINGERPRINT}"
+    timeout_s: 60
+  sim_b1:
+    type: netconf
+    host: "${NOS_J10_SIM_B1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B1_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low1"
+    target: "low1"
+    connect: {}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+  - name: "ouvrir_sim_a1"
+    target: "sim_a1"
+    connect: {}
+  - name: "ouvrir_sim_b1"
+    target: "sim_b1"
+    connect: {}
+  - name: "abandon_prealable"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "modifier_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_creer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "deposer_asynchrone"
+    target: "top"
+    rpc:
+      xml: '<commit-queued xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><error-option>rollback</error-option><atomic>true</atomic><label>j10-async</label></commit-queued>'
+    expected: {ok: true}
+  - name: "etat_apres_depot"
+    target: "top"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM}</item-id></queue-item-status>'
+    expected: {ok: true}
+  - name: "laisser_la_file_avancer"
+    wait: {seconds: 15}
+  - name: "etat_termine"
+    target: "top"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM}</item-id></queue-item-status>'
+    expected: {contains_xml: '<state xmlns="urn:nos:params:xml:ns:yang:nos-lsa">completed</state>'}
+  - name: "bas_1_ecrit"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-a1</device><port>eth1</port></member></vlan-rfs>'}
+  - name: "bas_2_ecrit"
+    target: "low2"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>110</vlan-id><member><device>sim-b1</device><port>eth3</port></member></vlan-rfs>'}
+  - name: "simulateur_a1"
+    target: "sim_a1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth1</port></vlan></vlans>'}
+  - name: "simulateur_b1"
+    target: "sim_b1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>110</vlan-id><port>eth3</port></vlan></vlans>'}
+  - name: "modifier_synchrone"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_modifier.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_synchrone"
+    target: "top"
+    commit: {}
+    expected: {ok: true}
+  - name: "bas_1_modifie"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>120</vlan-id></vlan-rfs>'}
+  - name: "simulateur_b1_modifie"
+    target: "sim_b1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>120</vlan-id><port>eth3</port></vlan></vlans>'}
+  - name: "supprimer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_supprimer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_suppression"
+    target: "top"
+    commit: {}
+    expected: {ok: true}

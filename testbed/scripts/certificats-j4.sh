@@ -37,11 +37,11 @@ empreinte_netconf="$(ssh-keygen -lf "$dossier/hote.cle.pub" -E sha256 | awk '{pr
 empreinte_cli="$empreinte_netconf"
 empreinte_client="$(openssl x509 -in "$dossier/client.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':')"
 {
-  printf 'export NOS_J4_DOSSIER=%q\n' "$dossier"
+  printf 'export NOS_J4_DIR=%q\n' "$dossier"
   printf 'export NOS_J4_CA=%q\n' "$dossier/ca.pem"
-  printf 'export NOS_J4_EMPREINTE_NETCONF=%q\n' "$empreinte_netconf"
-  printf 'export NOS_J4_EMPREINTE_CLI=%q\n' "$empreinte_cli"
-  printf 'export NOS_J4_EMPREINTE_CERT_CLIENT=%q\n' "$empreinte_client"
+  printf 'export NOS_J4_FINGERPRINT_NETCONF=%q\n' "$empreinte_netconf"
+  printf 'export NOS_J4_FINGERPRINT_CLI=%q\n' "$empreinte_cli"
+  printf 'export NOS_J4_FINGERPRINT_CERT_CLIENT=%q\n' "$empreinte_client"
 } >"$dossier/env.sh"
 chmod 600 "$dossier"/*
 chmod 600 "$dossier/hote.cle"

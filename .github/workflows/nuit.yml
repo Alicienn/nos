@@ -174,7 +174,7 @@ jobs:
           NOS_SIM_MOT_DE_PASSE: ${{ secrets.NOS_SIM_MOT_DE_PASSE }}
         run: |
           export PATH="$PWD/target/release:$PATH"
-          testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout
+          testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/end-to-end
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

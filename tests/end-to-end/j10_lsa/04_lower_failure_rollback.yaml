@@ -1,0 +1,178 @@
+# J10 L5 - failure of a device under the lower node 2.
+# The refusal comes from the simulator: this scenario holds the lock of the candidate of sim-b2 in its own session,
+# so every edit of the lower node 2 on sim-b2 is refused (lock-denied) until the unlock at the end.
+# ITEM_* are the queue items of the top node (see 03_queue_async_and_sync.yaml for the numbering).
+version: 1
+name: j10_lower_failure_rollback
+description: "L5: simulator sim-b2 refuses (its candidate is locked by the scenario); rollback-on-error rolls lower node 1 back, continue-on-error leaves it; the error names node, device and reason."
+requirements: [NSO-TXN-COMMITQUEUE-19, NSO-TXN-COMMITQUEUE-22]
+# exigence: NSO-TXN-COMMITQUEUE-19
+# exigence: NSO-TXN-COMMITQUEUE-22
+bench: true
+variables:
+  ITEM_ROLLBACK: "2"
+  ITEM_CONTINUE: "3"
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  low1:
+    type: netconf
+    host: "${NOS_J10_LOW1_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW1_FINGERPRINT}"
+    timeout_s: 60
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+  sim_a1:
+    type: netconf
+    host: "${NOS_J10_SIM_A1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_A1_FINGERPRINT}"
+    timeout_s: 60
+  sim_b2:
+    type: netconf
+    host: "${NOS_J10_SIM_B2_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B2_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low1"
+    target: "low1"
+    connect: {}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+  - name: "ouvrir_sim_a1"
+    target: "sim_a1"
+    connect: {}
+  - name: "ouvrir_sim_b2"
+    target: "sim_b2"
+    connect: {}
+  - name: "abandon_prealable"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "capturer_avant_refus_low1"
+    target: "low1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "avant_refus/config/low1.xml"
+  - name: "capturer_avant_refus_sim_a1"
+    target: "sim_a1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "avant_refus/config/sim_a1.xml"
+  - name: "verrou_refus_sim_b2"
+    target: "sim_b2"
+    lock: {datastore: candidate}
+    expected: {ok: true}
+  - name: "preparer_rollback"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_refus.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "deposer_rollback"
+    target: "top"
+    rpc:
+      xml: '<commit-queued xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><error-option>rollback</error-option><atomic>true</atomic><label>j10-rollback</label></commit-queued>'
+    expected: {ok: true}
+  - name: "laisser_echouer"
+    wait: {seconds: 20}
+  - name: "etat_rollback_echoue"
+    target: "top"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM_ROLLBACK}</item-id></queue-item-status>'
+    expected: {contains_xml: '<state xmlns="urn:nos:params:xml:ns:yang:nos-lsa">failed</state>'}
+  - name: "erreur_nomme_noeud_equipement_raison"
+    target: "top"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM_ROLLBACK}</item-id></queue-item-status>'
+    expected: {contains_xml: '<failed-device xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><name>sim-b2</name></failed-device>'}
+  - name: "capturer_apres_rollback_low1"
+    target: "low1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlan_rfs.xml"
+      to: "apres_rollback/config/low1.xml"
+  - name: "capturer_apres_rollback_sim_a1"
+    target: "sim_a1"
+    capture:
+      config:
+        datastore: "running"
+        filter: "fichiers/filtre_vlans_sim.xml"
+      to: "apres_rollback/config/sim_a1.xml"
+  - name: "bas_1_et_sim_a1_ramenes_en_arriere"
+    compare:
+      a: "avant_refus"
+      b: "apres_rollback"
+      aspects: ["config"]
+    expected: {identical: true}
+  - name: "abandon_avant_continue"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "preparer_continue"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_refus.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "deposer_continue"
+    target: "top"
+    rpc:
+      xml: '<commit-queued xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><error-option>continue</error-option><atomic>false</atomic><label>j10-continue</label></commit-queued>'
+    expected: {ok: true}
+  - name: "laisser_continuer"
+    wait: {seconds: 20}
+  - name: "etat_continue"
+    target: "top"
+    rpc:
+      xml: '<queue-item-status xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><item-id>${ITEM_CONTINUE}</item-id></queue-item-status>'
+    expected: {contains_xml: '<failed-device xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><name>sim-b2</name></failed-device>'}
+  - name: "bas_1_conserve"
+    target: "low1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlan_rfs.xml"
+    expected: {contains_xml: '<vlan-rfs xmlns="urn:example:rfs-vlan"><vlan-id>130</vlan-id><member><device>sim-a1</device><port>eth1</port></member></vlan-rfs>'}
+  - name: "simulateur_a1_conserve"
+    target: "sim_a1"
+    get-config:
+      source: running
+      filter: "fichiers/filtre_vlans_sim.xml"
+    expected: {contains_xml: '<vlans xmlns="urn:example:device-vlan"><vlan><vlan-id>130</vlan-id><port>eth1</port></vlan></vlans>'}
+  - name: "liberer_sim_b2"
+    target: "sim_b2"
+    unlock: {datastore: candidate}
+    expected: {ok: true}
+  - name: "nettoyer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_supprimer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_nettoyage"
+    target: "top"
+    commit: {}
+    expected: {ok: true}

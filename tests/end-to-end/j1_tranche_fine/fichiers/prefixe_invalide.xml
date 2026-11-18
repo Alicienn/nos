@@ -1,0 +1,1 @@
+<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><router><router-name>Base</router-name><interface><interface-name>nos-j1-lo1</interface-name><ipv4><primary><address>192.0.2.1</address><prefix-length>33</prefix-length></primary></ipv4></interface></router></configure>

@@ -1,0 +1,53 @@
+version: 1
+name: preparation
+description: "Reset: deletes nos-j1-lo1 on the SR OS then sync-from of NSO; the scenario can be replayed"
+requirements: [BRIEF-TEST-4, BRIEF-TEST-5, NSO-DEVICE-SYNCFROM-01]
+bench: true
+targets:
+  sros:
+    type: netconf
+    host: "${NOS_BENCH_SROS_HOST}"
+    port: "${NOS_BENCH_SROS_PORT}"
+    user: "${NOS_BENCH_SROS_USER}"
+    password: "${NOS_BENCH_SROS_PASSWORD}"
+    fingerprint: "${NOS_J1_SROS_FINGERPRINT}"
+    timeout_s: 60
+  nso:
+    type: netconf
+    timeout_s: 120
+steps:
+  - name: ouvrir_sros
+    target: sros
+    connect: {}
+  - name: retirer_lo1_verrou
+    target: sros
+    lock:
+      datastore: candidate
+    expected:
+      ok: true
+  - name: retirer_lo1_edition
+    target: sros
+    edit-config:
+      target: candidate
+      config: fichiers/retirer_lo1.xml
+    expected:
+      ok: true
+  - name: retirer_lo1_commit
+    target: sros
+    commit: {}
+    expected:
+      ok: true
+  - name: retirer_lo1_deverrou
+    target: sros
+    unlock:
+      datastore: candidate
+    expected:
+      ok: true
+  - name: ouvrir_nso
+    target: nso
+    connect: {}
+  - name: nso_sync_from
+    target: nso
+    rpc:
+    expected:
+      contains_xml: '<result xmlns="http://tail-f.com/ns/ncs">true</result>'

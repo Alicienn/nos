@@ -904,7 +904,7 @@ mod tests {
         let parent = super::super::Step {
             name: "groupe".into(),
             target: None,
-            session: "principale".into(),
+            session: "main".into(),
             action: super::super::Action::Parallel {
                 repetitions: 1,
                 branches: Vec::new(),
@@ -916,7 +916,7 @@ mod tests {
         };
         let branch = super::super::Branch {
             target: "target".into(),
-            session: "principale".into(),
+            session: "main".into(),
             action: Box::new(super::super::Action::Restconf {
                 method: "GET".into(),
                 path: "/".into(),
@@ -1017,7 +1017,7 @@ mod tests {
         let step = super::super::Step {
             name: "head".into(),
             target: None,
-            session: "principale".into(),
+            session: "main".into(),
             action: super::super::Action::Restconf {
                 method: "HEAD".into(),
                 path: "/".into(),

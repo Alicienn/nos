@@ -5,10 +5,10 @@ services:
     image: nos-server:essai
     restart: unless-stopped
     environment:
-      NOS_J4_DOSSIER: /run/nos-tls
-      NOS_J6_PAQUETS: /opt/nos/paquets
-      NOS_J6_PAQUETS_TEST: /opt/nos/paquets-test
-      NOS_J6_ETAT: /var/lib/nos/compat
+      NOS_J4_DIR: /run/nos-tls
+      NOS_J6_PACKAGES: /opt/nos/paquets
+      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_STATE: /var/lib/nos/compat
     volumes:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-1:/run/nos-tls:ro"
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-1/config.yaml:/etc/nos/config.yaml:ro"
@@ -24,10 +24,10 @@ services:
     image: nos-server:essai
     restart: unless-stopped
     environment:
-      NOS_J4_DOSSIER: /run/nos-tls
-      NOS_J6_PAQUETS: /opt/nos/paquets
-      NOS_J6_PAQUETS_TEST: /opt/nos/paquets-test
-      NOS_J6_ETAT: /var/lib/nos/compat
+      NOS_J4_DIR: /run/nos-tls
+      NOS_J6_PACKAGES: /opt/nos/paquets
+      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_STATE: /var/lib/nos/compat
     volumes:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-2:/run/nos-tls:ro"
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-2/config.yaml:/etc/nos/config.yaml:ro"
@@ -43,10 +43,10 @@ services:
     image: nos-server:essai
     restart: unless-stopped
     environment:
-      NOS_J4_DOSSIER: /run/nos-tls
-      NOS_J6_PAQUETS: /opt/nos/paquets
-      NOS_J6_PAQUETS_TEST: /opt/nos/paquets-test
-      NOS_J6_ETAT: /var/lib/nos/compat
+      NOS_J4_DIR: /run/nos-tls
+      NOS_J6_PACKAGES: /opt/nos/paquets
+      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_STATE: /var/lib/nos/compat
     volumes:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-3:/run/nos-tls:ro"
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-3/config.yaml:/etc/nos/config.yaml:ro"

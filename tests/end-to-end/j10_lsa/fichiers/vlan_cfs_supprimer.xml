@@ -1,0 +1,1 @@
+<vlan-cfs xmlns="urn:example:cfs-vlan" xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" nc:operation="delete"><name>j10-svc</name></vlan-cfs>

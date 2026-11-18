@@ -165,12 +165,12 @@ fn definition_touch(name: &str, pattern: &str, severity: SeverityLevel) -> RuleD
         name: name.to_owned(),
         description: "synthetic test rule".to_owned(),
         severity,
-        kind: "toucher".to_owned(),
+        kind: "touch".to_owned(),
         pattern: Some(pattern.to_owned()),
         operations: vec![
-            "creation".to_owned(),
-            "modification".to_owned(),
-            "suppression".to_owned(),
+            "create".to_owned(),
+            "modify".to_owned(),
+            "delete".to_owned(),
         ],
         values: Vec::new(),
         threshold: None,
@@ -342,10 +342,10 @@ fn test_rule_client_interface_authorized() {
 #[test]
 fn test_rule_threshold_massive_deletion() {
     let definition = RuleDefinition {
-        name: "suppression-massive".to_owned(),
+        name: "mass-deletion".to_owned(),
         description: "deletion threshold".to_owned(),
         severity: SeverityLevel::Blocked,
-        kind: "suppression-massive".to_owned(),
+        kind: "mass-deletion".to_owned(),
         pattern: None,
         operations: Vec::new(),
         values: Vec::new(),
@@ -406,7 +406,7 @@ fn test_rule_threshold_fleet_without_waves() {
         assert!(
             verdicts
                 .iter()
-                .any(|v| v.rule == "flotte-sans-vagues" && v.issue == Issue::Blocked)
+                .any(|v| v.rule == "fleet-without-waves" && v.issue == Issue::Blocked)
         );
     }
 }

@@ -66,7 +66,7 @@ portes:
     certificat: $d/serveur.pem
     cle: $d/serveur.cle
     delai_session_jsonrpc_s: 1800
-    certificat_client: non
+    client_certificate: none
   netconf:
     adresse: 0.0.0.0
     port: 830
@@ -82,12 +82,12 @@ admettre_profils_communautaires: true
 limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
 authentification: {duree_cache_s: 30}
 metriques: {adresse: 127.0.0.1:9464, tls: false}
-audit: {consigner_valeurs: true, page_max: 1000, quota_octets: 67108864}
-alarmes: {historique_max: 100, deduplication_s: 60}
+audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
+alarmes: {history_max: 100, deduplication_s: 60}
 ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
-git: {depot: $d/config-git, branche: main, intervalle_flush_ms: 1000}
-regles: {actives: false}
-vagues: {strategie: canari, rollback_automatique: true}
+git: {repository: $d/config-git, branch: main, flush_interval_ms: 1000}
+rules: {active: false}
+vagues: {strategy: canari, automatic_rollback: true}
 YAML
 
 cat <<'FIN'

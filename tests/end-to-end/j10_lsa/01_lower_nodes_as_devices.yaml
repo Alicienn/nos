@@ -1,0 +1,66 @@
+# J10 L2 - the top node sees only the two lower nodes as devices.
+# The service model of the lower node (example-rfs-vlan, which imports example-rfs-types) is fetched by get-schema.
+version: 1
+name: j10_lower_nodes_as_devices
+description: "L2: the upper inventory contains only the two lower nodes; host keys, sync-from, service model of the lower one downloaded (imported module included) and compiled."
+requirements: [NSO-HA-LSA-02, NSO-HA-LSA-04]
+# exigence: NSO-HA-LSA-02
+# exigence: NSO-HA-LSA-04
+bench: true
+variables: {}
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  top_cli:
+    type: ssh
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_CLI_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "inventaire"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-1 check-sync", "devices device nos-low-2 check-sync"], timeout_s: 60}
+    expected: {output_contains: ["nos-low-1", "nos-low-2"]}
+  - name: "cles_hote_bas_1"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-1 ssh fetch-host-keys"], timeout_s: 60}
+    expected: {output_contains: ["SHA256:"]}
+  - name: "cles_hote_bas_2"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 ssh fetch-host-keys"], timeout_s: 60}
+    expected: {output_contains: ["SHA256:"]}
+  - name: "synchro_bas_1"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-1 sync-from"], timeout_s: 120}
+    expected: {output_contains: ["in-sync"]}
+  - name: "synchro_bas_2"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 sync-from"], timeout_s: 120}
+    expected: {output_contains: ["in-sync"]}
+  - name: "modele_bas_1_compile"
+    target: "top"
+    get-config:
+      source: running
+      filter: '<devices xmlns="urn:nos:devices"><device><name>nos-low-1</name><config><vlan-rfs xmlns="urn:example:rfs-vlan"/></config></device></devices>'
+    expected: {ok: true}
+  - name: "modele_bas_2_compile"
+    target: "top"
+    get-config:
+      source: running
+      filter: '<devices xmlns="urn:nos:devices"><device><name>nos-low-2</name><config><vlan-rfs xmlns="urn:example:rfs-vlan"/></config></device></devices>'
+    expected: {ok: true}
+  - name: "liste_sans_secret"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-1 check-sync", "devices device nos-low-2 check-sync"], timeout_s: 60}
+    expected: {output_contains: ["nos-low-1"]}

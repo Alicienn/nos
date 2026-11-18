@@ -76,13 +76,9 @@ fn def_touch(name: &str, pattern: &str) -> RuleDefinition {
         name: name.to_owned(),
         description: "critical configuration protection".to_owned(),
         severity: SeverityLevel::Blocked,
-        kind: "toucher".to_owned(),
+        kind: "touch".to_owned(),
         pattern: Some(pattern.to_owned()),
-        operations: vec![
-            "creation".into(),
-            "modification".into(),
-            "suppression".into(),
-        ],
+        operations: vec!["create".into(), "modify".into(), "delete".into()],
         values: Vec::new(),
         threshold: None,
         permission_exemption: None,
@@ -961,10 +957,10 @@ impl RuleSet {
             def_touch("route-management", "/**/route[prefix='0.0.0.0/0']/**"),
             def_touch("aaa-protege", "/**/aaa/**"),
             RuleDefinition {
-                name: "suppression-massive".into(),
+                name: "mass-deletion".into(),
                 description: "deletion limit".into(),
                 severity: SeverityLevel::Blocked,
-                kind: "suppression-massive".into(),
+                kind: "mass-deletion".into(),
                 pattern: None,
                 operations: Vec::new(),
                 values: Vec::new(),
@@ -973,10 +969,10 @@ impl RuleSet {
                 permission_waiver: None,
             },
             RuleDefinition {
-                name: "flotte-sans-vagues".into(),
+                name: "fleet-without-waves".into(),
                 description: "fleet limit".into(),
                 severity: SeverityLevel::Blocked,
-                kind: "flotte-sans-vagues".into(),
+                kind: "fleet-without-waves".into(),
                 pattern: None,
                 operations: Vec::new(),
                 values: Vec::new(),
@@ -1019,7 +1015,7 @@ impl RuleSet {
                 return Err(RuleError::DuplicateRule { rule: d.name });
             }
             let condition = match d.kind.as_str() {
-                "toucher" => {
+                "touch" => {
                     let text = d
                         .pattern
                         .as_deref()
@@ -1029,9 +1025,9 @@ impl RuleSet {
                     let mut ops = Vec::new();
                     for o in &d.operations {
                         ops.push(match o.as_str() {
-                            "creation" => OperationKind::Creation,
-                            "modification" => OperationKind::Modification,
-                            "suppression" => OperationKind::Deletion,
+                            "create" => OperationKind::Creation,
+                            "modify" => OperationKind::Modification,
+                            "delete" => OperationKind::Deletion,
                             _ => return Err(invalid_rule(&d.name, "unknown operation")),
                         });
                     }
@@ -1043,7 +1039,7 @@ impl RuleSet {
                         operations: ops,
                     }
                 }
-                "valeur-interdite" => ConditionRule::ForbiddenValue {
+                "forbidden-value" => ConditionRule::ForbiddenValue {
                     pattern: PathPattern::parse(
                         d.pattern
                             .as_deref()
@@ -1052,7 +1048,7 @@ impl RuleSet {
                     .map_err(|e| contextualize(e, &d.name))?,
                     values: d.values,
                 },
-                "suppression-massive" => {
+                "mass-deletion" => {
                     let n = d.threshold.unwrap_or(0);
                     if !(1..=100).contains(&n) {
                         return Err(invalid_rule(&d.name, "threshold out of bounds"));
@@ -1061,7 +1057,7 @@ impl RuleSet {
                         percentage_max: n as u8,
                     }
                 }
-                "flotte-sans-vagues" => {
+                "fleet-without-waves" => {
                     let n = d.threshold.unwrap_or(0);
                     if n == 0 || n > usize::MAX as u64 {
                         return Err(invalid_rule(&d.name, "threshold out of bounds"));
@@ -1620,9 +1616,9 @@ mod tests {
             name: "mesure-5000-lignes".to_owned(),
             description: "change traversal measure".to_owned(),
             severity: SeverityLevel::Blocked,
-            kind: "toucher".to_owned(),
+            kind: "touch".to_owned(),
             pattern: Some("/**".to_owned()),
-            operations: vec!["modification".to_owned()],
+            operations: vec!["modify".to_owned()],
             values: Vec::new(),
             threshold: None,
             permission_exemption: None,

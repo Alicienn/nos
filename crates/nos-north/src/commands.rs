@@ -749,7 +749,7 @@ pub fn execute_j8(
                     text_state(&r.state),
                     r.user,
                     r.age.as_secs(),
-                    if r.atomic { "atomique" } else { "non-atomic" },
+                    if r.atomic { "atomic" } else { "non-atomic" },
                     option_text(&d.option_error),
                     if r.wait.is_empty() {
                         "-".to_owned()
@@ -834,7 +834,7 @@ pub fn execute_j8(
                     s,
                     "element {id}: mode {}",
                     if m == Mode::Atomic {
-                        "atomique"
+                        "atomic"
                     } else {
                         "non-atomic"
                     }
@@ -1019,9 +1019,9 @@ fn log_text(e: nos_store::replication::LogState) -> &'static str {
 }
 fn option_text(e: &ErrorOption) -> &'static str {
     match e {
-        ErrorOption::Continue => "continuer",
+        ErrorOption::Continue => "continue",
         ErrorOption::Rollback => "rollback",
-        ErrorOption::Stop => "arrêter",
+        ErrorOption::Stop => "stop",
     }
 }
 fn summary_text(e: &UpdateSummary) -> String {

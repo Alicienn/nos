@@ -162,8 +162,8 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
     let server = Server::open(&server_configuration)?;
     if j6
         && let (Ok(packages), Ok(state)) = (
-            std::env::var("NOS_J6_PAQUETS"),
-            std::env::var("NOS_J6_ETAT"),
+            std::env::var("NOS_J6_PACKAGES"),
+            std::env::var("NOS_J6_STATE"),
         )
     {
         let loader = std::sync::Arc::new(nos_compat::loader::Loader::new(
@@ -173,7 +173,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             },
         ));
         let mut paths = vec![std::path::PathBuf::from(packages)];
-        if let Ok(racine_test) = std::env::var("NOS_J6_PAQUETS_TEST") {
+        if let Ok(racine_test) = std::env::var("NOS_J6_PACKAGES_TEST") {
             paths.push(std::path::PathBuf::from(racine_test).join("base"));
         }
         loader
@@ -543,7 +543,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         tls: {
             let mut t = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
             t.client_authorities = restconf.client_authority.clone();
-            t.require_client_certificate = restconf.client_certificate == "exiger";
+            t.require_client_certificate = restconf.client_certificate == "require";
             t.name_rules = restconf.certificate_rules.clone();
             t.cache_duration = std::time::Duration::from_secs(j4.cache_duration_s);
             t
@@ -837,10 +837,10 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("portes.restconf is required to validate the J4 server"))?;
     let mut tls = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
     tls.client_authorities = restconf.client_authority.clone();
-    tls.require_client_certificate = restconf.client_certificate == "exiger";
+    tls.require_client_certificate = restconf.client_certificate == "require";
     tls.name_rules = restconf.certificate_rules.clone();
     tls.cache_duration = std::time::Duration::from_secs(configuration.cache_duration_s);
-    if restconf.client_certificate != "non" && tls.client_authorities.is_none() {
+    if restconf.client_certificate != "none" && tls.client_authorities.is_none() {
         anyhow::bail!(
             "portes.restconf.autorite_clients is required if client certificates are enabled"
         );

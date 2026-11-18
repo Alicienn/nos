@@ -1,0 +1,25 @@
+# TEST profile for Netopeer2 (reference device of the J0 testbed).
+# It remains in the J1 end-to-end scenarios; it is not published as a supported profile.
+# No secret: the credentials pass through environment variables.
+name: netopeer2
+brand: cesnet
+model: netopeer2
+family: netopeer2
+software_versions: []
+support_level: communautaire
+recognition:
+  - "urn:ietf:params:xml:ns:yang:ietf-interfaces*"
+modules:
+  source: get-schema
+  departure: ["ietf-interfaces"]
+  include: ["iana-if-type"]
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+deletion: delete
+default_operation: merge
+read_filters:
+  - '<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>'
+timeouts:
+  connection_s: 10
+  response_s: 60

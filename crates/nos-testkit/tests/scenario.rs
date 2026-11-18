@@ -261,7 +261,7 @@ fn load_valid() {
     assert_eq!(names, vec!["ouvrir", "modifier", "lire", "fermer"]);
     for step in &scenario.steps {
         assert_eq!(step.target.as_deref(), Some("sim"));
-        assert_eq!(step.session, "principale", "default session");
+        assert_eq!(step.session, "main", "default session");
         assert_eq!(step.capture_sub, None);
         assert_eq!(step.timeout_s, None);
     }

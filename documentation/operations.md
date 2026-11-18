@@ -4,8 +4,8 @@ This page covers the functions of milestones J7 (operations) and J8 (scale).
 
 > **State.** The J7 functions are integrated and tested locally; their validation on the testbed is still to be
 > done. Milestone J8 is in progress. Configuration examples come from `testbed/config/j7.yaml` and
-> `testbed/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `regles-j7.yaml`) are not in the
-> repository (`regles-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
+> `testbed/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `rules-j7.yaml`) are not in the
+> repository (`rules-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
 > and `rules` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves` and
 > `direct_drifts` sections are accepted and not read: no server command launches a wave deployment, and the
 > daemon does not start the drift detection from the configuration.
@@ -45,9 +45,9 @@ written together with its audit line: if the audit fails, the commit is refused.
 
 ```yaml
 audit:
-  consigner_valeurs: true     # false: no value of the touched leaves is kept
+  record_values: true     # false: no value of the touched leaves is kept
   page_max: 1000              # largest page of a listing (1 to 1000)
-  quota_octets: 67108864      # size limit of the audit attachments; reached: writes are refused
+  quota_bytes: 67108864      # size limit of the audit attachments; reached: writes are refused
 ```
 
 Values of sensitive leaves are always masked. The chain of the log is checked with `AuditLog::verify_chain`.
@@ -70,9 +70,9 @@ enables it:
 
 ```yaml
 git:
-  depot: ./nos-config-git       # required; created when missing
-  branche: nos-config           # default nos-config
-  intervalle_flush_ms: 1000     # how often the daemon looks for new commits (10 to 60000)
+  repository: ./nos-config-git       # required; created when missing
+  branch: nos-config           # default nos-config
+  flush_interval_ms: 1000     # how often the daemon looks for new commits (10 to 60000)
 ```
 
 At start-up the export catches up with the commits already in the store, then follows the new ones. One file per
@@ -88,7 +88,7 @@ Code: `crates/nos-devices/src/alarms.rs`. The metric `nos_alarmes_actives` count
 
 ```yaml
 alarms:
-  historique_max: 32          # changes kept per alarm (1 to 32)
+  history_max: 32          # changes kept per alarm (1 to 32)
   deduplication_s: 60         # accepted and ignored: a warning is logged at start-up
 ```
 
@@ -113,28 +113,28 @@ a file to them. A blocked plan is refused before any message is sent to a device
 
 ```yaml
 rules:
-  fichier: ./testbed/config/regles-j7.yaml   # optional
-  actives: true                           # false: no rule is checked
+  fichier: ./testbed/config/rules-j7.yaml   # optional
+  active: true                           # false: no rule is checked
 ```
 
 The file is a UTF-8 document of 1 MiB at most:
 
 ```yaml
 version: 1
-regles:
+rules:
   - nom: no-vlan-1                 # a-z, 0-9 and '-'; unique, also against the standard rules
     description: VLAN 1 is reserved
-    gravite: bloque                # avertit | bloque
-    condition:                     # type: toucher | valeur_interdite | suppression_massive | flotte_sans_vagues
-      type: toucher
-      motif: "/*:vlans/vlan[vlan-id='1']/**"
-      operations: [creation, modification, suppression]
-    droit_exemption: nos:exemption # optional
-    droit_derogation: nos:derogation # optional
+    severity: block                # warn | block
+    condition:                     # type: touch | forbidden_value | mass_deletion | fleet_without_waves
+      type: touch
+      pattern: "/*:vlans/vlan[vlan-id='1']/**"
+      operations: [create, modify, delete]
+    exemption_right: nos:exemption # optional
+    derogation_right: nos:derogation # optional
 ```
 
-`toucher` takes `motif` and `operations`; `valeur_interdite` takes `motif` and `valeurs`;
-`suppression_massive` takes `seuil` (percent, 1 to 100); `flotte_sans_vagues` takes `seuil` (devices). Any other
+`touch` takes `pattern` and `operations`; `forbidden_value` takes `pattern` and `valeurs`;
+`mass_deletion` takes `threshold` (percent, 1 to 100); `fleet_without_waves` takes `threshold` (devices). Any other
 key is refused.
 
 ## Wave deployments
@@ -144,7 +144,7 @@ confirmed only if the health checks pass. No wave starts before the previous one
 current wave is cancelled, then the waves already confirmed are undone, from the most recent to the oldest. Code:
 `crates/nos-txn/src/waves.rs`.
 
-The `waves` section (`strategie`, `rollback_automatique`) is accepted and ignored for now: the daemon has no
+The `waves` section (`strategy`, `automatic_rollback`) is accepted and ignored for now: the daemon has no
 command that launches a wave deployment, so nothing reads the default policy. A warning is logged at start-up.
 
 ## Monitoring
