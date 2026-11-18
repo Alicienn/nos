@@ -114,18 +114,18 @@ struct Credentials {
 fn in_child(test: &str) -> Result<Credentials, Output> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Ok(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output = Command::new(exe)
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env(VAR_CHILD, test)
         .env(VAR_USER, random("u"))
-        .env(VAR_PASSWORD, random("mdp"))
+        .env(VAR_PASSWORD, random("pass"))
         .output();
-    Err(ok(output, "lancement du test enfant"))
+    Err(ok(output, "launch of the child test"))
 }
 
 /// The child succeeded and ran exactly one test (a filter that matches nothing fails).
@@ -147,7 +147,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 fn source() -> CredentialsSource {
@@ -180,7 +180,7 @@ fn timestamp(n: u64) -> Timestamp {
 fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
-    let path = ok(DataPath::parse("/nos-wp121t:conf/nom"), "chemin");
+    let path = ok(DataPath::parse("/nos-wp121t:conf/nom"), "path");
     ok(full.define_text(&path, "a"), "set the name");
     let difference = ok(diff(&empty, &full), "difference");
     ok(
@@ -342,14 +342,14 @@ async fn inventory_unknown_profile() {
     let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let mut r1 = device("r1");
-    r1.profile = "inexistant".to_owned();
+    r1.profile = "missing".to_owned();
     let known_items = vec!["profil-a".to_owned(), "profil-b".to_owned()];
     match inventory.add(r1, &known_items, "alice", timestamp(1)) {
         Err(DeviceError::UnknownProfile {
             profile,
             known_items: lists,
         }) => {
-            assert_eq!(profile, "inexistant");
+            assert_eq!(profile, "missing");
             assert_eq!(lists, known_items, "the error lists the known profiles");
         }
         other => panic!("UnknownProfile expected, received {other:?}"),
@@ -376,7 +376,7 @@ async fn inventory_remove() {
     );
 
     let prior = ok(store.last_commit(), "last");
-    let number_value = ok(inventory.remove(&r1, "alice", timestamp(2)), "retirer");
+    let number_value = ok(inventory.remove(&r1, "alice", timestamp(2)), "remove");
     assert_eq!(Some(number_value), ok(store.last_commit(), "last"));
     assert!(Some(number_value) > prior, "the removal is a commit");
     assert!(ok(inventory.list_entries(), "list").is_empty());

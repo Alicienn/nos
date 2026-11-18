@@ -288,10 +288,10 @@ fn format_predicate(pred: &Predicate) -> String {
 /// Formats a user-ordered list position for diff display.
 fn format_position(pos: &Position) -> String {
     match pos {
-        Position::First => "premier".to_owned(),
-        Position::Last => "dernier".to_owned(),
-        Position::Before(pred) => format!("avant {}", format_predicate(pred)),
-        Position::After(pred) => format!("apres {}", format_predicate(pred)),
+        Position::First => "first".to_owned(),
+        Position::Last => "last".to_owned(),
+        Position::Before(pred) => format!("before {}", format_predicate(pred)),
+        Position::After(pred) => format!("after {}", format_predicate(pred)),
     }
 }
 
@@ -673,7 +673,7 @@ mod tests {
     fn context() -> Arc<YangContext> {
         let builder = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("syntaxe YANG valide");
+            .expect("valid YANG syntax");
         Arc::new(builder.compile().expect("compilation"))
     }
 
@@ -786,7 +786,7 @@ mod tests {
             if self.open_error {
                 return Err(ConnectionError::Network {
                     host: "127.0.0.1:830".to_owned(),
-                    message: "refus".to_owned(),
+                    message: "refused".to_owned(),
                 });
             }
             self.session
@@ -795,7 +795,7 @@ mod tests {
                 .take()
                 .ok_or_else(|| ConnectionError::Network {
                     host: "127.0.0.1:830".to_owned(),
-                    message: "session absente".to_owned(),
+                    message: "no session".to_owned(),
                 })
         }
     }
@@ -820,14 +820,14 @@ mod tests {
         let ctx = context();
         let mut a = DataTree::new(Arc::clone(&ctx));
         let child_name = DataPath::parse("/test-ecarts:params/nom").expect("path");
-        a.define_leaf(&child_name, DataValue::Chain("routeur".to_owned()))
+        a.define_leaf(&child_name, DataValue::Chain("router".to_owned()))
             .expect("definition");
         let child_mtu = DataPath::parse("/test-ecarts:params/mtu").expect("path");
         a.define_leaf(&child_mtu, DataValue::Uint16(1500))
             .expect("definition");
 
         let mut b = DataTree::new(Arc::clone(&ctx));
-        b.define_leaf(&child_name, DataValue::Chain("routeur".to_owned()))
+        b.define_leaf(&child_name, DataValue::Chain("router".to_owned()))
             .expect("definition");
 
         // In Reduce mode: the leaf at its default value counts as absent
@@ -898,9 +898,9 @@ mod tests {
         let mut b = DataTree::new(Arc::clone(&ctx));
 
         let child_name = DataPath::parse("/test-ecarts:params/nom").expect("path");
-        a.define_leaf(&child_name, DataValue::Chain("ancien".to_owned()))
+        a.define_leaf(&child_name, DataValue::Chain("old".to_owned()))
             .expect("definition");
-        b.define_leaf(&child_name, DataValue::Chain("nouveau".to_owned()))
+        b.define_leaf(&child_name, DataValue::Chain("new".to_owned()))
             .expect("definition");
 
         let d = diff(&a, &b).expect("diff");
@@ -912,7 +912,7 @@ mod tests {
 
         assert_eq!(
             report.text(),
-            "- /test-ecarts:params/nom = ancien\n+ /test-ecarts:params/nom = nouveau\n"
+            "- /test-ecarts:params/nom = old\n+ /test-ecarts:params/nom = new\n"
         );
     }
 
@@ -979,11 +979,11 @@ mod tests {
         let pos4 = Position::After(Predicate::DataValue("val".to_owned()));
         let pos5 = Position::Before(Predicate::Keys(vec![("k".to_owned(), "a'b".to_owned())]));
 
-        assert_eq!(format_position(&pos1), "premier");
-        assert_eq!(format_position(&pos2), "dernier");
-        assert_eq!(format_position(&pos3), "avant [id='1']");
-        assert_eq!(format_position(&pos4), "apres [.='val']");
-        assert_eq!(format_position(&pos5), "avant [k=\"a'b\"]");
+        assert_eq!(format_position(&pos1), "first");
+        assert_eq!(format_position(&pos2), "last");
+        assert_eq!(format_position(&pos3), "before [id='1']");
+        assert_eq!(format_position(&pos4), "after [.='val']");
+        assert_eq!(format_position(&pos5), "before [k=\"a'b\"]");
     }
 
     // Internal unit test: nos-data contract of comparison between identical schemas only.
@@ -1329,7 +1329,7 @@ mod tests {
         let mut tree_v1 = DataTree::new(Arc::clone(&ctx));
         tree_v1
             .define_leaf(&child_name, DataValue::Chain("initial".to_owned()))
-            .expect("feuille");
+            .expect("leaf");
 
         let diff_v1 = diff(&DataTree::new(Arc::clone(&ctx)), &tree_v1).expect("diff");
         let mut tx1 = store.writing().expect("tx1");
@@ -1367,14 +1367,14 @@ mod tests {
                         &child_name_concurrent,
                         DataValue::Chain("concurrent".to_owned()),
                     )
-                    .expect("feuille");
+                    .expect("leaf");
                 let mut tree_base = DataTree::new(Arc::clone(&ctx_clone));
                 tree_base
                     .define_leaf(
                         &child_name_concurrent,
                         DataValue::Chain("initial".to_owned()),
                     )
-                    .expect("feuille");
+                    .expect("leaf");
                 let diff_v2 = diff(&tree_base, &tree_v2).expect("diff");
 
                 let mut tx2 = store_clone.writing().expect("tx2");

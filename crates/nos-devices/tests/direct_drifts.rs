@@ -107,7 +107,7 @@ fn path(name: &str) -> DataPath {
     DataPath::parse(&format!(
         "/ex-reseau:interfaces/interface[nom='eth0']/{name}"
     ))
-    .unwrap_or_else(|e| panic!("chemin de test valide: {e:?}"))
+    .unwrap_or_else(|e| panic!("valid test path: {e:?}"))
 }
 
 // exigence: BRIEF-TEST-3
@@ -213,7 +213,7 @@ fn test_drift_damping_rollback() {
             instant(1_200),
             vec![change(&path, Some(DataValue::Uint16(1500)))],
         ))
-        .unwrap_or_else(|e| panic!("notification de retour: {e:?}"));
+        .unwrap_or_else(|e| panic!("return notification: {e:?}"));
     let after_timeout = detector.deadline(instant(2_000));
 
     assert!(first_one.is_empty());

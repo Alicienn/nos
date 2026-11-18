@@ -533,7 +533,7 @@ impl<'a> RecordReader<'a> {
             .checked_add(n)
             .is_none_or(|end| end > self.bytes.len())
         {
-            return Err(self.error("troncature inattendue"));
+            return Err(self.error("unexpected truncation"));
         }
         let start = self.pos;
         self.pos += n;
@@ -591,7 +591,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
 
     let version = reader.read_u8()?;
     if version != VERSION_RECORD {
-        return Err(reader.error(format!("version de format inconnue : {version}")));
+        return Err(reader.error(format!("unknown format version: {version}")));
     }
 
     let read_name = reader.read_text()?;

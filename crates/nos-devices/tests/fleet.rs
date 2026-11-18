@@ -272,7 +272,7 @@ fn bench_with(count: usize, lines: usize, modifies: usize, bulk_device: bool) ->
 fn config_xml(lines: usize, altered: bool) -> String {
     let mut xml = String::from("<conf xmlns=\"urn:test:flotte\">");
     for index in 1..=lines {
-        let value = if altered { "modifiee" } else { "reference" };
+        let value = if altered { "modified" } else { "reference" };
         xml.push_str(&format!("<ligne>ligne-{index}-{value}</ligne>"));
     }
     xml.push_str("</conf>");
@@ -355,7 +355,7 @@ async fn fl_cost_per_device_bounded() {
     if let (Some(_), Some(small), Some(big)) = (prior, rss_1000, rss_10000) {
         assert!((big.saturating_sub(small)) / 9_000 < 2 * 1024);
     } else {
-        assert!(rss_bytes().is_some(), "VmRSS indisponible sous Linux");
+        assert!(rss_bytes().is_some(), "VmRSS unavailable on Linux");
     }
 }
 

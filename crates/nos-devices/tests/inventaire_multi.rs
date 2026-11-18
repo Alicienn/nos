@@ -165,7 +165,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Writes a node config for `eq` directly into the store; returns the commit number.
@@ -254,7 +254,7 @@ fn inv_duplicate_name() {
     let first = device_encrypted("r1", digits("r1", &key, "admin", "secret"));
     ok(
         inventory.add(first.clone(), &profiles(), "alice", timestamp(1)),
-        "premier",
+        "first",
     );
     let last = ok(store.last_commit(), "last");
     let mut second = device("r1");
@@ -273,13 +273,13 @@ fn inv_unknown_profile() {
     let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let mut r1 = device("r1");
-    r1.profile = "inexistant".to_owned();
+    r1.profile = "missing".to_owned();
     match inventory.add(r1, &profiles(), "alice", timestamp(1)) {
         Err(DeviceError::UnknownProfile {
             profile,
             known_items,
         }) => {
-            assert_eq!(profile, "inexistant");
+            assert_eq!(profile, "missing");
             assert_eq!(
                 known_items,
                 profiles(),
@@ -474,7 +474,7 @@ fn inv_modify_invalid_field_writes_nothing() {
     // an invalid field takes precedence over an unknown profile (order of the contract's checks)
     let m = DeviceModification {
         port: Some(0),
-        profile: Some("inexistant".to_owned()),
+        profile: Some("missing".to_owned()),
         ..DeviceModification::default()
     };
     assert!(matches!(
@@ -490,7 +490,7 @@ fn inv_modify_invalid_field_writes_nothing() {
         assert!(
             ok(
                 inventory.modify(&id("r1"), m, &profiles(), "alice", timestamp(4)),
-                "borne"
+                "bound"
             )
             .is_some()
         );
@@ -509,7 +509,7 @@ fn inv_modify_unknown_profile() {
     let prior = ok(store.last_commit(), "last");
     let record_before = record(&store, "r1");
     let m = DeviceModification {
-        profile: Some("inexistant".to_owned()),
+        profile: Some("missing".to_owned()),
         ..DeviceModification::default()
     };
     match inventory.modify(&id("r1"), m, &profiles(), "alice", timestamp(2)) {
@@ -517,7 +517,7 @@ fn inv_modify_unknown_profile() {
             profile,
             known_items,
         }) => {
-            assert_eq!(profile, "inexistant");
+            assert_eq!(profile, "missing");
             assert_eq!(known_items, profiles());
         }
         other => panic!("UnknownProfile expected, received {other:?}"),
@@ -650,7 +650,7 @@ fn inv_modify_keeps_capabilities_and_credentials() {
         identifiers: Some(CredentialsSource::Digits(digits(
             "r1",
             &key,
-            "autre",
+            "other",
             "motdepasse2",
         ))),
         ..DeviceModification::default()
@@ -685,11 +685,11 @@ fn inv_remove_readable_config_in_past_versions() {
     let version = write_config(&store, &schema, &r1);
     let prior = present(
         ok(store.read_config(&r1, &schema), "config"),
-        "config avant",
+        "config before",
     );
     assert_eq!(prior.version, version);
 
-    let removal = ok(inventory.remove(&r1, "alice", timestamp(2)), "retirer");
+    let removal = ok(inventory.remove(&r1, "alice", timestamp(2)), "remove");
     assert!(removal > version);
     assert!(ok(store.read_config(&r1, &schema), "config").is_none());
     assert!(ok(inventory.obtain(&r1), "get").is_none());
@@ -783,7 +783,7 @@ fn inv_thousand_devices() {
     }
     assert!(
         start.elapsed() < Duration::from_secs(5),
-        "1 000 lectures en {:?}",
+        "1 000 reads in {:?}",
         start.elapsed()
     );
 }

@@ -124,11 +124,11 @@ mod tests {
     /// Base config: one description, two interfaces, two user-ordered steps.
     fn base_children() -> Vec<NodeXml> {
         vec![
-            leaf("description", "initiale"),
+            leaf("description", "initial"),
             interface("e1", "100"),
             interface("e2", "200"),
-            step("a", "ouvrir"),
-            step("b", "fermer"),
+            step("a", "open"),
+            step("b", "close"),
         ]
     }
 
@@ -225,7 +225,7 @@ defaults_mode: {mode}
             config.capabilities_additional =
                 vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
             config.config_initial = Some(Arc::new(initial));
-            let sim = Simulator::start(config).await.expect("simulateur");
+            let sim = Simulator::start(config).await.expect("simulator");
 
             let profile_name = format!("ecarts-{mode}");
             let profile =
@@ -257,12 +257,12 @@ defaults_mode: {mode}
             let connector = NetconfConnector::per_profile(profile.clone());
             let folder = Folder(std::env::temp_dir().join(format!("wp122t-cache-{}", random())));
             let mut cache = CacheSchemas::new(folder.0.clone()).expect("cache");
-            let target = Inventory::ssh_target(&eq).expect("cible SSH");
+            let target = Inventory::ssh_target(&eq).expect("SSH target");
             let mut session = connector.open(&target, None).await.expect("session");
             let schema = load_models(&id, &mut session, &profile, &mut cache)
                 .await
                 .expect("models");
-            session.close().await.expect("fermeture");
+            session.close().await.expect("closing");
 
             let mut bench = Bench {
                 sim: Some(sim),
@@ -285,14 +285,14 @@ defaults_mode: {mode}
                     Timestamp(1_700_000_000_001),
                 )
                 .await
-                .expect("synchronisation");
+                .expect("synchronization");
                 bench.sync_version = report.version;
             }
             bench
         }
 
         fn sim(&self) -> &SimulatorHandle {
-            self.sim.as_ref().expect("simulateur en marche")
+            self.sim.as_ref().expect("simulator running")
         }
 
         /// Changes the device config "outside the tool".
@@ -343,7 +343,7 @@ defaults_mode: {mode}
     async fn drift_leaf_modified() {
         let bench = Bench::start("explicit", base(), true).await;
         let mut children = base_children();
-        children[0] = leaf("description", "changee");
+        children[0] = leaf("description", "changed");
         bench.change_device(data(children, "n0"));
 
         let report = bench.verify().await.expect("verification");
@@ -354,8 +354,8 @@ defaults_mode: {mode}
         assert_eq!(changes[0].path.to_string(), format!("{ROOT}/description"));
         match &changes[0].kind {
             ChangeKind::ModifiedValue { prior, after } => {
-                assert_eq!(prior.canonical_form(), "initiale");
-                assert_eq!(after.canonical_form(), "changee");
+                assert_eq!(prior.canonical_form(), "initial");
+                assert_eq!(after.canonical_form(), "changed");
             }
             _ => panic!("a modified value was expected"),
         }
@@ -432,7 +432,7 @@ defaults_mode: {mode}
         let mut children = base_children();
         children.insert(0, leaf("mtu", "9000"));
         children.push(interface("e9", "900"));
-        children[1] = leaf("description", "changee");
+        children[1] = leaf("description", "changed");
         bench.change_device(data(children, "n0"));
 
         let first = bench.verify().await.expect("first verification");
@@ -460,11 +460,11 @@ defaults_mode: {mode}
         let bench = Bench::start("explicit", base(), true).await;
         // Same entries of list `interface` (ordered-by system), in reverse order.
         let children = vec![
-            leaf("description", "initiale"),
+            leaf("description", "initial"),
             interface("e2", "200"),
             interface("e1", "100"),
-            step("a", "ouvrir"),
-            step("b", "fermer"),
+            step("a", "open"),
+            step("b", "close"),
         ];
         bench.change_device(data(children, "n0"));
 
@@ -480,11 +480,11 @@ defaults_mode: {mode}
         let bench = Bench::start("explicit", base(), true).await;
         // Same entries of list `step` (ordered-by user), reversed.
         let children = vec![
-            leaf("description", "initiale"),
+            leaf("description", "initial"),
             interface("e1", "100"),
             interface("e2", "200"),
-            step("b", "fermer"),
-            step("a", "ouvrir"),
+            step("b", "close"),
+            step("a", "open"),
         ];
         bench.change_device(data(children, "n0"));
 
@@ -583,9 +583,9 @@ defaults_mode: {mode}
             .read_config(&bench.id, &bench.schema)
             .expect("reading the copy")
             .expect("copy present");
-        let commit_before = bench.store.last_commit().expect("dernier commit");
+        let commit_before = bench.store.last_commit().expect("last commit");
         let mut children = base_children();
-        children[0] = leaf("description", "changee");
+        children[0] = leaf("description", "changed");
         bench.change_device(data(children, "n0"));
 
         let report = bench.verify().await.expect("verification");
@@ -599,7 +599,7 @@ defaults_mode: {mode}
         assert_eq!(after.version, prior.version);
         assert!(after.tree == prior.tree);
         assert_eq!(
-            bench.store.last_commit().expect("dernier commit"),
+            bench.store.last_commit().expect("last commit"),
             commit_before
         );
     }
@@ -625,7 +625,7 @@ defaults_mode: {mode}
     async fn drift_never_synced() {
         let bench = Bench::start("explicit", base(), false).await;
         bench.sim().clear_log();
-        let commit_before = bench.store.last_commit().expect("dernier commit");
+        let commit_before = bench.store.last_commit().expect("last commit");
 
         let report = bench.verify().await.expect("the state is returned as Ok");
         assert_eq!(report.state, SyncState::NeverSynced);
@@ -637,7 +637,7 @@ defaults_mode: {mode}
         // No connection to the device, no commit.
         assert!(bench.sim().log().is_empty());
         assert_eq!(
-            bench.store.last_commit().expect("dernier commit"),
+            bench.store.last_commit().expect("last commit"),
             commit_before
         );
     }
@@ -673,14 +673,14 @@ defaults_mode: {mode}
     async fn drift_result_readable() {
         let bench = Bench::start("explicit", base(), true).await;
         let mut children = base_children();
-        children[0] = leaf("description", "changee");
+        children[0] = leaf("description", "changed");
         bench.change_device(data(children, "n0"));
 
         let report = bench.verify().await.expect("verification");
         // `-`: value in the copy; `+`: value on the device, as `compare-config`.
         assert_eq!(
             report.text(),
-            format!("- {ROOT}/description = initiale\n+ {ROOT}/description = changee\n")
+            format!("- {ROOT}/description = initial\n+ {ROOT}/description = changed\n")
         );
     }
 }
