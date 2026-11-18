@@ -1006,6 +1006,117 @@ async fn a_refusal_of_the_second_device_of_a_lower_node_leaves_nothing_on_the_ot
     w.low_b.stop().await;
 }
 
+// exigence: NSO-TXN-COMMITQUEUE-06
+// D16: the top queue is durable. The first top node runs on a runtime of its own that is dropped in
+// the middle of an element (the crash); the lower nodes go on. After the restart an element that
+// had finished still answers `queue-item-status`, and the element that was in flight ends, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_top_queue_keeps_its_items_across_a_restart_of_the_top_node() {
+    let (folder, profiles, mut low_a, mut low_b) =
+        lower_nodes(&[("sim-a1", false)], &[("sim-b1", false)]).await;
+    let lowers = Top::addresses(&[&low_a, &low_b]);
+
+    let first_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("runtime: {e}"));
+    let (finished, in_flight) = {
+        let folder = folder.clone();
+        let profiles = profiles.clone();
+        let lowers = lowers.clone();
+        first_runtime
+            .spawn(async move {
+                let top = Top::open(&folder, &profiles, &lowers, true).await;
+                let reply = top.devices_action("sync-from", None).await;
+                assert!(!reply.contains("rpc-error"), "sync-from: {reply}");
+                assert_ok(
+                    &top.edit(&cfs(
+                        "keep1",
+                        201,
+                        &[("sim-a1", "1/1/1"), ("sim-b1", "2/2/2")],
+                    ))
+                    .await,
+                );
+                let (finished, last) = top.commit_queued_and_wait().await;
+                assert!(last.contains(">completed<"), "{last}");
+                assert_ok(
+                    &top.edit(&cfs(
+                        "keep2",
+                        202,
+                        &[("sim-a1", "3/3/3"), ("sim-b1", "4/4/4")],
+                    ))
+                    .await,
+                );
+                let reply = top
+                    .rpc(&format!("<commit-queued xmlns=\"{LSA_NS}\"/>"))
+                    .await;
+                assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+                let in_flight = between(&reply, "<item-id", "</item-id>")
+                    .unwrap_or_else(|| panic!("no item id in {reply}"));
+                top.crash();
+                (finished, in_flight)
+            })
+            .await
+            .unwrap_or_else(|e| panic!("first run: {e}"))
+    };
+    // The crash: the scheduler and everything else of the first process stop where they stand.
+    tokio::task::spawn_blocking(move || first_runtime.shutdown_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap_or_else(|e| panic!("runtime shutdown: {e}"));
+
+    let top = Top::open(&folder, &profiles, &lowers, false).await;
+    let status = |item: String| {
+        let top = &top;
+        async move {
+            top.rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await
+        }
+    };
+    let reply = status(finished.clone()).await;
+    assert!(
+        reply.contains(">completed<"),
+        "the element finished before the restart is still known: {reply}"
+    );
+    let mut last = String::new();
+    for _ in 0..600 {
+        last = status(in_flight.clone()).await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        last.contains(">completed<"),
+        "the element in flight at the restart ends: {last}"
+    );
+    // Each service exists once on each lower node.
+    for lower in [&low_a, &low_b] {
+        let ops = lower.operations(41);
+        let held = rpc_on(
+            &ops,
+            "<get-config><source><running/></source><filter type=\"subtree\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></filter></get-config>",
+        )
+        .await;
+        for name in ["keep1", "keep2"] {
+            assert_eq!(
+                held.matches(&format!(">{name}-")).count(),
+                1,
+                "{name} on {}: {held}",
+                lower.name
+            );
+        }
+    }
+    assert!(low_a.running().contains("3/3/3"), "{}", low_a.running());
+    assert!(low_b.running().contains("4/4/4"), "{}", low_b.running());
+    drop(top);
+    low_a.stop().await;
+    low_b.stop().await;
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 // exigence: NSO-DEVICE-CHECKSYNC-03
 // D13: a device below a lower node that changed behind its back is seen by the deep check of the top
 // node (`check-sync deep`), also when the configuration does not make the deep form the default.
