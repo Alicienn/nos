@@ -2343,8 +2343,7 @@ async fn txn_traces_same_identifier() {
         let devices: Vec<u64> = spans
             .iter()
             .filter(|(_, s)| {
-                s.name == "equipement"
-                    && s.fields.get("equipement").is_some_and(|v| v.contains(name))
+                s.name == "equipement" && s.fields.get("device").is_some_and(|v| v.contains(name))
             })
             .map(|(i, _)| *i)
             .collect();

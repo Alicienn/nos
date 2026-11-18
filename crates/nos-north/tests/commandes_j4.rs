@@ -568,7 +568,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
-        assert_eq!(output, "alice : ajouté\n");
+        assert_eq!(output, "alice: added\n");
         assert_eq!(errors, "");
         assert_eq!(engine.names(), vec!["alice".to_owned()]);
         assert!(
@@ -585,7 +585,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "bob : ajouté\n");
+        assert_eq!(output, "bob: added\n");
         assert!(engine.verified("bob", &m2));
         // Via a file with mode 0600: first line of the file.
         let m3 = password("trois");
@@ -597,7 +597,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
-        assert_eq!(output, "carol : ajouté\n");
+        assert_eq!(output, "carol: added\n");
         assert!(engine.verified("carol", &m3));
         assert_eq!(
             engine.names(),
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(code.value(), 9);
         assert_eq!(output, "");
         assert!(
-            errors.starts_with("erreur : ") && errors.contains("alice"),
+            errors.starts_with("error: ") && errors.contains("alice"),
             "erreurs : {errors}"
         );
         assert_eq!(engine.names(), vec!["bob".to_owned()]);
@@ -716,7 +716,7 @@ mod tests {
             let (code, output, errors) = launch(&args, "", &engine).await;
             assert_eq!(code, ExitCode::Usage, "{args:?}");
             assert_eq!(output, "");
-            assert!(errors.starts_with("erreur : "), "{errors}");
+            assert!(errors.starts_with("error: "), "{errors}");
             assert!(errors.contains("--password"), "{errors}");
             assert!(!errors.contains(&value), "valeur recopiée : {errors}");
         }
@@ -746,7 +746,7 @@ mod tests {
             launch(&["user", "add", "alice", "--password-stdin"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "));
+        assert!(errors.starts_with("error: "));
         assert!(engine.names().is_empty());
         // Password file absent: `Io`, code 2, nothing is created.
         let absent = folder.path.join("absent");
@@ -758,7 +758,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "{errors}");
+        assert!(errors.starts_with("error: "), "{errors}");
         assert!(engine.names().is_empty());
         // Password file readable by others (0644): refused, never read or displayed.
         #[cfg(unix)]
@@ -792,7 +792,7 @@ mod tests {
             assert_eq!(code.value(), 2);
             assert_eq!(output, "");
             assert!(
-                errors.starts_with("erreur : ") && !errors.contains(&m),
+                errors.starts_with("error: ") && !errors.contains(&m),
                 "{errors}"
             );
         }
@@ -853,7 +853,7 @@ mod tests {
             assert_eq!(code.value(), 6);
             assert_eq!(output, "");
             assert!(
-                errors.starts_with("erreur : ") && !errors.contains(&m),
+                errors.starts_with("error: ") && !errors.contains(&m),
                 "{errors}"
             );
         }
@@ -952,7 +952,7 @@ mod tests {
                 assert!(output.ends_with('\n') || output.is_empty(), "{args:?}");
             } else {
                 assert_eq!(output, "", "{args:?} : erreur avec un résultat");
-                assert!(errors.starts_with("erreur : "), "{args:?} : {errors}");
+                assert!(errors.starts_with("error: "), "{args:?} : {errors}");
                 assert!(errors.ends_with('\n'), "{args:?} : {errors}");
             }
         }
@@ -1040,7 +1040,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "{errors}");
+        assert!(errors.starts_with("error: "), "{errors}");
         // Malformed key: Usage (code 2), the file content is never displayed.
         let marker = format!("MARQUEUR-{}", random_hex(10));
         let bad = folder.write("mauvais.pub", &format!("{marker} pas une clé\n"), 0o644);
@@ -1119,7 +1119,7 @@ mod tests {
         let (code, output, errors) = launch(&["device"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
         let (code, _, errors) = launch(&["commande-qui-n-existe-pas"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert!(errors.contains("commande-qui-n-existe-pas"), "{errors}");

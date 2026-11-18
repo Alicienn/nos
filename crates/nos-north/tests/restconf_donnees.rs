@@ -3034,7 +3034,7 @@ mod tests {
             .unwrap_or_default()
             .to_lowercase();
         assert!(
-            message.contains("jamais synchronisé"),
+            message.contains("never synchronized"),
             "message : {message}"
         );
     }

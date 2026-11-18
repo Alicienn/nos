@@ -1027,3 +1027,15 @@ crates/nos-store/proto/**:donnees  # Python test and bridge identifiers, runtime
 crates/nos-testkit/Cargo.toml:generer  # renamed with the Rust reader in the follow-up public-rename package
 
 fuzz/Cargo.lock:*  # generated lock file (crate names)
+
+# --- WP950 (end of J9): English words taken for French, external names, files kept in French by contract ---
+*:plus  # English word "plus" (also in the built-in closed list of French words)
+*:arrives  # English verb "arrives"
+*:suit  # English verb "to suit"
+*:precede  # English verb "to precede"
+*:octets  # RFC term "octets" (English)
+*:DONT  # Telnet option code DONT (RFC 854)
+*:objs  # module name of the external crate gix (gix::objs)
+crates/nos-yang/src/binding.rs:notifs  # field of the libyang C structure (FFI, not ours)
+crates/nos-yang/src/binding.rs:uniques  # field of the libyang C structure (FFI, not ours)
+**/CLAUDE.md:*  # contract WP901 section 2: crate CLAUDE.md files stay in French (point to confirm by the human)

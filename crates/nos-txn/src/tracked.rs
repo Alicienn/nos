@@ -122,21 +122,21 @@ pub const RECORDING_SCOPE: &str = "enregistrement";
 /// Root span field: transaction identifier (16 hexadecimal digits).
 pub const FIELD_TRANSACTION_ID: &str = "transaction_id";
 /// Root span and events field: device name.
-pub const FIELD_DEVICE: &str = "equipement";
+pub const FIELD_DEVICE: &str = "device";
 /// Root span field: plan fingerprint (64 hexadecimal digits).
 pub const FIELD_PLAN_FINGERPRINT: &str = "empreinte_plan";
 /// Failure events field: step name (that of its span).
-pub const FIELD_STEP: &str = "etape";
+pub const FIELD_STEP: &str = "step";
 /// Failure events field: `error-tag` of the first `<rpc-error>` of severity `error`.
 pub const FIELD_ERROR_TAG: &str = "error_tag";
 /// Failure events field: effect on the device (`unchanged`, `uncertain`, `modified`).
-pub const FIELD_EFFECT: &str = "effet";
+pub const FIELD_EFFECT: &str = "effect";
 /// Root span field, filled at the end: transaction outcome.
-pub const FIELD_RESULT: &str = "resultat";
+pub const FIELD_RESULT: &str = "result";
 /// Value of [`FIELD_RESULT`]: the plan was applied and the copy recorded.
 pub const RESULT_APPLIED: &str = "applied";
 /// Value of [`FIELD_RESULT`]: empty plan, nothing was sent or recorded.
-pub const RESULT_NOTHING_TO_DO: &str = "rien à faire";
+pub const RESULT_NOTHING_TO_DO: &str = "nothing to do";
 /// Value of [`FIELD_RESULT`]: the transaction failed (see the `ERROR` event).
 pub const RESULT_FAILURE: &str = "failure";
 

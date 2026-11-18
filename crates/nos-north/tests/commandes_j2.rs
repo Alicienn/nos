@@ -1382,7 +1382,7 @@ defaults_mode: explicit
             "ok" => {
                 assert_eq!(s.code, ExitCode::Success, "identifiants : {}", s.err);
                 assert_eq!(s.out, "r1 : identifiants enregistrés (chiffrés)\n");
-                assert!(s.err.is_empty(), "erreur : {}", s.err);
+                assert!(s.err.is_empty(), "error: {}", s.err);
                 assert!(
                     matches!(record.identifiers, CredentialsSource::Digits(_)),
                     "la fiche doit porter des identifiants chiffrés"
@@ -1390,7 +1390,7 @@ defaults_mode: explicit
                 assert_ne!(prior, after, "un commit d'inventaire était attendu");
             }
             "sans_cle" => {
-                assert_eq!(s.code, ExitCode::Device, "erreur : {}", s.err);
+                assert_eq!(s.code, ExitCode::Device, "error: {}", s.err);
                 assert!(
                     s.err.contains(VAR_KEY),
                     "la variable de la clé n'est pas nommée : {}",
@@ -1404,7 +1404,7 @@ defaults_mode: explicit
                 ));
             }
             "sans_variable" => {
-                assert_eq!(s.code, ExitCode::Device, "erreur : {}", s.err);
+                assert_eq!(s.code, ExitCode::Device, "error: {}", s.err);
                 assert!(
                     s.err.contains("NOS_J2_V_P"),
                     "la variable absente n'est pas nommée : {}",
@@ -2294,7 +2294,7 @@ defaults_mode: explicit
             s.out,
             s.err
         );
-        assert!(s.err.starts_with("erreur : "), "erreur : {}", s.err);
+        assert!(s.err.starts_with("error: "), "error: {}", s.err);
         assert!(
             s.err.contains("r2"),
             "l'équipement n'est pas nommé : {}",
@@ -2336,7 +2336,7 @@ defaults_mode: explicit
             s.out,
             s.err
         );
-        assert!(s.err.starts_with("erreur : "), "erreur : {}", s.err);
+        assert!(s.err.starts_with("error: "), "error: {}", s.err);
         assert!(
             s.err.contains("r1"),
             "l'équipement en conflit n'est pas nommé : {}",
@@ -2379,7 +2379,7 @@ defaults_mode: explicit
             s.out,
             s.err
         );
-        assert!(s.err.contains("erreur : "), "erreur : {}", s.err);
+        assert!(s.err.contains("error: "), "error: {}", s.err);
         assert!(
             s.err
                 .lines()
@@ -2570,7 +2570,7 @@ defaults_mode: explicit
         // A confirmation after the cancel is an error and changes nothing.
         let late = bench.launch(&["transaction", "confirm", &ident]).await;
         assert_ne!(late.code, ExitCode::Success, "sortie : {}", late.out);
-        assert!(late.err.starts_with("erreur : "), "erreur : {}", late.err);
+        assert!(late.err.starts_with("error: "), "error: {}", late.err);
         assert!(bench.commits_success_after(prior).is_empty());
     }
 
@@ -2697,7 +2697,7 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(bad.code, ExitCode::Usage, "sortie : {}", bad.out);
-        assert!(bad.err.starts_with("erreur : "), "erreur : {}", bad.err);
+        assert!(bad.err.starts_with("error: "), "error: {}", bad.err);
         assert!(
             !bad.err.contains("autre-jeton"),
             "la valeur du jeton est recopiée : {}",
@@ -2815,7 +2815,7 @@ defaults_mode: explicit
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let number_value = bench.last();
         assert!(number_value > prior, "un commit d'inventaire était attendu");
-        assert_eq!(s.out, format!("r1 : modifié (commit {number_value})\n"));
+        assert_eq!(s.out, format!("r1: modified (commit {number_value})\n"));
         assert_eq!(
             bench.log().first().map(|c| c.author.as_str()),
             Some("carol")
@@ -3162,7 +3162,7 @@ defaults_mode: explicit
             before_add
                 .err
                 .contains("aucune configuration à l'instant 2023-01-01T00:00:00Z"),
-            "erreur : {}",
+            "error: {}",
             before_add.err
         );
         assert!(before_add.out.is_empty());
@@ -3215,7 +3215,7 @@ defaults_mode: explicit
         assert_eq!(unknown_entry.code, ExitCode::Usage, "{}", unknown_entry.out);
         assert!(
             unknown_entry.err.contains("999999"),
-            "erreur : {}",
+            "error: {}",
             unknown_entry.err
         );
         assert!(unknown_entry.out.is_empty());
@@ -3397,7 +3397,7 @@ defaults_mode: explicit
             .read_config(&id("r3"), &schema)
             .expect("lecture")
             .map(|c| c.version);
-        assert!(copy_r3.is_some(), "r3 est synchronisé");
+        assert!(copy_r3.is_some(), "r3 est synchronized");
         let r3_before = bench.running("r3");
         let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
@@ -3423,7 +3423,7 @@ defaults_mode: explicit
             .launch_v(a(&["rollback", &v1.to_string(), "--device", "r3"]))
             .await;
         assert_eq!(e.code, ExitCode::Usage, "sortie : {} {}", e.out, e.err);
-        assert!(e.err.contains("r3"), "erreur : {}", e.err);
+        assert!(e.err.contains("r3"), "error: {}", e.err);
         assert_eq!(bench.last(), prior, "aucun commit");
     }
 
@@ -3648,7 +3648,7 @@ defaults_mode: explicit
         assert_eq!(unknown_entry.code, ExitCode::Usage);
         assert!(
             unknown_entry.err.contains("bidule"),
-            "erreur : {}",
+            "error: {}",
             unknown_entry.err
         );
         assert!(unknown_entry.out.is_empty());

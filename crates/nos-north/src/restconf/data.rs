@@ -1726,7 +1726,7 @@ pub fn error_response(
             nos_txn::errors::TxnError::DeviceNotSynchronized { .. } => (
                 ErrorLabel::OperationFailed,
                 ErrorType::Application,
-                "équipement jamais synchronisé".to_owned(),
+                "équipement never synchronized".to_owned(),
                 None,
                 None,
                 Vec::new(),

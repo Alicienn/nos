@@ -1987,7 +1987,7 @@ async fn application_abandon_future_after_commit() {
     let events = capture.events();
     assert!(
         events.iter().any(|e| e.level == tracing::Level::ERROR
-            && e.fields.get("effet").map(String::as_str) == Some("incertain")),
+            && e.fields.get("effect").map(String::as_str) == Some("incertain")),
         "un événement ERROR avec effet=incertain : {events:?}"
     );
     let in_progress = bench.transactions();

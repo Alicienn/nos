@@ -450,7 +450,7 @@ impl SessionCli {
                 if self.paste_bytes > PASTE_BYTES_MAX {
                     self.paste_in_progress = false;
                     self.paste_start = None;
-                    out.extend_from_slice(b"\r\nErreur : collage trop volumineux\r\n");
+                    out.extend_from_slice(b"\r\nError: collage trop volumineux\r\n");
                 }
             }
             if !self.next_pages.is_empty() && b != b' ' && !matches!(b, b'\r' | b'\n') {
@@ -478,7 +478,7 @@ impl SessionCli {
                             self.line.clear();
                             self.cursor = 0;
                             out.extend_from_slice(
-                                b"\r\nErreur : ligne trop longue (limite atteinte)\r\n",
+                                b"\r\nError: ligne trop longue (limite atteinte)\r\n",
                             );
                             continue;
                         }
@@ -657,7 +657,7 @@ impl SessionCli {
                 b if b.is_ascii_graphic() || b == b' ' => {
                     if self.line.len() >= max {
                         out.extend_from_slice(
-                            b"\r\nErreur : ligne trop longue (limite atteinte)\r\n",
+                            b"\r\nError: ligne trop longue (limite atteinte)\r\n",
                         );
                         self.line.clear();
                         self.cursor = 0;
@@ -898,7 +898,7 @@ impl SessionCli {
                     .store(false, std::sync::atomic::Ordering::Release);
             }
             return (
-                r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
+                r.map_or_else(|e| format!("Error: {e}\r\n"), |_| String::new()),
                 false,
             );
         }
@@ -1550,7 +1550,7 @@ impl SessionCli {
         match core.list_inventory(&self.info.identity).await {
             Ok(rows) => devices::render_list(&rows),
             Err(e) => format!(
-                "Erreur : {}
+                "Error: {}
 ",
                 rendered_error(&e)
             ),
@@ -1678,7 +1678,7 @@ impl SessionCli {
     async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
         let Ok(count) = usize::try_from(steps) else {
             return (
-                "Erreur : numéro de commit invalide
+                "Error: numéro de commit invalide
 "
                 .to_owned(),
                 false,
@@ -1693,7 +1693,7 @@ impl SessionCli {
             Err(e) => {
                 return (
                     format!(
-                        "Erreur : {}
+                        "Error: {}
 ",
                         rendered_error(&e)
                     ),
@@ -1703,7 +1703,7 @@ impl SessionCli {
         };
         let Some(commit) = log.get(count) else {
             return (
-                "Erreur : pas assez de commits dans l'historique
+                "Error: pas assez de commits dans l'historique
 "
                 .to_owned(),
                 false,
@@ -1724,7 +1724,7 @@ impl SessionCli {
             }
             Err(e) => (
                 format!(
-                    "Erreur : {}
+                    "Error: {}
 ",
                     rendered_error(&e)
                 ),
@@ -2488,7 +2488,7 @@ module ex-cli {
             ] {
                 assert!(output.contains(expected), "{expected} absent : {output:?}");
             }
-            assert!(!output.contains("Erreur"), "{output:?}");
+            assert!(!output.contains("Error"), "{output:?}");
             assert!(c.g().calls.is_empty(), "no configuration read");
             // Same command from the configuration mode, with `do`.
             send(&mut s, b"configure\r").await;
@@ -2511,7 +2511,7 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r\x1a").await;
             let out = send(&mut s, b"commit and-quit\r").await;
-            assert!(out.contains("commande réservée au mode configuration"));
+            assert!(out.contains("command reserved for configuration mode"));
             assert_eq!(
                 c.g()
                     .calls
@@ -2532,7 +2532,7 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r").await;
             let out = send(&mut s, b"commit and-quit\r").await;
-            assert!(out.contains("Erreur : valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(out.contains("Error: valeur invalide (/ex-cli:ex/top/name)"));
             assert_eq!(s.prompt(), "nos(config)# ");
             assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
         }
@@ -2615,7 +2615,7 @@ module ex-cli {
         async fn utf8_incomplete_is_signaled_and_input_continues() {
             let (mut s, _) = session();
             let out = send(&mut s, b"configure\xc3\r").await;
-            assert!(out.contains("séquence UTF-8 incomplète"));
+            assert!(out.contains("incomplete UTF-8 sequence"));
             assert_eq!(s.prompt(), "nos(config)# ");
             let (mut multibyte, c) = session();
             send(&mut multibyte, b"configure\r").await;
@@ -2862,7 +2862,7 @@ module ex-cli {
                 "{analysis:?}"
             );
             let out = send(&mut s, b"ex top slot 1,2,99 mtu 1400\r").await;
-            assert!(out.contains("Erreur : refus test"), "{out}");
+            assert!(out.contains("Error: refus test"), "{out}");
             assert_eq!(
                 c.value("/ex-cli:ex/top/slot[num='1']/mtu").as_deref(),
                 Some("1400")

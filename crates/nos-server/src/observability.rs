@@ -1522,7 +1522,7 @@ mod tests {
         let text = String::from_utf8(output).expect("sortie UTF-8");
 
         assert!(text.contains(&format!(
-            "nos_device_transactions_total{{profile=\"{profile}\",outcome=\"error\",transport=\"gnmi\"}} 1"
+            "nos_device_transactions_total{{outcome=\"error\",profile=\"{profile}\",transport=\"gnmi\"}} 1"
         )));
         assert!(text.contains(&format!(
             "nos_device_network_errors_total{{profile=\"{profile}\",transport=\"gnmi\"}} 1"

@@ -560,7 +560,7 @@ fn j7cfg_rules_section_refuses_a_bad_rule_file_without_echoing_values() {
     let file = folder.join("rules.yaml");
     std::fs::write(
         &file,
-        "version: 1\nregles:\n  - name: bad\n    severity: tres-grave-SECRETVALUE\n    condition: {type: mass_deletion, threshold: 10}\n",
+        "version: 1\nrules:\n  - name: bad\n    severity: tres-grave-SECRETVALUE\n    condition: {type: mass_deletion, threshold: 10}\n",
     )
     .unwrap_or_else(|e| panic!("rule file: {e}"));
     let section = ConfigurationJ7 {
@@ -595,7 +595,7 @@ fn j7cfg_waves_section_is_accepted_but_reported_as_ignored() {
         settings.warnings
     );
     let typo = ConfigurationJ7 {
-        waves: Some(yaml("{strategy: canari}")),
+        waves: Some(yaml("{strateg: canari}")),
         ..ConfigurationJ7::default()
     };
     assert!(SettingsJ7::from_configuration(&typo).is_err());

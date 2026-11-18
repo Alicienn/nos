@@ -706,9 +706,9 @@ pub fn execute_j8(
             CommandJ8::QueueList(f) => {
                 let rows = engine.queue_list(&f)?;
                 if rows.is_empty() {
-                    s.push_str("la file est vide\n")
+                    s.push_str("the queue is empty\n")
                 } else {
-                    s.push_str("numero\tage\tetat\tequipements\tattend\tatomique\tutilisateur\n");
+                    s.push_str("number\tage\tstate\tdevices\twaits\tatomic\tuser\n");
                     for e in rows {
                         let device_ref = e
                             .devices
@@ -744,12 +744,12 @@ pub fn execute_j8(
                 let r = &d.summary;
                 let _ = writeln!(
                     s,
-                    "élément {}\nétat : {}\ndéposé par : {} (il y a {} s)\nmode : {}\noption d'erreur : {}\nattend : {}\néquipements :",
+                    "item {}\nstate: {}\nsubmitted by: {} ({} s ago)\nmode: {}\nerror option: {}\nwaits: {}\ndevices:",
                     id.0,
                     text_state(&r.state),
                     r.user,
                     r.age.as_secs(),
-                    if r.atomic { "atomic" } else { "non atomique" },
+                    if r.atomic { "atomique" } else { "non atomique" },
                     option_text(&d.option_error),
                     if r.wait.is_empty() {
                         "-".to_owned()
@@ -762,13 +762,13 @@ pub fn execute_j8(
                     }
                 );
                 for (eq, n) in d.changes {
-                    let _ = writeln!(s, "  {eq} : {n} changement(s)");
+                    let _ = writeln!(s, "  {eq}: {n} change(s)");
                 }
-                s.push_str("erreurs passagères :\n");
+                s.push_str("transient errors:\n");
                 for e in d.errors {
                     let _ = writeln!(
                         s,
-                        "  {} : {} (depuis {} s)",
+                        "  {}: {} (for {} s)",
                         e.device,
                         e.reason,
                         timestamp_age(e.since)
@@ -778,7 +778,7 @@ pub fn execute_j8(
             CommandJ8::QueueTerminated(n) => {
                 let v = engine.queue_terminated(n)?;
                 if v.is_empty() {
-                    s.push_str("aucun élément terminé\n")
+                    s.push_str("no finished item\n")
                 } else {
                     for e in v {
                         let ok = e
@@ -806,35 +806,35 @@ pub fn execute_j8(
             }
             CommandJ8::QueueDelete(id) => {
                 engine.queue_delete(id)?;
-                let _ = writeln!(s, "élément {id} supprimé");
+                let _ = writeln!(s, "item {id} removed");
             }
             CommandJ8::QueueLock(id) => {
                 engine.queue_lock(id)?;
-                let _ = writeln!(s, "élément {id} verrouillé");
+                let _ = writeln!(s, "item {id} locked");
             }
             CommandJ8::QueueUnlock(id) => {
                 engine.queue_unlock(id)?;
-                let _ = writeln!(s, "élément {id} déverrouillé");
+                let _ = writeln!(s, "item {id} unlocked");
             }
             CommandJ8::QueuePurge(ids) => {
                 let n = engine.queue_purge(&ids)?;
-                let _ = writeln!(s, "{n} élément(s) modifié(s)");
+                let _ = writeln!(s, "{n} item(s) modified");
             }
             CommandJ8::QueueClear => {
                 let n = engine.queue_clear()?;
-                let _ = writeln!(s, "{n} élément(s) supprimé(s)");
+                let _ = writeln!(s, "{n} item(s) removed");
             }
             CommandJ8::QueueRetry(id) => {
                 engine.queue_retry(id)?;
-                let _ = writeln!(s, "élément {id} relancé");
+                let _ = writeln!(s, "item {id} retried");
             }
             CommandJ8::QueueAtomic(id, m) => {
                 engine.queue_define_atomic(id, m)?;
                 let _ = writeln!(
                     s,
-                    "élément {id} : mode {}",
+                    "item {id}: mode {}",
                     if m == Mode::Atomic {
-                        "atomic"
+                        "atomique"
                     } else {
                         "non atomique"
                     }
@@ -842,7 +842,7 @@ pub fn execute_j8(
             }
             CommandJ8::QueueAddLock(ids, b) => {
                 let id = engine.queue_add_lock(&ids, b)?;
-                let _ = writeln!(s, "verrou déposé : élément {id}");
+                let _ = writeln!(s, "lock queued: item {id}");
             }
             CommandJ8::QueueWait(id, d) => match engine.queue_wait(id, d)? {
                 WaitResult::Timeout => {
@@ -854,15 +854,15 @@ pub fn execute_j8(
                 }
                 WaitResult::Finished(e) => {
                     if id.is_none() && e.id.0 == 0 {
-                        s.push_str("la file est vide\n")
+                        s.push_str("the queue is empty\n")
                     } else {
-                        let _ = writeln!(s, "élément {} terminé", e.id.0);
+                        let _ = writeln!(s, "item {} done", e.id.0);
                     }
                 }
             },
             CommandJ8::QueueRollback(id) => {
                 let new = engine.queue_rollback(id)?;
-                let _ = writeln!(s, "retour en arrière déposé : élément {new}");
+                let _ = writeln!(s, "rollback queued: item {new}");
             }
             CommandJ8::ClusterStatus => {
                 let st = engine.cluster_status()?;
@@ -901,7 +901,7 @@ pub fn execute_j8(
             }
             CommandJ8::ClusterAdd(id, a) => {
                 engine.cluster_add(id, &a)?;
-                let _ = writeln!(s, "nœud {id} ajouté ({a})");
+                let _ = writeln!(s, "node {id} added ({a})");
             }
             CommandJ8::ClusterRemove(id) => {
                 engine.cluster_remove(id)?;
@@ -917,7 +917,7 @@ pub fn execute_j8(
             }
             CommandJ8::ClusterReadOnly(v) => {
                 engine.cluster_read_only(v)?;
-                let _ = writeln!(s, "lecture seule : {}", yes_no(v));
+                let _ = writeln!(s, "read only: {}", yes_no(v));
             }
             CommandJ8::LaunchUpdate(v) => {
                 engine.launch_update(v)?;
@@ -925,7 +925,7 @@ pub fn execute_j8(
             }
             CommandJ8::UpdateStatus => {
                 let r = engine.update_status()?;
-                let _ = writeln!(s, "état : {}", summary_text(&r));
+                let _ = writeln!(s, "state: {}", summary_text(&r));
             }
             CommandJ8::CancelUpdate => {
                 engine.cancel_update()?;
@@ -934,10 +934,10 @@ pub fn execute_j8(
             CommandJ8::Apply { arguments, options } => {
                 match engine.apply_queue(&arguments, &options)? {
                     Deposition::Identifier(id) => {
-                        let _ = writeln!(s, "élément de file {id}");
+                        let _ = writeln!(s, "queue item {id}");
                     }
                     Deposition::Finished(e) => {
-                        let _ = writeln!(s, "élément de file {} terminé", e.id.0);
+                        let _ = writeln!(s, "queue item {} done", e.id.0);
                     }
                 }
             }
@@ -968,12 +968,12 @@ fn write_error(w: &mut dyn Write, e: &NorthError, args: &[String]) -> ExitCode {
             other => other.to_string(),
         },
         NorthError::CommitQueue(source) => match source.as_ref() {
-            CommitQueueError::UnknownItem { id } => format!("élément {id} inconnu"),
+            CommitQueueError::UnknownItem { id } => format!("item {id} unknown"),
             CommitQueueError::InProgressItem { id } => {
-                format!("élément {id} en cours : action impossible")
+                format!("item {id} in progress: action impossible")
             }
             CommitQueueError::LockedItem { id, .. } => {
-                format!("élément {id} verrouillé : action impossible")
+                format!("item {id} locked : action impossible")
             }
             CommitQueueError::TimeoutExceeded { id } => {
                 let timeout = args
@@ -981,22 +981,22 @@ fn write_error(w: &mut dyn Write, e: &NorthError, args: &[String]) -> ExitCode {
                     .find(|pair| pair[0] == "--timeout")
                     .and_then(|pair| pair[1].parse::<u64>().ok())
                     .unwrap_or(0);
-                format!("délai dépassé ({timeout} s) en attendant l'élément {id}")
+                format!("timeout ({timeout} s) waiting for item {id}")
             }
             other => other.to_string(),
         },
         _ => e.to_string(),
     };
-    let _ = writeln!(w, "erreur : {text}");
+    let _ = writeln!(w, "error: {text}");
     e.exit_code()
 }
 fn yes_no(v: bool) -> &'static str {
-    if v { "oui" } else { "non" }
+    if v { "yes" } else { "no" }
 }
 fn text_state(e: &ItemState) -> &'static str {
     match e {
-        ItemState::Waiting { .. } => "en-attente",
-        ItemState::InProgress => "en-cours",
+        ItemState::Waiting { .. } => "waiting",
+        ItemState::InProgress => "in-progress",
         ItemState::Locked { .. } => "locked",
     }
 }
@@ -1011,22 +1011,22 @@ fn role_text(r: nos_store::replication::Role) -> &'static str {
 }
 fn log_text(e: nos_store::replication::LogState) -> &'static str {
     match e {
-        nos_store::replication::LogState::ToSynced => "a-jour",
-        nos_store::replication::LogState::Late => "en-retard",
-        nos_store::replication::LogState::Unreachable => "injoignable",
-        nos_store::replication::LogState::SnapshotRequired => "instantané-requis",
+        nos_store::replication::LogState::ToSynced => "up-to-date",
+        nos_store::replication::LogState::Late => "late",
+        nos_store::replication::LogState::Unreachable => "unreachable",
+        nos_store::replication::LogState::SnapshotRequired => "snapshot-required",
     }
 }
 fn option_text(e: &ErrorOption) -> &'static str {
     match e {
-        ErrorOption::Continue => "continue",
+        ErrorOption::Continue => "continuer",
         ErrorOption::Rollback => "retour arrière",
-        ErrorOption::Stop => "stop",
+        ErrorOption::Stop => "arrêter",
     }
 }
 fn summary_text(e: &UpdateSummary) -> String {
     let base = match e.state {
-        SummaryState::Waiting => "en attente",
+        SummaryState::Waiting => "waiting",
         SummaryState::NodeInProgress => "nœud en cours",
         SummaryState::ActiveProtocol => "protocole actif",
         SummaryState::WasCancelled => "annulée",
@@ -2384,7 +2384,7 @@ fn format_commit_detail(
                 };
                 let r = difference.summary();
                 out.push_str(&format!(
-                    "  {device} ({base_str}) : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s)\n",
+                    "  {device} ({base_str}) : {} created, {} removed, {} modified, {} moved\n",
                     r.created_items, r.deleted_items, r.modifies, r.moved
                 ));
                 let rep = DriftReport {
@@ -2435,7 +2435,7 @@ fn format_commit_detail(
 
 /// Writes the error to the error stream with the standard prefix and returns the associated exit code.
 fn failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> ExitCode {
-    let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
+    let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
     e.exit_code()
 }
 
@@ -2443,7 +2443,7 @@ fn transaction_j2_failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> E
     if let NorthError::Transaction(ref boxed) = e {
         match boxed.as_ref() {
             TxnError::IncompleteAbandon { devices, .. } => {
-                let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
+                let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
                 for id in devices {
                     let _ = writeln!(
                         errors,
@@ -2453,7 +2453,7 @@ fn transaction_j2_failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> E
                 return e.exit_code();
             }
             TxnError::UnrecordedCopy { .. } => {
-                let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
+                let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
                 let _ = writeln!(errors, "remède : transaction resume");
                 return e.exit_code();
             }
@@ -2513,7 +2513,7 @@ fn failure_with_resolve<W: Write + ?Sized>(
     e: NorthError,
     to_resolve: &[UnfinishedTransaction],
 ) -> ExitCode {
-    let _ = writeln!(errors, "erreur : {}", error_text(&e, to_resolve));
+    let _ = writeln!(errors, "error: {}", error_text(&e, to_resolve));
     e.exit_code()
 }
 
@@ -2576,7 +2576,7 @@ async fn exec_add<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     let author = engine.author_by_default();
     match engine.add_device(device, &author).await {
         Ok(commit) => {
-            let _ = writeln!(output, "{id} : ajouté (commit {commit})");
+            let _ = writeln!(output, "{id}: added (commit {commit})");
             ExitCode::Success
         }
         Err(e) => failure(errors, e),
@@ -2643,17 +2643,17 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
         let chg = &report.changes;
         let _ = writeln!(
             output,
-            "{id} : synchronisé (version {v} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s) ; {} nœud(s))",
+            "{id}: synchronized (version {v} : {} created, {} removed, {} modified, {} moved ; {} node(s))",
             chg.created_items, chg.deleted_items, chg.modifies, chg.moved, report.size
         );
     } else if let Some(v) = report.version {
         let _ = writeln!(
             output,
-            "{id} : inchangé ({} nœud(s) ; capacités mises à jour, version {v})",
+            "{id} : inchangé ({} node(s) ; capacités mises à jour, version {v})",
             report.size
         );
     } else {
-        let _ = writeln!(output, "{id} : inchangé ({} nœud(s))", report.size);
+        let _ = writeln!(output, "{id} : inchangé ({} node(s))", report.size);
     }
 
     match engine
@@ -2683,10 +2683,10 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             ExitCode::Success
         }
         Err(e) => {
-            let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
+            let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
             let _ = writeln!(
                 errors,
-                "erreur : {id} : la transaction reste à résoudre (relancer sync-from)"
+                "error: {id} : la transaction reste à résoudre (relancer sync-from)"
             );
             e.exit_code()
         }
@@ -2761,7 +2761,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             ExitCode::Drift
         }
         SyncState::NeverSynced => {
-            let _ = writeln!(output, "{id} : jamais synchronisé (lancer sync-from)");
+            let _ = writeln!(output, "{id} : never synchronized (lancer sync-from)");
             ExitCode::Drift
         }
     }
@@ -2793,7 +2793,7 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     }
                     let _ = writeln!(
                         errors,
-                        "erreur : rien n'a été clos : relancer avec --reason <texte> --confirm pour les clore"
+                        "error: rien n'a été clos : relancer avec --reason <texte> --confirm pour les clore"
                     );
                     ExitCode::Usage
                 }
@@ -2848,7 +2848,7 @@ async fn exec_compare_config<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             SyncState::NeverSynced => {
                 let _ = writeln!(
                     errors,
-                    "erreur : équipement {id} : jamais synchronisé, lancer sync-from"
+                    "error: équipement {id} : never synchronized, lancer sync-from"
                 );
                 ExitCode::Drift
             }
@@ -3146,7 +3146,7 @@ async fn exec_history_commit<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 ///   (error code), the sync result stays displayed.
 /// - **`check-sync`**: first (without connection) the transactions to resolve on `errors` (all the
 ///   `Opened`, and the first of the `UncertainFailure` / `ModifiedFailure`), then the connection and the state
-///   (`en phase`, `écart`, `never synchronisé`) on `output`. Code 0 only if in phase **and**
+///   (`en phase`, `écart`, `never synchronized`) on `output`. Code 0 only if in phase **and**
 ///   with no transaction to resolve, otherwise 1; if the connection fails, the error and its code (the
 ///   transactions have already been reported).
 /// - **`compare-config`**: `DriftReport::text` on standard output (empty if in phase), code 0;
@@ -5007,7 +5007,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
             {
                 Err(e) => failure(errors, e),
                 Ok(Some(n)) => {
-                    let _ = writeln!(output, "{id} : modifié (commit {n})");
+                    let _ = writeln!(output, "{id}: modified (commit {n})");
                     ExitCode::Success
                 }
                 Ok(None) => {
@@ -5048,7 +5048,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     Ok(None) => {
                         let _ = writeln!(
                             errors,
-                            "erreur : équipement {id} : aucune configuration à l'instant {}",
+                            "error: équipement {id} : aucune configuration à l'instant {}",
                             format_timestamp(t)
                         );
                         return ExitCode::UnknownDevice;
@@ -5929,7 +5929,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                 for package in list.packages {
                     match package.error {
                         Some(reason) => {
-                            let _ = writeln!(output, "paquet {} : erreur : {reason}", package.name);
+                            let _ = writeln!(output, "paquet {} : error: {reason}", package.name);
                         }
                         None => {
                             let _ = writeln!(output, "paquet {} : ok", package.name);
@@ -6467,7 +6467,7 @@ pub async fn execute_users<
             UserCommand::Add { name, source } => {
                 let password = read_password(source, entry)?;
                 engine.add_user(&name, &password).await?;
-                Ok(format!("{name} : ajouté\n"))
+                Ok(format!("{name}: added\n"))
             }
             UserCommand::Delete { name } => {
                 engine.delete_user(&name).await?;
@@ -6514,7 +6514,7 @@ pub async fn execute_users<
 }
 
 fn write_user_error<E: Write + ?Sized>(output: &mut E, e: &NorthError) {
-    let _ = writeln!(output, "erreur : {e}");
+    let _ = writeln!(output, "error: {e}");
 }
 fn read_password<I: Read + ?Sized>(
     source: PasswordSource,
@@ -7129,7 +7129,7 @@ fn format_package_list(packages: &[PackageSummary]) -> String {
             ));
         }
         if let Some(error) = &package.error {
-            lines.push(format!("  erreur : {}", sanitize_text_j6(error)));
+            lines.push(format!("  error: {}", sanitize_text_j6(error)));
         }
         for warning in &package.warnings {
             lines.push(format!("  avertissement : {}", sanitize_text_j6(warning)));
@@ -7154,11 +7154,11 @@ fn format_reload_report<E: Write + ?Sized>(mut report: PackagesReport, errors: &
         if !outcome.ok
             && let Some(reason) = outcome.error
         {
-            lines.push(format!("  erreur : {}", sanitize_text_j6(&reason)));
+            lines.push(format!("  error: {}", sanitize_text_j6(&reason)));
         }
     }
     lines.push(format!(
-        "rechargement : {} ajouté(s), {} retiré(s), {} modifié(s)",
+        "reload: {} added, {} removed, {} modified",
         report.added_items, report.removed_entries, report.modifies
     ));
     for warning in report.warnings {
@@ -7184,7 +7184,7 @@ fn format_vms_state(vms: &[VmSummary], include_components: bool) -> String {
             packages
         ));
         if let Some(error) = &vm.last_error {
-            lines.push(format!("  derniere erreur : {}", sanitize_text_j6(error)));
+            lines.push(format!("  derniere error: {}", sanitize_text_j6(error)));
         }
         if include_components {
             for component in &vm.components {
@@ -7260,7 +7260,7 @@ mod tests {
         assert!(!is_commit_marker(
             "creer lo1\n\ntransaction 0000000000000003"
         ));
-        assert!(!is_commit_marker("sync-from r1 : 14 créé(s)"));
+        assert!(!is_commit_marker("sync-from r1 : 14 created"));
         assert!(!is_commit_marker("autre message quelconque"));
     }
 
@@ -8848,7 +8848,7 @@ mod tests {
 
         assert_eq!(code, ExitCode::Storage);
         let err_str = String::from_utf8_lossy(&err);
-        assert!(err_str.contains("erreur :"));
+        assert!(err_str.contains("error:"));
         assert!(err_str.contains("stockage"));
     }
 
@@ -8893,9 +8893,9 @@ mod tests {
         let err_str = String::from_utf8_lossy(&err);
         assert!(
             err_str.contains("la transaction reste à résoudre"),
-            "erreur : {err_str}"
+            "error: {err_str}"
         );
-        assert!(err_str.contains("relancer sync-from"), "erreur : {err_str}");
+        assert!(err_str.contains("relancer sync-from"), "error: {err_str}");
     }
 
     // exigence: BRIEF-SEC-1
