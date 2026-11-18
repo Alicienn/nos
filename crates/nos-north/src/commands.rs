@@ -997,15 +997,15 @@ fn text_state(e: &ItemState) -> &'static str {
     match e {
         ItemState::Waiting { .. } => "en-attente",
         ItemState::InProgress => "en-cours",
-        ItemState::Locked { .. } => "verrouille",
+        ItemState::Locked { .. } => "locked",
     }
 }
 fn role_text(r: nos_store::replication::Role) -> &'static str {
     match r {
-        nos_store::replication::Role::Leader => "meneur",
-        nos_store::replication::Role::Follower => "suiveur",
-        nos_store::replication::Role::Candidate => "candidat",
-        nos_store::replication::Role::Learner => "apprenant",
+        nos_store::replication::Role::Leader => "leader",
+        nos_store::replication::Role::Follower => "follower",
+        nos_store::replication::Role::Candidate => "candidate",
+        nos_store::replication::Role::Learner => "learner",
         nos_store::replication::Role::Deactivated => "désactivé",
     }
 }

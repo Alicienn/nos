@@ -1236,7 +1236,7 @@ impl Default for ConfigLoader {
 /// Status of a package (`oper-status` of NSO, `NSO-PKG-META-08`).
 ///
 /// ```
-/// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "actif");
+/// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "active");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PackageStatus {
@@ -1250,8 +1250,8 @@ impl PackageStatus {
     /// Stable text of `packages list_entries`: `active`, `error`. Function written.
     pub fn text(self) -> &'static str {
         match self {
-            PackageStatus::Active => "actif",
-            PackageStatus::Error => "erreur",
+            PackageStatus::Active => "active",
+            PackageStatus::Error => "error",
         }
     }
 }
@@ -1278,8 +1278,8 @@ impl ComponentStatus {
     /// Function written.
     pub fn text(self) -> &'static str {
         match self {
-            ComponentStatus::Active => "actif",
-            ComponentStatus::Error => "erreur",
+            ComponentStatus::Active => "active",
+            ComponentStatus::Error => "error",
             ComponentStatus::NotSupported => "non-supporte",
             ComponentStatus::NedWithoutProfile => "ned-sans-profil",
         }
@@ -2972,7 +2972,7 @@ impl Loader {
             let entry = entry.map_err(|e| archive_err(file, e))?;
             let path = entry.path().map_err(|e| archive_err(file, e))?.into_owned();
             let rel = validate_archive_path(&path, self.config.archive_limits.max_depth)
-                .ok_or_else(|| archive_err_msg(file, "unsafe path"))?;
+                .ok_or_else(|| archive_err_msg(file, "dangerous path"))?;
             if root_archive.is_none() {
                 root_archive = rel
                     .components()

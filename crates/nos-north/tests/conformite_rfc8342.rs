@@ -847,7 +847,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ the Coeur trait
+    // ------------------------------------------------------------------ the core trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {

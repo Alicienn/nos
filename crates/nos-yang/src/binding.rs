@@ -1736,7 +1736,7 @@ fn type_kind(base: &ffi::lysc_type) -> Option<TypeKind> {
 // Model expressions (`must`, `when`, `unique`, prefixes): copied during extraction
 // ---------------------------------------------------------------------------------------------
 
-/// Writing module of an expression and `(préfixed, module)` table of this module.
+/// Writing module of an expression and `(prefix, module)` table of this module.
 ///
 /// libyang keeps, in the `prefixes` array of an expression, only the writing module (unprefixed
 /// entry, always first) and the **used** prefixes. The returned table adds the module's own

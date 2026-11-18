@@ -460,9 +460,9 @@ fn classify(error: &ConnectionError) -> CallFailure {
                 if rpc_error.label == RpcLabel::DataMissing {
                     return CallFailure::UnknownItem;
                 }
-                if rpc_error.label_app.as_deref() == Some("pas-meneur") {
+                if rpc_error.label_app.as_deref() == Some("not-leader") {
                     return CallFailure::NotLeader(
-                        rpc_error.info_text("meneur").map(str::to_owned),
+                        rpc_error.info_text("leader").map(str::to_owned),
                     );
                 }
             }

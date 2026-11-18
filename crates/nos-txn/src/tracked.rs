@@ -134,11 +134,11 @@ pub const FIELD_EFFECT: &str = "effet";
 /// Root span field, filled at the end: transaction outcome.
 pub const FIELD_RESULT: &str = "resultat";
 /// Value of [`FIELD_RESULT`]: the plan was applied and the copy recorded.
-pub const RESULT_APPLIED: &str = "applique";
+pub const RESULT_APPLIED: &str = "applied";
 /// Value of [`FIELD_RESULT`]: empty plan, nothing was sent or recorded.
 pub const RESULT_NOTHING_TO_DO: &str = "nothing to do";
 /// Value of [`FIELD_RESULT`]: the transaction failed (see the `ERROR` event).
-pub const RESULT_FAILURE: &str = "echec";
+pub const RESULT_FAILURE: &str = "failure";
 
 /// Identifier of a transaction: a unique `u64` within the process.
 ///
@@ -336,7 +336,7 @@ pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
 }
 
 /// Message of the **explicit close** commit:
-/// `transaction <id> : clusterôture (<reason>)`. `reason` fits on one line (line breaks are
+/// `transaction <id> : closing (<reason>)`. `reason` fits on one line (line breaks are
 /// replaced by a space). See [`close_transactions_unfinished`].
 ///
 /// ```
@@ -533,7 +533,7 @@ pub fn unfinished_transactions(
 }
 
 /// **Explicitly** closes all transactions to resolve of `device`: a
-/// commit without change `transaction <id> : clusterôture (<reason>)` ([`closure_message`]) per transaction returned by
+/// commit without change `transaction <id> : closing (<reason>)` ([`closure_message`]) per transaction returned by
 /// [`unfinished_transactions`] for this device. Returns the numbers of the commits
 /// written (an empty list if there was nothing: no commit). The
 /// commits have author `author` (non-empty) and time `timestamp`.

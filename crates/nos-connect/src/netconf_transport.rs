@@ -711,7 +711,7 @@ impl fmt::Display for Secret {
 /// Authentication method for the device. `Debug` shows no secret.
 ///
 /// In J1 only `Password` is implemented (WP118); `Key` is accepted by the type but returns
-/// `Ssh { message: "authentication by clusteré non available" }` until a WP implements it.
+/// `Ssh { message: "authentication by key non available" }` until a WP implements it.
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, Secret};

@@ -730,7 +730,7 @@ async fn cancel_pending_commit<C: Connector>(
 }
 
 /// Cancels a pending transaction: for each device `cancel-commit` with `persist-id`,
-/// re-read (the copy is retrieved, otherwise restoration), closing `clusterôture (annulée)` per device.
+/// re-read (the copy is retrieved, otherwise restoration), closing `closing (annulée)` per device.
 /// No config commit. Same errors as [`confirm`]; an unreachable device gives
 /// `IncompleteAbandon` (its marker stays open).
 ///

@@ -33,7 +33,7 @@ nacm:
 ```
 
 A user of the `admins` group may run every device command. A refusal answers `access-denied` without revealing
-the identity. A refusal is counted by the metric `nos_nacm_refus_total`. The NACM engine is in
+the identity. A refusal is counted by the metric `nos_nacm_denials_total`. The NACM engine is in
 `crates/nos-north/src/nacm.rs`; the policy of the `nacm` section is read by
 `crates/nos-server/src/nacm_equipements.rs`.
 
@@ -41,7 +41,7 @@ the identity. A refusal is counted by the metric `nos_nacm_refus_total`. The NAC
 
 The server opens an audit log that keeps who did what, when, and through which entry point. Every commit is
 written together with its audit line: if the audit fails, the commit is refused. Code:
-`crates/nos-store/src/audit.rs`. The metric `nos_audit_retard_secondes` follows its delay.
+`crates/nos-store/src/audit.rs`. The metric `nos_audit_lag_seconds` follows its delay.
 
 ```yaml
 audit:
@@ -78,13 +78,13 @@ git:
 At start-up the export catches up with the commits already in the store, then follows the new ones. One file per
 device is written under `equipements/`. Sensitive values are masked; a leaf that cannot be masked stops the
 export of that commit. Service instances are not exported yet. The export never pushes: it has no network
-operation. The metric `nos_git_retard_commits` counts the commits not yet written. Code:
+operation. The metric `nos_git_lag_commits` counts the commits not yet written. Code:
 `crates/nos-store/src/git_export.rs`.
 
 ## Alarms
 
 Alarms follow the alarm model compatible with the one of NSO. They are recorded on disk and survive a restart.
-Code: `crates/nos-devices/src/alarms.rs`. The metric `nos_alarmes_actives` counts the active alarms.
+Code: `crates/nos-devices/src/alarms.rs`. The metric `nos_alarms_active` counts the active alarms.
 
 ```yaml
 alarms:
@@ -165,15 +165,15 @@ binary). The metric names are written as the binary exports them.
 
 | Family | Metrics |
 |---|---|
-| Transactions | `nos_transactions_total`, `nos_transaction_duree_secondes`, `nos_etape_duree_secondes`, `nos_attente_verrou_secondes` |
-| Devices | `nos_equipement_transactions_total`, `nos_equipement_reponse_duree_secondes`, `nos_equipement_erreurs_reseau_total`, `nos_ecarts_detectes_total` |
-| Entry points | `nos_requetes_total`, `nos_requete_duree_secondes`, `nos_sessions_ouvertes`, `nos_erreurs_total`, `nos_nacm_refus_total` |
-| Services | `nos_services_instances_actives`, `nos_services_equipements_touches_total`, `nos_services_evaluation_template_secondes` |
-| Packages and Python | `nos_paquets_etat`, `nos_python_vm_relances_total`, `nos_python_rappel_duree_secondes` |
-| Operations | `nos_alarmes_actives`, `nos_abonnements_actifs`, `nos_audit_retard_secondes`, `nos_git_retard_commits`, `nos_vagues_en_cours` |
-| Scale | `nos_grappe_role`, `nos_grappe_retard_entrees`, `nos_grappe_elections_total`, `nos_file_commits_elements`, `nos_flotte_connexions`, `nos_flotte_memoire_octets` |
+| Transactions | `nos_transactions_total`, `nos_transaction_duration_seconds`, `nos_step_duration_seconds`, `nos_lock_wait_seconds` |
+| Devices | `nos_device_transactions_total`, `nos_device_response_duration_seconds`, `nos_device_network_errors_total`, `nos_drifts_detected_total` |
+| Entry points | `nos_requests_total`, `nos_request_duration_seconds`, `nos_sessions_open`, `nos_errors_total`, `nos_nacm_denials_total` |
+| Services | `nos_services_active_instances`, `nos_services_devices_touched_total`, `nos_services_template_evaluation_seconds` |
+| Packages and Python | `nos_packages_state`, `nos_python_vm_restarts_total`, `nos_python_callback_duration_seconds` |
+| Operations | `nos_alarms_active`, `nos_subscriptions_active`, `nos_audit_lag_seconds`, `nos_git_lag_commits`, `nos_waves_in_progress` |
+| Scale | `nos_cluster_role`, `nos_cluster_lag_entries`, `nos_cluster_elections_total`, `nos_commit_queue_items`, `nos_fleet_connections`, `nos_fleet_memory_bytes` |
 | Adapters | `nos_adapter_restarts_total`, `nos_adapter_lost_streams_total`, `nos_adapter_dropped_notifications_total` |
-| Process | `nos_demarrage_secondes`, `nos_memoire_residente_octets` |
+| Process | `nos_startup_seconds`, `nos_memory_resident_bytes` |
 
 ## Recovery after a hard stop
 

@@ -1102,7 +1102,7 @@ impl GitFileExport {
         }
     }
 
-    /// Number of commits behind (measure `nos_git_retard_commits`).
+    /// Number of commits behind (measure `nos_git_lag_commits`).
     pub fn delay(&self) -> u64 {
         self.delay.load(Ordering::Relaxed)
     }

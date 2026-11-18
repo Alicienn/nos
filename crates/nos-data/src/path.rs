@@ -51,7 +51,7 @@ use crate::value::DataValue;
 pub enum Predicate {
     /// Step without predicate (container, leaf).
     NoneValue,
-    /// List entry: pairs `(name de current clusteré, value canonical_form)`, in the order of `key`.
+    /// List entry: pairs `(name de current key, value canonical_form)`, in the order of `key`.
     Keys(Vec<(String, String)>),
     /// Leaf-list entry: canonical value (`[.='v']`).
     DataValue(String),

@@ -437,11 +437,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(node) = &cluster_node {
         let status = node.status();
         let role = match status.role {
-            nos_store::replication::Role::Leader => "meneur",
-            nos_store::replication::Role::Follower => "suiveur",
-            nos_store::replication::Role::Candidate => "candidat",
-            nos_store::replication::Role::Learner => "apprenant",
-            nos_store::replication::Role::Deactivated => "desactive",
+            nos_store::replication::Role::Leader => "leader",
+            nos_store::replication::Role::Follower => "follower",
+            nos_store::replication::Role::Candidate => "candidate",
+            nos_store::replication::Role::Learner => "learner",
+            nos_store::replication::Role::Deactivated => "deactivated",
         };
         observability::observe_cluster_role(&status.node_id.to_string(), role);
         for member in &status.members {
@@ -1283,7 +1283,7 @@ mod tests {
         );
         let text = std::fs::read_to_string(&metrics).expect("service metrics file created");
         assert!(text.contains("nos_transactions_total"));
-        assert!(!text.contains("nos_services_instances_actives"));
+        assert!(!text.contains("nos_services_active_instances"));
 
         let mut transaction = base.to_vec();
         transaction.extend(args(&["transaction", "plan"]));

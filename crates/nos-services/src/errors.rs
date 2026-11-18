@@ -487,7 +487,7 @@ pub enum ServiceError {
     /// has changed since; nothing is written (code 5, as `TransactionConflict`).
     #[error("conflict: {element} changed since the plan was computed")]
     ServiceConflict {
-        /// What changed: `device <name>` or `annex <clusteré>`.
+        /// What changed: `device <name>` or `annex <key>`.
         element: String,
     },
 }

@@ -405,7 +405,7 @@ impl YangContext {
 /// A copied statement: an extension instance, or a (generic) sub-statement of an instance.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawInstruction {
-    /// Keyword as written (`préfixed:name` for an extension instance).
+    /// Keyword as written (`prefix:name` for an extension instance).
     pub word: String,
     /// Argument, `None` if there is none.
     pub argument: Option<String>,
@@ -458,7 +458,7 @@ pub(crate) struct RawModule {
     pub namespace: String,
     /// Key of the main module (its own for a module).
     pub principal: usize,
-    /// `(préfixed, clusteré du module principal importé)`.
+    /// `(prefix, key du module principal importé)`.
     pub imports: Vec<(String, usize)>,
     /// Included submodules (keys), in the order of the `include`.
     pub included: Vec<usize>,
@@ -613,7 +613,7 @@ impl RawTree {
             .is_some_and(|n| n.kind == RawKind::Grouping)
     }
 
-    /// Resolves `préfixed:name` written in module `module`: key of the main module that defines it,
+    /// Resolves `prefix:name` written in module `module`: key of the main module that defines it,
     /// and local name. `None` if the prefix leads nowhere.
     fn resolve(&self, module: usize, written: &str) -> Option<(usize, String)> {
         let (p, l) = written.split_once(':')?;
@@ -1130,7 +1130,7 @@ fn revision_of(i: &Instruction) -> Option<String> {
         .max()
 }
 
-/// `(préfixed, module, révision)` of each `import`.
+/// `(prefix, module, révision)` of each `import`.
 fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
     i.children
         .iter()

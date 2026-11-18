@@ -201,7 +201,7 @@ mod tests {
         found
     }
 
-    /// Value of field `préfixed value` on an output line (`fingerprint : ...`).
+    /// Value of field `prefix value` on an output line (`fingerprint : ...`).
     fn field(text: &str, path_prefix: &str) -> Option<String> {
         text.lines()
             .find_map(|l| l.strip_prefix(path_prefix).map(|s| s.trim().to_owned()))

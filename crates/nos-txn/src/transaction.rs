@@ -2550,7 +2550,7 @@ pub enum DeviceBrandKind {
         /// Label of the effect (`EffectOnDevice::label`).
         effect: String,
     },
-    /// `clusterôture (<reason>)`.
+    /// `closing (<reason>)`.
     Closure {
         /// Reason, on one line.
         reason: String,
@@ -2588,7 +2588,7 @@ pub fn device_failure_message(
     )
 }
 
-/// `transaction <id> : équipement <eq> : clusterôture (<reason>)` (one line; the line breaks
+/// `transaction <id> : équipement <eq> : closing (<reason>)` (one line; the line breaks
 /// of `reason` become spaces).
 ///
 /// ```no_run

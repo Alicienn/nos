@@ -12,7 +12,7 @@
 //!
 //! Interpretation choices (detailed in `agentwork/reports/wp414t.md`):
 //! - an action is called by `execute_action(context, request, target)` with the target
-//!   `NorthboundTarget::Server(path de l'action with les clusterés)` (contract of `data::create`);
+//!   `NorthboundTarget::Server(path de l'action with les keys)` (contract of `data::create`);
 //! - an action on an absent list entry: the testbed returns `None` to `read_config` for that entry
 //!   AND a `invalid-value` error to `execute_operation`; the test requires `404` + `invalid-value` without
 //!   imposing which of the two paths the listener takes the initiative of;

@@ -17,7 +17,7 @@
 //!   never created empty;
 //! - **I5** child order of a node: keys (order of `key`), then the other nodes in the order of
 //!   `NodeSchema::children_data`; the entries of a list or of a leaf-list `ordered-by
-//!   system` sont sortées by values de clusterés (order de `value`, key by key), those of a list
+//!   system` sont sortées by values de keys (order de `value`, key by key), those of a list
 //!   `ordered-by user` are in user order;
 //! - **I6** `==` is semantic: same nodes, same values, same order for the only
 //!   `ordered-by user` lists; the « default value » mark is ignored; two trees with schemas

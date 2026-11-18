@@ -64,17 +64,17 @@
 //! - Each top-level element, and each element that changes module relative to its
 //!   parent, carries `xmlns="<space de names du module>"`. The others do not carry any.
 //! - The prefixes that a value needs (`identityref`, `instance-identifier`) are declared
-//!   on the leaf element itself in the form `xmlns:<préfixed YANG du module>="<space de names>"` (prefix of `InfoModule::path_prefix`);
+//!   on the leaf element itself in the form `xmlns:<prefix YANG du module>="<space de names>"` (prefix of `InfoModule::path_prefix`);
 //!   if two modules of the same value have the same prefix, the
 //!   second gets the prefix followed by `2`, then `3`... in
 //!   order of first use. In a `instance-identifier`, all names (steps and predicate
-//!   keys) are prefixed. A `identityref` is written `préfixed:name`.
+//!   keys) are prefixed. A `identityref` is written `prefix:name`.
 //! - **Reserved prefixes**: `nc`, `yang`, `wd`, `xml` and `xmlns` are never assigned to a module.
 //!   If the YANG prefix of a module is one of them (or resembles a prefix already taken in the
 //!   same value), the collision rule applies: we add `2`, then `3`... (`nc` gives `nc2`).
-//! - **`yang:key` and `yang:value`** (edits): their values `identityref` are written `préfixed:name`
+//! - **`yang:key` and `yang:value`** (edits): their values `identityref` are written `prefix:name`
 //!   and `instance-identifier` as in a leaf text (prefixed names); the
-//!   necessary `xmlns:préfixed` are declared **on the element that carries the attribute** (hence sorted with its other
+//!   necessary `xmlns:prefix` are declared **on the element that carries the attribute** (hence sorted with its other
 //!   `xmlns:*`). On decoding, prefixes are resolved with the `xmlns` in scope on this element and
 //!   translated into `module:name` before `from_lexical`. The key names of `yang:key` are written without
 //!   prefix; on decoding, a prefix must designate the module of the list. The order of keys in

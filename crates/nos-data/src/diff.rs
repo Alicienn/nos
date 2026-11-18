@@ -494,7 +494,7 @@ impl Difference {
     /// - `ModifiedValue`: the leaf with the new value, without operation.
     /// - `Moved`: the entry with its keys only (or its value), without operation, with `insertion`.
     /// - In a `ordered-by user` list, each created or moved entry carries `insertion`
-    ///   `Before(clusteré or value de l'entrée who current suit inside B)` or `Last`.
+    ///   `Before(key or value de l'entrée who current suit inside B)` or `Last`.
     ///
     /// **Order of children** of the same node in the edit: schema order, keys first (I5),
     /// as in a tree; the entries of a `ordered-by system` list by ascending keys. Two

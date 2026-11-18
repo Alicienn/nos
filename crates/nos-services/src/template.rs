@@ -376,7 +376,7 @@ impl Template {
         self.definitions_macros.clone()
     }
 
-    /// `xmlns:préfixed="space"` declarations of the document, valid for the whole template (the same
+    /// `xmlns:prefix="space"` declarations of the document, valid for the whole template (the same
     /// prefix bound to two namespaces is rejected at parse time). Used to resolve XPath prefixes.
     /// Function written.
     pub fn prefixes_declares(&self) -> Vec<(String, String)> {

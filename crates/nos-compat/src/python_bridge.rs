@@ -438,7 +438,7 @@ impl VmStatus {
 /// Status of a component in a VM (`ComponentState`).
 ///
 /// ```
-/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "actif");
+/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "active");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VmComponentStatus {
@@ -454,8 +454,8 @@ impl VmComponentStatus {
     /// Stable text: `active`, `error`, `stopped`. Function written.
     pub fn text(self) -> &'static str {
         match self {
-            VmComponentStatus::Starts => "actif",
-            VmComponentStatus::InFailure => "erreur",
+            VmComponentStatus::Starts => "active",
+            VmComponentStatus::InFailure => "error",
             VmComponentStatus::Stopped => "arrete",
         }
     }

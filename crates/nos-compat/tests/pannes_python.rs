@@ -29,7 +29,7 @@ use nos_services::servicepoint::{
 // ================================================================== test VM script
 
 /// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
-/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
+/// the notes file, then options `key=value` (`key@<n>=value`: only for the nth launch, counting from 0).
 /// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os

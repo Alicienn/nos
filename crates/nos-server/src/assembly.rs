@@ -3568,7 +3568,7 @@ fn observe_listener_call<T>(
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
     match outcome {
         Ok(_) => tracing::info!(
-            outcome = "succes",
+            outcome = "success",
             duration_ms,
             "request processed by the core"
         ),
@@ -8407,8 +8407,8 @@ fn adapt_result_guards_cluster(
                 label: nos_north::errors::ErrorLabel::OperationFailed,
                 path: None,
                 message: format!("operation impossible, resource unavailable; leader: {leader}"),
-                app_tag: Some("pas-meneur".to_owned()),
-                info: vec![("meneur".to_owned(), leader)],
+                app_tag: Some("not-leader".to_owned()),
+                info: vec![("leader".to_owned(), leader)],
             })
         }
         Err(crate::cluster::ClusterError::Storage(error)) => {
@@ -8419,7 +8419,7 @@ fn adapt_result_guards_cluster(
             label: nos_north::errors::ErrorLabel::OperationFailed,
             path: None,
             message: "operation impossible, cluster quorum unavailable".to_owned(),
-            app_tag: Some("pas-meneur".to_owned()),
+            app_tag: Some("not-leader".to_owned()),
             info: Vec::new(),
         }),
     }
@@ -8663,7 +8663,7 @@ mod tests {
         }));
         assert!(
             matches!(outcome, Err(NorthError::Protocol { ref app_tag, ref info, .. })
-            if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(key, value)| key == "meneur" && value == "127.0.0.1:4571"))
+            if app_tag.as_deref() == Some("not-leader") && info.iter().any(|(key, value)| key == "leader" && value == "127.0.0.1:4571"))
         );
     }
 
@@ -9771,7 +9771,7 @@ mod tests {
             .expect("metrics exposed");
         let exposition = std::fs::read_to_string(metrics).expect("exposure re-read");
         assert!(
-            exposition.contains("nos_requetes_total{porte=\"restconf\",resultat=\"succes\"}"),
+            exposition.contains("nos_requests_total{gate=\"restconf\",outcome=\"success\"}"),
             "RESTCONF counter missing: {exposition}"
         );
         https.stop().await;
@@ -12208,7 +12208,7 @@ mod tests {
     fn cli_nacm_counter(metrics: &str) -> u64 {
         metrics
             .lines()
-            .find(|line| line.starts_with("nos_nacm_refus_total{porte=\"cli\"}"))
+            .find(|line| line.starts_with("nos_nacm_denials_total{gate=\"cli\"}"))
             .and_then(|line| line.split_whitespace().last())
             .and_then(|value| value.parse().ok())
             .unwrap_or_default()
