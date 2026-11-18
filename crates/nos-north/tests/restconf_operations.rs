@@ -543,7 +543,7 @@ module ex-dev {
     }
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin du banc valide")
+        DataPath::parse(text).expect("valid bench path")
     }
 
     // ------------------------------------------------------------------ O-01 to O-03
@@ -859,7 +859,7 @@ module ex-dev {
             operations
                 .keys()
                 .all(|k| !k.ends_with("redemarrer") && !k.ends_with("sync-from")),
-            "une action ne figure pas sous /operations : {operations:?}"
+            "an action does not appear under /operations : {operations:?}"
         );
         assert!(b.core.calls().is_empty(), "listing executes nothing");
     }

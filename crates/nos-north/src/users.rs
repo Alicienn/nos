@@ -240,16 +240,16 @@ impl UserBase {
             .read_to_end(&mut bytes)
             .map_err(|e| io_error(path, e))?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| io_reason(path, "base utilisateurs illisible ou corrompue"))?;
+            .map_err(|_| io_reason(path, "users base unreadable or corrupted"))?;
         let object_value = value
             .as_object()
-            .ok_or_else(|| io_reason(path, "base utilisateurs corrompue"))?;
+            .ok_or_else(|| io_reason(path, "users base corrupted"))?;
         if object_value
             .get("version")
             .and_then(serde_json::Value::as_u64)
             != Some(1)
         {
-            return Err(io_reason(path, "version de base utilisateurs inconnue"));
+            return Err(io_reason(path, "unknown users base version"));
         }
         let lines = object_value
             .get("utilisateurs")
@@ -550,7 +550,7 @@ impl UserBase {
 impl std::fmt::Debug for UserBase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BaseUtilisateurs")
-            .field("utilisateurs", &self.users.len())
+            .field("users", &self.users.len())
             .finish()
     }
 }

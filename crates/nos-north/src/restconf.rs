@@ -367,7 +367,7 @@ pub fn response_invisible_target() -> Response {
         error_type: crate::errors::ErrorType::Application,
         label: crate::errors::ErrorLabel::InvalidValue,
         path: None,
-        message: "cible indisponible".to_owned(),
+        message: "target unavailable".to_owned(),
         app_tag: None,
         info: Vec::new(),
     };
@@ -831,13 +831,13 @@ mod tests {
 
     async fn bench_https() -> HttpsBench {
         let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-            .expect("certificat test");
+            .expect("test certificate");
         let identifier = format!(
             "wp427-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .expect("horloge")
+                .expect("clock")
                 .as_nanos()
         );
         let paths = [
@@ -850,7 +850,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o600))
-                .expect("permissions certificat");
+                .expect("certificate permissions");
             std::fs::set_permissions(&paths[1], std::fs::Permissions::from_mode(0o600))
                 .expect("key permissions");
         }
@@ -878,7 +878,7 @@ mod tests {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(certificate.cert.der().clone())
-            .expect("racine test");
+            .expect("test root");
         let client_config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
@@ -898,9 +898,9 @@ mod tests {
         let bench = bench_https().await;
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
-            .expect("connexion TLS");
+            .expect("TLS connection");
         let name =
-            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("TLS name");
         let mut flow = bench
             .client
             .connect(name, socket)
@@ -920,9 +920,9 @@ mod tests {
 
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
-            .expect("seconde connexion TLS");
+            .expect("second TLS connection");
         let name =
-            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("TLS name");
         let mut flow = bench
             .client
             .connect(name, socket)
@@ -932,7 +932,7 @@ mod tests {
             b"GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
         .await
-        .expect("envoyer GET public");
+        .expect("send public GET");
         let size = tokio::time::timeout(Duration::from_secs(2), flow.read(&mut response))
             .await
             .expect("GET response")
@@ -1040,14 +1040,14 @@ mod tests {
         let bench = bench_https().await;
         let socket = tokio::net::TcpStream::connect(bench.server.local_address())
             .await
-            .expect("connexion h2 inactive");
+            .expect("h2 connection inactive");
         let name =
-            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("nom TLS");
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("TLS name");
         let mut flow = bench
             .client_h2
             .connect(name, socket)
             .await
-            .expect("TLS h2 inactif");
+            .expect("TLS h2 inactive");
         assert_eq!(flow.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
         flow.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
             .await

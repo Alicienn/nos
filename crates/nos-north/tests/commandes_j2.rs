@@ -437,11 +437,11 @@ defaults_mode: explicit
     impl BenchEngineDay2 {
         /// Engine without simulator (the testbed adds some); `counter` counts the connections.
         fn new(counter: Arc<AtomicUsize>, response_s: u32) -> BenchEngineDay2 {
-            let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profil");
+            let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profile");
             let folder = Folder(std::env::temp_dir().join(format!("wp219t-cache-{}", random())));
             let schema = Arc::new(Mutex::new(None));
             BenchEngineDay2 {
-                store: Store::in_memory().expect("magasin"),
+                store: Store::in_memory().expect("store"),
                 connector: AccountConnector {
                     internal: NetconfConnector::per_profile(profile.clone()),
                     counter,
@@ -1052,7 +1052,7 @@ defaults_mode: explicit
         config.capabilities_additional = vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
         config.config_initial = Some(Arc::new(config_sim(&desc_initial(name))));
         config.behaviors.outages = outages;
-        Simulator::start(config).await.expect("simulateur")
+        Simulator::start(config).await.expect("simulator")
     }
 
     impl Bench {
@@ -1370,7 +1370,7 @@ defaults_mode: explicit
         }
         match mode {
             "ok" => {
-                assert_eq!(s.code, ExitCode::Success, "identifiants : {}", s.err);
+                assert_eq!(s.code, ExitCode::Success, "credentials : {}", s.err);
                 assert_eq!(s.out, "r1 : identifiants enregistrés (chiffrés)\n");
                 assert!(s.err.is_empty(), "error: {}", s.err);
                 assert!(
@@ -1451,12 +1451,7 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(
-            ident.code,
-            ExitCode::Success,
-            "identifiants : {}",
-            ident.err
-        );
+        assert_eq!(ident.code, ExitCode::Success, "credentials : {}", ident.err);
         let after = launch_on(&engine, &a(&["devices"])).await;
         let line = format!("r1  127.0.0.1:2022  {PROFILE_NAME}\n");
         assert_eq!(prior.out, line);
@@ -1802,7 +1797,7 @@ defaults_mode: explicit
                 assert_eq!(filter.since, Some(t));
                 assert_eq!(filter.until, Some(Timestamp(T0 + 250)));
             }
-            other => panic!("historique : {other:?}"),
+            other => panic!("history : {other:?}"),
         }
         let message = usage(parse_arguments_j2(&a(&[
             "history",
@@ -2234,7 +2229,7 @@ defaults_mode: explicit
         assert!(bench.running("r1").contains("nouvelle-r1"));
         assert!(bench.running("r2").contains("nouvelle-r2"));
         let r1 = bench.launch(&["device", "r1", "show-config"]).await;
-        assert!(r1.out.contains("nouvelle-r1"), "copie de r1 : {}", r1.out);
+        assert!(r1.out.contains("nouvelle-r1"), "copy of r1 : {}", r1.out);
     }
 
     // exigence: NSO-TXN-DRYRUN-01
@@ -2607,7 +2602,7 @@ defaults_mode: explicit
         let state = bench.launch(&["transaction", "state"]).await;
         assert!(
             !state.out.contains("0000000067a1c2d9"),
-            "etat : {}",
+            "state : {}",
             state.out
         );
         let still =
@@ -2779,7 +2774,7 @@ defaults_mode: explicit
             list.out
                 .lines()
                 .any(|l| l == format!("r1  192.0.2.99:2022  {PROFILE_NAME}")),
-            "equipements : {}",
+            "devices : {}",
             list.out
         );
         // No change: `inchangé`, no commit.
@@ -2915,15 +2910,15 @@ defaults_mode: explicit
         assert_eq!(
             bound.out.lines().count(),
             1,
-            "bornes incluses : {}",
+            "inclusive bounds : {}",
             bound.out
         );
         // From newest to oldest.
         let everything = bench.launch_v(a(&["history", "--since", &iso(100)])).await;
         assert_eq!(everything.out, expected(100, 1_000));
         let n = number_list(&everything.out);
-        assert_eq!(n.len(), 3, "trois transactions : {}", everything.out);
-        assert!(n[0] > n[1] && n[1] > n[2], "ordre : {n:?}");
+        assert_eq!(n.len(), 3, "three transactions : {}", everything.out);
+        assert!(n[0] > n[1] && n[1] > n[2], "order : {n:?}");
         // Empty window: empty output, code 0.
         let empty = bench
             .launch_v(a(&["history", "--since", &iso(210), "--until", &iso(220)]))
@@ -3019,7 +3014,7 @@ defaults_mode: explicit
         );
         assert!(
             markers.iter().all(|m| !n.contains(m)),
-            "marqueurs visibles : {}",
+            "markers visible : {}",
             masked.out
         );
         // Visible with `--markers`.
@@ -3030,7 +3025,7 @@ defaults_mode: explicit
         assert!(n.contains(&version));
         assert!(
             markers.iter().all(|m| n.contains(m)),
-            "marqueurs absents : {}",
+            "markers absent : {}",
             visible.out
         );
         // Also visible with `--device` (J1 rule).
@@ -3069,7 +3064,7 @@ defaults_mode: explicit
     async fn j2_show_config_at_instant() {
         let bench = Bench::ready().await;
         let x0 = bench.launch(&["device", "r1", "show-config"]).await;
-        assert!(x0.out.contains("old-r1"), "copie : {}", x0.out);
+        assert!(x0.out.contains("old-r1"), "copy : {}", x0.out);
         bench.set(100);
         assert_eq!(apply_r1(&bench, "v1", &[]).await.code, ExitCode::Success);
         let x1 = bench.launch(&["device", "r1", "show-config"]).await;
@@ -3271,7 +3266,7 @@ defaults_mode: explicit
         let n = number_list(&history_view.out);
         assert!(
             n.contains(&version) && n.contains(&version_tx) && n.contains(&v1),
-            "historique : {}",
+            "history : {}",
             history_view.out
         );
         let former = bench
@@ -3295,7 +3290,7 @@ defaults_mode: explicit
                 "rollback",
                 &w1.to_string(),
                 "--message",
-                "retour manuel",
+                "manual rollback",
             ]))
             .await;
         assert_eq!(m.code, ExitCode::Success, "{}", m.err);
@@ -3304,7 +3299,7 @@ defaults_mode: explicit
                 .log()
                 .first()
                 .and_then(|c| c.message.lines().next().map(str::to_owned)),
-            Some("retour manuel".to_owned())
+            Some("manual rollback".to_owned())
         );
     }
 

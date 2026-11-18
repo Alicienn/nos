@@ -612,14 +612,14 @@ async fn cprof_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
 async fn cprof_erreur_du_coeur_affichee_avec_le_prefixe_erreur() {
     let bench = Bench::new();
     bench.core.add_device("sros1");
-    bench.core.fail_with("le profil existe déjà");
+    bench.core.fail_with("the profile already exists");
     let mut term = bench.operational("alice");
     let out = term
         .command("devices device sros1 generate-profile mon-profil")
         .await;
     assert_eq!(bench.core.calls().len(), 1);
     assert!(
-        out.contains("Error: ") && out.contains("le profil existe déjà"),
+        out.contains("Error: ") && out.contains("the profile already exists"),
         "expected 'Error: <message>', got: {out:?}"
     );
 }

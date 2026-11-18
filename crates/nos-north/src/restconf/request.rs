@@ -279,10 +279,10 @@ pub fn parse(
             insertion = Some(PositionInsertion::After(parse_point(&point)?))
         }
         (Some(PositionInsertion::Before(_) | PositionInsertion::After(_)), None) => {
-            return Err(error("insert before ou after exige point"));
+            return Err(error("insert before or after requires point"));
         }
         (Some(PositionInsertion::First | PositionInsertion::Last), Some(_)) | (None, Some(_)) => {
-            return Err(error("point exige insert before ou after"));
+            return Err(error("point requires insert before or after"));
         }
         (position, None) => insertion = position,
     }
@@ -403,7 +403,7 @@ impl<'a> ParseFields<'a> {
 
     fn list(&mut self, depth: usize, nested_entry: bool) -> Result<Vec<FieldItem>, NorthError> {
         if depth > FIELDS_MAX_DEPTH {
-            return Err(error("imbrication fields/exclude trop profonde"));
+            return Err(error("fields/exclude nesting too deep"));
         }
         let mut elements = Vec::new();
         loop {
@@ -588,6 +588,6 @@ mod tests {
         let outcome = parse(&request, HttpMethod::Get, TargetKind::Data);
         let duration = start.elapsed();
         assert!(outcome.is_err());
-        eprintln!("analyse fields proche de 8 Kio : {duration:?}");
+        eprintln!("fields analysis close to 8 KiB : {duration:?}");
     }
 }

@@ -1352,7 +1352,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithms : {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(

@@ -111,12 +111,12 @@ pub struct NorthboundSubscribeRequest {
 impl std::fmt::Debug for NorthboundSubscribeRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DemandeSouscriptionNord")
-            .field("flux", &"[redacted]")
-            .field("filtre", &"[redacted]")
+            .field("flow", &"[redacted]")
+            .field("filter", &"[redacted]")
             .field("dates", &"[redacted]")
-            .field("encodage", &self.encoding)
+            .field("encoding", &self.encoding)
             .field("capacite_file", &self.capability_queue)
-            .field("protocole", &self.protocol)
+            .field("protocol", &self.protocol)
             .finish()
     }
 }
@@ -171,9 +171,9 @@ impl std::fmt::Debug for NorthboundNotification {
     /// Does not reveal the notification body.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationNord")
-            .field("metadonnees", &"[redacted]")
+            .field("metadata", &"[redacted]")
             .field("heure_evenement", &"[redacted]")
-            .field("taille", &self.content.len())
+            .field("size", &self.content.len())
             .finish()
     }
 }
@@ -214,9 +214,9 @@ pub struct NorthboundReplayResult {
 impl std::fmt::Debug for NorthEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvenementNord")
-            .field("identifiant", &"[redacted]")
-            .field("flux", &self.flow)
-            .field("heure", &"[redacted]")
+            .field("identifier", &"[redacted]")
+            .field("flow", &self.flow)
+            .field("time", &"[redacted]")
             .field("notification", &self.notification)
             .finish()
     }
@@ -236,7 +236,7 @@ pub struct NorthboundSession {
 impl std::fmt::Debug for NorthboundSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionNord")
-            .field("identifiant", &"[redacted]")
+            .field("identifier", &"[redacted]")
             .field("nacm", &self.nacm)
             .field("transport_securise", &self.transport_secured)
             .finish()
@@ -261,9 +261,9 @@ pub struct NorthboundSubscription {
 impl std::fmt::Debug for NorthboundSubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AbonnementNord")
-            .field("identifiant", &self.identifier)
+            .field("identifier", &self.identifier)
             .field("session", &"[redacted]")
-            .field("demande", &"[redacted]")
+            .field("request", &"[redacted]")
             .finish()
     }
 }

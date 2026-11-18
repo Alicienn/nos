@@ -243,7 +243,7 @@ module ex-req {
             let fingerprint = PlanFingerprint::from_bytes([0; 32]);
             let plan = Plan {
                 id: IdTransaction::new(),
-                device: DeviceId::new("serveur").expect("identifiant"),
+                device: DeviceId::new("serveur").expect("identifier"),
                 version_base: CommitNumber(1),
                 target: IdDatastore::Running,
                 difference: Difference::empty(Arc::clone(&self.schema)),
@@ -517,12 +517,12 @@ module ex-req {
     }
 
     fn ok(r: &RestconfResponse) {
-        assert_eq!(r.status, 200, "corps : {}", text(r));
+        assert_eq!(r.status, 200, "body: {}", text(r));
     }
 
     fn json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON illisible ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("unreadable JSON body ({e}): {}", text(r)))
     }
 
     /// The object of the container `top` of a response from `GET /restconf/data/example-req:top`.

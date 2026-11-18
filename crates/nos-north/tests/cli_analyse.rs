@@ -203,7 +203,7 @@ module eq {
     }
 
     fn id(text: &str) -> DeviceId {
-        DeviceId::new(text).expect("identifiant d'exemple")
+        DeviceId::new(text).expect("example identifier")
     }
 
     fn analysis(line: &str, ctx: &CliContext) -> Result<CliCommand, AnalysisError> {
@@ -240,7 +240,7 @@ module eq {
                 filters,
                 ..
             } => (*source, target.clone(), filters.clone()),
-            other => panic!("a show was expected, obtenu {other:?}"),
+            other => panic!("a show was expected, got {other:?}"),
         }
     }
 
@@ -255,7 +255,7 @@ module eq {
             CliCommand::Define { target, value } => {
                 format!("{} {}", target.path(), value.clone().unwrap_or_default())
             }
-            other => panic!("a Define was expected, obtenu {other:?}"),
+            other => panic!("a Define was expected, got {other:?}"),
         }
     }
 
@@ -441,9 +441,9 @@ module eq {
     #[test]
     fn parse_unknown_word_position() {
         // exigence: NSO-CLI-CONFIG-01
-        let line = "ex top inconnu";
+        let line = "ex top unknown";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("inconnu").expect("word"));
+        assert_eq!(e.position, line.find("unknown").expect("word"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         assert!(
             e.expected_all.iter().any(|a| a == "name"),
@@ -626,10 +626,10 @@ module eq {
             }
         ));
         assert_eq!(
-            ok("commit comment \"bon travail\" label l1", &c),
+            ok("commit comment \"good work\" label l1", &c),
             CliCommand::Commit {
                 confirmed: None,
-                comment: Some("bon travail".to_owned()),
+                comment: Some("good work".to_owned()),
                 label: Some("l1".to_owned()),
                 without_effect: false
             }
@@ -808,7 +808,7 @@ module eq {
         let line = "ex top description \"two words";
         let e = err(line, &cfg());
         assert!(e.position <= line.len());
-        assert!(analysis("ex top description 'deux", &cfg()).is_err());
+        assert!(analysis("ex top description 'two", &cfg()).is_err());
         assert!(analysis("\"", &cfg()).is_err());
         assert!(analysis("\"", &op()).is_err());
         assert!(t.elapsed() < BOUND);
@@ -837,8 +837,8 @@ module eq {
     fn parse_escaped_quote() {
         // exigence: NSO-CLI-ECHAPPEMENT-02
         assert_eq!(
-            ok("ex top description \"dit \\\"oui\\\"\"", &cfg()),
-            define("/ex:ex/top/description", Some("dit \"oui\""))
+            ok("ex top description \"said \\\"yes\\\"\"", &cfg()),
+            define("/ex:ex/top/description", Some("said \"yes\""))
         );
         // An escaped backslash.
         assert_eq!(
@@ -1236,14 +1236,14 @@ module eq {
         }
         // The description is the first sentence of that of the model.
         let name = p.iter().find(|x| x.text == "name").expect("name");
-        let help = name.help.clone().expect("aide");
+        let help = name.help.clone().expect("help");
         assert!(help.starts_with("Name of the top"), "{help}");
         assert!(!help.contains("Second"), "{help}");
         let item = p.iter().find(|x| x.text == "item").expect("item");
         assert!(
             item.help
                 .clone()
-                .expect("aide")
+                .expect("help")
                 .starts_with("Named elements")
         );
         // `state` (config false) is not proposed in configuration, it is in `show`.
@@ -1408,7 +1408,7 @@ module eq {
         assert_eq!(targeted_device("interfaces", &in_r1), Ok(Some(id("r1"))));
         // Badly written identifier: error.
         let line = "devices device \"a b\" config";
-        let e = targeted_device(line, &cfg()).expect_err("identifiant invalide");
+        let e = targeted_device(line, &cfg()).expect_err("invalid identifier");
         assert!(e.position <= line.len());
     }
 

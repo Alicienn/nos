@@ -922,9 +922,8 @@ fn parse_internal(
                         .unwrap_or(node);
                     while idx < ts.len() {
                         let children = parent_arg.children_data();
-                        let arg = resolve_word(&children, &ts[idx].text).map_err(|att| {
-                            error(ts[idx].start, "argument d'action inconnu", att)
-                        })?;
+                        let arg = resolve_word(&children, &ts[idx].text)
+                            .map_err(|att| error(ts[idx].start, "unknown action argument", att))?;
                         idx += 1;
                         if idx >= ts.len() {
                             return Err(error(
@@ -1504,7 +1503,7 @@ fn lex(s: &str) -> Result<Vec<Token>, AnalysisError> {
             if c == b'\\' {
                 i += 1;
                 if i >= b.len() {
-                    return Err(error(i - 1, "barre oblique inverse finale", vec![]));
+                    return Err(error(i - 1, "trailing backslash", vec![]));
                 }
                 let x = b[i];
                 if matches!(x, b'8' | b'9') && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
@@ -1601,7 +1600,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
     for (part, relative) in parts {
         let t = part.trim();
         if t.is_empty() {
-            return Err(error(pos + 1 + relative, "filtre vide", vec![]));
+            return Err(error(pos + 1 + relative, "empty filter", vec![]));
         }
         let offset = pos + 1 + relative + part.len().saturating_sub(part.trim_start().len());
         let ft = lex(t).map_err(|mut e| {
@@ -1660,12 +1659,12 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
                     .get(2)
                     .and_then(|x| x.text.parse::<usize>().ok())
                     .filter(|n| *n <= 100_000)
-                    .ok_or_else(|| error(offset, "contexte include invalide", vec![]))?;
+                    .ok_or_else(|| error(offset, "invalid include context", vec![]))?;
                 let text = ft
                     .get(3)
                     .map(|x| x.text.clone())
                     .filter(|x| !x.is_empty())
-                    .ok_or_else(|| error(offset, "texte include manquant", vec![]))?;
+                    .ok_or_else(|| error(offset, "missing include text", vec![]))?;
                 if ft.len() != 4 {
                     return Err(error(offset, "too many words after include", vec![]));
                 }
@@ -2071,7 +2070,7 @@ fn parse_show(
                 ts[i]
                     .text
                     .parse::<usize>()
-                    .map_err(|_| error(ts[i].start, "limite d'historique invalide", vec![]))?
+                    .map_err(|_| error(ts[i].start, "invalid history limit", vec![]))?
                     .min(1000),
             )
         } else {
@@ -2230,7 +2229,7 @@ fn parse_multi(
                 problem
             };
             if pa != problem || na.is_none() || count.is_none() {
-                return Err(error(pos, "bornes d'intervalle incompatibles", vec![]));
+                return Err(error(pos, "incompatible interval bounds", vec![]));
             }
             let (start, end) = (na.unwrap_or(0), count.unwrap_or(0));
             if end < start {
@@ -2412,19 +2411,19 @@ mod tests {
             path: DataPath::root(),
         });
         assert_eq!(
-            targeted_device("devices device r2 config interfaces", &ctx).expect("analyse"),
+            targeted_device("devices device r2 config interfaces", &ctx).expect("analysis"),
             Some(DeviceId::new("r2").expect("id"))
         );
         assert_eq!(
-            targeted_device("no devices device r2 config interfaces", &ctx).expect("analyse"),
+            targeted_device("no devices device r2 config interfaces", &ctx).expect("analysis"),
             Some(DeviceId::new("r2").expect("id"))
         );
         assert_eq!(
-            targeted_device("show | include devices device r1 config", &op()).expect("analyse"),
+            targeted_device("show | include devices device r1 config", &op()).expect("analysis"),
             None
         );
         assert_eq!(
-            targeted_device("top devices device r2 config", &op()).expect("analyse"),
+            targeted_device("top devices device r2 config", &op()).expect("analysis"),
             None
         );
     }
@@ -2511,7 +2510,7 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-02
         let parsed = analysis("top link A1..A3 B cost 5", &cfg()).expect("first key range");
         let CliCommand::MultipleTargets { targets, value, .. } = parsed else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         assert_eq!(targets.len(), 3);
         assert!(targets.iter().all(|c| {
@@ -2590,9 +2589,9 @@ mod tests {
     fn range_keeps_accumulated_path() {
         // exigence: NSO-CLI-INTERVALLE-02
         let CliCommand::MultipleTargets { targets, .. } =
-            analysis("top link A1..A3 B cost 5", &cfg()).expect("plage")
+            analysis("top link A1..A3 B cost 5", &cfg()).expect("range")
         else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         let expected = (1..=3)
             .map(|n| {
@@ -2608,7 +2607,7 @@ mod tests {
         let CliCommand::MultipleTargets { targets, .. } =
             parse_line(line, &cfg(), schema(), Some(schema())).expect("device range")
         else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         assert_eq!(
             targets,
@@ -2630,7 +2629,7 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-02
         let CliCommand::Show {
             multiple_targets, ..
-        } = analysis("show top port 1..3", &op()).expect("show plage")
+        } = analysis("show top port 1..3", &op()).expect("show range")
         else {
             panic!("show expected");
         };
@@ -2671,7 +2670,7 @@ mod tests {
             Some(DeviceId::new("r2").expect("id"))
         );
         assert_eq!(
-            parse_line(line, &ctx, schema(), Some(schema())).expect("suppression"),
+            parse_line(line, &ctx, schema(), Some(schema())).expect("deletion"),
             CliCommand::Delete {
                 target: NorthboundTarget::Device {
                     id: DeviceId::new("r2").expect("id"),
@@ -2707,7 +2706,7 @@ mod tests {
     fn header_device_only_with_provided_schema() {
         // exigence: NSO-CLI-PIPE-03
         let e = parse_line("devices device r2 config", &cfg(), schema(), Some(schema()))
-            .expect_err("chemin manquant");
+            .expect_err("missing path");
         assert_ne!(e.message, "device schema required");
         assert_eq!(e.message, "unknown command");
         assert_eq!(e.expected_all, ["top", "zone"]);
@@ -2816,9 +2815,9 @@ mod tests {
     #[test]
     fn range_on_second_key_keeps_first() {
         // exigence: NSO-CLI-INTERVALLE-02
-        let c = analysis("top link A 1..3 cost 5", &cfg()).expect("plage");
+        let c = analysis("top link A 1..3 cost 5", &cfg()).expect("range");
         let CliCommand::MultipleTargets { targets, value, .. } = c else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         assert_eq!(targets.len(), 3);
         assert!(
@@ -2858,9 +2857,9 @@ mod tests {
     #[test]
     fn range_keeps_leading_zeros_and_positive_confirmation() {
         // exigence: NSO-CLI-INTERVALLE-01
-        let c = analysis("top link A a01..a05 cost 5", &cfg()).expect("plage");
+        let c = analysis("top link A a01..a05 cost 5", &cfg()).expect("range");
         let CliCommand::MultipleTargets { targets, .. } = c else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         assert!(
             targets
@@ -2878,9 +2877,9 @@ mod tests {
     #[test]
     fn value_canonized_present_on_multiple_targets() {
         // exigence: NSO-CLI-INTERVALLE-05
-        let c = analysis("top port 1..3 mtu 01400", &cfg()).expect("plage");
+        let c = analysis("top port 1..3 mtu 01400", &cfg()).expect("range");
         let CliCommand::MultipleTargets { targets, value, .. } = c else {
-            panic!("cibles multiples attendues");
+            panic!("multiple targets expected");
         };
         assert_eq!(targets.len(), 3);
         assert!(
@@ -2919,7 +2918,7 @@ mod tests {
     #[test]
     fn show_range_and_list_without_key_keep_targets() {
         // exigence: NSO-CLI-AFFICHAGE-04
-        let c = analysis("show top port 1..3", &op()).expect("show plage");
+        let c = analysis("show top port 1..3", &op()).expect("show range");
         let CliCommand::Show {
             multiple_targets, ..
         } = c
@@ -2927,13 +2926,13 @@ mod tests {
             panic!("show expected");
         };
         assert_eq!(multiple_targets.len(), 3);
-        let c = analysis("show top port", &op()).expect("show liste");
+        let c = analysis("show top port", &op()).expect("show list");
         let CliCommand::Show { target, .. } = c else {
             panic!("show expected");
         };
         assert!(
             target
-                .expect("cible liste")
+                .expect("target list")
                 .path()
                 .to_string()
                 .contains("port")

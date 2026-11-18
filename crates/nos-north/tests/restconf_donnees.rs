@@ -196,12 +196,12 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("path {text}: {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
@@ -668,7 +668,7 @@ mod tests {
                 tree: base,
                 version: CommitNumber(version),
             };
-            let id_plan = target.clone().unwrap_or_else(|| device_id("serveur"));
+            let id_plan = target.clone().unwrap_or_else(|| device_id("server"));
             let plan = compute_plan(&id_plan, &stored, &desired, &test_settings())
                 .map_err(|e| NorthError::Transaction(Box::new(e)))?;
             let fingerprint = plan.fingerprint;
@@ -783,7 +783,7 @@ mod tests {
                 }
                 let mut state = self.acquire_lock();
                 let Some(prepare) = state.last_plan.take() else {
-                    return usage("plan perdu");
+                    return usage("lost plan");
                 };
                 if plan.empty {
                     return Ok(NorthboundCommitResult {
@@ -834,7 +834,7 @@ mod tests {
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             self.acquire_lock()
                 .calls
-                .push(format!("valider {}", datastore.name()));
+                .push(format!("validate {}", datastore.name()));
             Box::pin(ready(Ok(())))
         }
 
@@ -1106,7 +1106,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1156,13 +1156,13 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "corps : {}", text(r));
+        assert_eq!(r.status, status, "body: {}", text(r));
     }
 
     fn require_error(r: &RestconfResponse, status: u16, tag: &str) {
         require_status(r, status);
         assert_eq!(header(r, "Content-Type"), Some(JSON), "error content type");
-        assert_eq!(label(r), tag, "error-tag ; corps : {}", text(r));
+        assert_eq!(label(r), tag, "error-tag ; body: {}", text(r));
     }
 
     fn permitted_methods(r: &RestconfResponse) -> Vec<String> {
@@ -1320,9 +1320,9 @@ mod tests {
     #[tokio::test]
     async fn data_uri_unknown_module() {
         let bench = Bench::new();
-        let r = bench.send(get("/restconf/data/inconnu:top")).await;
+        let r = bench.send(get("/restconf/data/unknown:top")).await;
         require_error(&r, 400, "unknown-element");
-        let r = bench.send(get("/restconf/data/inconnu:top/simple=a")).await;
+        let r = bench.send(get("/restconf/data/unknown:top/simple=a")).await;
         require_error(&r, 400, "unknown-element");
         assert_eq!(r.status, 400);
     }
@@ -1339,8 +1339,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+            .unwrap_or_else(|| panic!("object: {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "only one member: {}", text(&r));
         let data = object_value
             .get("ietf-restconf:data")
             .unwrap_or_else(|| panic!("ietf-restconf:data : {}", text(&r)));
@@ -1650,7 +1650,7 @@ mod tests {
         let r = bench
             .send(
                 request(HttpMethod::Post, "/restconf/data/ex:top/simple=b")
-                    .with_json(r#"{"ex:note":"nb"}"#),
+                    .with_json(r#"{"ex:note":"memo"}"#),
             )
             .await;
         require_status(&r, 201);
@@ -1661,7 +1661,7 @@ mod tests {
         );
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='b']/note").as_deref(),
-            Some("nb")
+            Some("memo")
         );
     }
 
@@ -2267,7 +2267,7 @@ mod tests {
         for r in &responses {
             assert!(
                 (200..300).contains(&r.status),
-                "statut {} : {}",
+                "status {}: {}",
                 r.status,
                 text(r)
             );
@@ -2291,8 +2291,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+            .unwrap_or_else(|| panic!("object: {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "only one member: {}", text(&r));
         let errors = object_value
             .get("ietf-restconf:errors")
             .unwrap_or_else(|| panic!("ietf-restconf:errors : {}", text(&r)));
@@ -2471,7 +2471,7 @@ mod tests {
                 assert!(auth.contains("Basic"), "WWW-Authenticate : {auth}");
             }
             if status == 405 {
-                assert!(header(&r, "Allow").is_some(), "Allow sur un 405");
+                assert!(header(&r, "Allow").is_some(), "Allow on a 405");
             }
         }
     }
@@ -2511,7 +2511,7 @@ mod tests {
             .await;
         assert!(
             r.status == 201 || r.status == 204,
-            "statut {} : {}",
+            "status {}: {}",
             r.status,
             text(&r)
         );
@@ -2532,7 +2532,7 @@ mod tests {
         let etag = header(&r1, "ETag").unwrap_or_default().to_owned();
         assert!(
             etag.len() > 2 && etag.trim_start_matches("W/").starts_with('"') && etag.ends_with('"'),
-            "ETag entre guillemets : {etag}"
+            "ETag between quotes: {etag}"
         );
         let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
         assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
@@ -2883,7 +2883,7 @@ mod tests {
             .core
             .history_log(&identity(), 5)
             .await
-            .unwrap_or_else(|e| panic!("historique : {e}"));
+            .unwrap_or_else(|e| panic!("history: {e}"));
         assert_eq!(history_log.len(), 2, "initial commit and the RESTCONF one");
         assert_eq!(history_log[0].author, "alice");
         assert!(
@@ -2991,7 +2991,7 @@ mod tests {
         // Unknown device.
         let r = bench
             .send(get(
-                "/restconf/data/ncs:devices/device=inconnu/config/ex:top/simple=a",
+                "/restconf/data/ncs:devices/device=unknown/config/ex:top/simple=a",
             ))
             .await;
         require_error(&r, 404, "invalid-value");
@@ -3056,7 +3056,7 @@ mod tests {
             (
                 HttpMethod::Patch,
                 "/restconf/data/ex:top/simple=a",
-                Some(r#"{"ex:simple":[{"id":"a","note":"nouvelle"}]}"#),
+                Some(r#"{"ex:simple":[{"id":"a","note":"new"}]}"#),
                 204,
             ),
             (
@@ -3191,7 +3191,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("runtime : {e}"));
             let bench = Bench::new();
             let r = runtime.block_on(bench.send(request(method, uri).with_body(content_type, &body)));
-            prop_assert!(r.status == 400 || r.status == 415, "statut {}", r.status);
+            prop_assert!(r.status == 400 || r.status == 415, "status {}", r.status);
             prop_assert!(bench.core.commit_count() == 1, "the config is unchanged");
             prop_assert!(text_of(&bench.core.running(), "/ex:top/nom").as_deref() == Some("core"));
         }

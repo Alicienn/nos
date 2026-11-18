@@ -555,7 +555,7 @@ mod tests {
             }
         }
         let (status, supplement, body) = match auth {
-            None => (200, "", "metriques".to_owned()),
+            None => (200, "", "metrics".to_owned()),
             Some(a) => {
                 let authorization = value_header(&head, "authorization");
                 match authenticate(&a, authorization, certificate, ip).await {
@@ -783,7 +783,7 @@ mod tests {
             assert_eq!(received[5], 2, "{name}: the alert must be fatal");
             assert_eq!(
                 received[6], 70,
-                "{name} : alerte protocol_version (70) attendue"
+                "{name} : protocol_version alert (70) expected"
             );
         }
     }
@@ -818,7 +818,7 @@ mod tests {
             "no plaintext HTTP response: {received:?}"
         );
         assert!(find(&received, b"200").is_none() || !received.starts_with(b"HTTP"));
-        assert!(find(&received, b"metriques").is_none());
+        assert!(find(&received, b"metrics").is_none());
         assert!(find(&received, b"nom=").is_none());
     }
 
@@ -906,7 +906,7 @@ mod tests {
         match config_server(&config).err() {
             Some(NorthError::Tls { reason }) => assert!(
                 reason.to_lowercase().contains("expir"),
-                "le message doit dire « expiré » : {reason}"
+                "the message must say « expired » : {reason}"
             ),
             other => panic!("ErreurNord::Tls expected, received {other:?}"),
         }
@@ -1247,7 +1247,7 @@ mod tests {
         );
         // A fingerprint that does not match: no identity.
         assert_eq!(
-            name_from_certificate(&der, &[fingerprint(&other, "intrus")]),
+            name_from_certificate(&der, &[fingerprint(&other, "intruder")]),
             None
         );
         // No rule: no identity.
@@ -1257,28 +1257,28 @@ mod tests {
             name_from_certificate(
                 &der,
                 &[
-                    fingerprint(&correct, "premiere"),
-                    fingerprint(&correct, "seconde")
+                    fingerprint(&correct, "first"),
+                    fingerprint(&correct, "second")
                 ]
             ),
-            Some("premiere".to_owned())
+            Some("first".to_owned())
         );
         assert_eq!(
             name_from_certificate(
                 &der,
                 &[
-                    fingerprint(&correct, "premiere"),
+                    fingerprint(&correct, "first"),
                     CertificateNameRule::CommonName
                 ]
             ),
-            Some("premiere".to_owned())
+            Some("first".to_owned())
         );
         assert_eq!(
             name_from_certificate(
                 &der,
                 &[
                     CertificateNameRule::CommonName,
-                    fingerprint(&correct, "premiere")
+                    fingerprint(&correct, "first")
                 ]
             ),
             Some("alice".to_owned())
@@ -1287,7 +1287,10 @@ mod tests {
         assert_eq!(
             name_from_certificate(
                 &der,
-                &[fingerprint(&other, "intrus"), fingerprint(&correct, "ops")]
+                &[
+                    fingerprint(&other, "intruder"),
+                    fingerprint(&correct, "ops")
+                ]
             ),
             Some("ops".to_owned())
         );
@@ -1295,7 +1298,7 @@ mod tests {
             name_from_certificate(
                 &der,
                 &[
-                    fingerprint(&other, "intrus"),
+                    fingerprint(&other, "intruder"),
                     CertificateNameRule::CommonName
                 ]
             ),
@@ -1330,7 +1333,7 @@ mod tests {
         let der = certificate_for_names(
             Some("cn-ignore"),
             vec![
-                san_dns("hote.example.org"),
+                san_dns("host.example.org"),
                 san_mail("alice@example.org"),
                 san_mail("second@example.org"),
                 SanType::IpAddress(IpAddr::from([192, 0, 2, 7])),
@@ -1344,7 +1347,7 @@ mod tests {
         );
         assert_eq!(
             name_from_certificate(&der, &[san(PlaintextKind::Dns)]),
-            Some("hote.example.org".to_owned())
+            Some("host.example.org".to_owned())
         );
         assert_eq!(
             name_from_certificate(&der, &[san(PlaintextKind::Ip)]),
@@ -1353,11 +1356,11 @@ mod tests {
         // The first SAN, whatever its kind: in the order of the certificate.
         assert_eq!(
             name_from_certificate(&der, &[CertificateNameRule::AlternativeName]),
-            Some("hote.example.org".to_owned())
+            Some("host.example.org".to_owned())
         );
 
         // No SAN of the kind: the following rule applies.
-        let without_mail = certificate_for_names(Some("alice"), vec![san_dns("hote.example.org")]);
+        let without_mail = certificate_for_names(Some("alice"), vec![san_dns("host.example.org")]);
         assert_eq!(
             name_from_certificate(&without_mail, &[san(PlaintextKind::Rfc822)]),
             None
@@ -1374,7 +1377,7 @@ mod tests {
                 &without_mail,
                 &[san(PlaintextKind::Rfc822), san(PlaintextKind::Dns)]
             ),
-            Some("hote.example.org".to_owned())
+            Some("host.example.org".to_owned())
         );
         // No SAN at all.
         let bare = certificate_for_names(Some("alice"), vec![]);
@@ -1392,7 +1395,7 @@ mod tests {
         let ca = env.clients.as_ref().unwrap();
         let bob = leaf(ca, Some("bob"), vec![], true, None);
         let auth = auth_test(
-            &[("alice", &password), ("bob", "inutile")],
+            &[("alice", &password), ("bob", "useless")],
             &env.config.name_rules,
         );
         let server = serve(&env, Some(auth)).await;
@@ -1553,7 +1556,7 @@ mod tests {
                 .block_on(exchange(bench.address, bench.client.clone(), &get(Some(&value))));
             let response = response.map_err(|e| TestCaseError::fail(format!("exchange: {e}")))?;
             let status = response.status();
-            prop_assert!(status == Some(401) || status == Some(400), "statut {status:?}");
+            prop_assert!(status == Some(401) || status == Some(400), "status {status:?}");
         }
 
         // exigence: BRIEF-TEST-7
@@ -1590,7 +1593,7 @@ mod tests {
         let status = response.status();
         assert!(
             status == Some(400) || status == Some(401),
-            "statut {status:?}"
+            "status {status:?}"
         );
         assert!(response.bytes.len() < 4096, "bounded response");
         // Same thing for a 1 MiB password.
@@ -1605,9 +1608,12 @@ mod tests {
         let status = response.status();
         assert!(
             status == Some(400) || status == Some(401),
-            "statut {status:?}"
+            "status {status:?}"
         );
-        assert!(start.elapsed() < Duration::from_secs(25), "refus trop lent");
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "refusal too slow"
+        );
         assert!(server.identities().is_empty());
         // The server still responds afterwards.
         let ok = exchange(server.address, client, &get(Some(&basic("alice", "x"))))
@@ -1644,13 +1650,13 @@ mod tests {
             !received.starts_with(b"HTTP/"),
             "plaintext HTTP response: {received:?}"
         );
-        assert!(find(&received, b"metriques").is_none());
+        assert!(find(&received, b"metrics").is_none());
 
         // In TLS with the test certificate: accepted.
         let client = all_clients(&env, None);
         let response = exchange(server.address, client, &get(None)).await.unwrap();
         assert_eq!(response.status(), Some(200));
-        assert_eq!(response.body(), "metriques");
+        assert_eq!(response.body(), "metrics");
         assert!(
             response.version == Some(ProtocolVersion::TLSv1_2)
                 || response.version == Some(ProtocolVersion::TLSv1_3)

@@ -813,7 +813,7 @@ module nacm-test {
         };
         let command = || CommandJ7::AlarmAcknowledge {
             key: "cle-test".to_owned(),
-            reason: "traitement autorise".to_owned(),
+            reason: "processing allowed".to_owned(),
         };
 
         // The authorized action passes NACM: whatever the handler behind it (not wired before WP721, request

@@ -242,7 +242,7 @@ async fn execute_authorized(
             Err(_) => {
                 return error_with_format(
                     ErrorLabel::MalformedMessage,
-                    "corps JSON non UTF-8",
+                    "JSON body not UTF-8",
                     format_output(request),
                 );
             }
@@ -439,7 +439,7 @@ fn operation_json_to_xml(tree: &OperationTree) -> Result<String, nos_data::error
         serde_json::from_str(&json).map_err(|_| nos_data::errors::DataError::JsonMalformed {
             line: 1,
             column: 1,
-            reason: "sortie JSON interne invalide".into(),
+            reason: "invalid internal JSON output".into(),
         })?;
     let Some((key, content)) = value.as_object().and_then(|o| o.iter().next()) else {
         return Ok(String::new());
@@ -751,7 +751,7 @@ mod tests {
     fn context() -> (ListenersContext, Arc<RequestCore>) {
         let schema = ContextBuilder::new()
             .add_module_text(YANG_REQUEST, FormatSource::Yang)
-            .expect("module YANG valide")
+            .expect("valid YANG module")
             .compile()
             .expect("valid schema");
         let core = Arc::new(RequestCore {
@@ -916,7 +916,7 @@ mod tests {
             Listener::Restconf,
         );
         let target = NorthboundTarget::Server(nos_data::path::DataPath::root());
-        let device = DeviceId::new("sim1").expect("identifiant valide");
+        let device = DeviceId::new("sim1").expect("valid identifier");
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
@@ -1007,7 +1007,7 @@ mod tests {
         let source = r#"module ex-extra { yang-version 1.1; namespace "urn:ex:extra"; prefix e; rpc autre-rpc { input { leaf x { type string; } } } container c { action locale { } } }"#;
         let schema = nos_yang::context::ContextBuilder::new()
             .add_module_text(source, nos_yang::context::FormatSource::Yang)
-            .expect("module de test valide")
+            .expect("valid test module")
             .compile()
             .expect("valid test schema");
         let rpcs = schema.rpcs();
@@ -1035,10 +1035,10 @@ mod tests {
         let source = r#"module ex-req { yang-version 1.1; namespace "urn:ex:req"; prefix r; rpc run { input { container nested { leaf required { type string; mandatory true; } } choice kind { mandatory true; case first { leaf selected { type string; } } } } } }"#;
         let schema = nos_yang::context::ContextBuilder::new()
             .add_module_text(source, nos_yang::context::FormatSource::Yang)
-            .expect("module de test valide")
+            .expect("valid test module")
             .compile()
             .expect("valid test schema");
-        let input = schema.node("/ex-req:run/input").expect("input présent");
+        let input = schema.node("/ex-req:run/input").expect("input present");
         assert!(!super::mandatory_satisfied(input, &[]));
     }
 

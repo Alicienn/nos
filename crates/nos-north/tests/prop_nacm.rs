@@ -89,7 +89,7 @@ module nacm-propriete {
     fn tree(secret: &str) -> DataTree {
         let context = ContextBuilder::new()
             .add_module_text(MODEL, FormatSource::Yang)
-            .expect("module valide")
+            .expect("valid module")
             .compile()
             .expect("compiled model");
         let mut tree = DataTree::new(Arc::new(context));

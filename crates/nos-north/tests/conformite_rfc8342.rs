@@ -1367,7 +1367,7 @@ mod tests {
         None
     }
 
-    /// Reads the attributes of a tag: `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualified, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {

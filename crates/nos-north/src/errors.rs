@@ -227,7 +227,7 @@ pub enum NorthError {
     /// changed, removal of a package that has instances without `--force`), VM failure, server not
     /// started. `reason` is the text of the error from `nos-compat`, **without** the type of `nos-compat`
     /// (`nos-north` does not depend on it) and without any token. Code 11 (`ExitCode::Packages`).
-    #[error("paquets : {reason}")]
+    #[error("packages: {reason}")]
     Packages {
         /// What is refused or failed, in one sentence, without secrets.
         reason: String,
@@ -816,7 +816,7 @@ mod tests {
         };
         assert_eq!(error.exit_code(), ExitCode::Packages);
         assert_eq!(error.exit_code().value(), 11);
-        assert_eq!(error.to_string(), "paquets : reload refused");
+        assert_eq!(error.to_string(), "packages: reload refused");
     }
 
     #[test]
@@ -837,7 +837,7 @@ mod tests {
     #[test]
     fn authentication_error_is_access_denied() {
         let error = NorthError::Authentication {
-            reason: "refus".to_owned(),
+            reason: "refusal".to_owned(),
         };
         assert_eq!(
             label_of(&error),

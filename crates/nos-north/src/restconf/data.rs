@@ -141,11 +141,11 @@ impl std::fmt::Debug for RestconfRequest {
     /// Method, path without parameters, header count, body size, identity.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteRestconf")
-            .field("methode", &self.method)
-            .field("chemin", &self.uri.split('?').next().unwrap_or_default())
+            .field("method", &self.method)
+            .field("path", &self.uri.split('?').next().unwrap_or_default())
             .field("en_tetes", &self.in_headers.len())
-            .field("corps", &self.body.len())
-            .field("identite", &self.identity)
+            .field("body", &self.body.len())
+            .field("identity", &self.identity)
             .finish()
     }
 }
@@ -192,9 +192,9 @@ impl std::fmt::Debug for RestconfResponse {
     /// Status, header count, body size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseRestconf")
-            .field("statut", &self.status)
+            .field("status", &self.status)
             .field("en_tetes", &self.in_headers.len())
-            .field("corps", &self.body.len())
+            .field("body", &self.body.len())
             .finish()
     }
 }
@@ -338,7 +338,7 @@ pub fn parse_uri(
     if !entry_path.starts_with("/restconf/data/") {
         return Err(protocol(
             ErrorLabel::InvalidValue,
-            "URI hors de /restconf/data",
+            "URI outside /restconf/data",
         ));
     }
     let extraction = extract_device(entry_path)?;
@@ -504,7 +504,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     let extraction = match extract_device(&request.uri) {
         Ok(x) => x,
         Err(e) => {
-            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("hors de /restconf/data"))
+            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("outside /restconf/data"))
             {
                 SituationHttp::AbsentTargetResource
             } else {
@@ -549,7 +549,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             return rep;
         }
         Err(e) => {
-            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("hors de /restconf/data"))
+            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("outside /restconf/data"))
             {
                 SituationHttp::AbsentTargetResource
             } else {
@@ -3437,10 +3437,10 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema);
         tree.builder()
-            .insert("/ex-rest:top/item[id='1']/secret", Some("un"))
+            .insert("/ex-rest:top/item[id='1']/secret", Some("one"))
             .expect("first valid list entry");
         tree.builder()
-            .insert("/ex-rest:top/item[id='2']/secret", Some("deux"))
+            .insert("/ex-rest:top/item[id='2']/secret", Some("two"))
             .expect("second valid list entry");
         let path = DataPath::parse("/ex-rest:top/item").expect("valid collection path");
         assert_eq!(
@@ -4742,7 +4742,7 @@ mod tests {
     async fn exclude_on_instance_list_does_not_loop() {
         const CHILD: &str = "WP413_EXCLUDE_INSTANCE_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let executable = std::env::current_exe().expect("binaire du test disponible");
+            let executable = std::env::current_exe().expect("test binary available");
             let mut child = std::process::Command::new(executable)
                 .arg("--exact")
                 .arg("restconf::donnees::tests::exclude_sur_instance_liste_ne_boucle_pas")
