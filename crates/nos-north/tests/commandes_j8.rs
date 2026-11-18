@@ -69,7 +69,7 @@ impl CommitQueueEngine for TestEngine {
         if filter
             .device
             .as_ref()
-            .is_some_and(|id| id.to_string() == "vide")
+            .is_some_and(|id| id.to_string() == "empty")
         {
             return Ok(Vec::new());
         }
@@ -281,7 +281,7 @@ impl ClusterEngine for TestEngine {
     fn cluster_transfer(&self, to: Option<u64>) -> Result<(), NorthError> {
         if to == Some(3) {
             Err(NorthError::Storage(Box::new(StorageError::JoinRefused {
-                reason: "transfert refusé : le nœud 3 n'est pas à jour".to_owned(),
+                reason: "transfer refused: node 3 is not up to date".to_owned(),
             })))
         } else {
             Ok(())
@@ -289,7 +289,7 @@ impl ClusterEngine for TestEngine {
     }
     fn cluster_reset(&self, _: bool) -> Result<(), NorthError> {
         if count_items(&RESETS) > 1 {
-            return Err(cluster_denial("le nœud est déjà réinitialisé"));
+            return Err(cluster_denial("the node is already reset"));
         }
         Ok(())
     }
@@ -308,7 +308,7 @@ impl ClusterEngine for TestEngine {
     }
     fn cancel_update(&self) -> Result<(), NorthError> {
         if count_items(&CANCELLATIONS) > 1 {
-            return Err(cluster_denial("la version 2 est déjà activée"));
+            return Err(cluster_denial("version 2 is already activated"));
         }
         Ok(())
     }
@@ -452,7 +452,7 @@ fn cmd8_queue_list_output_exact() {
 #[test]
 fn cmd8_queue_list_empty() {
     assert_eq!(
-        execute(&["queue", "list", "--device", "vide"]).1,
+        execute(&["queue", "list", "--device", "empty"]).1,
         "the queue is empty\n".as_bytes()
     );
 }
@@ -592,7 +592,7 @@ fn cmd8_cluster_status_absent_node_signaled() {
 fn cmd8_cluster_transfer_refused_if_node_delayed() {
     let (code, out, err) = execute(&["cluster", "transfer", "3"]);
     assert_eq!(code, ExitCode::UnavailableCluster);
-    assert!(out.is_empty() && String::from_utf8_lossy(&err).contains("n'est pas à jour"));
+    assert!(out.is_empty() && String::from_utf8_lossy(&err).contains("is not up to date"));
 }
 
 // exigence: NSO-HA-RAFT-09
@@ -648,7 +648,7 @@ fn cmd8_update_start_status_cancel() {
     );
     let (code, _, err) = execute(&["update", "cancel"]);
     assert_eq!(code, ExitCode::UnavailableCluster);
-    assert_eq!(err, "error: la version 2 est déjà activée\n".as_bytes());
+    assert_eq!(err, "error: version 2 is already activated\n".as_bytes());
 }
 
 // exigence: NSO-HA-REPLICATION-02
@@ -718,11 +718,11 @@ fn cmd8_write_error_on_output_without_panic() {
     impl Write for FailedOutput {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {
             self.called.set(true);
-            Err(io::Error::other("sortie fermée"))
+            Err(io::Error::other("output closed"))
         }
         fn flush(&mut self) -> io::Result<()> {
             self.called.set(true);
-            Err(io::Error::other("sortie fermée"))
+            Err(io::Error::other("output closed"))
         }
     }
     let mut output = FailedOutput {

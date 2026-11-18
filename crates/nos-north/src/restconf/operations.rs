@@ -34,14 +34,14 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
     let Some(operation) = path.strip_prefix("/restconf/operations/") else {
         return error_with_format(
             ErrorLabel::InvalidValue,
-            "URI d'opération RESTCONF invalide",
+            "invalid RESTCONF operation URI",
             format_output(request),
         );
     };
     let Ok(operation) = DataPath::parse(&format!("/{operation}")) else {
         return error_with_format(
             ErrorLabel::InvalidValue,
-            "chemin de RPC invalide",
+            "invalid RPC path",
             format_output(request),
         );
     };
@@ -116,7 +116,7 @@ async fn process_list(context: &ListenersContext, request: &RestconfRequest) -> 
     if request.method == HttpMethod::Post {
         let mut rep = error_with_format(
             ErrorLabel::OperationNotSupported,
-            "méthode HTTP interdite pour la liste des opérations",
+            "HTTP method not allowed for the list of operations",
             format_output(request),
         );
         rep.status = 405;
@@ -168,7 +168,7 @@ async fn execute_authorized(
     if request.body.len() > context.limits.message_max_size {
         return error_with_format(
             ErrorLabel::TooBig,
-            "corps d'opération trop volumineux",
+            "operation body too large",
             format_output(request),
         );
     }
@@ -180,7 +180,7 @@ async fn execute_authorized(
     if !request_text.is_empty() {
         return error_with_format(
             ErrorLabel::InvalidValue,
-            "paramètre de requête non pris en charge pour une opération",
+            "query parameter not supported for an operation",
             format_output(request),
         );
     }
@@ -188,7 +188,7 @@ async fn execute_authorized(
     let Some(module) = path.steps().last().and_then(|e| e.module.as_deref()) else {
         return error_with_format(
             ErrorLabel::InvalidValue,
-            "module de l'opération absent",
+            "operation module missing",
             format_output(request),
         );
     };
@@ -197,7 +197,7 @@ async fn execute_authorized(
         _ => {
             let mut rep = error_with_format(
                 ErrorLabel::InvalidValue,
-                "opération YANG inconnue",
+                "unknown YANG operation",
                 format_output(request),
             );
             rep.status = 404;
@@ -211,14 +211,14 @@ async fn execute_authorized(
     if !schema_entry && !request.body.is_empty() {
         return error_with_format(
             ErrorLabel::UnknownElement,
-            "cette opération n'accepte pas d'entrée",
+            "this operation does not accept input",
             format_output(request),
         );
     }
     if request.body.is_empty() && schema_entry {
         return error_with_format(
             ErrorLabel::MissingElement,
-            "corps input obligatoire absent",
+            "required input body missing",
             format_output(request),
         );
     }
@@ -231,7 +231,7 @@ async fn execute_authorized(
         {
             let mut rep = error_with_format(
                 ErrorLabel::MalformedMessage,
-                "Content-Type JSON d'opération requis",
+                "JSON Content-Type for operation required",
                 format_output(request),
             );
             rep.status = 415;
@@ -263,7 +263,7 @@ async fn execute_authorized(
                 if schema_entry.is_some_and(|input| !mandatory_satisfied(input, &a.nodes)) {
                     return error_with_format(
                         ErrorLabel::MissingElement,
-                        "élément obligatoire absent de input",
+                        "required element missing from input",
                         format_output(request),
                     );
                 }
@@ -275,7 +275,7 @@ async fn execute_authorized(
         if !request.body.is_empty() {
             return error_with_format(
                 ErrorLabel::UnknownElement,
-                "entrée non permise pour cette opération",
+                "input not allowed for this operation",
                 format_output(request),
             );
         }
@@ -413,11 +413,11 @@ fn schema_path(path: &DataPath) -> String {
 fn operation_data_error(e: nos_data::errors::DataError, format: BodyFormat) -> RestconfResponse {
     let tag = ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::OperationFailed);
     let message = match tag {
-        ErrorLabel::UnknownElement => "élément d'entrée inconnu",
-        ErrorLabel::MissingElement => "élément obligatoire absent",
-        ErrorLabel::MalformedMessage => "corps JSON d'opération mal formé",
-        ErrorLabel::TooBig => "corps d'opération trop volumineux",
-        _ => "entrée d'opération invalide",
+        ErrorLabel::UnknownElement => "unknown input element",
+        ErrorLabel::MissingElement => "required element missing",
+        ErrorLabel::MalformedMessage => "malformed JSON operation body",
+        ErrorLabel::TooBig => "operation body too large",
+        _ => "invalid operation input",
     };
     error_response(
         &NorthError::Protocol {
@@ -537,7 +537,7 @@ fn error_with_format(tag: ErrorLabel, message: &str, format: BodyFormat) -> Rest
 fn forbidden_method(request: &RestconfRequest) -> RestconfResponse {
     let mut r = error_with_format(
         ErrorLabel::OperationNotSupported,
-        "méthode HTTP interdite pour une opération",
+        "HTTP method not allowed for an operation",
         format_output(request),
     );
     r.status = 405;
@@ -590,7 +590,7 @@ mod tests {
 
     fn failure<T: Send + 'static>() -> FutureCore<'static, T> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "appel inattendu".into(),
+            message: "unexpected call".into(),
         })))
     }
 
@@ -722,7 +722,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "non utilisé".into(),
+                message: "not used".into(),
             })
         }
         fn verify_public_key(
@@ -733,7 +733,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "non utilisé".into(),
+                message: "not used".into(),
             })
         }
         fn identity_from_certificate(
@@ -743,7 +743,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "non utilisé".into(),
+                message: "not used".into(),
             })
         }
     }
@@ -753,7 +753,7 @@ mod tests {
             .add_module_text(YANG_REQUEST, FormatSource::Yang)
             .expect("module YANG valide")
             .compile()
-            .expect("schéma valide");
+            .expect("valid schema");
         let core = Arc::new(RequestCore {
             schema: Arc::new(schema),
             calls_authorize: AtomicUsize::new(0),
@@ -990,7 +990,7 @@ mod tests {
             assert_eq!(
                 response.status,
                 204,
-                "réponse d'opération: {}",
+                "operation response: {}",
                 String::from_utf8_lossy(&response.body)
             );
             println!(
@@ -1009,7 +1009,7 @@ mod tests {
             .add_module_text(source, nos_yang::context::FormatSource::Yang)
             .expect("module de test valide")
             .compile()
-            .expect("schéma de test valide");
+            .expect("valid test schema");
         let rpcs = schema.rpcs();
         assert_eq!(rpcs.len(), 1);
         assert_eq!(rpcs[0].module(), "ex-extra");
@@ -1037,7 +1037,7 @@ mod tests {
             .add_module_text(source, nos_yang::context::FormatSource::Yang)
             .expect("module de test valide")
             .compile()
-            .expect("schéma de test valide");
+            .expect("valid test schema");
         let input = schema.node("/ex-req:run/input").expect("input présent");
         assert!(!super::mandatory_satisfied(input, &[]));
     }

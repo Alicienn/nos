@@ -451,7 +451,7 @@ impl SessionCli {
                 if self.paste_bytes > PASTE_BYTES_MAX {
                     self.paste_in_progress = false;
                     self.paste_start = None;
-                    out.extend_from_slice(b"\r\nError: collage trop volumineux\r\n");
+                    out.extend_from_slice(b"\r\nError: paste too large\r\n");
                 }
             }
             if !self.next_pages.is_empty() && b != b' ' && !matches!(b, b'\r' | b'\n') {
@@ -478,9 +478,7 @@ impl SessionCli {
                             self.utf8_in_progress.clear();
                             self.line.clear();
                             self.cursor = 0;
-                            out.extend_from_slice(
-                                b"\r\nError: ligne trop longue (limite atteinte)\r\n",
-                            );
+                            out.extend_from_slice(b"\r\nError: line too long (limit reached)\r\n");
                             continue;
                         }
                         self.utf8_in_progress.clear();
@@ -657,9 +655,7 @@ impl SessionCli {
                 }
                 b if b.is_ascii_graphic() || b == b' ' => {
                     if self.line.len() >= max {
-                        out.extend_from_slice(
-                            b"\r\nError: ligne trop longue (limite atteinte)\r\n",
-                        );
+                        out.extend_from_slice(b"\r\nError: line too long (limit reached)\r\n");
                         self.line.clear();
                         self.cursor = 0;
                     } else {
@@ -1281,7 +1277,7 @@ impl SessionCli {
             .await
         {
             Ok(Some(tree)) => Ok(tree),
-            Ok(None) => Err("configuration candidate absente".to_owned()),
+            Ok(None) => Err("candidate configuration missing".to_owned()),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -1324,7 +1320,7 @@ impl SessionCli {
                 target: Some(target),
                 ..
             }) => Ok(target),
-            Ok(_) => Err("cible de données attendue".to_owned()),
+            Ok(_) => Err("data target expected".to_owned()),
             Err(e) => Err(e.message),
         }
     }
@@ -1721,7 +1717,7 @@ impl SessionCli {
     async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
         let Ok(count) = usize::try_from(steps) else {
             return (
-                "Error: numéro de commit invalide
+                "Error: invalid commit number
 "
                 .to_owned(),
                 false,
@@ -1746,7 +1742,7 @@ impl SessionCli {
         };
         let Some(commit) = log.get(count) else {
             return (
-                "Error: pas assez de commits dans l'historique
+                "Error: not enough commits in the history
 "
                 .to_owned(),
                 false,
@@ -1759,7 +1755,7 @@ impl SessionCli {
                     .store(true, std::sync::atomic::Ordering::Release);
                 (
                     format!(
-                        "Retour arrière vers le commit {target} préparé ; commit pour l'appliquer.
+                        "Rollback to commit {target} prepared; commit to apply it.
 "
                     ),
                     false,
@@ -2078,7 +2074,7 @@ mod tests {
             "set passwd hunter2",
             "set token hunter2",
         ] {
-            assert!(line_contains_secret(line), "secret non détecté: {line}");
+            assert!(line_contains_secret(line), "secret not detected: {line}");
         }
         assert!(!line_contains_secret("show interface key-state"));
         assert!(!line_contains_secret("set description secretariat"));
@@ -2090,12 +2086,12 @@ mod tests {
             error_type: ErrorType::Application,
             label: ErrorLabel::InvalidValue,
             path: Some("/ex-cli:ex/top/name".to_owned()),
-            message: "valeur invalide".to_owned(),
+            message: "invalid value".to_owned(),
             app_tag: None,
             info: Vec::new(),
         };
         let rendered = rendered_error(&error);
-        assert!(rendered.starts_with("valeur invalide"));
+        assert!(rendered.starts_with("invalid value"));
         assert!(rendered.contains("/ex-cli:ex/top/name"));
         assert!(!rendered.contains("Protocole"));
     }
@@ -2147,7 +2143,7 @@ module ex-cli {
                         ContextBuilder::new()
                             .add_module_text(YANG, FormatSource::Yang)
                             .and_then(ContextBuilder::compile)
-                            .unwrap_or_else(|e| panic!("schéma de test invalide : {e}")),
+                            .unwrap_or_else(|e| panic!("invalid test schema: {e}")),
                     )
                 })
                 .clone()
@@ -2237,7 +2233,7 @@ module ex-cli {
                     error_type: crate::errors::ErrorType::Application,
                     label: crate::errors::ErrorLabel::InvalidValue,
                     path: Some("/ex-cli:ex/top/name".to_owned()),
-                    message: "valeur invalide".to_owned(),
+                    message: "invalid value".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 }
@@ -2268,7 +2264,7 @@ module ex-cli {
                 _: Listener,
             ) -> Result<Identity, NorthError> {
                 Err(NorthError::Usage {
-                    message: "inutilisé".into(),
+                    message: "unused".into(),
                 })
             }
             fn verify_public_key(
@@ -2279,7 +2275,7 @@ module ex-cli {
                 _: Listener,
             ) -> Result<Identity, NorthError> {
                 Err(NorthError::Usage {
-                    message: "inutilisé".into(),
+                    message: "unused".into(),
                 })
             }
             fn identity_from_certificate(
@@ -2289,7 +2285,7 @@ module ex-cli {
                 _: Listener,
             ) -> Result<Identity, NorthError> {
                 Err(NorthError::Usage {
-                    message: "inutilisé".into(),
+                    message: "unused".into(),
                 })
             }
         }
@@ -2377,7 +2373,7 @@ module ex-cli {
                 if e.concurrent {
                     if let Some(tree) = e.candidate.as_mut() {
                         let path = nos_data::path::DataPath::parse("/ex-cli:ex/top/description")
-                            .expect("chemin de changement concurrent");
+                            .expect("concurrent change path");
                         let _ = tree.define_text(&path, "concurrent");
                     }
                     e.concurrent = false;
@@ -2412,7 +2408,7 @@ module ex-cli {
                         error_type: crate::errors::ErrorType::Application,
                         label: crate::errors::ErrorLabel::InvalidValue,
                         path: Some("/ex-cli:ex/top/name".to_owned()),
-                        message: "valeur invalide".to_owned(),
+                        message: "invalid value".to_owned(),
                         app_tag: None,
                         info: Vec::new(),
                     })))
@@ -2529,7 +2525,7 @@ module ex-cli {
                 "2830",
                 "j10-sim",
             ] {
-                assert!(output.contains(expected), "{expected} absent : {output:?}");
+                assert!(output.contains(expected), "{expected} missing: {output:?}");
             }
             assert!(!output.contains("Error"), "{output:?}");
             assert!(c.g().calls.is_empty(), "no configuration read");
@@ -2545,7 +2541,7 @@ module ex-cli {
 
             let output = send(&mut s, b"show configuration\r").await;
 
-            assert!(output.contains("R1"), "configuration absente : {output:?}");
+            assert!(output.contains("R1"), "configuration missing: {output:?}");
             assert!(c.g().calls.contains(&"lire_config"));
         }
 
@@ -2575,7 +2571,7 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\rex top name R2\r").await;
             let out = send(&mut s, b"commit and-quit\r").await;
-            assert!(out.contains("Error: valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(out.contains("Error: invalid value (/ex-cli:ex/top/name)"));
             assert_eq!(s.prompt(), "nos(config)# ");
             assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R2"));
         }
@@ -2702,7 +2698,7 @@ module ex-cli {
                 "mesure collage 1 048 577 octets: {:.3} ms",
                 duration.as_secs_f64() * 1_000.0
             );
-            assert!(String::from_utf8_lossy(&out.bytes).contains("collage trop volumineux"));
+            assert!(String::from_utf8_lossy(&out.bytes).contains("paste too large"));
             assert!(!out.close);
             send(&mut bulk, b"configure\r").await;
             assert_eq!(bulk.prompt(), "nos(config)# ");
@@ -2713,7 +2709,7 @@ module ex-cli {
             let (mut s, c) = session_with_lines(6);
             {
                 let mut g = c.g();
-                let tree = g.candidate.as_mut().expect("candidate préparée");
+                let tree = g.candidate.as_mut().expect("prepared candidate");
                 for n in 3..20 {
                     let path = format!("/ex-cli:ex/top/slot[num='{n}']");
                     tree.create(&nos_data::path::DataPath::parse(&path).unwrap())
@@ -2731,7 +2727,7 @@ module ex-cli {
             let (mut x, c) = session_with_lines(6);
             {
                 let mut g = c.g();
-                let tree = g.candidate.as_mut().expect("candidate préparée");
+                let tree = g.candidate.as_mut().expect("prepared candidate");
                 for n in 3..20 {
                     let path = format!("/ex-cli:ex/top/slot[num='{n}']");
                     tree.create(&nos_data::path::DataPath::parse(&path).unwrap())
@@ -2800,7 +2796,7 @@ module ex-cli {
             c.g().validation_failure = true;
             send(&mut s, b"configure\r").await;
             let out = send(&mut s, b"commit check\r").await;
-            assert!(out.contains("valeur invalide"));
+            assert!(out.contains("invalid value"));
             assert!(out.contains("/ex-cli:ex/top/name"));
             assert!(!out.contains("Protocole"));
         }
@@ -2811,19 +2807,19 @@ module ex-cli {
             c_modifier.g().refuse = true;
             send(&mut modify, b"configure\r").await;
             let output_modify = send(&mut modify, b"ex top name R2\r").await;
-            assert!(output_modify.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(output_modify.contains("invalid value (/ex-cli:ex/top/name)"));
             assert!(!output_modify.contains("Protocole"));
 
             let (mut commit, _) = session();
             send(&mut commit, b"configure\r").await;
             let commit_output = send(&mut commit, b"commit\r").await;
-            assert!(commit_output.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(commit_output.contains("invalid value (/ex-cli:ex/top/name)"));
             assert!(!commit_output.contains("Protocole"));
 
             let (mut show, c_show) = session();
             c_show.g().read_failure = true;
             let show_output = send(&mut show, b"show running-config\r").await;
-            assert!(show_output.contains("valeur invalide (/ex-cli:ex/top/name)"));
+            assert!(show_output.contains("invalid value (/ex-cli:ex/top/name)"));
             assert!(!show_output.contains("Protocole"));
         }
 

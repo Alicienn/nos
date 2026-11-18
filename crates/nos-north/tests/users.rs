@@ -451,16 +451,16 @@ mod tests {
         let m = password("mdp");
         let mut base = UserBase::empty();
         let case: Vec<(String, &str)> = vec![
-            (String::new(), "vide"),
+            (String::new(), "empty"),
             ("a".repeat(65), "64"),
-            ("-alice".to_owned(), "tiret"),
-            ("a b".to_owned(), "caractère"),
-            ("a/b".to_owned(), "caractère"),
-            ("a<b".to_owned(), "caractère"),
-            ("a&b".to_owned(), "caractère"),
-            ("é".to_owned(), "caractère"),
-            ("a\0b".to_owned(), "caractère"),
-            ("a\nb".to_owned(), "caractère"),
+            ("-alice".to_owned(), "dash"),
+            ("a b".to_owned(), "characters"),
+            ("a/b".to_owned(), "characters"),
+            ("a<b".to_owned(), "characters"),
+            ("a&b".to_owned(), "characters"),
+            ("é".to_owned(), "characters"),
+            ("a\0b".to_owned(), "characters"),
+            ("a\nb".to_owned(), "characters"),
         ];
         for (name, word) in &case {
             let r = base.create(name, &m);

@@ -85,7 +85,7 @@ pub enum NorthNotificationFilter {
 
 impl std::fmt::Debug for NorthNotificationFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("FiltreNotificationNord([expurgé])")
+        f.write_str("FiltreNotificationNord([redacted])")
     }
 }
 
@@ -111,9 +111,9 @@ pub struct NorthboundSubscribeRequest {
 impl std::fmt::Debug for NorthboundSubscribeRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DemandeSouscriptionNord")
-            .field("flux", &"[expurgé]")
-            .field("filtre", &"[expurgé]")
-            .field("dates", &"[expurgées]")
+            .field("flux", &"[redacted]")
+            .field("filtre", &"[redacted]")
+            .field("dates", &"[redacted]")
             .field("encodage", &self.encoding)
             .field("capacite_file", &self.capability_queue)
             .field("protocole", &self.protocol)
@@ -171,8 +171,8 @@ impl std::fmt::Debug for NorthboundNotification {
     /// Does not reveal the notification body.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationNord")
-            .field("metadonnees", &"[expurgées]")
-            .field("heure_evenement", &"[expurgée]")
+            .field("metadonnees", &"[redacted]")
+            .field("heure_evenement", &"[redacted]")
             .field("taille", &self.content.len())
             .finish()
     }
@@ -214,9 +214,9 @@ pub struct NorthboundReplayResult {
 impl std::fmt::Debug for NorthEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvenementNord")
-            .field("identifiant", &"[expurgé]")
+            .field("identifiant", &"[redacted]")
             .field("flux", &self.flow)
-            .field("heure", &"[expurgée]")
+            .field("heure", &"[redacted]")
             .field("notification", &self.notification)
             .finish()
     }
@@ -236,7 +236,7 @@ pub struct NorthboundSession {
 impl std::fmt::Debug for NorthboundSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionNord")
-            .field("identifiant", &"[expurgé]")
+            .field("identifiant", &"[redacted]")
             .field("nacm", &self.nacm)
             .field("transport_securise", &self.transport_secured)
             .finish()
@@ -262,8 +262,8 @@ impl std::fmt::Debug for NorthboundSubscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AbonnementNord")
             .field("identifiant", &self.identifier)
-            .field("session", &"[expurgée]")
-            .field("demande", &"[expurgée]")
+            .field("session", &"[redacted]")
+            .field("demande", &"[redacted]")
             .finish()
     }
 }
@@ -859,12 +859,11 @@ mod tests {
 
     #[test]
     fn window_rfc8639_excludes_exactly_both_bounds() {
-        let mut buffer =
-            NorthboundReplayBuffer::new(4, 16).expect("la capacité du test est valide");
+        let mut buffer = NorthboundReplayBuffer::new(4, 16).expect("the test capacity is valid");
         for id in 1..=3 {
             buffer
                 .add(event(id, id as i64))
-                .expect("l'événement tient dans le tampon");
+                .expect("the event fits in the buffer");
         }
         let outcome = buffer
             .replay(
@@ -872,7 +871,7 @@ mod tests {
                 Some(NorthboundDateTime(1)),
                 Some(NorthboundDateTime(3)),
             )
-            .expect("la fenêtre temporelle est valide");
+            .expect("the time window is valid");
         assert_eq!(outcome.events.len(), 1);
         assert_eq!(outcome.events[0].time, NorthboundDateTime(2));
         assert_eq!(outcome.replay_start_time_revision, None);
@@ -880,18 +879,17 @@ mod tests {
 
     #[test]
     fn replay_rfc8639_revises_purged_start_and_responds_with_watermark() {
-        let mut buffer =
-            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
-        buffer.add(event(1, 1)).expect("l'événement tient");
-        buffer.add(event(2, 2)).expect("l'événement tient");
-        buffer.add(event(3, 3)).expect("l'événement tient");
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("the test capacity is valid");
+        buffer.add(event(1, 1)).expect("the event fits");
+        buffer.add(event(2, 2)).expect("the event fits");
+        buffer.add(event(3, 3)).expect("the event fits");
         let outcome = buffer
             .replay(
                 NorthSubscriptionProtocol::Netconf8639,
                 Some(NorthboundDateTime(0)),
                 None,
             )
-            .expect("un départ purgé est révisé si l'historique reste disponible");
+            .expect("a purged start is revised if the history remains available");
         assert_eq!(
             outcome.replay_start_time_revision,
             Some(NorthboundDateTime(1))
@@ -903,9 +901,8 @@ mod tests {
 
     #[test]
     fn replay_rfc8639_without_watermark_is_explicitly_refused() {
-        let mut buffer =
-            NorthboundReplayBuffer::new(2, 16).expect("la capacité du test est valide");
-        buffer.add(event(1, 1)).expect("l'événement tient");
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("the test capacity is valid");
+        buffer.add(event(1, 1)).expect("the event fits");
         assert!(matches!(
             buffer.replay(
                 NorthSubscriptionProtocol::Netconf8639,
@@ -932,7 +929,7 @@ mod tests {
     #[test]
     fn measure_replay_at_maximum_capacity() {
         let mut buffer = NorthboundReplayBuffer::new(REPLAY_EVENTS_MAX, REPLAY_BUFFER_SIZE_MAX)
-            .expect("les plafonds du contrat sont valides");
+            .expect("the contract limits are valid");
         for id in 1..=REPLAY_EVENTS_MAX as u64 {
             let mut event = event(id, id as i64);
             event.notification.content = (0..6_710)
@@ -940,7 +937,7 @@ mod tests {
                 .collect();
             buffer
                 .add(event)
-                .expect("chaque événement tient dans le tampon maximal");
+                .expect("each event fits in the maximal buffer");
         }
         let start = std::time::Instant::now();
         let outcome = buffer
@@ -949,7 +946,7 @@ mod tests {
                 Some(NorthboundDateTime(1)),
                 None,
             )
-            .expect("le rejeu RESTCONF inclusif est disponible");
+            .expect("inclusive RESTCONF replay is available");
         let duration = start.elapsed();
         assert_eq!(outcome.events.len(), REPLAY_EVENTS_MAX);
         println!("rejeu-{}-events: {:?}", REPLAY_EVENTS_MAX, duration);
@@ -958,7 +955,7 @@ mod tests {
     // exigence: BRIEF-PERF-8
     #[test]
     fn buffer_saturation_evicts_oldest_events() {
-        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité est valide");
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("the capacity is valid");
         assert!(buffer.add(event(1, 10)).is_ok());
         assert!(buffer.add(event(2, 20)).is_ok());
         assert!(buffer.add(event(3, 30)).is_ok());
@@ -971,7 +968,7 @@ mod tests {
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
     fn publication_delivers_event_to_subscriber_queue() {
-        let engine = engine_nacm_default().expect("la configuration par défaut est valide");
+        let engine = engine_nacm_default().expect("the default configuration is valid");
         let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::new(RwLock::new(engine)));
         let session = super::NorthboundSession {
             identifier: "session-locale-test".to_owned(),
@@ -1015,7 +1012,7 @@ mod tests {
     // exigence: BRIEF-TEST-3
     #[test]
     fn buffer_refuses_too_large_events_and_repeated_identifiers() {
-        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("la capacité est valide");
+        let mut buffer = NorthboundReplayBuffer::new(2, 16).expect("the capacity is valid");
         let mut too_big = event(1, 1);
         too_big.notification.content = vec![b'x'; 17];
         assert_eq!(buffer.add(too_big), Err(NorthFlowError::FullBuffer));
@@ -1030,7 +1027,7 @@ mod tests {
     // exigence: RFC5277-3.4-MUST-1
     #[test]
     fn replay_refuses_invalid_window_and_purged_start_outside_rfc8639() {
-        let mut buffer = NorthboundReplayBuffer::new(1, 16).expect("la capacité est valide");
+        let mut buffer = NorthboundReplayBuffer::new(1, 16).expect("the capacity is valid");
         assert!(buffer.add(event(1, 10)).is_ok());
         assert!(buffer.add(event(2, 20)).is_ok());
         assert_eq!(
@@ -1060,7 +1057,7 @@ mod tests {
                 session_test(),
                 request_test(NorthSubscriptionProtocol::Netconf8639),
             )
-            .expect("la demande est valide");
+            .expect("the request is valid");
         assert_eq!(
             manager.delete(subscription.identifier, session_test()),
             Ok(())
@@ -1075,7 +1072,7 @@ mod tests {
                 session_test(),
                 request_test(NorthSubscriptionProtocol::Netconf8639),
             )
-            .expect("un nouvel abonnement est permis");
+            .expect("a new subscription is allowed");
         let bad_owner = super::NorthboundSession {
             identifier: "autre-session".to_owned(),
             ..session_test()
@@ -1114,7 +1111,7 @@ mod tests {
         request.filter = super::NorthNotificationFilter::XPath("/x".to_owned());
         let (_, receiver) = manager
             .subscribe(session_test(), request)
-            .expect("la demande est valide");
+            .expect("the request is valid");
         let first = manager.publish(event(1, 1));
         assert!(first.is_ok_and(|b| b.queued_updates == 1));
         let second = manager.publish(event(2, 2));
@@ -1131,7 +1128,7 @@ mod tests {
     // exigence: RFC8341-3.4.5-MUST-3
     #[test]
     fn removal_nacm_permission_terminates_subscription_before_next_notification() {
-        let engine_initial = engine_nacm_default().expect("le moteur de départ est valide");
+        let engine_initial = engine_nacm_default().expect("the starting engine is valid");
         let engine_shared = Arc::new(RwLock::new(engine_initial));
         let mut manager = NorthSubscriptionManager::with_nacm_engine(Arc::clone(&engine_shared));
         let (_, receiver) = manager
@@ -1139,7 +1136,7 @@ mod tests {
                 session_test(),
                 request_test(NorthSubscriptionProtocol::Netconf8639),
             )
-            .expect("la souscription est valide");
+            .expect("the subscription is valid");
         assert!(manager.publish(event(1, 1)).is_ok());
         assert!(matches!(
             receiver.try_recv(),
@@ -1159,7 +1156,7 @@ mod tests {
             },
             None,
         )
-        .expect("le moteur mis à jour est valide");
+        .expect("the updated engine is valid");
         if let Ok(mut engine) = engine_shared.write() {
             *engine = engine_denial;
         }

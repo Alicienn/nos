@@ -195,7 +195,7 @@ pub fn parse(
     kind: TargetKind,
 ) -> Result<RequestParameters, NorthError> {
     if request.len() > REQUEST_SIZE_MAX {
-        return Err(error("la chaîne de requête dépasse 8 Kio"));
+        return Err(error("the query string exceeds 8 KiB"));
     }
     let mut outcome = RequestParameters::default();
     let mut seen_items = std::collections::HashSet::new();
@@ -206,15 +206,15 @@ pub fn parse(
     }
     for pair in request.split('&') {
         let Some((nom_encode, valeur_encode)) = pair.split_once('=') else {
-            return Err(error("paramètre sans signe égal"));
+            return Err(error("parameter without equal sign"));
         };
         if nom_encode.is_empty() || pair.is_empty() {
-            return Err(error("nom de paramètre vide"));
+            return Err(error("empty parameter name"));
         }
         let name = decode_percent_request(nom_encode)?;
         let value = decode_percent_request(valeur_encode)?;
         if !seen_items.insert(name.clone()) {
-            return Err(error("paramètre répété"));
+            return Err(error("repeated parameter"));
         }
         match name.as_str() {
             "content" if authorized_read(method, kind) && kind == TargetKind::Data => {
@@ -222,7 +222,7 @@ pub fn parse(
                     "config" => Content::Config,
                     "nonconfig" => Content::NotConfig,
                     "all" => Content::All,
-                    _ => return Err(error("valeur de content inconnue")),
+                    _ => return Err(error("unknown content value")),
                 };
             }
             "depth" if authorized_read(method, kind) => {
@@ -233,7 +233,7 @@ pub fn parse(
                             .parse::<u16>()
                             .ok()
                             .filter(|n| *n != 0)
-                            .ok_or_else(|| error("depth doit être compris entre 1 et 65535"))?,
+                            .ok_or_else(|| error("depth must be between 1 and 65535"))?,
                     ),
                 };
             }
@@ -246,7 +246,7 @@ pub fn parse(
             "with-defaults" if authorized_read(method, kind) && kind == TargetKind::Data => {
                 outcome.with_defaults = Some(
                     DefaultMode::from_parameter(&value)
-                        .ok_or_else(|| error("valeur de with-defaults inconnue"))?,
+                        .ok_or_else(|| error("unknown with-defaults value"))?,
                 );
             }
             "insert" if authorized_write(method, kind) => {
@@ -261,15 +261,15 @@ pub fn parse(
                             PositionInsertion::After(DataPath::root())
                         }
                     }
-                    _ => return Err(error("insert doit valoir first, last, before ou after")),
+                    _ => return Err(error("insert must be first, last, before or after")),
                 });
             }
             "point" if authorized_write(method, kind) => point = Some(value),
-            _ => return Err(error("paramètre inconnu ou interdit pour cette ressource")),
+            _ => return Err(error("unknown or forbidden parameter for this resource")),
         }
     }
     if outcome.fields.is_some() && outcome.exclude.is_some() {
-        return Err(error("fields et exclude ne peuvent pas être combinés"));
+        return Err(error("fields and exclude cannot be combined"));
     }
     match (insertion.take(), point) {
         (Some(PositionInsertion::Before(_)), Some(point)) => {
@@ -317,13 +317,13 @@ fn decode_percent_request(text: &str) -> Result<String, NorthError> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let Some(hex) = bytes.get(i + 1..i + 3) else {
-                return Err(error("séquence %xx incomplète"));
+                return Err(error("incomplete %xx sequence"));
             };
             let Some(high) = hex_digit(hex[0]) else {
-                return Err(error("séquence %xx invalide"));
+                return Err(error("invalid %xx sequence"));
             };
             let Some(low) = hex_digit(hex[1]) else {
-                return Err(error("séquence %xx invalide"));
+                return Err(error("invalid %xx sequence"));
             };
             decoded.push((high << 4) | low);
             i += 3;
@@ -332,7 +332,7 @@ fn decode_percent_request(text: &str) -> Result<String, NorthError> {
             i += 1;
         }
     }
-    String::from_utf8(decoded).map_err(|_| error("valeur codée qui n'est pas en UTF-8"))
+    String::from_utf8(decoded).map_err(|_| error("encoded value that is not UTF-8"))
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -347,9 +347,9 @@ fn hex_digit(byte: u8) -> Option<u8> {
 fn parse_point(point: &str) -> Result<DataPath, NorthError> {
     let path = point
         .strip_prefix("/restconf/data")
-        .ok_or_else(|| error("point doit désigner une ressource /restconf/data"))?;
+        .ok_or_else(|| error("point must designate a /restconf/data resource"))?;
     if path.is_empty() {
-        return Err(error("point ne désigne pas une entrée"));
+        return Err(error("point does not designate an entry"));
     }
     let converted = path
         .split('/')
@@ -361,7 +361,7 @@ fn parse_point(point: &str) -> Result<DataPath, NorthError> {
         })
         .collect::<Vec<_>>()
         .join("/");
-    DataPath::parse(&converted).map_err(|_| error("syntaxe du point invalide"))
+    DataPath::parse(&converted).map_err(|_| error("invalid point syntax"))
 }
 
 fn quote_point_value(value: &str) -> String {
@@ -383,7 +383,7 @@ struct ParseFields<'a> {
 impl<'a> ParseFields<'a> {
     fn new(text: &'a str, wildcard: bool) -> Result<Self, NorthError> {
         if text.is_empty() {
-            return Err(error("sélecteur fields/exclude vide"));
+            return Err(error("empty fields/exclude selector"));
         }
         Ok(Self {
             bytes: text.as_bytes(),
@@ -396,7 +396,7 @@ impl<'a> ParseFields<'a> {
     fn parse(mut self) -> Result<Vec<FieldItem>, NorthError> {
         let outcome = self.list(0, false)?;
         if self.position != self.bytes.len() {
-            return Err(error("caractère inattendu dans fields/exclude"));
+            return Err(error("unexpected character in fields/exclude"));
         }
         Ok(outcome)
     }
@@ -409,7 +409,7 @@ impl<'a> ParseFields<'a> {
         loop {
             self.count += 1;
             if self.count > SELECTOR_COUNT_MAX {
-                return Err(error("trop de sélecteurs fields/exclude"));
+                return Err(error("too many fields/exclude selectors"));
             }
             let path = self.name_path()?;
             let mut sub = Vec::new();
@@ -417,7 +417,7 @@ impl<'a> ParseFields<'a> {
                 self.position += 1;
                 sub = self.list(depth + 1, true)?;
                 if self.bytes.get(self.position) != Some(&b')') {
-                    return Err(error("parenthèses fields/exclude non équilibrées"));
+                    return Err(error("unbalanced fields/exclude parentheses"));
                 }
                 self.position += 1;
             }
@@ -426,12 +426,12 @@ impl<'a> ParseFields<'a> {
                 Some(b';') => {
                     self.position += 1;
                     if self.position >= self.bytes.len() || self.bytes[self.position] == b')' {
-                        return Err(error("sélecteur vide dans fields/exclude"));
+                        return Err(error("empty selector in fields/exclude"));
                     }
                 }
                 Some(b')') if nested_entry => break,
                 None if !nested_entry => break,
-                _ => return Err(error("séparateur fields/exclude invalide")),
+                _ => return Err(error("invalid fields/exclude separator")),
             }
         }
         Ok(elements)
@@ -451,9 +451,9 @@ impl<'a> ParseFields<'a> {
                 self.position += 1;
                 path.push("*".to_owned());
             } else {
-                let name = std::str::from_utf8(name).map_err(|_| error("nom de nœud invalide"))?;
+                let name = std::str::from_utf8(name).map_err(|_| error("invalid node name"))?;
                 if !valid_name(name) {
-                    return Err(error("nom de nœud absent ou invalide dans fields/exclude"));
+                    return Err(error("node name missing or invalid in fields/exclude"));
                 }
                 path.push(name.to_owned());
             }
@@ -553,7 +553,7 @@ mod tests {
             ..
         }) = composite
         else {
-            panic!("point composite accepté");
+            panic!("composite point accepted");
         };
         assert!(matches!(
             point.steps().last().map(|step| &step.predicate),
@@ -570,7 +570,7 @@ mod tests {
             ..
         }) = apostrophe
         else {
-            panic!("point avec apostrophe accepté");
+            panic!("point with apostrophe accepted");
         };
         assert!(matches!(
             point.steps().last().map(|step| &step.predicate),

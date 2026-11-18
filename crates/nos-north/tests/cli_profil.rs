@@ -349,7 +349,7 @@ impl Authenticator for RejectAllAuth {
         _listener: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Authentication {
-            reason: "refusée".to_owned(),
+            reason: "refused".to_owned(),
         })
     }
 
@@ -361,7 +361,7 @@ impl Authenticator for RejectAllAuth {
         _listener: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Authentication {
-            reason: "refusée".to_owned(),
+            reason: "refused".to_owned(),
         })
     }
 
@@ -372,7 +372,7 @@ impl Authenticator for RejectAllAuth {
         _listener: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Authentication {
-            reason: "refusée".to_owned(),
+            reason: "refused".to_owned(),
         })
     }
 }

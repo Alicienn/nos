@@ -1111,7 +1111,7 @@ mod tests {
             launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert!(
-            output.contains("(aucune version ; 0 équipement(s))"),
+            output.contains("(no version ; 0 équipement(s))"),
             "sortie : {output}"
         );
         assert!(!output.contains(" : appliqué\n"), "sortie : {output}");

@@ -48,7 +48,7 @@ impl RecoverySession {
 
 impl std::fmt::Debug for RecoverySession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SessionRecuperation([expurgée])")
+        f.write_str("SessionRecuperation([redacted])")
     }
 }
 
@@ -68,8 +68,8 @@ pub struct SessionNacm {
 impl std::fmt::Debug for SessionNacm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionNacm")
-            .field("utilisateur", &"[expurgé]")
-            .field("groupes", &"[expurgés]")
+            .field("utilisateur", &"[redacted]")
+            .field("groupes", &"[redacted]")
             .field("recuperation_locale", &self.local_recovery)
             .finish()
     }
@@ -136,13 +136,13 @@ pub struct NacmRule {
 impl std::fmt::Debug for NacmRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegleNacm")
-            .field("nom", &"[expurgé]")
-            .field("module", &"[expurgé]")
-            .field("chemin", &self.path.as_ref().map(|_| "[expurgé]"))
-            .field("rpc", &self.rpc.as_ref().map(|_| "[expurgé]"))
-            .field("acces", &"[bits expurgés]")
-            .field("groupes", &"[expurgés]")
-            .field("commande", &self.command.as_ref().map(|_| "[expurgée]"))
+            .field("nom", &"[redacted]")
+            .field("module", &"[redacted]")
+            .field("chemin", &self.path.as_ref().map(|_| "[redacted]"))
+            .field("rpc", &self.rpc.as_ref().map(|_| "[redacted]"))
+            .field("acces", &"[bits redacted]")
+            .field("groupes", &"[redacted]")
+            .field("commande", &self.command.as_ref().map(|_| "[redacted]"))
             .field("decision", &self.decision)
             .field("type_regle", &self.rule_type)
             .finish()
@@ -174,9 +174,9 @@ pub struct NacmRuleList {
 impl std::fmt::Debug for NacmRuleList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ListeReglesNacm")
-            .field("groupes", &"[expurgés]")
-            .field("utilisateurs", &"[expurgés]")
-            .field("groupes_externes", &"[expurgés]")
+            .field("groupes", &"[redacted]")
+            .field("utilisateurs", &"[redacted]")
+            .field("groupes_externes", &"[redacted]")
             .field("nombre_regles", &self.rules.len())
             .finish()
     }
@@ -209,7 +209,7 @@ impl std::fmt::Debug for RulesInForce {
             .field("generation", &self.generation)
             .field("actif", &self.active)
             .field("groupes_externes_actifs", &self.active_external_groups)
-            .field("regles", &"[expurgées]")
+            .field("regles", &"[redacted]")
             .finish()
     }
 }
@@ -242,11 +242,11 @@ pub struct NacmRequest {
 impl std::fmt::Debug for NacmRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DemandeNacm")
-            .field("cible", &"[expurgée]")
+            .field("cible", &"[redacted]")
             .field("acces", &self.access)
             .field(
                 "commande_tokenisee",
-                &self.command_tokenized.as_ref().map(|_| "[expurgée]"),
+                &self.command_tokenized.as_ref().map(|_| "[redacted]"),
             )
             .finish()
     }
@@ -643,12 +643,12 @@ module nacm-interne {
             )
             .expect("module valide")
             .compile()
-            .expect("modèle compilé");
+            .expect("compiled model");
         let mut tree = DataTree::new(Arc::new(schema));
         let visible = DataPath::parse("/nacm-interne:top/visible").expect("chemin valide");
         let secret = DataPath::parse("/nacm-interne:top/secret").expect("chemin valide");
-        tree.define_text(&visible, "public").expect("feuille créée");
-        tree.define_text(&secret, "privé").expect("feuille créée");
+        tree.define_text(&visible, "public").expect("leaf created");
+        tree.define_text(&secret, "private").expect("leaf created");
 
         let mut rules = configuration();
         rules.lists.push(NacmRuleList {
@@ -687,7 +687,7 @@ module nacm-interne {
 
         let filter = engine
             .filter_read(&session, &tree)
-            .expect("filtrage réussi");
+            .expect("filtering succeeded");
         assert!(filter.obtain(&visible).is_some());
         assert!(filter.obtain(&secret).is_none());
     }
@@ -717,25 +717,25 @@ module nacm-bench {
             )
             .expect("module valide")
             .compile()
-            .expect("modèle compilé");
+            .expect("compiled model");
         let mut tree = DataTree::new(Arc::new(schema));
         for index in 0..2_000 {
             let identifier = format!("device-{index:05}");
-            for (name, value) in [("visible", "état-public"), ("secret", "état-privé")] {
+            for (name, value) in [("visible", "public-state"), ("secret", "private-state")] {
                 let path = format!("/nacm-bench:records/item[id='{identifier}']/{name}");
                 let path = DataPath::parse(&path).expect("chemin valide");
-                tree.define_text(&path, value).expect("feuille créée");
+                tree.define_text(&path, value).expect("leaf created");
             }
         }
 
         let secret_rejected = DataPath::parse("/nacm-bench:records/item[id='device-00000']/secret")
-            .expect("chemin valide");
+            .expect("valid path");
         let mut rules = configuration();
         rules.reading_default = DecisionNacm::Permitted;
         rules.lists.push(NacmRuleList {
             groups: vec!["lecture".to_owned()],
             rules: vec![NacmRule {
-                name: "refuser-une-feuille".to_owned(),
+                name: "refuse-a-leaf".to_owned(),
                 module: "*".to_owned(),
                 path: Some(secret_rejected.to_string()),
                 rpc: None,
@@ -755,11 +755,11 @@ module nacm-bench {
         let start = Instant::now();
         let filter = engine
             .filter_read(&session, &tree)
-            .expect("filtrage réussi");
+            .expect("filtering succeeded");
         let duration = start.elapsed();
 
         assert!(filter.obtain(&secret_rejected).is_none());
         assert!(filter.size() < tree.size());
-        eprintln!("filtrage de 2 000 entrées: {duration:?}");
+        eprintln!("filtering 2,000 entries: {duration:?}");
     }
 }
