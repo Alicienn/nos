@@ -349,23 +349,34 @@ struct Lower {
     core: Arc<ServerCore>,
     listener: Option<nos_north::netconf_server::session::SshServer>,
     sim: SimulatorHandle,
+    /// The other simulators of this node (a second device below the same lower node).
+    extra_sims: Vec<SimulatorHandle>,
     _server: Arc<Server>,
 }
 
 impl Lower {
-    async fn start(
+    /// A lower node with several simulators as devices; the first one is .
+    async fn start_with(
         folder: &Path,
         profiles: &Path,
         name: &str,
-        sim_name: &str,
-        refuse_poison: bool,
+        sims: &[(&str, bool)],
     ) -> Lower {
-        let sim = start_sim(sim_name, refuse_poison).await;
+        let mut handles = Vec::new();
+        for (sim_name, refuse_poison) in sims {
+            handles.push(start_sim(sim_name, *refuse_poison).await);
+        }
         let (server, core) =
             open_node(&folder.join(name), profiles.to_path_buf(), "packages-lower").await;
-        declare_and_sync(&core, sim_name, sim.address().port(), "j10-sim")
-            .await
-            .unwrap_or_else(|e| panic!("lower device: {e}"));
+        for ((sim_name, _), sim) in sims.iter().zip(&handles) {
+            declare_and_sync(&core, sim_name, sim.address().port(), "j10-sim")
+                .await
+                .unwrap_or_else(|e| panic!("lower device: {e}"));
+        }
+        let mut handles = handles.into_iter();
+        let sim = handles
+            .next()
+            .unwrap_or_else(|| panic!("a lower node needs a device"));
         core.start_lower_queue()
             .await
             .unwrap_or_else(|e| panic!("lower queue: {e}"));
@@ -381,6 +392,7 @@ impl Lower {
             core,
             listener: Some(listener),
             sim,
+            extra_sims: handles.collect(),
             _server: server,
         }
     }
@@ -393,6 +405,15 @@ impl Lower {
 
     fn running(&self) -> String {
         format!("{:?}", self.sim.config(Datastore::Running))
+    }
+
+    /// The running configuration of every simulator of this node.
+    fn running_all(&self) -> String {
+        std::iter::once(&self.sim)
+            .chain(&self.extra_sims)
+            .map(|sim| format!("{:?}", sim.config(Datastore::Running)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The NETCONF operations of this node, for a session of its own.
@@ -424,20 +445,30 @@ struct Top {
 
 impl Top {
     async fn start(folder: &Path, profiles: &Path, lowers: &[&Lower]) -> Top {
+        Top::open(folder, profiles, &Top::addresses(lowers), true).await
+    }
+
+    /// Name and NETCONF port of each lower node.
+    fn addresses(lowers: &[&Lower]) -> Vec<(String, u16)> {
+        lowers.iter().map(|l| (l.name.clone(), l.port())).collect()
+    }
+
+    async fn open(folder: &Path, profiles: &Path, lowers: &[(String, u16)], declare: bool) -> Top {
         let (server, core) =
             open_node(&folder.join("top"), profiles.to_path_buf(), "packages-top").await;
-        for lower in lowers {
-            declare_and_sync(&core, &lower.name, lower.port(), "nos-lower")
-                .await
-                .unwrap_or_else(|e| panic!("lower node {}: {e}", lower.name));
+        if declare {
+            for (name, port) in lowers {
+                declare_and_sync(&core, name, *port, "nos-lower")
+                    .await
+                    .unwrap_or_else(|e| panic!("lower node {name}: {e}"));
+            }
         }
         let map = folder.join("lsa.yaml");
         let mut text = "lower_nodes:\n".to_owned();
-        for (index, lower) in lowers.iter().enumerate() {
+        for (index, (name, _)) in lowers.iter().enumerate() {
             let prefix = if index == 0 { "sim-a" } else { "sim-b" };
             text.push_str(&format!(
-                "  - name: {}\n    cluster: cluster-{}\n    service_models:\n      - \"example-rfs-*\"\n    devices:\n      - prefix: \"{prefix}\"\n",
-                lower.name, lower.name
+                "  - name: {name}\n    cluster: cluster-{name}\n    service_models:\n      - \"example-rfs-*\"\n    devices:\n      - prefix: \"{prefix}\"\n"
             ));
         }
         std::fs::write(&map, text).unwrap_or_else(|e| panic!("map: {e}"));
@@ -475,6 +506,12 @@ impl Top {
             _wiring: wiring,
             _server: server,
         }
+    }
+
+    /// What is left of the process when it dies: the server no longer points at the wiring of the
+    /// queue (that loop would keep the store open for as long as the test process lives).
+    fn crash(self) {
+        let _ = self._server.detach_lsa_top();
     }
 
     async fn rpc(&self, content: &str) -> String {
@@ -590,13 +627,12 @@ impl Drop for World {
 }
 
 async fn world() -> World {
-    let number = NEXT_FOLDER.fetch_add(1, Ordering::SeqCst);
-    let folder = std::env::temp_dir().join(format!("nos-lsa-real-{}-{number}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    let profiles = write_profiles(&folder);
-    // The second lower node refuses what carries the text `poison`.
-    let low_a = Lower::start(&folder, &profiles, "nos-low-1", "sim-a1", false).await;
-    let low_b = Lower::start(&folder, &profiles, "nos-low-2", "sim-b1", true).await;
+    world_with(&[("sim-a1", false)], &[("sim-b1", true)]).await
+}
+
+/// Several devices below each lower node. A device marked `true` refuses what carries `poison`.
+async fn world_with(a: &[(&str, bool)], b: &[(&str, bool)]) -> World {
+    let (folder, profiles, low_a, low_b) = lower_nodes(a, b).await;
     // Both lower nodes are empty: no service instance yet (D7).
     let top = Top::start(&folder, &profiles, &[&low_a, &low_b]).await;
     World {
@@ -605,6 +641,17 @@ async fn world() -> World {
         low_b,
         top,
     }
+}
+
+/// The folder, the profiles and the two lower nodes of a world, without its top node.
+async fn lower_nodes(a: &[(&str, bool)], b: &[(&str, bool)]) -> (PathBuf, PathBuf, Lower, Lower) {
+    let number = NEXT_FOLDER.fetch_add(1, Ordering::SeqCst);
+    let folder = std::env::temp_dir().join(format!("nos-lsa-real-{}-{number}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let profiles = write_profiles(&folder);
+    let low_a = Lower::start_with(&folder, &profiles, "nos-low-1", a).await;
+    let low_b = Lower::start_with(&folder, &profiles, "nos-low-2", b).await;
+    (folder, profiles, low_a, low_b)
 }
 
 // exigence: NSO-HA-LSA-03
@@ -858,12 +905,216 @@ async fn a_refusal_with_rollback_has_brought_the_other_lower_node_back_when_the_
     )
     .await;
     assert!(
-        !held.contains("<name>rb</name>"),
+        !held.contains(">rb-"),
         "the service instance is gone from lower node 1: {held}"
     );
 
     w.low_a.stop().await;
     w.low_b.stop().await;
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-19
+// D12 (second part): the bench scenario 04. Two devices below each lower node, the second device of
+// lower node 2 refuses, `error-option rollback`, `atomic true`. The moment the element is `failed`,
+// every device and the service instance of lower node 1 are as they were before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_of_the_second_device_of_a_lower_node_leaves_nothing_on_the_other_lower_node() {
+    let mut w = world_with(
+        &[("sim-a1", false), ("sim-a2", false)],
+        &[("sim-b1", false), ("sim-b2", true)],
+    )
+    .await;
+    let top = &w.top;
+    let reply = top.devices_action("sync-from", None).await;
+    assert!(!reply.contains("rpc-error"), "sync-from: {reply}");
+    let ops = w.low_a.operations(32);
+    let filter = "<get-config><source><running/></source><filter type=\"subtree\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></filter></get-config>";
+    // A service that is accepted first: the reading of the instances works, and it must survive.
+    assert_ok(
+        &top.edit(&cfs(
+            "keep",
+            129,
+            &[
+                ("sim-a1", "1/1/1"),
+                ("sim-a2", "1/1/2"),
+                ("sim-b1", "1/1/3"),
+            ],
+        ))
+        .await,
+    );
+    let (_, last) = top.commit_queued_and_wait().await;
+    assert!(last.contains(">completed<"), "{last}");
+    let before = w.low_a.running_all();
+    let instances = rpc_on(&ops, filter).await;
+    assert!(instances.contains(">keep-"), "{instances}");
+
+    assert_ok(
+        &top.edit(&cfs(
+            "rb2",
+            130,
+            &[
+                ("sim-a1", "eth1"),
+                ("sim-a2", "eth2"),
+                ("sim-b1", "eth3"),
+                ("sim-b2", "poison-port"),
+            ],
+        ))
+        .await,
+    );
+    let reply = top
+        .rpc(&format!(
+            "<commit-queued xmlns=\"{LSA_NS}\"><error-option>rollback</error-option><atomic>true</atomic><label>j10-rollback</label></commit-queued>"
+        ))
+        .await;
+    assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+    let item = between(&reply, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no item id in {reply}"));
+    let mut last = String::new();
+    for _ in 0..400 {
+        last = top
+            .rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(last.contains(">failed<"), "{last}");
+    assert!(last.contains(">sim-b2<"), "{last}");
+
+    // No waiting.
+    let after = w.low_a.running_all();
+    assert_eq!(
+        before.matches("vlan-id").count(),
+        after.matches("vlan-id").count(),
+        "the devices of lower node 1 are back: {after}"
+    );
+    assert!(
+        !after.contains("poison") && !after.contains("eth1"),
+        "{after}"
+    );
+    let instances = rpc_on(&ops, filter).await;
+    assert!(
+        !instances.contains(">rb2-"),
+        "the service instance is gone from lower node 1: {instances}"
+    );
+    assert!(instances.contains(">keep-"), "{instances}");
+
+    w.low_a.stop().await;
+    w.low_b.stop().await;
+}
+
+// exigence: NSO-TXN-COMMITQUEUE-06
+// D16: the top queue is durable. The first top node runs on a runtime of its own that is dropped in
+// the middle of an element (the crash); the lower nodes go on. After the restart an element that
+// had finished still answers `queue-item-status`, and the element that was in flight ends, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_top_queue_keeps_its_items_across_a_restart_of_the_top_node() {
+    let (folder, profiles, mut low_a, mut low_b) =
+        lower_nodes(&[("sim-a1", false)], &[("sim-b1", false)]).await;
+    let lowers = Top::addresses(&[&low_a, &low_b]);
+
+    let first_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("runtime: {e}"));
+    let (finished, in_flight) = {
+        let folder = folder.clone();
+        let profiles = profiles.clone();
+        let lowers = lowers.clone();
+        first_runtime
+            .spawn(async move {
+                let top = Top::open(&folder, &profiles, &lowers, true).await;
+                let reply = top.devices_action("sync-from", None).await;
+                assert!(!reply.contains("rpc-error"), "sync-from: {reply}");
+                assert_ok(
+                    &top.edit(&cfs(
+                        "keep1",
+                        201,
+                        &[("sim-a1", "1/1/1"), ("sim-b1", "2/2/2")],
+                    ))
+                    .await,
+                );
+                let (finished, last) = top.commit_queued_and_wait().await;
+                assert!(last.contains(">completed<"), "{last}");
+                assert_ok(
+                    &top.edit(&cfs(
+                        "keep2",
+                        202,
+                        &[("sim-a1", "3/3/3"), ("sim-b1", "4/4/4")],
+                    ))
+                    .await,
+                );
+                let reply = top
+                    .rpc(&format!("<commit-queued xmlns=\"{LSA_NS}\"/>"))
+                    .await;
+                assert!(!reply.contains("rpc-error"), "commit-queued: {reply}");
+                let in_flight = between(&reply, "<item-id", "</item-id>")
+                    .unwrap_or_else(|| panic!("no item id in {reply}"));
+                top.crash();
+                (finished, in_flight)
+            })
+            .await
+            .unwrap_or_else(|e| panic!("first run: {e}"))
+    };
+    // The crash: the scheduler and everything else of the first process stop where they stand.
+    tokio::task::spawn_blocking(move || first_runtime.shutdown_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap_or_else(|e| panic!("runtime shutdown: {e}"));
+
+    let top = Top::open(&folder, &profiles, &lowers, false).await;
+    let status = |item: String| {
+        let top = &top;
+        async move {
+            top.rpc(&format!(
+                "<queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item}</item-id></queue-item-status>"
+            ))
+            .await
+        }
+    };
+    let reply = status(finished.clone()).await;
+    assert!(
+        reply.contains(">completed<"),
+        "the element finished before the restart is still known: {reply}"
+    );
+    let mut last = String::new();
+    for _ in 0..600 {
+        last = status(in_flight.clone()).await;
+        if last.contains(">completed<") || last.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        last.contains(">completed<"),
+        "the element in flight at the restart ends: {last}"
+    );
+    // Each service exists once on each lower node.
+    for lower in [&low_a, &low_b] {
+        let ops = lower.operations(41);
+        let held = rpc_on(
+            &ops,
+            "<get-config><source><running/></source><filter type=\"subtree\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"/></filter></get-config>",
+        )
+        .await;
+        for name in ["keep1", "keep2"] {
+            assert_eq!(
+                held.matches(&format!(">{name}-")).count(),
+                1,
+                "{name} on {}: {held}",
+                lower.name
+            );
+        }
+    }
+    assert!(low_a.running().contains("3/3/3"), "{}", low_a.running());
+    assert!(low_b.running().contains("4/4/4"), "{}", low_b.running());
+    drop(top);
+    low_a.stop().await;
+    low_b.stop().await;
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 // exigence: NSO-DEVICE-CHECKSYNC-03
