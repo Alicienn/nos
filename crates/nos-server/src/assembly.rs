@@ -9065,8 +9065,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success, "{error}");
         let (code, _, error) =
-            execute_without_secret(&["device", "r1", "sync-from"], &server, &secret_device)
-                .await;
+            execute_without_secret(&["device", "r1", "sync-from"], &server, &secret_device).await;
         assert_eq!(code, ExitCode::Success, "{error}");
 
         let mut users = nos_north::users::UserBase::empty();
@@ -10210,8 +10209,7 @@ mod tests {
 
         // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
-            execute_without_secret(&["device", "r1", "load-models"], &server, &secret)
-                .await;
+            execute_without_secret(&["device", "r1", "load-models"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("r1 : modèles chargés"));
 
@@ -10278,8 +10276,7 @@ mod tests {
         assert!(out.contains("r1 : en phase"));
 
         let (code, out, _err) =
-            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret)
-                .await;
+            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
         assert!(out.is_empty());
 
@@ -10317,8 +10314,7 @@ mod tests {
         assert!(out.contains("écart avec la copie"));
 
         let (code, out, _err) =
-            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret)
-                .await;
+            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("sr-derive"));
 
@@ -10948,12 +10944,9 @@ mod tests {
                 )
                 .await;
                 assert_eq!(code, ExitCode::Success, "{error}");
-                let (code, _, error) = execute_without_secret(
-                    &["device", &identifier, "sync-from"],
-                    &server,
-                    &secret,
-                )
-                .await;
+                let (code, _, error) =
+                    execute_without_secret(&["device", &identifier, "sync-from"], &server, &secret)
+                        .await;
                 assert_eq!(code, ExitCode::Success, "{error}");
                 ids.push(DeviceId::new(&identifier).expect("identifiant valide"));
                 simulators.push(simulator);

@@ -880,8 +880,9 @@ async fn expected_error() {
 }
 
 fn scenario_capabilities(capabilities_target: &str, expected_values: &str) -> String {
-    let targets =
-        format!("targets:\n  sim:\n    type: simulateur\n    capabilities: [{capabilities_target}]\n");
+    let targets = format!(
+        "targets:\n  sim:\n    type: simulateur\n    capabilities: [{capabilities_target}]\n"
+    );
     let steps = format!(
         "  - name: ouvrir\n    target: sim\n    connect: {{}}\n    expected:\n      capabilities_contain: [{expected_values}]\n"
     );

@@ -192,7 +192,8 @@ fn file_problems(path: &Path) -> Vec<Problem> {
 // Scenario texts
 // ---------------------------------------------------------------------------------------
 
-const HEADER: &str = "version: 1\ndescription: \"scénario de test\"\nrequirements: [BRIEF-TEST-4]\n";
+const HEADER: &str =
+    "version: 1\ndescription: \"scénario de test\"\nrequirements: [BRIEF-TEST-4]\n";
 
 const TARGET_DEVICE: &str = "targets:
   eq:

@@ -898,9 +898,7 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_config_show_path() {
         let bench = Bench::ready().await;
-        let s = bench
-            .launch(&["device", "r1", "show-config", ETH1])
-            .await;
+        let s = bench.launch(&["device", "r1", "show-config", ETH1]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("eth1"));
         assert!(s.out.contains("autre"));
@@ -930,13 +928,7 @@ defaults_mode: explicit
         let reference = bench.plan_reference("nouvelle").await;
         let native = String::from_utf8(reference.native().to_vec()).expect("natif en UTF-8");
         let s = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("r1"));
@@ -977,13 +969,7 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         // The requested value is the one that already exists: no effect.
         let s = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "ancienne"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "ancienne")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("aucun changement"), "sortie : {}", s.out);
@@ -1011,13 +997,7 @@ defaults_mode: explicit
         bench.sim.clear_log();
         let prior = (bench.connections(), bench.last_commit());
         let s = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert_eq!(bench.connections(), prior.0, "plan ne se connecte pas");
@@ -1038,13 +1018,7 @@ defaults_mode: explicit
     async fn cmd_apply_with_fingerprint() {
         let bench = Bench::ready().await;
         let p = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         let fingerprint = field(&p.out, "empreinte : ").expect("empreinte affichée par plan");
         bench.sim.clear_log();
@@ -1086,13 +1060,7 @@ defaults_mode: explicit
     async fn cmd_apply_different_fingerprint() {
         let bench = Bench::ready().await;
         let p = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         let view = field(&p.out, "empreinte : ").expect("empreinte affichée par plan");
         // The copy changes between `plan` and `apply`: change on the device, then sync-from.
@@ -1154,13 +1122,7 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         bench.change_device("modifie hors outil");
         let p = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         assert_eq!(p.code, ExitCode::Success, "{}", p.err);
         bench.sim.clear_log();
@@ -1536,20 +1498,13 @@ defaults_mode: explicit
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
         let v_application = count_after(&ap.out, "version ").expect("version appliquée");
         let n = bench.sync_version.to_string();
-        let former = bench
-            .launch(&["history", &n, "--device", "r1"])
-            .await;
+        let former = bench.launch(&["history", &n, "--device", "r1"]).await;
         assert_eq!(former.code, ExitCode::Success, "{}", former.err);
         assert!(former.out.contains("initiale"));
         assert!(former.out.contains("ancienne"));
         assert!(!former.out.contains("nouvelle"), "sortie : {}", former.out);
         let recent_alarm = bench
-            .launch(&[
-                "history",
-                &v_application.to_string(),
-                "--device",
-                "r1",
-            ])
+            .launch(&["history", &v_application.to_string(), "--device", "r1"])
             .await;
         assert_eq!(recent_alarm.code, ExitCode::Success, "{}", recent_alarm.err);
         assert!(recent_alarm.out.contains("nouvelle"));
@@ -1675,13 +1630,7 @@ defaults_mode: explicit
         assert!(s.out.contains("synchronisé"));
         // plan
         let p = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         assert_eq!(p.code, ExitCode::Success, "{}", p.err);
         let fingerprint = field(&p.out, "empreinte : ").expect("empreinte");
@@ -1743,13 +1692,7 @@ defaults_mode: explicit
         note(bench.launch(&["device", "r1", "sync-from"]).await);
         note(bench.launch(&["device", "r1", "show-config"]).await);
         let plan = bench
-            .launch(&[
-                "device",
-                "r1",
-                "plan",
-                "--set",
-                &set(DESC_ETH0, "nouvelle"),
-            ])
+            .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         let fingerprint = field(&plan.out, "empreinte : ").unwrap_or_default();
         note(plan);

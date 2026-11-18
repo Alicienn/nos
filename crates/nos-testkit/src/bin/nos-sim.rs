@@ -375,7 +375,7 @@ async fn execute(args: Vec<String>) -> Result<(), Failure> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "--help") {
+    if args.iter().any(|a| a == "--help") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }

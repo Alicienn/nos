@@ -838,17 +838,11 @@ async fn srv_sync_from_an_adapter_device_stores_the_copy() -> R {
     let spec = bench.specs.first().ok_or("no spec")?.clone();
     let did = bench.device_id(0)?;
     assert!(annex(bench.server()?, &did)?.is_none());
-    let before = bench
-        .cmd(&["device", &spec.device, "show-config"])
-        .await?;
+    let before = bench.cmd(&["device", &spec.device, "show-config"]).await?;
     assert!(!before.all().contains(&spec.name), "copy before sync-from");
-    let synced = bench
-        .cmd(&["device", &spec.device, "sync-from"])
-        .await?;
+    let synced = bench.cmd(&["device", &spec.device, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
-    let shown = bench
-        .cmd(&["device", &spec.device, "show-config"])
-        .await?;
+    let shown = bench.cmd(&["device", &spec.device, "show-config"]).await?;
     assert!(
         shown.succeeded() && shown.all().contains(&spec.name),
         "stored copy: {}",
@@ -1352,9 +1346,7 @@ async fn srv_adapter_status_is_exposed_in_the_server_metrics() -> R {
     let mut bench = Bench::new(vec![Spec::new()?]).await?;
     bench.declare(0).await?;
     let spec = bench.specs.first().ok_or("no spec")?.clone();
-    let synced = bench
-        .cmd(&["device", &spec.device, "sync-from"])
-        .await?;
+    let synced = bench.cmd(&["device", &spec.device, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     bench
         .change_out_of_band(0, &format!("oob{}", random_hex(4)?))

@@ -1670,10 +1670,7 @@ async fn step_restconf_basic_without_secret_in_report() {
         );
         assert_ne!(literal, text, "le remplacement doit viser le mot de passe");
         let problems = text_problems(&literal, bench.tmp.path());
-        assert!(
-            cite(&problems, "password"),
-            "refus attendu : {problems:?}"
-        );
+        assert!(cite(&problems, "password"), "refus attendu : {problems:?}");
         assert!(
             text_problems(&text, bench.tmp.path()).is_empty(),
             "la version avec ${{VAR}} doit être valide"
@@ -1947,10 +1944,7 @@ async fn step_jsonrpc_result_and_cookie_set() {
             "sous-arbre du résultat et cookie posé",
         );
         for (case, expected) in [
-            (
-                "valeur différente",
-                r#"{"result_contains": {"ok": false}}"#,
-            ),
+            ("valeur différente", r#"{"result_contains": {"ok": false}}"#),
             ("clé absente", r#"{"result_contains": {"inconnue": 1}}"#),
         ] {
             require_failure(&bench.play(&login(expected)).await, "connexion", case);

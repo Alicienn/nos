@@ -941,10 +941,7 @@ fn configuration_for_server(
 
 fn is_measured_transaction(command: &[String]) -> bool {
     matches!(command.first().map(String::as_str), Some("transaction"))
-        && matches!(
-            command.get(1).map(String::as_str),
-            Some("plan" | "apply")
-        )
+        && matches!(command.get(1).map(String::as_str), Some("plan" | "apply"))
 }
 
 async fn execute_command(
@@ -1282,10 +1279,7 @@ mod tests {
         ];
         let mut service = base.to_vec();
         service.extend(args(&["--metrics", "127.0.0.1:0", "service", "list"]));
-        assert_eq!(
-            launch_with(service).await.expect("service list exécuté"),
-            0
-        );
+        assert_eq!(launch_with(service).await.expect("service list exécuté"), 0);
         let text = std::fs::read_to_string(&metrics).expect("fichier de métriques service créé");
         assert!(text.contains("nos_transactions_total"));
         assert!(!text.contains("nos_services_instances_actives"));

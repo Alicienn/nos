@@ -502,10 +502,7 @@ fn cmd8_queue_lock_unlock() {
         execute(&["queue", "unlock", "12"]).1,
         "élément 12 déverrouillé\n".as_bytes()
     );
-    assert_eq!(
-        execute(&["queue", "lock", "13"]).0,
-        ExitCode::QueueItem
-    );
+    assert_eq!(execute(&["queue", "lock", "13"]).0, ExitCode::QueueItem);
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-17
@@ -556,14 +553,8 @@ fn cmd8_queue_rollback_output() {
         execute(&["queue", "rollback", "11"]).1,
         "retour en arrière déposé : élément 14\n".as_bytes()
     );
-    assert_eq!(
-        execute(&["queue", "rollback", "99"]).0,
-        ExitCode::QueueItem
-    );
-    assert_eq!(
-        execute(&["queue", "rollback", "12"]).0,
-        ExitCode::QueueItem
-    );
+    assert_eq!(execute(&["queue", "rollback", "99"]).0, ExitCode::QueueItem);
+    assert_eq!(execute(&["queue", "rollback", "12"]).0, ExitCode::QueueItem);
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-28

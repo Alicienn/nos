@@ -556,14 +556,7 @@ mod tests {
             })
         );
         // `--meta-data` is accepted with or without `--plan`.
-        let without_plan = parse(&[
-            "service",
-            "create",
-            "p1",
-            "--file",
-            "f.xml",
-            "--meta-data",
-        ]);
+        let without_plan = parse(&["service", "create", "p1", "--file", "f.xml", "--meta-data"]);
         let with_plan = parse(&[
             "service",
             "create",
@@ -618,14 +611,7 @@ mod tests {
             })
         ));
         let diff = parse(&[
-            "service",
-            "create",
-            "p1",
-            "--file",
-            "f.xml",
-            "--plan",
-            "--format",
-            "diff",
+            "service", "create", "p1", "--file", "f.xml", "--plan", "--format", "diff",
         ]);
         assert!(matches!(
             diff,
@@ -636,14 +622,7 @@ mod tests {
             })
         ));
         let xml = parse(&[
-            "service",
-            "create",
-            "p1",
-            "--file",
-            "f.xml",
-            "--plan",
-            "--format",
-            "xml",
+            "service", "create", "p1", "--file", "f.xml", "--plan", "--format", "xml",
         ]);
         assert!(matches!(
             xml,
@@ -664,13 +643,7 @@ mod tests {
         ));
         // `--format` without `--plan`: usage "--format demande --plan".
         let without_plan = parse(&[
-            "service",
-            "create",
-            "p1",
-            "--file",
-            "f.xml",
-            "--format",
-            "xml",
+            "service", "create", "p1", "--file", "f.xml", "--format", "xml",
         ]);
         let m = message_usage(without_plan).unwrap_or_default();
         assert!(
@@ -697,14 +670,7 @@ mod tests {
         // The same rules for `modify`, `delete` and `re-deploy`.
         for args in [
             vec![
-                "service",
-                "modify",
-                "p1",
-                "c1",
-                "--file",
-                "f.xml",
-                "--format",
-                "diff",
+                "service", "modify", "p1", "c1", "--file", "f.xml", "--format", "diff",
             ],
             vec!["service", "delete", "p1", "c1", "--format", "diff"],
             vec!["service", "re-deploy", "p1", "c1", "--format", "diff"],
@@ -966,8 +932,7 @@ mod tests {
         assert_eq!(errors, "");
         assert_eq!(engine.calls(), vec![Call::Enumerate]);
         // The global J1 options come before the command.
-        let (code, avec_globales, _) =
-            launch(&["--data", "d", "service", "list"], &engine).await;
+        let (code, avec_globales, _) = launch(&["--data", "d", "service", "list"], &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(avec_globales, output);
         // No point nor package: empty output, code 0.
@@ -985,14 +950,7 @@ mod tests {
         let engine = TestEngine::new();
         let (code, output, errors) = launch(
             &[
-                "service",
-                "create",
-                "vpn-p1",
-                "--file",
-                &f,
-                "--plan",
-                "--format",
-                "native",
+                "service", "create", "vpn-p1", "--file", &f, "--plan", "--format", "native",
             ],
             &engine,
         )
@@ -1039,14 +997,7 @@ mod tests {
         let engine = TestEngine::new();
         let (_, _, _) = launch(
             &[
-                "service",
-                "create",
-                "vpn-p1",
-                "--file",
-                &f,
-                "--plan",
-                "--format",
-                "diff",
+                "service", "create", "vpn-p1", "--file", &f, "--plan", "--format", "diff",
             ],
             &engine,
         )
@@ -1229,15 +1180,7 @@ mod tests {
         // With `--plan`: only the plan returned by the engine is displayed.
         let engine = TestEngine::new();
         let (code, output, _) = launch(
-            &[
-                "service",
-                "modify",
-                "vpn-p1",
-                "v1",
-                "--file",
-                &f,
-                "--plan",
-            ],
+            &["service", "modify", "vpn-p1", "v1", "--file", &f, "--plan"],
             &engine,
         )
         .await;
@@ -1755,11 +1698,8 @@ mod tests {
         // Unreadable file: `Io` (code 2), never any content, no call to the engine.
         let absent = path_text(&folder.path.join("absent.xml"));
         let engine = TestEngine::new();
-        let (code, output, errors) = launch(
-            &["service", "create", "vpn-p1", "--file", &absent],
-            &engine,
-        )
-        .await;
+        let (code, output, errors) =
+            launch(&["service", "create", "vpn-p1", "--file", &absent], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");

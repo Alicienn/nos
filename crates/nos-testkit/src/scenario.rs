@@ -1289,8 +1289,9 @@ fn read_scenario(value: &Value, folder: &Path, reading: &mut Read) -> Option<Sce
         None => Vec::new(),
     };
     if requirements.is_empty() {
-        reading
-            .problem("requirements : une liste non vide d'identifiants est obligatoire".to_string());
+        reading.problem(
+            "requirements : une liste non vide d'identifiants est obligatoire".to_string(),
+        );
     }
     let bench = reading.boolean(root, "bench", "scénario").unwrap_or(false);
     let variables = read_variables(root, reading);
@@ -1470,14 +1471,7 @@ fn read_target(definition: &Mapping, context: &str, reading: &mut Read) -> Optio
             }))
         }
         "http" | "ssh" => {
-            let mut keys = vec![
-                "type",
-                "host",
-                "port",
-                "user",
-                "password",
-                "fingerprint",
-            ];
+            let mut keys = vec!["type", "host", "port", "user", "password", "fingerprint"];
             if target_type == "http" {
                 keys.push("authority");
             }
@@ -1690,9 +1684,13 @@ fn read_expected(
             "max_duration_ms",
         ]),
         Some("kit") => keys.extend(["kit_verdicts", "level_reached", "max_duration_ms"]),
-        Some("rpc") | Some("get-config") | Some("get") => {
-            keys.extend(["ok", "error", "contains_xml", "equal_xml", "max_duration_ms"])
-        }
+        Some("rpc") | Some("get-config") | Some("get") => keys.extend([
+            "ok",
+            "error",
+            "contains_xml",
+            "equal_xml",
+            "max_duration_ms",
+        ]),
         Some("edit-config")
         | Some("copy-config")
         | Some("delete-config")
@@ -1799,10 +1797,7 @@ fn read_expected(
             .filter_map(|s| s.parse().ok())
             .collect();
     }
-    if let Some(v) = table
-        .get("headers_contain")
-        .and_then(Value::as_mapping)
-    {
+    if let Some(v) = table.get("headers_contain").and_then(Value::as_mapping) {
         for (k, v) in v {
             if let (Some(k), Some(v)) = (k.as_str(), text_of(v)) {
                 expected
@@ -1896,9 +1891,7 @@ fn read_action(key: &str, value: &Value, context: &str, reading: &mut Read) -> O
                     }
                 },
                 _ => {
-                    reading.problem(format!(
-                        "{context} : exactement un de « xml » et « file »"
-                    ));
+                    reading.problem(format!("{context} : exactement un de « xml » et « file »"));
                     None
                 }
             }
@@ -2374,7 +2367,10 @@ impl Scenario {
         }
         for id in &self.requirements {
             if !requirement_valid(id) || (id.starts_with("RFC") && !id.contains('-')) {
-                problem(None, format!("requirements : identifiant « {id} » mal formé"));
+                problem(
+                    None,
+                    format!("requirements : identifiant « {id} » mal formé"),
+                );
             }
         }
         for (name, target) in &self.targets {
@@ -4847,10 +4843,7 @@ mod tests {
             ("- name: a\n    get-config: {source: foo}", "datastore"),
             ("- name: a\n    rpc: {}", "exactement"),
             ("- name: a\n    rpc: {xml: 3}", "texte"),
-            (
-                "- name: a\n    rpc: {xml: '<a/>', file: f}",
-                "exactement",
-            ),
+            ("- name: a\n    rpc: {xml: '<a/>', file: f}", "exactement"),
             ("- name: a\n    rpc: {file: 3}", "texte"),
             ("- name: a\n    edit-config: {target: running}", "config"),
             (
@@ -4934,7 +4927,10 @@ mod tests {
                 "version: 1\nname: Mauvais\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
                 "name",
             ),
-            ("version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\n", "steps"),
+            (
+                "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\n",
+                "steps",
+            ),
             (
                 "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\nsteps: []\n",
                 "au moins",
@@ -5522,10 +5518,7 @@ echo ok
 
     #[tokio::test]
     async fn program_refused_and_missing() {
-        let s = scenario(&with(
-            "  - {name: a, program: {name: nos-zz-inexistant}}\n",
-        ))
-        .unwrap();
+        let s = scenario(&with("  - {name: a, program: {name: nos-zz-inexistant}}\n")).unwrap();
         let o = OptionsExecution {
             folder_captures: std::env::temp_dir(),
             environment: BTreeMap::new(),

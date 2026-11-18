@@ -1656,10 +1656,7 @@ defaults_mode: explicit
     fn j2_parse_usage_errors() {
         let b = blocks(&[("r1", "a")]);
         let case: Vec<(Vec<String>, Vec<&str>)> = vec![
-            (
-                a(&["transaction", "apply", "--device", "r1"]),
-                vec![],
-            ),
+            (a(&["transaction", "apply", "--device", "r1"]), vec![]),
             (
                 a(&["transaction", "apply", "--set", &set(DESC_ETH0, "a")]),
                 vec!["--set", "--device"],
@@ -1673,11 +1670,7 @@ defaults_mode: explicit
                 vec!["--confirmed"],
             ),
             (
-                cmd(
-                    &["transaction", "apply"],
-                    b.clone(),
-                    &["--confirmed", "0"],
-                ),
+                cmd(&["transaction", "apply"], b.clone(), &["--confirmed", "0"]),
                 vec!["--confirmed"],
             ),
             (
@@ -1689,11 +1682,7 @@ defaults_mode: explicit
                 vec!["--message"],
             ),
             (
-                cmd(
-                    &["transaction", "apply"],
-                    b.clone(),
-                    &["--persist", "a b"],
-                ),
+                cmd(&["transaction", "apply"], b.clone(), &["--persist", "a b"]),
                 vec!["--persist"],
             ),
             (
@@ -1705,7 +1694,10 @@ defaults_mode: explicit
             (a(&["transaction", "bidule"]), vec!["bidule"]),
             (a(&["rollback"]), vec!["rollback", "numéro", "numero"]),
             (a(&["rollback", "0"]), vec!["rollback", "numéro", "numero"]),
-            (a(&["rollback", "abc"]), vec!["rollback", "numéro", "numero"]),
+            (
+                a(&["rollback", "abc"]),
+                vec!["rollback", "numéro", "numero"],
+            ),
             (a(&["rollback", "3", "--device"]), vec!["--device"]),
             (
                 a(&["history", "--path", DESC_ETH0]),
@@ -1718,13 +1710,7 @@ defaults_mode: explicit
                 vec!["--port"],
             ),
             (
-                a(&[
-                    "device",
-                    "r1",
-                    "credentials",
-                    "--var-user",
-                    "VAR_U",
-                ]),
+                a(&["device", "r1", "credentials", "--var-user", "VAR_U"]),
                 vec!["--var-password"],
             ),
             (
@@ -2341,11 +2327,7 @@ defaults_mode: explicit
             *g = Some((id("r1"), "concurrente".to_owned()));
         }
         let s = bench
-            .launch_v(cmd(
-                &["transaction", "apply"],
-                blocks(&modifications),
-                &[],
-            ))
+            .launch_v(cmd(&["transaction", "apply"], blocks(&modifications), &[]))
             .await;
         assert_eq!(
             s.code,
@@ -2399,8 +2381,9 @@ defaults_mode: explicit
         );
         assert!(s.err.contains("erreur : "), "erreur : {}", s.err);
         assert!(
-            s.err.lines().any(|l| l
-                == "r2 : à résoudre (lancer device r2 sync-from ou transaction resume)"),
+            s.err
+                .lines()
+                .any(|l| l == "r2 : à résoudre (lancer device r2 sync-from ou transaction resume)"),
             "équipement à résoudre non listé : {}",
             s.err
         );
@@ -2967,13 +2950,7 @@ defaults_mode: explicit
                 .collect()
         };
         let window = bench
-            .launch_v(a(&[
-                "history",
-                "--since",
-                &iso(150),
-                "--until",
-                &iso(250),
-            ]))
+            .launch_v(a(&["history", "--since", &iso(150), "--until", &iso(250)]))
             .await;
         assert_eq!(window.code, ExitCode::Success, "{}", window.err);
         assert_eq!(window.out, expected(150, 250));
@@ -2985,13 +2962,7 @@ defaults_mode: explicit
         );
         // Bounds included.
         let bound = bench
-            .launch_v(a(&[
-                "history",
-                "--since",
-                &iso(200),
-                "--until",
-                &iso(200),
-            ]))
+            .launch_v(a(&["history", "--since", &iso(200), "--until", &iso(200)]))
             .await;
         assert_eq!(bound.out, expected(200, 200));
         assert_eq!(
@@ -3001,22 +2972,14 @@ defaults_mode: explicit
             bound.out
         );
         // From newest to oldest.
-        let everything = bench
-            .launch_v(a(&["history", "--since", &iso(100)]))
-            .await;
+        let everything = bench.launch_v(a(&["history", "--since", &iso(100)])).await;
         assert_eq!(everything.out, expected(100, 1_000));
         let n = number_list(&everything.out);
         assert_eq!(n.len(), 3, "trois transactions : {}", everything.out);
         assert!(n[0] > n[1] && n[1] > n[2], "ordre : {n:?}");
         // Empty window: empty output, code 0.
         let empty = bench
-            .launch_v(a(&[
-                "history",
-                "--since",
-                &iso(210),
-                "--until",
-                &iso(220),
-            ]))
+            .launch_v(a(&["history", "--since", &iso(210), "--until", &iso(220)]))
             .await;
         assert_eq!(empty.code, ExitCode::Success, "{}", empty.err);
         assert!(empty.out.is_empty(), "sortie : {}", empty.out);
@@ -3099,9 +3062,7 @@ defaults_mode: explicit
             markers.len() >= 2,
             "un marqueur de début par équipement : {markers:?}"
         );
-        let masked = bench
-            .launch_v(a(&["history", "--since", &iso(50)]))
-            .await;
+        let masked = bench.launch_v(a(&["history", "--since", &iso(50)])).await;
         assert_eq!(masked.code, ExitCode::Success, "{}", masked.err);
         let n = number_list(&masked.out);
         assert!(n.contains(&version), "commit final absent : {}", masked.out);
@@ -3123,13 +3084,7 @@ defaults_mode: explicit
         );
         // Also visible with `--device` (J1 rule).
         let target_r1 = bench
-            .launch_v(a(&[
-                "history",
-                "--device",
-                "r1",
-                "--since",
-                &iso(50),
-            ]))
+            .launch_v(a(&["history", "--device", "r1", "--since", &iso(50)]))
             .await;
         let n = number_list(&target_r1.out);
         for c in bench
@@ -3228,24 +3183,12 @@ defaults_mode: explicit
         let x1 = bench.launch(&["device", "r1", "show-config"]).await;
         let connections = bench.connections();
         let a0 = bench
-            .launch(&[
-                "device",
-                "r1",
-                "show-config",
-                "--version",
-                &v0.to_string(),
-            ])
+            .launch(&["device", "r1", "show-config", "--version", &v0.to_string()])
             .await;
         assert_eq!(a0.code, ExitCode::Success, "{}", a0.err);
         assert_eq!(a0.out, x0.out);
         let a1 = bench
-            .launch(&[
-                "device",
-                "r1",
-                "show-config",
-                "--version",
-                &v1.to_string(),
-            ])
+            .launch(&["device", "r1", "show-config", "--version", &v1.to_string()])
             .await;
         assert_eq!(a1.out, x1.out);
         // Subtree and version.
@@ -3610,13 +3553,7 @@ defaults_mode: explicit
                 "x",
             ]),
             a(&["device", "r1", "show-config", "--to", &iso(150)]),
-            a(&[
-                "device",
-                "r1",
-                "show-config",
-                "--version",
-                &v1.to_string(),
-            ]),
+            a(&["device", "r1", "show-config", "--version", &v1.to_string()]),
             a(&["history", "--since", &iso(0), "--markers"]),
             a(&["history", "--device", "r1", "--path", DESC_ETH0]),
             a(&["rollback", &v1.to_string(), "--plan"]),
@@ -3636,11 +3573,7 @@ defaults_mode: explicit
         note(&port);
         let errors: Vec<Vec<String>> = vec![
             a(&["device", "r1", "sync-from"]),
-            cmd(
-                &["transaction", "apply"],
-                blocks(&[("r1", "e-r1")]),
-                &[],
-            ),
+            cmd(&["transaction", "apply"], blocks(&[("r1", "e-r1")]), &[]),
             a(&["rollback", "999999"]),
             a(&["transaction", "confirm", "00000000deadbeef"]),
             a(&["transaction", "apply", "--device", "r2"]),

@@ -79,14 +79,11 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
                     e.push(format!("gnmi.set.{field} doit être une liste"));
                 }
             }
-            if !["delete", "replace", "update"]
-                .iter()
-                .any(|field| {
-                    args.get(field)
-                        .and_then(Value::as_array)
-                        .is_some_and(|xs| !xs.is_empty())
-                })
-            {
+            if !["delete", "replace", "update"].iter().any(|field| {
+                args.get(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|xs| !xs.is_empty())
+            }) {
                 e.push("gnmi.set : au moins une opération est requise".into());
             }
         }
@@ -224,10 +221,7 @@ pub(super) async fn execute(
                         .push(ControlPath::parse(path).map_err(|e| e.to_string())?);
                 }
             }
-            for (field, out) in [
-                ("replace", &mut d.replacements),
-                ("update", &mut d.updates),
-            ] {
+            for (field, out) in [("replace", &mut d.replacements), ("update", &mut d.updates)] {
                 if let Some(xs) = args.get(field).and_then(Value::as_array) {
                     for x in xs {
                         let path = x

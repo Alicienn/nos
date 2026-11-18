@@ -477,13 +477,7 @@ mod tests {
             }
         );
         assert_eq!(
-            ok(&[
-                "user",
-                "add",
-                "alice",
-                "--password-file",
-                "/tmp/m"
-            ]),
+            ok(&["user", "add", "alice", "--password-file", "/tmp/m"]),
             UserCommand::Add {
                 name: "alice".to_owned(),
                 source: PasswordSource::File(PathBuf::from("/tmp/m"))
@@ -510,13 +504,7 @@ mod tests {
             }
         );
         assert_eq!(
-            ok(&[
-                "user",
-                "delete-key",
-                "bob",
-                "--fingerprint",
-                "SHA256:abc"
-            ]),
+            ok(&["user", "delete-key", "bob", "--fingerprint", "SHA256:abc"]),
             UserCommand::DeleteKey {
                 name: "bob".to_owned(),
                 fingerprint: "SHA256:abc".to_owned()
@@ -558,13 +546,7 @@ mod tests {
         }
         // A password as argument: unknown option, named, without its value.
         let value = format!("zq{}", random_hex(10));
-        let r = parse_arguments_users(&a(&[
-            "user",
-            "add",
-            "alice",
-            "--password",
-            &value,
-        ]));
+        let r = parse_arguments_users(&a(&["user", "add", "alice", "--password", &value]));
         let m = message_usage(r).unwrap_or_default();
         assert!(m.contains("--password"), "message : {m}");
         assert!(!m.contains(&value), "valeur recopiée : {m}");
@@ -597,14 +579,7 @@ mod tests {
         // Without a final line ending: accepted likewise; global options before the command.
         let m2 = password("deux");
         let (code, output, _) = launch(
-            &[
-                "--data",
-                "d",
-                "user",
-                "add",
-                "bob",
-                "--password-stdin",
-            ],
+            &["--data", "d", "user", "add", "bob", "--password-stdin"],
             &m2,
             &engine,
         )
@@ -616,13 +591,7 @@ mod tests {
         let m3 = password("trois");
         let file = folder.write("mdp-carol", &format!("{m3}\n"), 0o600);
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "add",
-                "carol",
-                "--password-file",
-                &text(&file),
-            ],
+            &["user", "add", "carol", "--password-file", &text(&file)],
             "",
             &engine,
         )
@@ -662,8 +631,7 @@ mod tests {
         for interdit in ["$argon2", "SHA256:", "ssh-ed25519", m.as_str()] {
             assert!(!output.contains(interdit), "{interdit} dans la liste");
         }
-        let (_, avec_globales, _) =
-            launch(&["--data", "d", "user", "list"], "", &engine).await;
+        let (_, avec_globales, _) = launch(&["--data", "d", "user", "list"], "", &engine).await;
         assert_eq!(avec_globales, output);
     }
 
@@ -698,12 +666,7 @@ mod tests {
         let (old, new, still) = (password("ancien"), password("nouveau"), password("encore"));
         engine.create("alice", &old);
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "password",
-                "alice",
-                "--password-stdin",
-            ],
+            &["user", "password", "alice", "--password-stdin"],
             &format!("{new}\n"),
             &engine,
         )
@@ -716,13 +679,7 @@ mod tests {
         // Via a file.
         let file = folder.write("nouveau", &format!("{still}\n"), 0o600);
         let (code, output, _) = launch(
-            &[
-                "user",
-                "password",
-                "alice",
-                "--password-file",
-                &text(&file),
-            ],
+            &["user", "password", "alice", "--password-file", &text(&file)],
             "",
             &engine,
         )
@@ -754,13 +711,7 @@ mod tests {
         // `--password <value>`: unknown option, named without its value, nothing is created.
         for args in [
             vec!["user", "add", "alice", "--password", &value],
-            vec![
-                "user",
-                "password",
-                "alice",
-                "--password",
-                &value,
-            ],
+            vec!["user", "password", "alice", "--password", &value],
         ] {
             let (code, output, errors) = launch(&args, "", &engine).await;
             assert_eq!(code, ExitCode::Usage, "{args:?}");
@@ -791,12 +742,8 @@ mod tests {
         assert!(!errors.contains(&value), "{errors}");
         assert!(engine.names().is_empty());
         // Empty standard input: empty password refused (code 2), nothing is created.
-        let (code, output, errors) = launch(
-            &["user", "add", "alice", "--password-stdin"],
-            "",
-            &engine,
-        )
-        .await;
+        let (code, output, errors) =
+            launch(&["user", "add", "alice", "--password-stdin"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "));
@@ -804,13 +751,7 @@ mod tests {
         // Password file absent: `Io`, code 2, nothing is created.
         let absent = folder.path.join("absent");
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "add",
-                "alice",
-                "--password-file",
-                &text(&absent),
-            ],
+            &["user", "add", "alice", "--password-file", &text(&absent)],
             "",
             &engine,
         )
@@ -824,13 +765,7 @@ mod tests {
         {
             let is_open = folder.write("ouvert", &format!("{value}\n"), 0o644);
             let (code, output, errors) = launch(
-                &[
-                    "user",
-                    "add",
-                    "alice",
-                    "--password-file",
-                    &text(&is_open),
-                ],
+                &["user", "add", "alice", "--password-file", &text(&is_open)],
                 "",
                 &engine,
             )
@@ -851,12 +786,8 @@ mod tests {
         let entry = format!("{m}\n");
         // Invalid name: 2 (without echoing the password).
         for name in ["-alice", "a b", "a/b"] {
-            let (code, output, errors) = launch(
-                &["user", "add", name, "--password-stdin"],
-                &entry,
-                &engine,
-            )
-            .await;
+            let (code, output, errors) =
+                launch(&["user", "add", name, "--password-stdin"], &entry, &engine).await;
             assert_eq!(code, ExitCode::Usage, "nom {name:?} : {errors}");
             assert_eq!(code.value(), 2);
             assert_eq!(output, "");
@@ -899,20 +830,8 @@ mod tests {
         let unknown_items: Vec<Vec<String>> = vec![
             a(&["user", "delete", "zoe"]),
             a(&["user", "password", "zoe", "--password-stdin"]),
-            a(&[
-                "user",
-                "add-key",
-                "zoe",
-                "--file",
-                &text(&key),
-            ]),
-            a(&[
-                "user",
-                "delete-key",
-                "zoe",
-                "--fingerprint",
-                "SHA256:abc",
-            ]),
+            a(&["user", "add-key", "zoe", "--file", &text(&key)]),
+            a(&["user", "delete-key", "zoe", "--fingerprint", "SHA256:abc"]),
             a(&["user", "list-keys", "zoe"]),
         ];
         for args in &unknown_items {
@@ -1007,12 +926,7 @@ mod tests {
         let case: Vec<Vec<&str>> = vec![
             vec!["user", "add", "alice", "--password-stdin"],
             vec!["user", "list"],
-            vec![
-                "user",
-                "password",
-                "alice",
-                "--password-stdin",
-            ],
+            vec!["user", "password", "alice", "--password-stdin"],
             vec!["user", "add", "alice", "--password-stdin"],
             vec!["user", "delete", "zoe"],
             vec!["user", "bidule"],
@@ -1063,13 +977,7 @@ mod tests {
         // The file contains a `authorized_keys` line ended by a line ending.
         let file_a = folder.write("a.pub", &format!("{cle_a}\n"), 0o644);
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "add-key",
-                "alice",
-                "--file",
-                &text(&file_a),
-            ],
+            &["user", "add-key", "alice", "--file", &text(&file_a)],
             "",
             &engine,
         )
@@ -1080,13 +988,7 @@ mod tests {
         assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_A)]);
         let file_b = folder.write("b.pub", &format!("{cle_b}\n"), 0o644);
         let (code, _, _) = launch(
-            &[
-                "user",
-                "add-key",
-                "alice",
-                "--file",
-                &text(&file_b),
-            ],
+            &["user", "add-key", "alice", "--file", &text(&file_b)],
             "",
             &engine,
         )
@@ -1095,8 +997,7 @@ mod tests {
         // `list_entries-keys`: one fingerprint per line, sorted.
         let mut expected = [fingerprint_key(POINT_A), fingerprint_key(POINT_B)];
         expected.sort();
-        let (code, output, errors) =
-            launch(&["user", "list-keys", "alice"], "", &engine).await;
+        let (code, output, errors) = launch(&["user", "list-keys", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
         assert_eq!(output, format!("{}\n", expected.join("\n")));
@@ -1132,13 +1033,7 @@ mod tests {
         // Unreadable file: `Io`, code 2, no content.
         let absent = folder.path.join("absent.pub");
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "add-key",
-                "alice",
-                "--file",
-                &text(&absent),
-            ],
+            &["user", "add-key", "alice", "--file", &text(&absent)],
             "",
             &engine,
         )
@@ -1150,13 +1045,7 @@ mod tests {
         let marker = format!("MARQUEUR-{}", random_hex(10));
         let bad = folder.write("mauvais.pub", &format!("{marker} pas une clé\n"), 0o644);
         let (code, output, errors) = launch(
-            &[
-                "user",
-                "add-key",
-                "alice",
-                "--file",
-                &text(&bad),
-            ],
+            &["user", "add-key", "alice", "--file", &text(&bad)],
             "",
             &engine,
         )
