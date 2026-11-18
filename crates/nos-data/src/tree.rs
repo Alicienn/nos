@@ -17,10 +17,10 @@
 //!   never created empty;
 //! - **I5** child order of a node: keys (order of `key`), then the other nodes in the order of
 //!   `NodeSchema::children_data`; the entries of a list or of a leaf-list `ordered-by
-//!   system` sont sortées by values de keys (order de `value`, key by key), those of a list
+//!   system` are sorted by key values (order of `value`, key by key), those of a list
 //!   `ordered-by user` are in user order;
 //! - **I6** `==` is semantic: same nodes, same values, same order for the only
-//!   `ordered-by user` lists; the « default value » mark is ignored; two trees with schemas
+//!   `ordered-by user` lists; the "default value" mark is ignored; two trees with schemas
 //!   of different fingerprints are never equal.
 //!
 //! Writes are **atomic**: on error, the tree is unchanged.
@@ -33,7 +33,7 @@
 //! other only under that condition (any operation that combines two trees first checks equality
 //! of fingerprints: `SchemaDifferent`).
 //!
-//! # « Default value » mark
+//! # "Default value" mark
 //!
 //! A node (leaf or leaf-list entry) may carry `is_default() == true`: it was added by
 //! `define_default` (default computation, `wd:default` attribute). For `apply_edition`,
@@ -56,7 +56,7 @@ use crate::path::{
 };
 use crate::value::{DataValue, equal_for_node};
 
-/// Datastore conventionnel (RFC 8342 §5.1).
+/// Conventional datastore (RFC 8342 §5.1).
 ///
 /// ```
 /// use nos_data::tree::IdDatastore;
@@ -790,7 +790,7 @@ impl DataTree {
             _ => {
                 return Err(DataError::InvalidPredicate {
                     path,
-                    reason: "le dernier pas du chemin ne désigne pas la racine du sous-arbre"
+                    reason: "the last step of the path does not designate the root of the subtree"
                         .to_owned(),
                 });
             }
@@ -1121,13 +1121,13 @@ struct Filter<'a> {
 
 /// Branch that cannot be reached: a node in the arena whose schema is unknown to the context.
 fn unreachable_state() -> ! {
-    unreachable!("identifiant de schéma inconnu du contexte de l'arbre")
+    unreachable!("schema identifier unknown to the tree context")
 }
 
 fn root_not_node() -> DataError {
     DataError::IncompatibleKind {
         path: DataPath::root(),
-        reason: "la racine n'est pas un nœud".to_owned(),
+        reason: "the root is not a node".to_owned(),
     }
 }
 
@@ -1220,7 +1220,7 @@ fn verify_leaf(step: &[ResolvedStep<'_>]) -> Result<(), DataError> {
     } else {
         Err(DataError::IncompatibleKind {
             path: path_of(step),
-            reason: "ce nœud ne porte pas de valeur".to_owned(),
+            reason: "this node carries no value".to_owned(),
         })
     }
 }
@@ -1238,7 +1238,7 @@ fn normalize_instance(
         .map_err(|e| DataError::InvalidValue {
             path: leaf_path.clone(),
             value: value.canonical_form(),
-            reason: format!("instance-identifier invalide : {e}"),
+            reason: format!("invalid instance-identifier: {e}"),
             label_app: None,
         })
 }
@@ -1275,9 +1275,7 @@ fn verify_instance(
             return Err(DataError::InvalidValue {
                 path: leaf_path.clone(),
                 value: value.canonical_form(),
-                reason: format!(
-                    "instance-identifier non normalisé (forme attendue : {normalized})"
-                ),
+                reason: format!("instance-identifier not normalized (expected form: {normalized})"),
                 label_app: None,
             });
         }
@@ -1883,7 +1881,7 @@ impl Arena {
         if last.node.kind() == NodeKind::LeavesList && last.keys.first() != Some(&value) {
             return Err(DataError::InvalidPredicate {
                 path: path_of(step),
-                reason: "la valeur du prédicat [.='…'] diffère de la valeur écrite".to_owned(),
+                reason: "the value of predicate [.='…'] differs from the written value".to_owned(),
             });
         }
         if let Some(rank) = rank_of_key(last.node)
@@ -1930,7 +1928,7 @@ impl Arena {
             NodeKind::Container { presence: true } | NodeKind::List => None,
             NodeKind::Container { presence: false } => {
                 return Err(incompatible(
-                    "un conteneur sans presence n'existe que par ses enfants",
+                    "a container without presence exists only through its children",
                 ));
             }
             NodeKind::LeavesList => last.keys.first().cloned(),
@@ -1938,11 +1936,11 @@ impl Arena {
                 Ok(DataValue::Empty) => Some(DataValue::Empty),
                 _ => {
                     return Err(incompatible(
-                        "seule une feuille de type empty se crée sans valeur",
+                        "only a leaf of type empty can be created without a value",
                     ));
                 }
             },
-            _ => return Err(incompatible("ce nœud ne se crée pas sans valeur")),
+            _ => return Err(incompatible("this node cannot be created without a value")),
         };
         let parent = self.ensure(ancestors);
         if let Some(id) = self.find_it(parent, last.node, &last.keys) {
@@ -1989,8 +1987,7 @@ impl Arena {
         if !is_list(node) || !node.ordered_by_user() {
             return Err(DataError::IncompatibleKind {
                 path,
-                reason: "seule une liste ou une liste de feuilles ordered-by user se place"
-                    .to_owned(),
+                reason: "only a list or leaf-list ordered-by user can be placed".to_owned(),
             });
         }
         let reference = match &position {
@@ -2081,14 +2078,14 @@ impl Arena {
             return Err(DataError::InvalidValue {
                 path,
                 value: value.canonical_form(),
-                reason: "cette valeur n'est pas une valeur par défaut de la feuille".to_owned(),
+                reason: "this value is not a default value of the leaf".to_owned(),
                 label_app: None,
             });
         }
         if node.kind() == NodeKind::LeavesList && last.keys.first() != Some(&value) {
             return Err(DataError::InvalidPredicate {
                 path,
-                reason: "la valeur du prédicat [.='…'] diffère de la valeur écrite".to_owned(),
+                reason: "the value of predicate [.='…'] differs from the written value".to_owned(),
             });
         }
         let existing_nodes = self.existing_path(step);
@@ -3202,7 +3199,7 @@ mod tests {
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin valide")
+        DataPath::parse(text).expect("valid path")
     }
 
     fn i(name: &str) -> String {
@@ -3256,7 +3253,7 @@ mod tests {
         let request = [DataValue::Chain("42".to_owned())];
         let schema_system = context
             .node("/t-unite:autre/union_systeme")
-            .expect("liste système");
+            .expect("system list");
         let mut system = Arena::default();
         let id = system.create_node(NONE, schema_system, &key_stored, None, false, Place::Sort);
         system.remove(NONE, ordering(schema_system), &request, id);
@@ -3264,7 +3261,7 @@ mod tests {
 
         let schema_user = context
             .node("/t-unite:autre/union_utilisateur")
-            .expect("liste user");
+            .expect("user list");
         let mut user = Arena::default();
         let id_target = user.create_node(NONE, schema_user, &key_stored, None, false, Place::Sort);
         let id_other = user.create_node(
@@ -3302,7 +3299,7 @@ mod tests {
         let mut a = tree();
         let mtu = format!("{}/mtu", i("a"));
         a.define_default(&cur_path(&mtu), DataValue::Uint16(1500))
-            .expect("défaut");
+            .expect("default");
         assert_eq!(brand(&a, &mtu), Some(true));
         assert_eq!(brand(&a, &i("a")), Some(false));
         assert_eq!(brand(&a, R), Some(false));
@@ -3310,7 +3307,7 @@ mod tests {
         assert_eq!(a.size(), 4);
         // Already marked: no effect.
         a.define_default(&cur_path(&mtu), DataValue::Uint16(1500))
-            .expect("répété");
+            .expect("repeated");
         assert_eq!(a.size(), 4);
         // Value that is not the default, invalid value: rejected, tree unchanged.
         let prior = a.clone();
@@ -3369,7 +3366,7 @@ mod tests {
         a.define_default(&cur_path(&e2), DataValue::Chain("e2".to_owned()))
             .expect("e2");
         a.define_leaf(&cur_path(&e2), DataValue::Chain("e2".to_owned()))
-            .expect("écriture");
+            .expect("write");
         assert_eq!(brand(&a, &e2), Some(false));
     }
 
@@ -3382,7 +3379,7 @@ mod tests {
         let vlan = format!("{}/vlan", i("a"));
         match a.define_default(&cur_path(&vlan), DataValue::Uint16(1)) {
             Err(DataError::MultipleCases { path }) => assert_eq!(path, cur_path(&i("a"))),
-            other => panic!("CasMultiples attendue, obtenu {other:?}"),
+            other => panic!("MultipleCases expected, got {other:?}"),
         }
         assert_eq!(a, prior);
         // Without conflict, a default of the default case is created.
@@ -3413,7 +3410,7 @@ mod tests {
         let mut a = tree();
         let mtu = format!("{}/mtu", i("a"));
         a.define_default(&cur_path(&mtu), DataValue::Uint16(1500))
-            .expect("défaut");
+            .expect("default");
         assert!(a.remove_brand(&cur_path(&mtu)));
         assert_eq!(brand(&a, &mtu), Some(false));
         assert!(!a.remove_brand(&cur_path(&mtu)));
@@ -3460,7 +3457,7 @@ mod tests {
                         assert_eq!(path, target);
                         assert_eq!(attribute, "key");
                     }
-                    other => panic!("AttributInvalide attendue pour {p:?}, obtenu {other:?}"),
+                    other => panic!("InvalidAttribute expected for {p:?}, got {other:?}"),
                 }
                 assert_eq!(a, prior);
             }
@@ -3521,10 +3518,10 @@ mod tests {
             .expect("4 avant 2");
         assert_eq!(read(&a), ["1", "4", "2", "3"]);
         a.place(&cur_path(&rule(1)), Position::After(key_seq(3)))
-            .expect("1 après 3");
+            .expect("1 after 3");
         assert_eq!(read(&a), ["4", "2", "3", "1"]);
         a.place(&cur_path(&rule(2)), Position::After(key_seq(4)))
-            .expect("2 après 4");
+            .expect("2 after 4");
         assert_eq!(read(&a), ["4", "2", "3", "1"]);
         a.place(&cur_path(&rule(3)), Position::Before(key_seq(1)))
             .expect("3 avant 1");
@@ -3553,7 +3550,7 @@ mod tests {
         let mut c = tree();
         let e = format!("{}/etiquettes[.='e1']", i("a"));
         c.define_default(&cur_path(&e), DataValue::Chain("e1".to_owned()))
-            .expect("défaut");
+            .expect("default");
         assert_eq!(brand(&c, &e), Some(true));
         coherent(&a);
         coherent(&b);
@@ -3682,7 +3679,7 @@ mod tests {
         created(&mut source, &format!("{}/vlans[.='1']", i("a")));
         let s = source
             .sub_tree(&cur_path(&format!("{}/vlans[.='1']", i("a"))))
-            .expect("feuille");
+            .expect("leaf");
         b.graft(&cur_path(&format!("{}/vlans[.='1']", i("a"))), s)
             .expect("greffe");
         assert!(!exists(&b, &format!("{}/vlan", i("a"))));
@@ -3761,15 +3758,15 @@ mod tests {
         // Key: grafting the key leaf with the same value has no effect, otherwise CleImmuable.
         let key = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='2']/id"))
-            .expect("clé");
+            .expect("key");
         let prior = empty.clone();
         empty
             .graft(&cur_path("/t-unite:autre/ordonnee[id='2']/id"), key)
-            .expect("même clé");
+            .expect("same key");
         assert_eq!(empty, prior);
         let other_key = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='1']/id"))
-            .expect("autre clé");
+            .expect("other key");
         assert!(matches!(
             empty.graft(&cur_path("/t-unite:autre/ordonnee[id='2']/id"), other_key),
             Err(DataError::InvalidPredicate { .. }) | Err(DataError::ImmutableKey { .. })
@@ -3855,7 +3852,7 @@ mod tests {
             Some(DataValue::Uint16(1400))
         );
         // View: child with an invalid step; path of a deep view; children of a leaf.
-        let r = a.obtain(&cur_path(R)).expect("racine");
+        let r = a.obtain(&cur_path(R)).expect("root");
         assert!(r.child(&Step::simple(None, "inconnu")).is_none());
         assert!(r.child(&Step::simple(None, "interface")).is_none());
         let entry = r.child(&Step::new_value(
@@ -3910,7 +3907,7 @@ mod tests {
             &cur_path(&format!("{}/nom", i("k"))),
             DataValue::Chain("k".to_owned()),
         )
-        .expect("clé");
+        .expect("key");
         assert_eq!(b.size(), 3);
         // Invalid value for a key of another type.
         assert!(matches!(
@@ -3944,7 +3941,7 @@ mod tests {
         created(&mut a, &rule(1));
         let names: Vec<String> = a
             .obtain(&cur_path(R))
-            .expect("racine")
+            .expect("root")
             .children()
             .iter()
             .map(|e| e.name().to_owned())
@@ -3980,7 +3977,7 @@ mod tests {
         let after = resident();
         if let (Some(prior), Some(after)) = (prior, after) {
             let bytes = after.saturating_sub(prior);
-            println!("50 000 entrées de liste ordered-by user : {bytes} octets résidents");
+            println!("50,000 entries of ordered-by user list: {bytes} resident bytes");
             assert!(bytes < 200 * 1024 * 1024, "{bytes} octets");
         }
         assert!(exists(&a, &rule(49_999)));
@@ -4023,7 +4020,7 @@ mod tests {
         ]));
         assert!(matches!(
             a.define_leaf(&cur_path(&target), unnormalized.clone()),
-            Err(DataError::InvalidValue { reason, .. }) if reason.contains("normalisé")
+            Err(DataError::InvalidValue { reason, .. }) if reason.contains("normalized")
         ));
         assert!(matches!(
             a.define_default(&cur_path(&target), unnormalized),
@@ -4039,7 +4036,7 @@ mod tests {
         // A normalized value is accepted.
         let correct = DataValue::InstanceIdentifier(cur_path("/t-unite:autre/paire[a='3'][b='4']"));
         a.define_leaf(&cur_path(&target), correct)
-            .expect("normalisée");
+            .expect("normalized");
         assert_eq!(
             canonical_form(&a).as_deref(),
             Some("/t-unite:autre/paire[a='3'][b='4']")
@@ -4057,7 +4054,7 @@ mod tests {
         }
         let values: Vec<u16> = a
             .obtain(&cur_path(R))
-            .expect("racine")
+            .expect("root")
             .children()
             .iter()
             .filter_map(|e| match e.value() {
@@ -4070,7 +4067,7 @@ mod tests {
         // 50,000 entries placed at the head of an ordered-by user list.
         let mut b = tree();
         for n in 0..50_000u32 {
-            b.place(&cur_path(&rule(n)), Position::First).expect("tête");
+            b.place(&cur_path(&rule(n)), Position::First).expect("head");
         }
         let order = entries(&b, R, "regle");
         assert_eq!(order.len(), 50_000);
@@ -4119,12 +4116,12 @@ mod tests {
             c.insert(&format!("{}/etiquettes[.='e2']", i("eth0")), Some("e2"))
                 .expect("etiquette e2");
             c.insert("/t-unite:autre/paire[a='1'][b='2']", None)
-                .expect("paire multi-clés");
+                .expect("multi-key pair");
             // Change of choice case via the constructor (I3):
             c.insert(&format!("{}/vlans[.='9']", i("eth0")), None)
-                .expect("cas vlans");
+                .expect("vlans case");
             c.insert(&format!("{}/vlan", i("eth0")), Some("42"))
-                .expect("cas vlan remplace vlans");
+                .expect("vlan case replaces vlans");
         }
         coherent(&built);
         assert_eq!(built, expected);
@@ -4219,7 +4216,7 @@ module t-equiv {
     #[test]
     fn define_text_and_builder_refuse_union_canonical_form_unstable() {
         let ctx = equivalence_context();
-        let node_u = ctx.node("/t-equiv:bloc/u").expect("feuille union u");
+        let node_u = ctx.node("/t-equiv:bloc/u").expect("leaf union u");
         // "+5" is accepted by depuis_lexical (uint8 member, canonicalized to "5"), but its canonical form "5" is captured
         // by the 1st member (string), so conforme_a rejects it (I1/I14).
         let v_lex = DataValue::from_lexical(node_u, "+5").expect("depuis_lexical accepte +5");
@@ -4233,11 +4230,11 @@ module t-equiv {
             let mut a_norm = DataTree::new(Arc::clone(&ctx));
             let mut has_report = DataTree::new(Arc::clone(&ctx));
             let err_norm = apply_normal_path(&mut a_norm, "/t-equiv:bloc/u", Some(invalid))
-                .expect_err("definir_texte doit refuser la valeur d'union instable");
+                .expect_err("definir_texte must refuse the unstable union value");
             let err_report = has_report
                 .builder()
                 .insert("/t-equiv:bloc/u", Some(invalid))
-                .expect_err("constructeur doit refuser la valeur d'union instable");
+                .expect_err("constructor must refuse the unstable union value");
             assert_eq!(err_report, err_norm);
             assert!(matches!(err_norm, DataError::InvalidValue { .. }));
             assert!(a_norm.is_empty());
@@ -4380,7 +4377,7 @@ module t-equiv {
                 let report_result = builder.insert(chemin_txt, val_opt);
                 assert_eq!(
                     report_result, res_norm,
-                    "écart en séquence sur ({chemin_txt:?}, {val_opt:?})"
+                    "gap in sequence on ({chemin_txt:?}, {val_opt:?})"
                 );
             }
         }
@@ -4402,12 +4399,12 @@ module t-equiv {
             };
             assert_eq!(
                 report_result, res_norm,
-                "écart isolé sur ({chemin_txt:?}, {val_opt:?})"
+                "isolated gap on ({chemin_txt:?}, {val_opt:?})"
             );
             coherent(&iso_report);
             assert_eq!(
                 iso_report, iso_norm,
-                "arbre différent après ({chemin_txt:?}, {val_opt:?})"
+                "tree differs after ({chemin_txt:?}, {val_opt:?})"
             );
         }
     }
@@ -4420,7 +4417,7 @@ module t-equiv {
         {
             let mut c = a.builder();
             c.insert("/t-equiv:bloc/ca/x", Some("10"))
-                .expect("initialisation cas-a");
+                .expect("initialization cas-a");
             c.insert("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500"))
                 .expect("initialisation eth0");
 
@@ -4460,7 +4457,7 @@ module t-equiv {
         {
             let mut c = a.builder();
             c.insert("/t-equiv:bloc/ca/x", Some("10"))
-                .expect("préchauffage sur ca");
+                .expect("warm-up on ca");
             assert!(matches!(
                 c.insert("/t-equiv:bloc/cb/y", Some("999")),
                 Err(DataError::InvalidValue { .. })

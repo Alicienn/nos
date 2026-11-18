@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(
             encoder_xml(&lu, &compact()),
             text("complet-compact.xml"),
-            "l'ordre de sortie ne dépend pas de l'ordre d'entrée"
+            "the output order does not depend on the input order"
         );
         let indented_read = dec("complet-indente.xml").unwrap();
         assert_eq!(indented_read, tree_complete());
@@ -606,7 +606,7 @@ mod tests {
             DataError::InvalidValue { path, .. } => {
                 assert!(same_leaf(&path, &ifc("ge0").join(e(TD, "genre"))));
             }
-            other => panic!("variante inattendue : {other:?}"),
+            other => panic!("unexpected variant: {other:?}"),
         }
     }
 
@@ -783,7 +783,7 @@ mod tests {
                 assert!(same_leaf(&path, &son(&ifc("ge0"), "mtu")));
                 assert_eq!(value, "70000");
             }
-            other => panic!("variante inattendue : {other:?}"),
+            other => panic!("unexpected variant: {other:?}"),
         }
     }
 
@@ -845,7 +845,7 @@ mod tests {
             DataError::XmlMalformed { reason, .. } => {
                 assert!(!reason.is_empty());
             }
-            other => panic!("variante inattendue : {other:?}"),
+            other => panic!("unexpected variant: {other:?}"),
         }
     }
 
@@ -1017,7 +1017,7 @@ mod tests {
         let err = error(dec("err-vide-avec-texte.xml"), "invalid-value");
         match err {
             DataError::InvalidValue { path, .. } => assert!(same_leaf(&path, &c)),
-            other => panic!("variante inattendue : {other:?}"),
+            other => panic!("unexpected variant: {other:?}"),
         }
     }
 

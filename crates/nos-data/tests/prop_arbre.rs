@@ -34,7 +34,7 @@ module t-donnees {
       leaf cle-publique { type binary; }
       leaf-list groupes { type string; ordered-by user; }
       leaf-list etiquettes { type string; }
-      container surveillance { presence "surveillance active";
+      container surveillance { presence "active monitoring";
         leaf seuil { type uint8; mandatory true; } leaf periode { type uint16; default 30; } }
       container compteurs { config false; leaf entrees { type uint64; } }
       choice mode { default acces;
@@ -79,7 +79,7 @@ fn ctx() -> Arc<YangContext> {
             "module t-donnees",
         );
         let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -578,7 +578,7 @@ proptest! {
         if let Ok(v) = DataValue::from_lexical(n, &t) {
             let canonical = v.canonical_form();
             let reread = DataValue::from_lexical(n, &canonical);
-            prop_assert_eq!(reread.as_ref(), Ok(&v), "relecture de {:?} ({})", canonical, path);
+            prop_assert_eq!(reread.as_ref(), Ok(&v), "re-reading {:?} ({})", canonical, path);
             prop_assert_eq!(v.canonical_form(), canonical);
         }
     }
@@ -593,10 +593,10 @@ proptest! {
             if (*min..=*max).contains(&i) {
                 match lu {
                     Ok(v) => prop_assert_eq!(v.canonical_form(), i.to_string()),
-                    Err(e) => prop_assert!(false, "{} refusé pour {} : {:?}", i, path, e),
+                    Err(e) => prop_assert!(false, "{} rejected for {} : {:?}", i, path, e),
                 }
             } else {
-                prop_assert!(lu.is_err(), "{} accepté pour {}", i, path);
+                prop_assert!(lu.is_err(), "{} accepted for {}", i, path);
             }
         }
     }
@@ -629,7 +629,7 @@ proptest! {
         let b2 = DataPath::parse(&b.to_string());
         match (a2, b2) {
             (Ok(a2), Ok(b2)) => prop_assert_eq!(a2.cmp(&b2), a.cmp(&b)),
-            (x, y) => prop_assert!(false, "analyse impossible : {:?} {:?}", x, y),
+            (x, y) => prop_assert!(false, "parsing failed : {:?} {:?}", x, y),
         }
     }
 

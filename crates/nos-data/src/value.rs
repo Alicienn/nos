@@ -40,8 +40,8 @@
 //! | `Chain` | `Chain` |
 //! | `Boolean` | `Boolean` |
 //! | `Enumeration` | `Enumeration(name)` |
-//! | `Bits` | `Bits(names sortés by position)` |
-//! | `Binary` | `Binary(bytes décodés)` |
+//! | `Bits` | `Bits(names sorted by position)` |
+//! | `Binary` | `Binary(decoded bytes)` |
 //! | `Identityref` | `Identityref(Identity)` |
 //! | `Empty` | `Empty` |
 //! | `InstanceIdentifier` | `InstanceIdentifier(path normalisé)` |
@@ -141,7 +141,7 @@ impl DataValue {
     /// module documentation: otherwise, keys and values are kept as M1 verified them, and
     /// the tree normalizes on writing).
     /// Errors: `ValeurInvalide { chemin: schema path of the node without predicate, valeur: text,
-    /// raison, etiquette_app: None }` when M1 refused current value (or que le nœud n'est nor `Feuille`
+    /// raison, etiquette_app: None }` when M1 refused current value (or when the node is neither `Feuille`
     /// nor `LeavesList`); `Schema(..)` for any other M1 error. No panic, including
     /// for a text containing NUL.
     ///
@@ -262,7 +262,7 @@ impl DataValue {
                 node,
                 &text,
                 format!(
-                    "la valeur n'est pas sous sa forme canonique (« {} »)",
+                    "the value is not in canonical form ('{}')",
                     canonical_form.text
                 ),
             ));
@@ -273,7 +273,7 @@ impl DataValue {
                 node,
                 &text,
                 format!(
-                    "la variante {:?} n'est pas celle du type effectif de la feuille ({:?})",
+                    "the variant {:?} is not that of the effective type of the leaf ({:?})",
                     self.kind(),
                     reread_entry.kind()
                 ),
@@ -289,7 +289,7 @@ impl DataValue {
         canonical_form: &CanonicalValue,
     ) -> Result<DataValue, DataError> {
         let t = canonical_form.text.as_str();
-        let unexpected = || invalid(node, t, "forme canonique inattendue");
+        let unexpected = || invalid(node, t, "unexpected canonical form");
         match canonical_form.kind {
             TypeKind::Int8 => t.parse().map(DataValue::Int8).map_err(|_| unexpected()),
             TypeKind::Int16 => t.parse().map(DataValue::Int16).map_err(|_| unexpected()),
@@ -415,7 +415,7 @@ fn convert_error(node: NodeSchema<'_>, text: &str, error: YangError) -> DataErro
     }
 }
 
-/// Reads a mantissa in the canonical form `[-]integer.décimales` of a `decimal64`.
+/// Reads a mantissa in the canonical form `[-]integer.decimals` of a `decimal64`.
 fn read_decimal(text: &str, digits: u8) -> Option<i64> {
     let (negative, remains) = match text.strip_prefix('-') {
         Some(r) => (true, r),
@@ -623,8 +623,8 @@ module t-unite {
         Arc::clone(C.get_or_init(|| {
             let b = ContextBuilder::new()
                 .add_module_text(MODULE, FormatSource::Yang)
-                .expect("module de test");
-            Arc::new(b.compile().expect("schéma de test"))
+                .expect("test module");
+            Arc::new(b.compile().expect("test schema"))
         }))
     }
 }
@@ -644,7 +644,7 @@ mod tests {
                 Box::leak(Box::new(context()));
             shared
         });
-        ctx.node(path).expect("nœud de test")
+        ctx.node(path).expect("test node")
     }
 
     fn bad_text(kind: TypeKind, text: &str) -> bool {
@@ -679,7 +679,7 @@ mod tests {
         let all: Vec<u8> = (0..=255).collect();
         assert_eq!(decoder_base64(&encoder_base64(&all)), Some(all));
         let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let bytes = decoder_base64(alphabet).expect("alphabet complet");
+        let bytes = decoder_base64(alphabet).expect("full alphabet");
         assert_eq!(encoder_base64(&bytes), alphabet);
     }
 
@@ -806,11 +806,11 @@ mod tests {
         assert!(bad_text(TypeKind::Decimal64 { digits: 2 }, "1"));
         assert!(bad_text(TypeKind::Boolean, "oui"));
         assert!(bad_text(TypeKind::Binary, "***"));
-        assert!(bad_text(TypeKind::Identityref, "sansmodule"));
+        assert!(bad_text(TypeKind::Identityref, "nomodule"));
         assert!(bad_text(TypeKind::Empty, "x"));
         assert!(bad_text(TypeKind::Leafref, "x"));
         assert!(bad_text(TypeKind::Union, "x"));
-        assert!(bad_text(TypeKind::InstanceIdentifier, "pas un chemin"));
+        assert!(bad_text(TypeKind::InstanceIdentifier, "not a path"));
         let n = node("/t-unite:racine/interface/mtu");
         let ok = |kind, text: &str| {
             DataValue::from_canonical(
@@ -848,7 +848,7 @@ mod tests {
                 assert_eq!(path.to_string(), "/t-unite:racine");
                 assert_eq!(value, "x");
             }
-            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+            other => panic!("ValeurInvalide expected, got {other:?}"),
         }
         assert!(DataValue::Uint8(1).conforms_to(container).is_err());
         // Path of a node of another top-level module and of a node under a choice.
@@ -918,7 +918,7 @@ mod tests {
         let v =
             DataValue::from_lexical(from_other, "/t-unite:racine/regle[seq='1']").expect("valide");
         assert_eq!(v.canonical_form(), "/t-unite:racine/regle[seq='1']");
-        // conforme_a refuses a non-normalized path.
+        // conforms_to refuses a non-normalized path.
         let not_normalized = DataValue::InstanceIdentifier(DataPath::from_steps(vec![
             Step::simple(Some("t-unite"), "racine"),
             Step::new_value(
@@ -957,7 +957,7 @@ mod tests {
                 assert_eq!(value, "9217");
                 assert_eq!(label_app, None);
             }
-            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+            other => panic!("ValeurInvalide expected, got {other:?}"),
         }
         match DataValue::Uint32(1500).conforms_to(mtu) {
             Err(DataError::InvalidValue { reason, .. }) => {
@@ -966,7 +966,7 @@ mod tests {
                     "{reason}"
                 );
             }
-            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+            other => panic!("ValeurInvalide expected, got {other:?}"),
         }
     }
 

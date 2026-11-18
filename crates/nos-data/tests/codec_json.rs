@@ -293,7 +293,7 @@ module ex-extra {
         let err = error(r, "invalid-value");
         assert!(
             matches!(err, DataError::InvalidValue { .. }),
-            "ValeurInvalide attendue, obtenu {err:?}"
+            "InvalidValue expected, got {err:?}"
         );
     }
 
@@ -301,7 +301,7 @@ module ex-extra {
         let err = error(r, "bad-element");
         assert!(
             matches!(err, DataError::IncompatibleKind { .. }),
-            "GenreIncompatible attendue, obtenu {err:?}"
+            "IncompatibleKind expected, got {err:?}"
         );
     }
 
@@ -559,7 +559,7 @@ module ex-extra {
         let err = error(r, "malformed-message");
         assert!(
             matches!(err, DataError::JsonMalformed { .. }),
-            "JsonMalForme attendue, obtenu {err:?}"
+            "JsonMalformed expected, got {err:?}"
         );
         let r = decoder_json(&ctx(), &[0xff], &JsonDecodingContext::Data, &opts());
         assert!(matches!(r.unwrap_err(), DataError::JsonMalformed { .. }));
@@ -657,7 +657,7 @@ module ex-extra {
                 assert_eq!(keys, vec!["nom".to_owned()]);
                 assert_eq!(path.last_step().map(|p| p.name.as_str()), Some("interface"));
             }
-            other => panic!("ClesManquantes attendue, obtenu {other:?}"),
+            other => panic!("MissingKeys expected, got {other:?}"),
         }
         // two-key list: only the missing key is named, in the order of `key`
         let err = error(
@@ -668,7 +668,7 @@ module ex-extra {
             DataError::MissingKeys { keys, .. } => {
                 assert_eq!(keys, vec!["vrf".to_owned()]);
             }
-            other => panic!("ClesManquantes attendue, obtenu {other:?}"),
+            other => panic!("MissingKeys expected, got {other:?}"),
         }
         // keys may be anywhere in the object
         let mut expected = empty();
@@ -743,7 +743,7 @@ module ex-extra {
         let err = error(decode_body(r#""mtu":1,"ex-reseau:mtu":2"#), "bad-element");
         assert!(
             matches!(err, DataError::DuplicatedItem { .. }),
-            "ElementDuplique attendue, obtenu {err:?}"
+            "DuplicatedItem expected, got {err:?}"
         );
         // same value twice in a leaf-list, same entry twice in a list
         let err = error(decode_body(r#""etiquette":["a","a"]"#), "bad-element");
@@ -845,7 +845,7 @@ module ex-extra {
         let err = error(dec(&text), "unknown-attribute");
         assert!(
             matches!(err, DataError::UnknownAttribute { .. }),
-            "AttributInconnu attendue, obtenu {err:?}"
+            "UnknownAttribute expected, got {err:?}"
         );
         if let DataError::UnknownAttribute { path, .. } = err {
             assert_eq!(path, mtu);
@@ -995,7 +995,7 @@ module ex-extra {
         if let DataError::InvalidValue { path, .. } = err {
             assert_eq!(path.last_step().map(|p| p.name.as_str()), Some("octet"));
         } else {
-            panic!("ValeurInvalide attendue, obtenu {err:?}");
+            panic!("InvalidValue expected, got {err:?}");
         }
     }
 
@@ -1657,14 +1657,14 @@ module ex-extra {
                     value: DataValue::Uint8(3),
                 }));
             }
-            other => panic!("Liste attendue, obtenu {other:?}"),
+            other => panic!("List expected, got {other:?}"),
         }
         match &read_data.nodes[2] {
             NodeOperation::List { node, keys, .. } => {
                 assert_eq!(*node, id_target);
                 assert_eq!(keys, &vec![(id_id, chain("b"))]);
             }
-            other => panic!("Liste attendue, obtenu {other:?}"),
+            other => panic!("List expected, got {other:?}"),
         }
         let id_tag = node_id("/ex-reseau:reseau/interface/tester/input/tag");
         assert_eq!(
@@ -1760,7 +1760,7 @@ module ex-extra {
                 err,
                 DataError::ExcessiveDepth { .. } | DataError::UnknownPath { .. }
             ),
-            "erreur typée attendue, obtenu {err:?}"
+            "typed error expected, got {err:?}"
         );
         // depth counts objects and arrays; the top-level value is at level 1
         let text = body(r#""interface":[{"nom":"a"}]"#);
@@ -1853,7 +1853,7 @@ module ex-extra {
             let err = dec(text).unwrap_err();
             assert!(
                 matches!(err, DataError::JsonMalformed { .. }),
-                "JsonMalForme attendue pour {text:?}, obtenu {err:?}"
+                "JsonMalformed expected for {text:?}, got {err:?}"
             );
             assert_eq!(err.netconf_label(), "malformed-message");
         }
@@ -1873,14 +1873,14 @@ module ex-extra {
                 assert!(column >= 1);
                 assert!(!reason.is_empty());
             }
-            other => panic!("JsonMalForme attendue, obtenu {other:?}"),
+            other => panic!("JsonMalformed expected, got {other:?}"),
         }
         match dec("{\"a\" 1}").unwrap_err() {
             DataError::JsonMalformed { line, column, .. } => {
                 assert_eq!(line, 1);
                 assert!(column >= 1);
             }
-            other => panic!("JsonMalForme attendue, obtenu {other:?}"),
+            other => panic!("JsonMalformed expected, got {other:?}"),
         }
         // whitespace around a valid document is allowed
         assert_eq!(dec("\n\t {} \r\n").unwrap(), empty());
@@ -1914,7 +1914,7 @@ module ex-extra {
             let err = dec(text).unwrap_err();
             assert!(
                 matches!(err, DataError::JsonMalformed { .. }),
-                "JsonMalForme attendue pour {text:?}, obtenu {err:?}"
+                "JsonMalformed expected for {text:?}, got {err:?}"
             );
         }
         assert!(matches!(
@@ -1932,7 +1932,7 @@ module ex-extra {
             let err = r.unwrap_err();
             assert!(
                 !matches!(err, DataError::JsonMalformed { .. }),
-                "{err:?} ne doit pas être JsonMalForme"
+                "{err:?} must not be JsonMalformed"
             );
         }
         // operations too
@@ -2085,7 +2085,7 @@ module ex-extra {
         struct Broken;
         impl std::io::Write for Broken {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("sortie fermée"))
+                Err(std::io::Error::other("output closed"))
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())

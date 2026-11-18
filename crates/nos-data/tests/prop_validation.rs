@@ -39,7 +39,7 @@ module t-donnees {
       leaf cle-publique { type binary; }
       leaf-list groupes { type string; ordered-by user; }
       leaf-list etiquettes { type string; }
-      container surveillance { presence "surveillance active";
+      container surveillance { presence "active monitoring";
         leaf seuil { type uint8; mandatory true; } leaf periode { type uint16; default 30; } }
       container compteurs { config false; leaf entrees { type uint64; } }
       choice mode { default acces;
@@ -64,7 +64,7 @@ const T_VALID: &str = r#"
 module t-valid {
   yang-version 1.1; namespace "urn:nos:test:valid"; prefix tv;
   container systeme { leaf contact { type string; mandatory true; } leaf fuseau { type string; default "UTC"; } }
-  container services { presence "services actifs";
+  container services { presence "active services";
     choice transport { mandatory true;
       case tcp { leaf port-tcp { type uint16; } }
       case udp { leaf port-udp { type uint16; } } } }
@@ -83,7 +83,7 @@ module t-defauts {
     choice style { default simple;
       case simple { leaf niveau { type uint8; default 1; } }
       case avance { leaf profondeur { type uint8; default 5; } leaf trace { type boolean; } } }
-    container journal { presence "journal actif"; leaf taille { type uint32; default 1024; } }
+    container journal { presence "active log"; leaf taille { type uint32; default 1024; } }
     leaf allure { type vitesse; }
     leaf allure-imposee { type vitesse; mandatory true; }
   }
@@ -100,9 +100,9 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn build(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
-        b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
+        b = succeeded(b.add_module_text(m, FormatSource::Yang), "test module");
     }
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 fn ctx_v() -> Arc<YangContext> {
@@ -466,7 +466,7 @@ proptest! {
     fn l17_prop_arbres_valides(plan in plan_v()) {
         let a = build_v(&plan);
         let r = validate(&a, &OptionsValidation::default());
-        prop_assert!(r.is_ok(), "arbre refusé : {:?}\nplan : {:?}", r, plan);
+        prop_assert!(r.is_ok(), "tree rejected: {:?}\nplan: {:?}", r, plan);
     }
 
     // L18
@@ -477,13 +477,13 @@ proptest! {
         let candidates = mandatory_removable(&plan);
         let (leaf, parent, name) = &candidates[choice % candidates.len()];
         let removes = a.delete(&cur_path(leaf));
-        prop_assert_eq!(removes.as_ref().ok(), Some(&true), "retrait de {}", leaf);
+        prop_assert_eq!(removes.as_ref().ok(), Some(&true), "removal of {}", leaf);
 
         let r = validate(&a, &OptionsValidation::default());
         match r {
-            Ok(()) => prop_assert!(false, "retrait de {} non détecté", leaf),
+            Ok(()) => prop_assert!(false, "removal of {} not detected", leaf),
             Err(report) => {
-                prop_assert_eq!(report.errors.len(), 1, "rapport : {:?}", report);
+                prop_assert_eq!(report.errors.len(), 1, "report: {:?}", report);
                 let e = &report.errors[0];
                 prop_assert_eq!(&e.path, &cur_path(parent));
                 prop_assert_eq!(
@@ -524,11 +524,11 @@ proptest! {
         // Every node of A is in the complete form, with the same value.
         for (path, v) in a.browse() {
             let n = c.obtain(&path);
-            prop_assert!(n.is_some(), "nœud perdu : {}", path);
+            prop_assert!(n.is_some(), "node lost: {}", path);
             prop_assert_eq!(
                 n.and_then(|x| x.value().cloned()),
                 v.value().cloned(),
-                "valeur changée : {}", path
+                "value changed: {}", path
             );
         }
 
@@ -539,16 +539,16 @@ proptest! {
             }
             match v.value() {
                 Some(val) => {
-                    prop_assert!(v.is_default(), "ajout non marqué : {}", path);
+                    prop_assert!(v.is_default(), "addition not marked: {}", path);
                     prop_assert!(
                         v.schema().defaults().contains(&val.canonical_form()),
-                        "{} n'est pas un défaut de son nœud", path
+                        "{} is not a default of its node", path
                     );
                 }
                 None => {
                     prop_assert!(
                         matches!(v.schema().kind(), NodeKind::Container { .. }),
-                        "ajout inattendu : {}", path
+                        "unexpected addition: {}", path
                     );
                 }
             }

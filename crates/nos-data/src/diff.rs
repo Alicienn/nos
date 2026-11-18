@@ -37,7 +37,7 @@
 //! # Position (`ordered-by user` lists only)
 //!
 //! `position` / `former_position` / `prior` / `after` are `Position::Avant(predicate of the entry that
-//! follows)` or `Position::Dernier` (l'entrée est current dernière) ; never `Premier` nor `Apres`. In
+//! follows)` or `Position::Dernier` (the entry is currently last) ; never `Premier` nor `Apres`. In
 //! `Created.position` and `Moved.after` the rule applies to **B**; in `Deleted.former_position`
 //! and `Moved.prior` to **A**. Outside a list `ordered-by user`, these fields are `None`.
 //!
@@ -115,10 +115,10 @@ use crate::value::{DataValue, equal_for_node};
 /// # fn example(c: &nos_data::diff::Change) {
 /// use nos_data::diff::ChangeKind;
 /// match &c.kind {
-///     ChangeKind::Created { content, .. } => println!("créé : {}", content.size()),
-///     ChangeKind::Deleted { .. } => println!("supprimé"),
+///     ChangeKind::Created { content, .. } => println!("created: {}", content.size()),
+///     ChangeKind::Deleted { .. } => println!("deleted"),
 ///     ChangeKind::ModifiedValue { prior, after } => println!("{prior:?} -> {after:?}"),
-///     ChangeKind::Moved { .. } => println!("déplacé"),
+///     ChangeKind::Moved { .. } => println!("moved"),
 /// }
 /// # }
 /// ```
@@ -254,15 +254,13 @@ impl Difference {
                 if is_strict_descendant(&c.path, cs) {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "changement sur un descendant d'un nœud créé ou supprimé"
-                            .to_owned(),
+                        reason: "change on a descendant of a created or deleted node".to_owned(),
                     });
                 }
                 if is_strict_descendant(cs, &c.path) {
                     return Err(DataError::Conflict {
                         path: cs.clone(),
-                        reason: "changement sur un descendant d'un nœud créé ou supprimé"
-                            .to_owned(),
+                        reason: "change on a descendant of a created or deleted node".to_owned(),
                     });
                 }
             }
@@ -294,13 +292,13 @@ impl Difference {
                     if content.path() != c.path {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "le chemin du sous-arbre diffère du changement".to_owned(),
+                            reason: "the subtree path differs from the change".to_owned(),
                         });
                     }
                     if position.is_some() && !schema_node.ordered_by_user() {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "position on a node not ordered by the user".to_owned(),
                         });
                     }
                 }
@@ -317,13 +315,13 @@ impl Difference {
                     if old.path() != c.path {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "le chemin du sous-arbre diffère du changement".to_owned(),
+                            reason: "the subtree path differs from the change".to_owned(),
                         });
                     }
                     if former_position.is_some() && !schema_node.ordered_by_user() {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "position on a node not ordered by the user".to_owned(),
                         });
                     }
                 }
@@ -331,8 +329,7 @@ impl Difference {
                     if schema_node.kind() != NodeKind::Leaf {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "ValeurModifiee sur un nœud qui n'est pas une feuille"
-                                .to_owned(),
+                            reason: "ModifiedValue on a node that is not a leaf".to_owned(),
                         });
                     }
                     if schema_node.is_key() {
@@ -353,7 +350,7 @@ impl Difference {
                     {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "Deplace sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "Moved on a node not ordered by the user".to_owned(),
                         });
                     }
                     if matches!(prior, Position::First | Position::After(_))
@@ -361,7 +358,7 @@ impl Difference {
                     {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position Premier ou Apres interdite".to_owned(),
+                            reason: "First or After position not allowed".to_owned(),
                         });
                     }
                 }
@@ -497,7 +494,7 @@ impl Difference {
     /// - `ModifiedValue`: the leaf with the new value, without operation.
     /// - `Moved`: the entry with its keys only (or its value), without operation, with `insertion`.
     /// - In a `ordered-by user` list, each created or moved entry carries `insertion`
-    ///   `Before(key or value de l'entrée who current suit inside B)` or `Last`.
+    ///   `Before(key or value of the entry that follows it in B)` or `Last`.
     ///
     /// **Order of children** of the same node in the edit: schema order, keys first (I5),
     /// as in a tree; the entries of a `ordered-by system` list by ascending keys. Two
@@ -736,16 +733,16 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             ChangeKind::Deleted { old, .. } => {
                 let _view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "le nœud à delete n'existe pas".to_owned(),
+                    reason: "the node to delete does not exist".to_owned(),
                 })?;
                 let sa = tree.sub_tree(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "impossible d'extraire le sous-arbre".to_owned(),
+                    reason: "cannot extract the subtree".to_owned(),
                 })?;
                 if &sa != old {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "le sous-arbre actuel diffère de l'état attendu".to_owned(),
+                        reason: "the current subtree differs from the expected state".to_owned(),
                     });
                 }
             }
@@ -753,7 +750,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 if tree.obtain(&c.path).is_some() {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "le nœud à créer existe déjà".to_owned(),
+                        reason: "the node to create already exists".to_owned(),
                     });
                 }
                 if let Some(Position::Before(pred) | Position::After(pred)) = position
@@ -775,7 +772,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             ChangeKind::ModifiedValue { prior, .. } => {
                 let view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "la feuille à modifier n'existe pas".to_owned(),
+                    reason: "the leaf to modify does not exist".to_owned(),
                 })?;
                 if view.schema().is_key() {
                     return Err(DataError::ImmutableKey {
@@ -788,7 +785,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "la valeur actuelle diffère de la valeur attendue".to_owned(),
+                        reason: "the current value differs from the expected value".to_owned(),
                     });
                 }
             }
@@ -796,7 +793,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 if tree.obtain(&c.path).is_none() {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "l'entrée à déplacer n'existe pas".to_owned(),
+                        reason: "the entry to move does not exist".to_owned(),
                     });
                 }
                 if let Position::Before(pred) | Position::After(pred) = after
@@ -937,8 +934,9 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             {
                 return Err(DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "l'entrée de référence pour l'insertion n'existe pas dans l'état final"
-                        .to_owned(),
+                    reason:
+                        "the reference entry for the insertion does not exist in the final state"
+                            .to_owned(),
                 });
             }
         }
@@ -2139,8 +2137,8 @@ module t-diff {
     #[test]
     fn normalization_sort_union_aligned_orders_lexical_and_numeric() {
         let ctx = test_ctx();
-        let list = ctx.node("/t-diff:racine/union-cle").expect("liste");
-        let key = list.keys().into_iter().next().expect("clé");
+        let list = ctx.node("/t-diff:racine/union-cle").expect("list");
+        let key = list.keys().into_iter().next().expect("key");
         let mut keys = [
             DataValue::Uint8(2),
             DataValue::Uint8(11),
@@ -2650,7 +2648,7 @@ module t-donnees {
         let duration = t0.elapsed();
         assert!(
             duration.as_secs() < 5,
-            "appliquer 10k créations a pris {:?}",
+            "applying 10k creations took {:?}",
             duration
         );
         assert_eq!(tree, b);
@@ -2903,7 +2901,7 @@ module t-premier {
                     assert_eq!(
                         keys_of(&find_plsc(&commons)),
                         expected,
-                        "perm {perm:?}, clés {keys:?}"
+                        "perm {perm:?}, keys {keys:?}"
                     );
                 }
             }
@@ -2964,7 +2962,7 @@ module t-premier {
                 let path = cur_path(&format!("/t-premier:boite/liste[id='{i}']"));
                 Change {
                     kind: ChangeKind::Created {
-                        content: source.sub_tree(&path).expect("entrée"),
+                        content: source.sub_tree(&path).expect("entry"),
                         position: Some(Position::Before(key_id(j))),
                     },
                     path,
@@ -3027,7 +3025,7 @@ module t-premier {
         let mut a = DataTree::new(ctx.clone());
         let mtu = cur_path("/t-premier:boite/mtu");
         a.define_default(&mtu, DataValue::Uint16(1500))
-            .expect("défaut");
+            .expect("default");
         a.place(&cur_path("/t-premier:boite/liste[id='1']"), Position::Last)
             .expect("placer");
         let copy = a.clone();
@@ -3044,7 +3042,7 @@ module t-premier {
             changes,
         };
         assert!(apply(&mut a, &d).is_err());
-        let view = a.obtain(&mtu).expect("mtu présent");
+        let view = a.obtain(&mtu).expect("mtu present");
         assert_eq!(view.value(), Some(&DataValue::Uint16(1500)));
         assert!(view.is_default());
         assert_eq!(a, copy);
@@ -3065,7 +3063,7 @@ module t-premier {
         b.place(&cur_path("/t-premier:top[id='1']"), Position::Last)
             .expect("placer");
         let d = diff(&a, &b).expect("diff");
-        apply(&mut a, &d).expect("appliquer au premier niveau");
+        apply(&mut a, &d).expect("apply at the first level");
         assert_eq!(a, b);
         assert_eq!(order_list(&a, "", "top"), vec!["2", "1"]);
     }
@@ -3136,7 +3134,7 @@ module t-premier {
         let big = measure_run(8_000);
         assert!(
             big < small * 10,
-            "croissance trop forte : {small:?} pour 2 000, {big:?} pour 8 000"
+            "growth too strong: {small:?} for 2,000, {big:?} for 8,000"
         );
         assert!(big.as_secs() < 10, "appliquer a pris {big:?}");
     }
