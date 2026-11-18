@@ -121,7 +121,7 @@ def test_workflow_missing_command(tmp_path):
     assert code == 1
     assert "nos-bench --small" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--gros", "--xxxx")})
+    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--bulk", "--xxxx")})
     code, output = check_workflows(d2)
     assert code == 1
     assert "nos-bench --bulk" in output
