@@ -133,19 +133,19 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
             .env(VAR_CHILD, test)
             .env(VAR_USER, random("u"))
-            .env(VAR_PASSWORD, random("mdp"))
+            .env(VAR_PASSWORD, random("pwd"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -154,7 +154,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "child test {test} failed:\n{text}"
     );
     None
 }
@@ -194,7 +194,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 fn config_departure() -> NodeXml {
     data(vec![conf(
         "routeur",
-        &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
+        &[("eth0", "old", 1500), ("eth1", "fibre", 1500)],
     )])
 }
 
@@ -216,7 +216,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -232,7 +232,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -379,14 +379,14 @@ impl Connector for BenchConnector {
         if refused {
             return Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "équipement injoignable (test)".to_owned(),
+                message: "device unreachable (test)".to_owned(),
             });
         }
         match self.by_port.get(&target.port) {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "unknown port on the bench".to_owned(),
             }),
         }
     }
@@ -488,7 +488,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -518,7 +518,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         cfg.capabilities_additional.push(URI_ROLLBACK.to_owned());
     }
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "starting the simulator")
 }
 
 /// A failure at a specific step, only once.
@@ -549,7 +549,7 @@ fn _rpc_error_failure(operation: &str, tag: TagError) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition: Repetition::Once,
     }
@@ -571,7 +571,7 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and syncs those that must be.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
         let mut profiles = BTreeMap::new();
         for (name, target, validate) in [
@@ -583,7 +583,7 @@ impl Bench {
                 name.to_owned(),
                 ok(
                     DeviceProfile::from_yaml(&profile_yaml(name, target, validate)),
-                    "profil",
+                    "profile",
                 ),
             );
         }
@@ -608,12 +608,12 @@ impl Bench {
                     },
                     &sim.fingerprint_host_key(),
                 ),
-                "équipement",
+                "device",
             )
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "device declaration",
             );
             devices.push((spec.name.clone(), spec.syncing));
             sims.insert(spec.name.clone(), sim);
@@ -629,10 +629,10 @@ impl Bench {
             if !*syncing {
                 continue;
             }
-            let id = ok(DeviceId::new(name), "identifiant");
+            let id = ok(DeviceId::new(name), "identifier");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "obtain the device"),
+                "declared device",
             );
             ok(
                 sync_from(
@@ -645,7 +645,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial synchronization",
             );
         }
         for sim in sims.values() {
@@ -653,8 +653,8 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            ok(store.last_commit(), "last commit"),
+            "at least one commit",
         );
         leak(Bench {
             sims,
@@ -682,13 +682,13 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -728,7 +728,7 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         t
@@ -742,9 +742,9 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "read the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -758,7 +758,7 @@ impl Bench {
     }
 
     fn _last_commit(&self) -> Option<CommitNumber> {
-        ok(self.store.last_commit(), "dernier commit")
+        ok(self.store.last_commit(), "last commit")
     }
 
     fn log(&self) -> Vec<CommitSummary> {
@@ -858,9 +858,9 @@ impl Bench {
         match self.connector.by_port.get(&target.port) {
             Some(connector) => ok(
                 connector.open(&target, None).await,
-                "ouverture d'une session de test",
+                "opening a test session",
             ),
-            None => panic!("port inconnu"),
+            None => panic!("unknown port"),
         }
     }
 
@@ -891,7 +891,7 @@ impl Bench {
                 timestamp: Timestamp(DEPARTURE_MS + 500_000),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 }
@@ -906,7 +906,7 @@ impl Bench {
 /// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
 fn _operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -1047,12 +1047,12 @@ fn _verify_undone(name: &str, ops: &[String]) {
     if let Some(i) = position("commit-confirme") {
         assert!(
             ops.iter().skip(i).any(|o| o == "cancel-commit:persist-id"),
-            "{name} : commit confirmé sans cancel-commit après lui : {ops:?}"
+            "{name} : commit confirmed without cancel-commit after it : {ops:?}"
         );
     } else if let Some(i) = position("edit-config:candidate") {
         assert!(
             ops.iter().skip(i).any(|o| o == "discard-changes"),
-            "{name} : édition de candidate sans discard-changes après elle : {ops:?}"
+            "{name} : candidate edit without discard-changes after it : {ops:?}"
         );
     }
     assert!(
@@ -1061,7 +1061,7 @@ fn _verify_undone(name: &str, ops: &[String]) {
             "unlock:candidate",
             "close-session"
         ])),
-        "{name} : les verrous ne sont pas rendus à la fin : {ops:?}"
+        "{name} : locks are not released at the end : {ops:?}"
     );
 }
 
@@ -1135,7 +1135,7 @@ impl Bench {
     fn unfinished(&self) -> Vec<UnfinishedTransaction> {
         ok(
             multiple_unfinished_transactions(&self.store),
-            "transactions inachevées",
+            "unfinished transactions",
         )
     }
 
@@ -1190,7 +1190,7 @@ fn _assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
             "{name} : fin « échec (effet inchange) » absente : {ends:?}"
         );
     }
-    assert!(bench.unfinished().is_empty(), "plus rien à résoudre");
+    assert!(bench.unfinished().is_empty(), "nothing left to resolve");
 }
 
 /// Final state of a transaction that failed cleanly: all devices and all copies
@@ -1199,16 +1199,16 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : l'équipement n'est pas revenu à sa config de départ"
+            "{name} : the device did not return to its starting config"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : la copie a changé"
+            "{name} : the copy changed"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "aucun commit de configuration attendu : {:?}",
+        "no configuration commit expected : {:?}",
         bench.commits_config()
     );
 }
@@ -1217,7 +1217,7 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
         TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
-        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
+        other => panic!("expected EchecEquipement, got {other:?}"),
     }
 }
 
@@ -1225,7 +1225,7 @@ fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
 fn _failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("expected a failure, got {report:?}"),
     }
 }
 
@@ -1233,14 +1233,14 @@ fn _failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("expected a success, got {e:?}"),
     }
 }
 
 fn _version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee attendue, obtenu {other:?}"),
+        other => panic!("expected Appliquee, got {other:?}"),
     }
 }
 
@@ -1265,7 +1265,7 @@ fn seconds(n: u64) -> Duration {
 
 /// Expected config of `name` after a launch by `launch`.
 fn new_config(bench: &Bench, name: &str) -> DataTree {
-    bench.tree(&config_of(&format!("nouvelle-{name}")))
+    bench.tree(&config_of(&format!("new-{name}")))
 }
 
 /// Launches `apply` with `--confirmed` on the devices `names` (one description per device).
@@ -1279,7 +1279,7 @@ async fn launch(
 ) -> Launch {
     let requested: Vec<(&str, NodeXml)> = names
         .iter()
-        .map(|n| (*n, config_of(&format!("nouvelle-{n}"))))
+        .map(|n| (*n, config_of(&format!("new-{n}"))))
         .collect();
     let txn = bench.transaction(&requested);
     let ctx = bench.ctx();
@@ -1294,7 +1294,7 @@ async fn launch(
             _token: persist_id,
             _until: until,
         },
-        other => panic!("EnAttente attendue, obtenu {other:?}"),
+        other => panic!("expected EnAttente, got {other:?}"),
     }
 }
 
@@ -1306,7 +1306,7 @@ fn options_conf(author: &str) -> OptionsConfirmation {
 fn _state(bench: &Bench) -> Vec<nos_txn::confirmed::ConfirmationInProgress> {
     ok(
         confirmations_state(&bench.store, bench.now()),
-        "état des confirmations",
+        "confirmations state",
     )
 }
 
@@ -1314,7 +1314,7 @@ fn _state(bench: &Bench) -> Vec<nos_txn::confirmed::ConfirmationInProgress> {
 fn _error<T: std::fmt::Debug>(outcome: Result<T, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(v) => panic!("un échec était attendu, reçu {v:?}"),
+        Ok(v) => panic!("expected a failure, got {v:?}"),
     }
 }
 
@@ -1344,7 +1344,7 @@ async fn _wait_locks_released(bench: &'static Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench._other_client_locked(name).await,
-            "{name} : verrou jamais rendu"
+            "{name} : lock never released"
         );
     }
 }
@@ -1368,7 +1368,7 @@ fn do_block<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build(),
-        "moteur tokio",
+        "tokio engine",
     )
     .block_on(future)
 }
@@ -1433,7 +1433,7 @@ async fn terminate(bench: &'static Bench, ctx: &Context) -> Result<(), String> {
     resume_transactions(ctx, "alice", false)
         .await
         .map(|_| ())
-        .map_err(|e| format!("reprise : {e:?}"))
+        .map_err(|e| format!("recovery: {e:?}"))
 }
 
 /// Consistent final outcome: all at the new config with exactly one config commit touching
@@ -1444,31 +1444,31 @@ fn verify_final_outcome(bench: &Bench, names: &[String]) -> Result<(), String> {
         1 => {
             let touches = names_of(&configs[0].devices);
             if touches != names {
-                return Err(format!("le commit touche {touches:?}, pas {names:?}"));
+                return Err(format!("the commit touches {touches:?}, not {names:?}"));
             }
             for name in names {
                 if bench.running(name) != new_config(bench, name) {
-                    return Err(format!("{name} : pas à la nouvelle config"));
+                    return Err(format!("{name}: not at the new config"));
                 }
                 if bench.copy(name).tree != new_config(bench, name) {
-                    return Err(format!("{name} : copie pas à la nouvelle config"));
+                    return Err(format!("{name}: copy not at the new config"));
                 }
             }
         }
         0 => {
             for name in names {
                 if bench.running(name) != bench.departure() {
-                    return Err(format!("{name} : pas revenu à la copie"));
+                    return Err(format!("{name}: did not return to the copy"));
                 }
                 if bench.copy(name).tree != bench.departure() {
-                    return Err(format!("{name} : la copie a changé"));
+                    return Err(format!("{name}: the copy changed"));
                 }
             }
         }
         n => return Err(format!("{n} commits de config")),
     }
     if !bench.unfinished().is_empty() {
-        return Err(format!("à résoudre : {:?}", bench.unfinished_names()));
+        return Err(format!("to resolve: {:?}", bench.unfinished_names()));
     }
     Ok(())
 }
@@ -1507,10 +1507,7 @@ fn prop_single_coherent_final_outcome() {
     let strategy = (2usize..=4, proptest::collection::vec(0usize..8, 0..6));
     let outcome = runner.run(&strategy, |(n, codes)| {
         let verdict = do_block(execute_single_shot(ids.clone(), n, codes.clone()));
-        prop_assert!(
-            verdict.is_ok(),
-            "{verdict:?} (n = {n}, événements {codes:?})"
-        );
+        prop_assert!(verdict.is_ok(), "{verdict:?} (n = {n}, events {codes:?})");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -1537,9 +1534,9 @@ async fn execute_expiration(
     bench.advance(seconds(timeout + 1));
     resume_transactions(&ctx, "alice", false)
         .await
-        .map_err(|e| format!("reprise : {e:?}"))?;
+        .map_err(|e| format!("recovery: {e:?}"))?;
     if !bench.commits_config().is_empty() {
-        return Err("commit de config malgré l'expiration".to_owned());
+        return Err("config commit despite expiry".to_owned());
     }
     verify_final_outcome(bench, &names)
 }
@@ -1557,7 +1554,7 @@ fn prop_expiration_always_reverts_to_copy() {
         let verdict = do_block(execute_expiration(ids.clone(), timeout, codes.clone()));
         prop_assert!(
             verdict.is_ok(),
-            "{verdict:?} (délai {timeout} s, événements {codes:?})"
+            "{verdict:?} (timeout {timeout} s, events {codes:?})"
         );
         Ok(())
     });
@@ -1577,18 +1574,18 @@ async fn execute_terminal(
         0 => {
             confirm(&ctx, Some(l.id), &options_conf("alice"))
                 .await
-                .map_err(|e| format!("confirmer : {e:?}"))?;
+                .map_err(|e| format!("confirm: {e:?}"))?;
         }
         1 => {
             cancel(&ctx, Some(l.id), &options_conf("alice"))
                 .await
-                .map_err(|e| format!("annuler : {e:?}"))?;
+                .map_err(|e| format!("cancel: {e:?}"))?;
         }
         _ => {
             bench.advance(seconds(601));
             resume_transactions(&ctx, "alice", false)
                 .await
-                .map_err(|e| format!("reprise : {e:?}"))?;
+                .map_err(|e| format!("recovery: {e:?}"))?;
         }
     }
     verify_final_outcome(bench, &names)?;
@@ -1609,18 +1606,18 @@ async fn execute_terminal(
             cancel(&ctx, id, &options).await.map(|_| ())
         };
         if refused.is_ok() {
-            return Err(format!("demande {code} acceptée après l'issue finale"));
+            return Err(format!("request {code} accepted after the final outcome"));
         }
     }
     if bench.commits().len() != commits {
-        return Err("le magasin a changé".to_owned());
+        return Err("the store changed".to_owned());
     }
     if !bench.no_message() {
-        return Err("un message a été envoyé à un équipement".to_owned());
+        return Err("a message was sent to a device".to_owned());
     }
     for (i, name) in names.iter().enumerate() {
         if bench.running(name) != configs[i] {
-            return Err(format!("{name} a changé"));
+            return Err(format!("{name} changed"));
         }
     }
     Ok(())
@@ -1638,7 +1635,7 @@ fn prop_terminal_outcome_definitive() {
         let verdict = do_block(execute_terminal(ids.clone(), terminal, requests.clone()));
         prop_assert!(
             verdict.is_ok(),
-            "{verdict:?} (issue {terminal}, demandes {requests:?})"
+            "{verdict:?} (outcome {terminal}, requests {requests:?})"
         );
         Ok(())
     });
@@ -1670,15 +1667,15 @@ async fn execute_wait(ids: Credentials, d: usize, step: Vec<usize>) -> Result<()
             };
             if bench.running(name) != expected {
                 return Err(format!(
-                    "{name} à {instant} s (échéance {timeout} s) : ni la config provisoire attendue ni la copie attendue"
+                    "{name} at {instant} s (deadline {timeout} s): neither the expected provisional config nor the expected copy"
                 ));
             }
         }
         if !bench.commits_config().is_empty() {
-            return Err(format!("commit de config à {instant} s"));
+            return Err(format!("config commit at {instant} s"));
         }
         let waits =
-            confirmations_state(&bench.store, bench.now()).map_err(|e| format!("état : {e:?}"))?;
+            confirmations_state(&bench.store, bench.now()).map_err(|e| format!("state: {e:?}"))?;
         let good = waits.len() == 1
             && waits[0].brand.id == l.id
             && waits[0].state
@@ -1688,7 +1685,7 @@ async fn execute_wait(ids: Credentials, d: usize, step: Vec<usize>) -> Result<()
                     ConfirmationState::Waiting
                 };
         if !good {
-            return Err(format!("état incohérent à {instant} s : {waits:?}"));
+            return Err(format!("inconsistent state at {instant} s: {waits:?}"));
         }
     }
     Ok(())
@@ -1704,7 +1701,7 @@ fn prop_never_mixed_config_during_wait() {
     let strategy = (0usize..3, proptest::collection::vec(0usize..4, 1..5));
     let outcome = runner.run(&strategy, |(d, step)| {
         let verdict = do_block(execute_wait(ids.clone(), d, step.clone()));
-        prop_assert!(verdict.is_ok(), "{verdict:?} (délai {d}, pas {step:?})");
+        prop_assert!(verdict.is_ok(), "{verdict:?} (timeout {d}, not {step:?})");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");

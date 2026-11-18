@@ -567,7 +567,7 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and synchronizes those that must be.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
         let mut profiles = BTreeMap::new();
         for (name, target, validate) in [
@@ -579,7 +579,7 @@ impl Bench {
                 name.to_owned(),
                 ok(
                     DeviceProfile::from_yaml(&profile_yaml(name, target, validate)),
-                    "profil",
+                    "profile",
                 ),
             );
         }
@@ -625,7 +625,7 @@ impl Bench {
             if !*syncing {
                 continue;
             }
-            let id = ok(DeviceId::new(name), "identifiant");
+            let id = ok(DeviceId::new(name), "identifier");
             let eq = present(
                 ok(Inventory::on(&store).obtain(&id), "getting the device"),
                 "declared device",
@@ -641,7 +641,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         for sim in sims.values() {
@@ -649,7 +649,7 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
+            ok(store.last_commit(), "last commit"),
             "at least one commit",
         );
         leak(Bench {
@@ -666,7 +666,7 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
@@ -716,7 +716,7 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         t
@@ -741,7 +741,7 @@ impl Bench {
                 self.store.read_config(&self.id(name), &self.schema),
                 "reading the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -755,7 +755,7 @@ impl Bench {
     }
 
     fn last_commit(&self) -> Option<CommitNumber> {
-        ok(self.store.last_commit(), "dernier commit")
+        ok(self.store.last_commit(), "last commit")
     }
 
     fn log(&self) -> Vec<CommitSummary> {
@@ -888,7 +888,7 @@ impl Bench {
                 timestamp: Timestamp(DEPARTURE_MS + 500_000),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 }
@@ -1478,7 +1478,7 @@ fn _verify_concurrent(
         }
     }
     if !bench.locks.state().is_empty() {
-        return Err("verrous fins non rendus".to_owned());
+        return Err("locks not released at the end".to_owned());
     }
     if !bench.unfinished().is_empty() {
         return Err("a transaction is still to resolve".to_owned());
@@ -1575,7 +1575,7 @@ async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -
     }
     let requested: Vec<(&str, NodeXml)> = names
         .iter()
-        .map(|name| (name.as_str(), config_of(&format!("nouvelle-{name}"))))
+        .map(|name| (name.as_str(), config_of(&format!("new-{name}"))))
         .collect();
     let txn = bench.transaction(&requested);
     let mut settings = TransactionSettings::default();
@@ -1605,7 +1605,7 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
                 return Err(format!("{} config commit(s) instead of one", commits.len()));
             }
             for name in &issue.names {
-                let desired = bench.tree(&config_of(&format!("nouvelle-{name}")));
+                let desired = bench.tree(&config_of(&format!("new-{name}")));
                 if bench.running(name) != desired {
                     return Err(format!("{name}: not the wanted config"));
                 }
@@ -1667,15 +1667,12 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
 async fn prepare_conflict(bench: &'static Bench) -> (Transaction, PlanTransaction, CommitNumber) {
     let ctx = bench.ctx();
     let options = bench.options();
-    let t1 = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let t1 = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let plan1 = ok(t1.schedule(&ctx, &options), "plan de t1");
     let base = present(plan1.plan_of(&bench.id("r1")), "plan de r1")
         .plan
         .version_base;
-    let t2 = bench.transaction(&[("r1", config_of("autre"))]);
+    let t2 = bench.transaction(&[("r1", config_of("other"))]);
     let plan2 = ok(t2.schedule(&ctx, &options), "plan de t2");
     succeeded(t2.apply(&ctx, &plan2, &options).await);
     (t1, plan1, base)
@@ -1690,7 +1687,7 @@ fn write_marker(store: &Store, message: &str, rank: u64) {
             timestamp: Timestamp(DEPARTURE_MS + rank),
             changes: Vec::new(),
         }),
-        "marqueur",
+        "marker",
     );
 }
 
@@ -1702,7 +1699,7 @@ fn fingerprint_of(byte: u8) -> PlanFingerprint {
 fn start_j2(id: IdTransaction, device: &str) -> String {
     start_target_message(
         id,
-        &ok(DeviceId::new(device), "identifiant"),
+        &ok(DeviceId::new(device), "identifier"),
         &fingerprint_of(1),
         &fingerprint_of(2),
     )
@@ -1764,10 +1761,7 @@ async fn txn_two_devices_message_order() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -1823,11 +1817,8 @@ async fn txn_single_config_commit_for_all() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let prior = present(bench.last_commit(), "dernier commit");
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let prior = present(bench.last_commit(), "last commit");
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -1836,7 +1827,7 @@ async fn txn_single_config_commit_for_all() {
 
     // a single configuration commit, touching r1 and r2; its version is the returned number
     let commits = bench.commits_config();
-    assert_eq!(commits.len(), 1, "un seul commit de config : {commits:?}");
+    assert_eq!(commits.len(), 1, "a single config commit: {commits:?}");
     let commit = &commits[0];
     assert_eq!(commit.number_value, version);
     let mut touches = names_of(&commit.devices);
@@ -1855,7 +1846,7 @@ async fn txn_single_config_commit_for_all() {
     for name in ["r1", "r2"] {
         assert!(
             bench.copy(name).tree == bench.running(name),
-            "{name}: copie = relecture"
+            "{name}: copy = re-read"
         );
         assert_eq!(bench.copy(name).version, version);
     }
@@ -1885,10 +1876,7 @@ async fn txn_without_validate_no_validate() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -1915,10 +1903,7 @@ async fn txn_candidate_without_confirmed_commit() {
         vec![Spec::new("r1", Kind::B), Spec::new("r2", Kind::A)],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -1933,8 +1918,8 @@ async fn txn_candidate_without_confirmed_commit() {
     assert_eq!(ops_of(bench.sim("r1")), ops_type_b(true));
     assert_eq!(ops_of(bench.sim("r2")), ops_type_a(true));
     assert!(bench.sim("r1").confirmation_pending().is_none());
-    assert!(bench.running("r1") == bench.tree(&config_of("nouvelle-r1")));
-    assert!(bench.running("r2") == bench.tree(&config_of("nouvelle-r2")));
+    assert!(bench.running("r1") == bench.tree(&config_of("new-r1")));
+    assert!(bench.running("r2") == bench.tree(&config_of("new-r2")));
 }
 
 // exigence: NSO-DEVICE-DATASTORE-09
@@ -1958,10 +1943,7 @@ async fn txn_running_only_restoration() {
     .await;
     // r2 only connects once r3 is ready: r3 has therefore edited running when r2 fails
     bench.retain("r2", bench.condition_prepare("r3"));
-    let txn = bench.transaction(&[
-        ("r2", config_of("nouvelle-r2")),
-        ("r3", config_of("nouvelle-r3")),
-    ]);
+    let txn = bench.transaction(&[("r2", config_of("new-r2")), ("r3", config_of("new-r3"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2006,16 +1988,16 @@ async fn txn_local_validation_refused_nothing_sent() {
     ok(
         txn.modify(
             bench.id("r1"),
-            ModificationTarget::Wanted(bench.tree(&config_of("nouvelle-r1"))),
+            ModificationTarget::Wanted(bench.tree(&config_of("new-r1"))),
         ),
-        "modifier r1",
+        "modify r1",
     );
     ok(
         txn.modify(
             bench.id("r2"),
             ModificationTarget::Wanted(bench.config_invalid("r2")),
         ),
-        "modifier r2",
+        "modify r2",
     );
     let e = match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(e) => e,
@@ -2060,10 +2042,7 @@ async fn txn_denial_edit_config_second_device() {
     .await;
     // r2 only connects once r1 is ready (provisional commit done): r1 must therefore be undone
     bench.retain("r2", bench.condition_prepare("r1"));
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2126,10 +2105,7 @@ async fn txn_netconf_lock_refused() {
     );
     bench.sim("r2").clear_log();
     bench.retain("r2", bench.condition_prepare("r1"));
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2225,7 +2201,7 @@ async fn txn_plan_empty_no_message_nor_marker() {
     assert_eq!(report.outcome, TransactionResult::NothingToDo);
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
-    assert!(bench.commits().is_empty(), "ni commit ni marqueur");
+    assert!(bench.commits().is_empty(), "neither commit nor marker");
 }
 
 // exigence: BRIEF-SIG-1
@@ -2235,10 +2211,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let requested = [
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ];
+    let requested = [("r1", config_of("new-r1")), ("r2", config_of("new-r2"))];
     let txn = bench.transaction(&requested);
     let ctx = bench.ctx();
     let options = bench.options();
@@ -2294,10 +2267,7 @@ async fn txn_traces_same_identifier() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2311,14 +2281,14 @@ async fn txn_traces_same_identifier() {
         .iter()
         .filter(|(_, s)| s.name == "transaction")
         .collect();
-    assert_eq!(roots.len(), 1, "un seul span racine `transaction`");
+    assert_eq!(roots.len(), 1, "a single root span `transaction`");
     let (id_racine, root) = roots[0];
     assert!(root.parent.is_none());
     assert!(
         root.fields
             .get("transaction_id")
             .is_some_and(|v| v.contains(&id)),
-        "champ transaction_id : {:?}",
+        "field transaction_id: {:?}",
         root.fields
     );
     // each device has its span `device`, and its step spans are attached to it
@@ -2375,9 +2345,9 @@ async fn txn_parallelism_three_slow_devices() {
     // rendezvous (it fails after 10 s), a parallel preparation passes it right away
     bench.install_listener(3);
     let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-        ("r3", config_of("nouvelle-r3")),
+        ("r1", config_of("new-r1")),
+        ("r2", config_of("new-r2")),
+        ("r3", config_of("new-r3")),
     ]);
     let ctx = bench.ctx();
     let options = bench.options();
@@ -2388,7 +2358,7 @@ async fn txn_parallelism_three_slow_devices() {
         TransactionResult::WasApplied { .. }
     ));
     for name in ["r1", "r2", "r3"] {
-        assert!(bench.running(name) == bench.tree(&config_of(&format!("nouvelle-{name}"))));
+        assert!(bench.running(name) == bench.tree(&config_of(&format!("new-{name}"))));
     }
 }
 
@@ -2411,10 +2381,7 @@ async fn txn_reread_different_restored() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2453,10 +2420,7 @@ async fn txn_unknown_device() {
         return;
     };
     let bench = Bench::create(ids, specs_a(1)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r9", config_of("nouvelle-r9")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r9", config_of("new-r9"))]);
     match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(TxnError::UnknownDevice { device }) => assert_eq!(device.as_str(), "r9"),
         other => panic!("EquipementInconnu expected, got {other:?}"),
@@ -2483,7 +2447,7 @@ async fn txn_device_twice_refused() {
     );
     let second = txn.modify(
         bench.id("r1"),
-        ModificationTarget::Wanted(bench.tree(&config_of("deux"))),
+        ModificationTarget::Wanted(bench.tree(&config_of("two"))),
     );
     match second {
         Err(TxnError::DeviceAlreadyModified { device }) => {
@@ -2495,7 +2459,7 @@ async fn txn_device_twice_refused() {
     ok(
         txn.modify(
             bench.id("r2"),
-            ModificationTarget::Wanted(bench.tree(&config_of("trois"))),
+            ModificationTarget::Wanted(bench.tree(&config_of("three"))),
         ),
         "modification de r2",
     );
@@ -2536,16 +2500,16 @@ async fn txn_device_not_synced() {
     ok(
         txn.modify(
             bench.id("r1"),
-            ModificationTarget::Wanted(bench.tree(&config_of("nouvelle-r1"))),
+            ModificationTarget::Wanted(bench.tree(&config_of("new-r1"))),
         ),
-        "modifier r1",
+        "modify r1",
     );
     ok(
         txn.modify(
             bench.id("r2"),
-            ModificationTarget::Wanted(bench.tree(&config_of("nouvelle-r2"))),
+            ModificationTarget::Wanted(bench.tree(&config_of("new-r2"))),
         ),
-        "modifier r2",
+        "modify r2",
     );
     match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(TxnError::DeviceNotSynchronized { device }) => {
@@ -2569,10 +2533,7 @@ async fn txn_transaction_unfinished_refused_before_connection() {
     let former = IdTransaction::from_value(7);
     bench.marker(&start_message(former, &bench.id("r2"), &fingerprint_of(1)));
     let prior = bench.last_commit();
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2626,10 +2587,7 @@ async fn txn_out_of_sync_sends_nothing() {
     }
     // r1 only connects once the difference of r2 is observed
     bench.retain("r1", bench.condition_received("r2", "get-config:running"));
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2651,7 +2609,7 @@ async fn txn_out_of_sync_sends_nothing() {
         );
         let locks = ops.iter().filter(|o| o.starts_with("lock:")).count();
         let rendered_items = ops.iter().filter(|o| o.starts_with("unlock:")).count();
-        assert_eq!(locks, rendered_items, "{name}: verrous rendus : {ops:?}");
+        assert_eq!(locks, rendered_items, "{name}: locks released: {ops:?}");
     }
     assert_eq!(
         ops_of(bench.sim("r2")),
@@ -2678,10 +2636,7 @@ async fn txn_fingerprint_expected_different() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let mut options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2709,8 +2664,8 @@ async fn txn_device_special_case() {
         return;
     };
     let bench = Bench::create(ids, specs_a(1)).await;
-    let prior = present(bench.last_commit(), "dernier commit");
-    let txn = bench.transaction(&[("r1", config_of("nouvelle-r1"))]);
+    let prior = present(bench.last_commit(), "last commit");
+    let txn = bench.transaction(&[("r1", config_of("new-r1"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2720,7 +2675,7 @@ async fn txn_device_special_case() {
     assert_eq!(version_of(&report), CommitNumber(prior.0 + 2));
     assert_eq!(bench.commits_config().len(), 1);
     assert_eq!(bench.starts_of(txn.id()), ["r1"]);
-    assert!(bench.running("r1") == bench.tree(&config_of("nouvelle-r1")));
+    assert!(bench.running("r1") == bench.tree(&config_of("new-r1")));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-22
@@ -2746,10 +2701,7 @@ async fn txn_timeout_prepare_device_silent() {
         prepare_timeout: Duration::from_millis(500),
         ..TransactionSettings::default()
     };
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx_with(settings);
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2792,10 +2744,7 @@ async fn txn_options_rollback_on_error_and_test_then_set() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2839,10 +2788,7 @@ async fn txn_locks_released_on_all_paths() {
     };
     // success
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let plan = ok(txn.schedule(&bench.ctx(), &bench.options()), "plan");
     succeeded(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
     rendered_locks(bench, &["r1", "r2"]).await;
@@ -2855,7 +2801,7 @@ async fn txn_locks_released_on_all_paths() {
             bench.id("r1"),
             ModificationTarget::Wanted(bench.config_invalid("r1")),
         ),
-        "modifier r1",
+        "modify r1",
     );
     assert!(matches!(
         txn.schedule(&bench.ctx(), &bench.options()),
@@ -2875,10 +2821,7 @@ async fn txn_locks_released_on_all_paths() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let plan = ok(txn.schedule(&bench.ctx(), &bench.options()), "plan");
     failure(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
     rendered_locks(bench, &["r1", "r2"]).await;
@@ -2906,10 +2849,7 @@ async fn txn_locks_released_on_all_paths() {
         prepare_timeout: Duration::from_millis(500),
         ..TransactionSettings::default()
     };
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx_with(settings);
     let plan = ok(txn.schedule(&ctx, &bench.options()), "plan");
     failure(txn.apply(&ctx, &plan, &bench.options()).await);
@@ -2918,7 +2858,7 @@ async fn txn_locks_released_on_all_paths() {
 
 /// The fine-grained locks are empty and another NETCONF client obtains the lock of each device.
 async fn rendered_locks(bench: &'static Bench, names: &[&str]) {
-    assert!(bench.locks.state().is_empty(), "verrous fins vides");
+    assert!(bench.locks.state().is_empty(), "locks empty at the end");
     for name in names {
         assert!(
             bench.other_locked_client(name).await,
@@ -3015,10 +2955,7 @@ async fn txn_message_and_author_in_history() {
         return;
     };
     let bench = Bench::create(ids, specs_a(2)).await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = OptionsTransaction::new_items("alice", "deploy 1");
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -3042,7 +2979,7 @@ async fn txn_message_and_author_in_history() {
                 device: Some(bench.id(name)),
                 ..LogFilter::default()
             }),
-            "historique",
+            "history",
         );
         assert!(
             history_log.iter().any(|c| c.number_value == version
@@ -3054,7 +2991,7 @@ async fn txn_message_and_author_in_history() {
     let all = bench.commits();
     assert!(
         all.windows(2).all(|w| w[0].timestamp < w[1].timestamp),
-        "heures croissantes : {:?}",
+        "increasing hours: {:?}",
         all.iter().map(|c| c.timestamp).collect::<Vec<_>>()
     );
     assert!(all.iter().all(|c| c.author == "alice"));
@@ -3068,9 +3005,9 @@ async fn txn_timeout_decision_computed_for_n_devices() {
     };
     let bench = Bench::create(ids, specs_a(3)).await;
     let requested = [
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-        ("r3", config_of("nouvelle-r3")),
+        ("r1", config_of("new-r1")),
+        ("r2", config_of("new-r2")),
+        ("r3", config_of("new-r3")),
     ];
     let options = bench.options();
     // one device at a time: (3 + 1) × 30 s + 3 × 20 s = 180 s
@@ -3126,7 +3063,7 @@ async fn txn_return_verified_under_locks() {
     let bench = Bench::create(ids, specs_a(1)).await;
     let options = bench.options();
     // 1. a first transaction changes eth0; the copy moves to version v1
-    let t0 = bench.transaction(&[("r1", config_of("nouvelle"))]);
+    let t0 = bench.transaction(&[("r1", config_of("new"))]);
     let plan0 = ok(t0.schedule(&bench.ctx(), &options), "plan 0");
     succeeded(t0.apply(&bench.ctx(), &plan0, &options).await);
     let v1 = bench.copy("r1").version;
@@ -3138,15 +3075,15 @@ async fn txn_return_verified_under_locks() {
             target: bench.departure(),
             base: v1,
         }),
-        "retour",
+        "return",
     );
     let plan = ok(
         returned.schedule(&bench.ctx(), &options),
         "plan of the return",
     );
     // 3. a write made elsewhere (another branch: eth1) happens between the preparation and the application
-    let other = bench.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
-    let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan de l'autre");
+    let other = bench.transaction(&[("r1", config_desc("new", "other"))]);
+    let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan of the other");
     succeeded(other.apply(&bench.ctx(), &plan_other, &options).await);
     let v2 = bench.copy("r1").version;
     assert_ne!(v2, v1);
@@ -3156,7 +3093,7 @@ async fn txn_return_verified_under_locks() {
         calls: AtomicUsize::new(0),
         held_locks: Mutex::new(Vec::new()),
         refuse: false,
-        recalculated: bench.tree(&config_desc("old", "autre")),
+        recalculated: bench.tree(&config_desc("old", "other")),
         found_version: v2,
     };
     let ctx = bench.ctx().with_return_verifier(&verifier);
@@ -3177,7 +3114,7 @@ async fn txn_return_verified_under_locks() {
         [true],
         "verifier_fraicheur is called under the fine locks"
     );
-    let expected_value = bench.tree(&config_desc("old", "autre"));
+    let expected_value = bench.tree(&config_desc("old", "other"));
     assert!(
         bench.running("r1") == expected_value,
         "return done, write elsewhere kept"
@@ -3189,7 +3126,7 @@ async fn txn_return_verified_under_locks() {
         "edit-config",
     );
     assert!(contains_bytes(&edit, b"old"));
-    assert!(!contains_bytes(&edit, b"autre"));
+    assert!(!contains_bytes(&edit, b"other"));
     // the expected version of the final commit is the version found under the locks
     assert_eq!(
         bench.commits_config().last().map(|c| c.number_value),
@@ -3205,7 +3142,7 @@ async fn txn_return_conflict_no_message() {
     };
     let bench = Bench::create(ids, specs_a(1)).await;
     let options = bench.options();
-    let t0 = bench.transaction(&[("r1", config_of("nouvelle"))]);
+    let t0 = bench.transaction(&[("r1", config_of("new"))]);
     let plan0 = ok(t0.schedule(&bench.ctx(), &options), "plan 0");
     succeeded(t0.apply(&bench.ctx(), &plan0, &options).await);
     let v1 = bench.copy("r1").version;
@@ -3225,11 +3162,11 @@ async fn txn_return_conflict_no_message() {
             target: bench.departure(),
             base: v1,
         }),
-        "retour",
+        "return",
     );
     let plan = ok(returned.schedule(&ctx, &options), "plan of the return");
-    let other = bench.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
-    let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan de l'autre");
+    let other = bench.transaction(&[("r1", config_desc("new", "other"))]);
+    let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan of the other");
     succeeded(other.apply(&bench.ctx(), &plan_other, &options).await);
     bench.sim("r1").clear_log();
     let prior = bench.last_commit();
@@ -3239,7 +3176,7 @@ async fn txn_return_conflict_no_message() {
     assert!(bench.no_message());
     assert_eq!(bench.last_commit(), prior);
     assert!(bench.locks.state().is_empty());
-    assert!(bench.running("r1") == bench.tree(&config_desc("nouvelle", "autre")));
+    assert!(bench.running("r1") == bench.tree(&config_desc("new", "other")));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3259,34 +3196,34 @@ fn txn_settings_invalid() {
         prepare_timeout: Duration::ZERO,
         ..default_value()
     });
-    assert!(c.contains("preparation"), "champ : {c}");
+    assert!(c.contains("preparation"), "field: {c}");
     let c = invalid(TransactionSettings {
         prepare_timeout: Duration::from_secs(25 * 3600),
         decision_timeout: Duration::from_secs(26 * 3600),
         ..default_value()
     });
-    assert!(c.contains("preparation"), "champ : {c}");
+    assert!(c.contains("preparation"), "field: {c}");
     let c = invalid(TransactionSettings {
         parallelism: 0,
         ..default_value()
     });
-    assert!(c.contains("parallelisme"), "champ : {c}");
+    assert!(c.contains("parallelisme"), "field: {c}");
     let c = invalid(TransactionSettings {
         parallelism: 1025,
         ..default_value()
     });
-    assert!(c.contains("parallelisme"), "champ : {c}");
+    assert!(c.contains("parallelisme"), "field: {c}");
     // the decision timeout must cover 2 × preparation + one decision step
     let c = invalid(TransactionSettings {
         decision_timeout: Duration::from_secs(10),
         ..default_value()
     });
-    assert!(c.contains("decision"), "champ : {c}");
+    assert!(c.contains("decision"), "field: {c}");
     let c = invalid(TransactionSettings {
         confirmation_timeout: Duration::from_millis(500),
         ..default_value()
     });
-    assert!(c.contains("confirmation"), "champ : {c}");
+    assert!(c.contains("confirmation"), "field: {c}");
     assert!(
         TransactionSettings {
             decision_timeout: Duration::from_secs(70),
@@ -3310,7 +3247,7 @@ fn txn_protection_mode_per_capabilities() {
     let mode = |profile: &str, target: &str, caps: &[&str]| {
         let profile = ok(
             DeviceProfile::from_yaml(&profile_yaml(profile, target, false)),
-            "profil",
+            "profile",
         );
         let uris: Vec<String> = caps.iter().map(|c| (*c).to_owned()).collect();
         let device = ok(
@@ -3357,7 +3294,7 @@ fn txn_protection_mode_per_capabilities() {
 #[test]
 fn txn_formats_markers_j2() {
     let id = IdTransaction::from_value(1);
-    let r1 = ok(DeviceId::new("r1"), "identifiant");
+    let r1 = ok(DeviceId::new("r1"), "identifier");
     let failure_msg = device_failure_message(id, &r1, EffectOnDevice::Unchanged);
     assert_eq!(
         failure_msg,
@@ -3373,7 +3310,7 @@ fn txn_formats_markers_j2() {
         "transaction 0000000000000001 : équipement r1 : clôture (a b)"
     );
     // read: round trip, with message lines before the last one
-    let lu = parse_device_message(&format!("texte\n\n{closure}"));
+    let lu = parse_device_message(&format!("text\n\n{closure}"));
     assert_eq!(
         lu,
         Some(DeviceMark {
@@ -3394,7 +3331,7 @@ fn txn_formats_markers_j2() {
     assert!(parse_message(&failure_msg).is_none());
     assert!(parse_message(&closure).is_none());
     assert!(parse_device_message("transaction 0000000000000001").is_none());
-    assert!(parse_device_message("n'importe quoi").is_none());
+    assert!(parse_device_message("anything at all").is_none());
     assert!(parse_device_message(&start_message(id, &r1, &fingerprint_of(1))).is_none());
     // start marker of J2: first line `target`, last line read by J1 without change
     let start = start_target_message(id, &r1, &fingerprint_of(1), &fingerprint_of(2));
@@ -3419,8 +3356,8 @@ fn txn_formats_markers_j2() {
 #[test]
 fn txn_unfinished_multiple_devices() {
     let id = IdTransaction::from_value(0x10);
-    let r1 = ok(DeviceId::new("r1"), "identifiant");
-    let r2 = ok(DeviceId::new("r2"), "identifiant");
+    let r1 = ok(DeviceId::new("r1"), "identifier");
+    let r2 = ok(DeviceId::new("r2"), "identifier");
     let names = |t: &[UnfinishedTransaction]| {
         let mut n: Vec<String> = t.iter().map(|x| x.device.as_str().to_owned()).collect();
         n.sort();
@@ -3428,17 +3365,17 @@ fn txn_unfinished_multiple_devices() {
     };
 
     // two starts of the same transaction: both devices are to resolve (bug of J1)
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
-    let multiples = ok(multiple_unfinished_transactions(&store), "lecteur J2");
+    let multiples = ok(multiple_unfinished_transactions(&store), "J2 reader");
     assert_eq!(names(&multiples), ["r1", "r2"]);
     assert!(
         multiples
             .iter()
             .all(|t| t.id == id && t.state == TransactionState::Opened)
     );
-    let j1 = ok(unfinished_transactions(&store, None), "lecteur J1");
+    let j1 = ok(unfinished_transactions(&store, None), "J1 reader");
     assert_eq!(
         names(&j1),
         ["r1", "r2"],
@@ -3452,7 +3389,7 @@ fn txn_unfinished_multiple_devices() {
 
     // the end of r1 does not close r2
     write_marker(&store, &closure_device_message(id, &r1, "annulée"), 3);
-    let multiples = ok(multiple_unfinished_transactions(&store), "lecteur J2");
+    let multiples = ok(multiple_unfinished_transactions(&store), "J2 reader");
     assert_eq!(names(&multiples), ["r2"]);
     assert_eq!(
         names(&ok(unfinished_transactions(&store, None), "J1")),
@@ -3464,7 +3401,7 @@ fn txn_unfinished_multiple_devices() {
         &device_failure_message(id, &r2, EffectOnDevice::Uncertain),
         4,
     );
-    let multiples = ok(multiple_unfinished_transactions(&store), "lecteur J2");
+    let multiples = ok(multiple_unfinished_transactions(&store), "J2 reader");
     assert_eq!(names(&multiples), ["r2"]);
     assert_eq!(multiples[0].state, TransactionState::UncertainFailure);
     // an unchanged-effect failure closes it
@@ -3473,10 +3410,10 @@ fn txn_unfinished_multiple_devices() {
         &device_failure_message(id, &r2, EffectOnDevice::Unchanged),
         5,
     );
-    assert!(ok(multiple_unfinished_transactions(&store), "lecteur J2").is_empty());
+    assert!(ok(multiple_unfinished_transactions(&store), "J2 reader").is_empty());
 
     // the identifier's success closes everything, and prevails over a more recent failure
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
     write_marker(&store, &commit_message("deploy", id), 3);
@@ -3485,18 +3422,18 @@ fn txn_unfinished_multiple_devices() {
         &device_failure_message(id, &r2, EffectOnDevice::Uncertain),
         4,
     );
-    assert!(ok(multiple_unfinished_transactions(&store), "lecteur J2").is_empty());
-    assert!(ok(unfinished_transactions(&store, None), "lecteur J1").is_empty());
+    assert!(ok(multiple_unfinished_transactions(&store), "J2 reader").is_empty());
+    assert!(ok(unfinished_transactions(&store, None), "J1 reader").is_empty());
 }
 
 // exigence: NSO-TXN-HORSBANDE-01
 #[test]
 fn txn_close_unfinished_multiple_devices() {
     let id = IdTransaction::from_value(0x20);
-    let r1 = ok(DeviceId::new("r1"), "identifiant");
-    let r2 = ok(DeviceId::new("r2"), "identifiant");
-    let r3 = ok(DeviceId::new("r3"), "identifiant");
-    let store = ok(Store::in_memory(), "magasin");
+    let r1 = ok(DeviceId::new("r1"), "identifier");
+    let r2 = ok(DeviceId::new("r2"), "identifier");
+    let r3 = ok(DeviceId::new("r3"), "identifier");
+    let store = ok(Store::in_memory(), "store");
     write_marker(&store, &start_j2(id, "r1"), 1);
     write_marker(&store, &start_j2(id, "r2"), 2);
     // single-device transaction: J1 form unchanged
@@ -3515,7 +3452,7 @@ fn txn_close_unfinished_multiple_devices() {
         "transaction 0000000000000020 : équipement r1 : clôture (sync-from r1)"
     );
     // r2 remains to resolve, r1 does not
-    let remaining_entries = ok(multiple_unfinished_transactions(&store), "lecteur");
+    let remaining_entries = ok(multiple_unfinished_transactions(&store), "reader");
     let mut names: Vec<&str> = remaining_entries
         .iter()
         .map(|t| t.device.as_str())
@@ -3526,7 +3463,7 @@ fn txn_close_unfinished_multiple_devices() {
     assert!(
         ok(
             close_transactions_unfinished(&store, &r1, "alice", h, "sync-from r1"),
-            "second appel"
+            "second call"
         )
         .is_empty()
     );
@@ -3548,5 +3485,5 @@ fn txn_close_unfinished_multiple_devices() {
         log[0].message,
         "transaction 0000000000000021 : clôture (sync-from r3)"
     );
-    assert!(ok(multiple_unfinished_transactions(&store), "lecteur").is_empty());
+    assert!(ok(multiple_unfinished_transactions(&store), "reader").is_empty());
 }

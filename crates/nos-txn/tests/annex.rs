@@ -130,11 +130,11 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -142,7 +142,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -151,7 +151,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "child test {test} failed:\n{text}"
     );
     None
 }
@@ -208,7 +208,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -224,7 +224,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -317,7 +317,7 @@ impl Connector for BenchConnector {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "unknown port on the bench".to_owned(),
             }),
         }
     }
@@ -375,7 +375,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -384,7 +384,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     }];
     cfg.manual_clock = true;
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "starting the simulator")
 }
 
 /// A failure at a precise step, only once. The trigger only
@@ -416,9 +416,9 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and synchronizes them.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
-        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profil");
+        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profile");
         let profile_names = vec![PROFILE.to_owned()];
         let mut sims = BTreeMap::new();
         let mut by_port = BTreeMap::new();
@@ -437,12 +437,12 @@ impl Bench {
                     },
                     &sim.fingerprint_host_key(),
                 ),
-                "équipement",
+                "device",
             )
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "declaration of the device",
             );
             sims.insert(spec.name.clone(), sim);
         }
@@ -452,10 +452,10 @@ impl Bench {
             retained_items: Mutex::new(BTreeMap::new()),
         };
         for (i, spec) in specs.iter().enumerate() {
-            let id = ok(DeviceId::new(&spec.name), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifier");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "get the device"),
+                "device declared",
             );
             ok(
                 sync_from(
@@ -468,7 +468,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         for sim in sims.values() {
@@ -476,8 +476,8 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            ok(store.last_commit(), "last commit"),
+            "at least one commit",
         );
         leak(Bench {
             sims,
@@ -493,13 +493,13 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -532,7 +532,7 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         for (key, bytes) in annexes {
@@ -552,9 +552,9 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "read the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -587,7 +587,7 @@ impl Bench {
 
     /// Annex read from the store.
     fn annex(&self, key: &str) -> Option<Vec<u8>> {
-        ok(self.store.read_annex(key), "lecture de l'annexe")
+        ok(self.store.read_annex(key), "annex read")
     }
 
     fn openings(&self) -> usize {
@@ -632,15 +632,15 @@ impl Bench {
         match self.connector.by_port.get(&target.port) {
             Some(connector) => ok(
                 connector.open(&target, None).await,
-                "ouverture d'une session de test",
+                "opening a test session",
             ),
-            None => panic!("port inconnu"),
+            None => panic!("unknown port"),
         }
     }
 
     /// No annex in the store (all keys combined).
     fn no_annex(&self) -> bool {
-        ok(self.store.annex_keys(""), "clés des annexes").is_empty()
+        ok(self.store.annex_keys(""), "annex keys").is_empty()
     }
 
     /// Number of configuration commits written (at most one: the final commit) and their annexes.
@@ -648,9 +648,9 @@ impl Bench {
         present(
             ok(
                 self.store.commit_annexes(number_value, &self.schema),
-                "annexes du commit",
+                "commit annexes",
             ),
-            "commit présent",
+            "commit present",
         )
     }
 }
@@ -663,7 +663,7 @@ impl Bench {
 /// `get-config:running`, `edit-config:candidate`, `validate:candidate`, `commit-confirmed`, etc.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -726,7 +726,7 @@ fn ops_type_a() -> Vec<String> {
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, got {report:?}"),
     }
 }
 
@@ -734,14 +734,14 @@ fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, got {e:?}"),
     }
 }
 
 fn version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee attendue, obtenu {other:?}"),
+        other => panic!("Appliquee expected, got {other:?}"),
     }
 }
 
@@ -752,19 +752,19 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : l'équipement n'est pas revenu à sa config de départ"
+            "{name}: the device did not return to its starting config"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : la copie a changé"
+            "{name}: the copy changed"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "aucun commit de configuration attendu : {:?}",
+        "no configuration commit expected : {:?}",
         bench.commits_config()
     );
-    assert!(bench.no_annex(), "aucune annexe ne doit être écrite");
+    assert!(bench.no_annex(), "no annex must be written");
 }
 
 /// Recognizable annex bytes: they must never appear in a device message.
@@ -802,7 +802,7 @@ async fn txn_annex_written_in_final_commit() {
     assert_eq!(
         ok(
             bench.store.commit_number_annex("services.memoire"),
-            "numéro de l'annexe"
+            "annex number"
         ),
         Some(version)
     );
@@ -830,7 +830,7 @@ async fn txn_annex_final_commit_order_config_then_annexes() {
     let version = version_of(&succeeded(txn.apply(&ctx, &plan, &options).await));
 
     let detail = present(
-        ok(bench.store.detail_commit(version, &bench.schema), "détail"),
+        ok(bench.store.detail_commit(version, &bench.schema), "detail"),
         "commit final",
     );
     // configs first, by device name; annexes afterward, by key
@@ -863,15 +863,19 @@ async fn txn_annex_empty_plan_written_only() {
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
-    assert!(plan.is_empty(), "les annexes ne comptent pas dans est_vide");
+    assert!(plan.is_empty(), "annexes do not count in est_vide");
     assert_eq!(plan.annexes(), [("services.memoire".to_owned(), Some(7))]);
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
     let version = version_of(&report);
 
-    assert!(bench.no_message(), "aucun équipement n'est contacté");
+    assert!(bench.no_message(), "no device is contacted");
     assert_eq!(bench.openings(), 0);
     let commits = bench.commits();
-    assert_eq!(commits.len(), 1, "ni marqueur de début ni autre commit");
+    assert_eq!(
+        commits.len(),
+        1,
+        "neither a start marker nor another commit"
+    );
     assert_eq!(commits[0].number_value, version);
     assert!(commits[0].devices.is_empty());
     assert_eq!(bench.annex("services.memoire"), Some(b"memoire".to_vec()));
@@ -889,7 +893,7 @@ async fn txn_annex_without_device_written_only() {
     let txn = bench.transaction(&[], &[("k1", Some(b"v1")), ("k2", None), ("k3", Some(b""))]);
     let ctx = bench.ctx();
     let options = bench.options();
-    let plan = ok(txn.schedule(&ctx, &options), "plan sans équipement");
+    let plan = ok(txn.schedule(&ctx, &options), "plan without device");
     assert!(plan.is_empty());
     assert_eq!(
         plan.annexes(),
@@ -952,15 +956,15 @@ async fn txn_annex_refused_with_confirmed() {
     options.confirmed = Some(Duration::from_secs(60));
     let e = match txn.schedule(&bench.ctx(), &options) {
         Err(e) => e,
-        Ok(plan) => panic!("la planification devait échouer : {plan:?}"),
+        Ok(plan) => panic!("planning was expected to fail : {plan:?}"),
     };
     // deviation from the spec (variant AnnexeEtConfirmation): see the WP325T report
     match &e {
         TxnError::InvalidSettings { field, reason } => {
             assert_eq!(field, "confirme");
-            assert!(reason.contains("annexe"), "{reason}");
+            assert!(reason.contains("annex"), "{reason}");
         }
-        other => panic!("ReglagesInvalides attendue, obtenu {other:?}"),
+        other => panic!("ReglagesInvalides expected, got {other:?}"),
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
@@ -985,7 +989,7 @@ async fn txn_annex_invalid_key_before_any_connection() {
         );
         let e = match txn.schedule(&bench.ctx(), &bench.options()) {
             Err(e) => e,
-            Ok(plan) => panic!("{key:?} : la planification devait échouer : {plan:?}"),
+            Ok(plan) => panic!("{key:?}: planning was expected to fail : {plan:?}"),
         };
         assert!(
             matches!(
@@ -997,7 +1001,7 @@ async fn txn_annex_invalid_key_before_any_connection() {
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
-    assert!(bench.locks.state().is_empty(), "aucun verrou pris");
+    assert!(bench.locks.state().is_empty(), "no lock taken");
     assert!(bench.commits().is_empty());
 }
 
@@ -1092,19 +1096,16 @@ async fn txn_annex_not_sent_to_devices() {
     for name in ["r1", "r2"] {
         let sim = bench.sim(name);
         // exactly the messages of a transaction without annex (flow of contract WP203 §2.3)
-        assert_eq!(ops_of(sim), ops_type_a(), "{name} : messages reçus");
+        assert_eq!(ops_of(sim), ops_type_a(), "{name}: messages received");
         for message in sim.log() {
             assert!(
                 !message
                     .bytes
                     .windows(SECRET.len())
                     .any(|window| window == SECRET),
-                "{name} : une annexe est partie vers l'équipement"
+                "{name}: an annex was sent to the device"
             );
-            assert!(
-                !message.xml.contains("retire"),
-                "{name} : clé d'annexe envoyée"
-            );
+            assert!(!message.xml.contains("retire"), "{name}: annex key sent");
         }
     }
     assert_eq!(bench.annex("k"), Some(SECRET.to_vec()));
@@ -1125,11 +1126,11 @@ async fn txn_annex_plan_fingerprint_unchanged() {
     let with = bench.transaction(&requested, &[("k", Some(b"v")), ("z", None)]);
     let plan_without = ok(
         without.schedule(&bench.ctx(), &bench.options()),
-        "plan sans annexe",
+        "plan without annex",
     );
     let plan_with = ok(
         with.schedule(&bench.ctx(), &bench.options()),
-        "plan avec annexes",
+        "plan with annexes",
     );
     assert!(plan_without.annexes().is_empty());
     assert_eq!(plan_with.annexes().len(), 2);
@@ -1153,15 +1154,15 @@ async fn txn_annex_absent_if_local_validation_refused() {
     let mut txn = bench.transaction(&[("r1", config_of("nouvelle-r1"))], &[("k", Some(b"v"))]);
     // r2: the copy plus the container `probe` without its mandatory leaf `threshold`
     let mut invalid = bench.copy("r2").tree.clone();
-    let path = ok(DataPath::parse("/nos-wp325t:sonde"), "chemin de la sonde");
-    ok(invalid.create(&path), "création de la sonde");
+    let path = ok(DataPath::parse("/nos-wp325t:sonde"), "probe path");
+    ok(invalid.create(&path), "creating the probe");
     ok(
         txn.modify(bench.id("r2"), ModificationTarget::Wanted(invalid)),
-        "modifier r2",
+        "modify r2",
     );
     let e = match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(e) => e,
-        Ok(plan) => panic!("la planification devait échouer : {plan:?}"),
+        Ok(plan) => panic!("planning was expected to fail : {plan:?}"),
     };
     assert!(
         matches!(e, TxnError::DeviceValidationDenied { .. }),
@@ -1186,7 +1187,7 @@ async fn txn_annex_absent_if_device_refused() {
                 trigger: Trigger::Operation("edit-config".to_owned()),
                 effect: Effect::RpcError {
                     tag: TagError::InvalidValue,
-                    message: "refusé pour le test".to_owned(),
+                    message: "refused for the test".to_owned(),
                 },
                 repetition: Repetition::Once,
             }]),
@@ -1268,7 +1269,7 @@ async fn txn_annex_absent_if_lock_refused() {
     let mut other = bench.session("r2").await;
     ok(
         other.acquire_lock(IdDatastore::Candidate).await,
-        "verrou du client de test",
+        "test client lock",
     );
     bench.sim("r2").clear_log();
     bench.retain("r2", bench.condition_prepare("r1"));

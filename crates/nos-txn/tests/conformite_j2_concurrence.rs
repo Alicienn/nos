@@ -14,7 +14,7 @@ use nos_txn::locks::LockManager;
 use nos_txn::tracked::IdTransaction;
 
 fn eq(name: &str) -> DeviceId {
-    DeviceId::new(name).unwrap_or_else(|e| panic!("identifiant {name} : {e:?}"))
+    DeviceId::new(name).unwrap_or_else(|e| panic!("identifier {name} : {e:?}"))
 }
 
 fn keys(names: &[&str]) -> BTreeSet<DeviceId> {
@@ -45,7 +45,7 @@ async fn conc_disjoint_transactions_hold_their_locks_at_same_time() {
         .unwrap_or_else(|e| panic!("T3 : {e:?}"));
 
     let state = v.state();
-    assert!(state.waits.is_empty(), "personne n'attend : {state:?}");
+    assert!(state.waits.is_empty(), "nobody is waiting : {state:?}");
     assert_eq!(state.holders.len(), 4, "four devices held");
     assert_eq!(state.holders.get(&eq("r1")), Some(&t(1)));
     assert_eq!(state.holders.get(&eq("r2")), Some(&t(2)));
@@ -102,7 +102,7 @@ async fn lock_limited_to_plan_devices() {
     let other = v
         .acquire(&keys(&["r1", "r3", "r4"]), t(8), Some(Duration::ZERO))
         .await
-        .unwrap_or_else(|e| panic!("hors plan : {e:?}"));
+        .unwrap_or_else(|e| panic!("outside the plan : {e:?}"));
     assert_eq!(v.state().holders.len(), 5);
     drop(other);
     drop(g);

@@ -326,10 +326,7 @@ fn test_prop_comment_plan_line() {
         "secret: confidential-value".to_owned(),
     );
     assert!(outcome.is_ok(), "the general comment must be accepted");
-    let reread_entry = bench
-        .workflow
-        .read(proposal.id)
-        .expected("relecture proposition");
+    let reread_entry = bench.workflow.read(proposal.id).expected("proposal reread");
     assert_eq!(reread_entry.comments.len(), 1);
     assert!(!reread_entry.comments[0].text.contains("confidential-value"));
 }
@@ -384,7 +381,7 @@ fn test_prop_approval_valid() {
         outcome.is_ok(),
         "a distinct authorized reviewer must be able to approve"
     );
-    let approved_one = outcome.expected("approbation");
+    let approved_one = outcome.expected("approval");
     assert_eq!(approved_one.status, ProposalStatus::Approved);
     assert!(
         approved_one
@@ -525,7 +522,7 @@ fn test_prop_reject_with_reason() {
         .workflow
         .reject(proposal.id, actor("relecteur-lab"), "motif-laboratoire");
     assert!(rejection.is_ok(), "the reasoned rejection must be recorded");
-    let rejected = rejection.expected("rejet");
+    let rejected = rejection.expected("rejection");
     assert_eq!(rejected.status, ProposalStatus::RejectedProposal);
     assert_eq!(
         rejected
@@ -639,7 +636,7 @@ fn test_prop_list_paginated_bound() {
     let following = bench
         .workflow
         .list_entries(None, Some(first_one[0].id), 1)
-        .expected("page suivante");
+        .expected("next page");
     assert_eq!(following.len(), 1);
     assert!(following[0].id > first_one[0].id);
     assert!(matches!(
@@ -666,7 +663,7 @@ proptest! {
     fn prop_propositions_securite_empreinte(value in any::<u64>()) {
         let id = ProposalIdentifier::from_value(value);
         let text = id.to_string();
-        let reread: ProposalIdentifier = text.parse().expected("relecture identifiant");
+        let reread: ProposalIdentifier = text.parse().expected("identifier reread");
         prop_assert_eq!(reread, id);
     }
 }

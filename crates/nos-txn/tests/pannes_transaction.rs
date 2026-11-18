@@ -571,7 +571,7 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and syncs those that must be.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
         let mut profiles = BTreeMap::new();
         for (name, target, validate) in [
@@ -583,7 +583,7 @@ impl Bench {
                 name.to_owned(),
                 ok(
                     DeviceProfile::from_yaml(&profile_yaml(name, target, validate)),
-                    "profil",
+                    "profile",
                 ),
             );
         }
@@ -629,7 +629,7 @@ impl Bench {
             if !*syncing {
                 continue;
             }
-            let id = ok(DeviceId::new(name), "identifiant");
+            let id = ok(DeviceId::new(name), "identifier");
             let eq = present(
                 ok(Inventory::on(&store).obtain(&id), "getting the device"),
                 "declared device",
@@ -645,7 +645,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         for sim in sims.values() {
@@ -653,7 +653,7 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
+            ok(store.last_commit(), "last commit"),
             "at least one commit",
         );
         leak(Bench {
@@ -670,7 +670,7 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
@@ -720,7 +720,7 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         t
@@ -745,7 +745,7 @@ impl Bench {
                 self.store.read_config(&self.id(name), &self.schema),
                 "reading the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -759,7 +759,7 @@ impl Bench {
     }
 
     fn last_commit(&self) -> Option<CommitNumber> {
-        ok(self.store.last_commit(), "dernier commit")
+        ok(self.store.last_commit(), "last commit")
     }
 
     fn log(&self) -> Vec<CommitSummary> {
@@ -892,7 +892,7 @@ impl Bench {
                 timestamp: Timestamp(DEPARTURE_MS + 500_000),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 }
@@ -1482,7 +1482,7 @@ fn verify_concurrent(
         }
     }
     if !bench.locks.state().is_empty() {
-        return Err("verrous fins non rendus".to_owned());
+        return Err("locks not released at the end".to_owned());
     }
     if !bench.unfinished().is_empty() {
         return Err("a transaction is still to resolve".to_owned());
@@ -1760,7 +1760,7 @@ fn assert_resumed(bench: &Bench, names: &[&str]) {
         );
         assert!(
             bench.sim(name).confirmation_pending().is_none(),
-            "{name}: plus de commit en attente"
+            "{name}: no more pending commit"
         );
     }
     assert!(bench.unfinished().is_empty(), "nothing left to resolve");
@@ -1914,7 +1914,7 @@ async fn failure_outage_during_commit_reconnection_impossible() {
     bench.render_reachable("r2");
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     assert_eq!(
         issues(&report, txn.id()),
@@ -2003,8 +2003,8 @@ async fn failure_outage_during_confirmation_applied() {
     assert_eq!(bench.commits_config()[0].number_value, version);
     for name in ["r1", "r2"] {
         let desired = bench.tree(&config_of(&format!("nouvelle-{name}")));
-        assert!(bench.running(name) == desired, "{name}: config voulue");
-        assert!(bench.copy(name).tree == desired, "{name}: copie");
+        assert!(bench.running(name) == desired, "{name}: desired config");
+        assert!(bench.copy(name).tree == desired, "{name}: copy");
     }
     // r2 was re-read by a new session, without a new edit
     let by_session = ops_per_session(bench.sim("r2"));
@@ -2145,7 +2145,7 @@ async fn failure_two_devices_cut() {
     bench.render_reachable("r2");
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     assert_eq!(
         issues(&report, txn.id()),
@@ -2217,7 +2217,7 @@ async fn failure_abrupt_stop_before_confirmation_then_resumption() {
     };
     let (bench, id) = two_devices_interrupted(ids).await;
     // right after the stop: both devices have provisionally committed, nothing is confirmed
-    assert!(bench.locks.state().is_empty(), "verrous fins rendus");
+    assert!(bench.locks.state().is_empty(), "locks released at the end");
     assert_eq!(bench.unfinished_names(), ["r1", "r2"]);
     assert!(bench.commits_config().is_empty());
     for name in ["r1", "r2"] {
@@ -2227,7 +2227,7 @@ async fn failure_abrupt_stop_before_confirmation_then_resumption() {
     // a new context on the same store: the resume brings everything back to the copy
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     assert_eq!(report.transactions.len(), 1);
     assert_eq!(
@@ -2252,17 +2252,14 @@ async fn failure_abrupt_stop_before_confirmation_then_resumption() {
     // the copy and the devices agree
     for name in ["r1", "r2"] {
         let eq = present(
-            ok(
-                Inventory::on(&bench.store).obtain(&bench.id(name)),
-                "obtenir",
-            ),
+            ok(Inventory::on(&bench.store).obtain(&bench.id(name)), "get"),
             "device",
         );
         let drifts = ok(
             verify_drifts(&bench.connector, &eq, None, &bench.schema, &bench.store).await,
             "drift check",
         );
-        assert!(drifts.in_phase(), "{name}: en phase");
+        assert!(drifts.in_phase(), "{name}: in phase");
     }
 }
 
@@ -2321,7 +2318,7 @@ async fn failure_abrupt_stop_before_final_commit_then_resumption() {
     // "return to the copy" rule: restore_copy, never complete the transaction
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     assert_eq!(
         issues(&report, id),
@@ -2370,10 +2367,7 @@ async fn failure_future_abandoned_guard_drop() {
     .await;
     drop(guard);
     // fine-grained locks released, ERROR event of uncertain effect, markers still open, nothing in config
-    assert!(
-        bench.locks.state().is_empty(),
-        "verrous fins rendus au drop"
-    );
+    assert!(bench.locks.state().is_empty(), "locks released at drop");
     let errors: Vec<SeenEvent> = capture
         .events()
         .into_iter()
@@ -2390,7 +2384,7 @@ async fn failure_future_abandoned_guard_drop() {
     // resume is still possible
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     let issues = issues(&report, id);
     assert_eq!(
@@ -2450,7 +2444,7 @@ async fn failure_resumption_device_unreachable_remains_to_resolve() {
     bench.render_reachable("r2");
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "seconde reprise",
+        "second resumption",
     );
     assert_eq!(
         issues(&report, id),
@@ -2492,7 +2486,7 @@ async fn failure_resumption_idempotent() {
     let openings = bench.openings();
     let second = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "seconde reprise",
+        "second resumption",
     );
     assert!(second.transactions.is_empty() && second.waiting.is_empty());
     assert!(bench.no_message());
@@ -2515,7 +2509,7 @@ async fn failure_manual_change_refused_then_overwrite() {
     }
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     // the resume refuses to overwrite the manual change: r1 remains to resolve, the difference is given
     assert_eq!(
@@ -2689,7 +2683,7 @@ async fn failure_copy_not_recorded_then_resumption() {
     // remedy: the resume returns to the copy (the re-read is the target: not a manual change)
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", false).await,
-        "reprise",
+        "resumption",
     );
     assert_eq!(
         issues(&report, txn.id()),

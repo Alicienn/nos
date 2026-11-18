@@ -124,7 +124,7 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
             password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
@@ -411,7 +411,7 @@ impl Bench {
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
         let store = ok(Store::in_memory(), "store");
         let schema = schema();
-        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profil");
+        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profile");
         let profile_names = vec![PROFILE.to_owned()];
         let mut sims = BTreeMap::new();
         let mut by_port = BTreeMap::new();
@@ -445,7 +445,7 @@ impl Bench {
             retained_items: Mutex::new(BTreeMap::new()),
         };
         for (i, spec) in specs.iter().enumerate() {
-            let id = ok(DeviceId::new(&spec.name), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifier");
             let eq = present(
                 ok(Inventory::on(&store).obtain(&id), "obtain the device"),
                 "device declared",
@@ -485,7 +485,7 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
@@ -946,7 +946,7 @@ async fn failure_abrupt_stop_before_final_commit_no_annex() {
             "{name} : copy unchanged"
         );
     }
-    assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
+    assert!(unfinished_names(bench).is_empty(), "closed markers");
     assert!(bench.commits_config().is_empty());
     assert_none_annex_in_commits(bench);
 }
